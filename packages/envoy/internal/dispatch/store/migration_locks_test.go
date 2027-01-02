@@ -168,6 +168,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102085127_comments_check_in_report_due": {
 			"comments": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102130001_drop_merge_bot_tree_checks": {
+			"merge_bot_tree_checks": {"AccessExclusiveLock"},
+		},
+		"20270102130002_drop_github_read_claims": {
+			"github_read_claims": {"AccessExclusiveLock"},
+		},
+		"20270102130003_graph_edges_asks_from_the_store": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantAboveAccessRead["20270102075001_pull_request_claims_from_the_item"] = map[string][]string{}

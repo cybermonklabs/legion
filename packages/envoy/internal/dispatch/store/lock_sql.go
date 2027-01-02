@@ -335,7 +335,7 @@ func (r *lockScalarReader) call(depth int) lockScalarType {
 		if (seed == lockScalarInt4 || seed == lockScalarInt8) && r.take(")") {
 			return lockScalarInt8
 		}
-	case lockSQLName(name, "lower"), lockSQLName(name, "btrim"):
+	case lockSQLName(name, "lower"):
 		if first == lockScalarText && r.take(")") {
 			return lockScalarText
 		}

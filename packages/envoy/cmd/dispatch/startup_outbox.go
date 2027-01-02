@@ -3,18 +3,14 @@ package main
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/roleresolution"
 )
-
-const owedCopiesTimeout = 5 * time.Second
 
 func (startup *startupState) openOutboxPools() *store.Pool {
 	if !startup.runner.allows(jobOutboxPublisher) {
@@ -39,7 +35,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}
 	ctx, replyPath, database := startup.ctx, startup.replyPath, startup.database
 	broker, met, runner := startup.broker, startup.met, &startup.runner
-	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer), role_service (the role service did not take the copy, which waits and is sent again), send_window (a post's send limit passed before its request started) or failed (every other failure)",
@@ -73,7 +68,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		}
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
-		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.OwnSubjectEvents = startup.background.OwnSubjectEvents
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
@@ -95,20 +89,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		}
 		running.Run(ctx)
 	})
-}
-
-func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
-	ctx, cancel := context.WithTimeout(ctx, owedCopiesTimeout)
-	defer cancel()
-	owed, err := graphcensus.CopiesOwedBeforeIntents(ctx, database)
-	if err != nil {
-		slog.Warn("dispatch: read what a build before the delivery intents still owes", "error", err)
-		return
-	}
-	if owed != (graphcensus.CopiesOwed{}) {
-		slog.Error("dispatch: a build before the delivery intents still owes copies of comments: its fallback copies are never sent, and its comment events go out as ordinary copies, so a session that already has the mention can see the comment twice",
-			"fallback_copies", owed.FallbackCopies, "comment_events", owed.CommentEvents)
-	}
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {

@@ -366,7 +366,6 @@ func TestKnownSessionsLeavesOutASessionItsCallerCannotSee(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "TALLY")
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key)
 		values ($1, 'TALLY'), ($2, 'KNOWN') on conflict do nothing`, knownTitled, knownActivity)
-	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	const hiddenTitle = "The cobaltlantern watch"
 	apitest.SeedExec(t, database, "a title of each session", `update route_roster set sessions = sessions || jsonb_build_array(
 		jsonb_build_object('session_id', $1::text, 'title', $2::text, 'state', 'live'))`, knownActivity, hiddenTitle)

@@ -3,7 +3,7 @@ import type { WriteRecipients } from "./dispatch-api.generated";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { lazySchema } from "./lazy-schema";
-import { GATED_STEPS } from "./legion-roles";
+import { DESIGN_GATE_STEPS } from "./legion-roles";
 
 type SettingBase = {
   readonly scope: "project" | "deployment";
@@ -302,7 +302,7 @@ export const ExternalLinkSchema = /* @__PURE__ */ lazySchema("ExternalLinkSchema
 
 export type ExternalLink = z.output<typeof ExternalLinkSchema>;
 
-export type GatedStep = (typeof GATED_STEPS)[number];
+export type GatedStep = (typeof DESIGN_GATE_STEPS)[number];
 
 export const ProjectSchema = /* @__PURE__ */ lazySchema("ProjectSchema", () =>
   z
@@ -310,8 +310,7 @@ export const ProjectSchema = /* @__PURE__ */ lazySchema("ProjectSchema", () =>
       key: z.string(),
       name: z.string(),
       open_asks: z.number().int().optional(),
-      // kept for one release: contract-read-side
-      gated_steps: z.array(z.enum(GATED_STEPS)).optional(),
+      gated_steps: z.array(z.enum(DESIGN_GATE_STEPS)).optional(),
       default_repo: z.string().optional(),
       proven_sessions: z.boolean(),
       rank_revision: z.number().int().nonnegative().optional(),

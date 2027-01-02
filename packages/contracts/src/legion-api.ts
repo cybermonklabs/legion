@@ -11,7 +11,6 @@ import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
   DESIGN_GATE_STEPS,
   DISPATCH_KEY_PATTERN,
-  GATED_STEPS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
@@ -415,8 +414,7 @@ const legionGatedStepBasis = /* @__PURE__ */ lazySchema("legionGatedStepBasis", 
 
 const legionGatedStepView = /* @__PURE__ */ lazySchema("legionGatedStepView", () =>
   z.object({
-    // kept for one release: contract-read-side
-    step: z.enum(GATED_STEPS).optional(),
+    step: z.enum(DESIGN_GATE_STEPS).optional(),
     artifactId: optionalNonEmptyString,
     currentVersion: optionalPositiveInt,
     approvedVersion: positiveInt.nullable().optional(),

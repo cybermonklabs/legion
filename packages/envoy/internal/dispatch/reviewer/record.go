@@ -3,10 +3,13 @@ package reviewer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -63,7 +66,6 @@ type Record struct {
 	Thread               []Entry
 	Document             *Document
 	IssueKey, IssueTitle string
-	Decisions            string
 	WriterTexts          []Entry
 	Project              string
 	Reader               string
@@ -320,29 +322,17 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 		return "", fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
-	rows, err := q.Query(ctx, `select a.is_primary, a.name, `+versionAt+`
-		from artifacts a where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
-		order by a.is_primary desc, a.created_at`, key, at)
-	if err != nil {
-		return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
+	var document Document
+	err := q.QueryRow(ctx, `select a.name, `+versionAt+` from artifacts a where a.issue_key = $1 and a.is_primary`, key, at).
+		Scan(&document.Name, &document.Markdown)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return "", fmt.Errorf("reviewer: read the primary document of issue %s: %w", key, err)
+	case record.Document == nil:
+		record.Document = &document
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			primary        bool
-			name, markdown string
-		)
-		if err := rows.Scan(&primary, &name, &markdown); err != nil {
-			return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
-		}
-		switch {
-		case primary && record.Document == nil:
-			record.Document = &Document{Name: name, Markdown: markdown}
-		case !primary && record.Decisions == "":
-			record.Decisions = markdown
-		}
-	}
-	return projectKey, rows.Err()
+	return projectKey, nil
 }
 
 func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {

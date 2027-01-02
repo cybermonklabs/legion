@@ -129,7 +129,6 @@ go_library(
         "session_answers.go",
         "session_audience_frame.go",
         "system_comment.go",
-        "system_message.go",
         "thread_followers.go",
         "thread_logins.go",
         "thread_logs.go",

@@ -82,6 +82,11 @@ func openBeforeUpkeepSwitch(t *testing.T) *fixture {
 	return f
 }
 
+func markingOff(t *testing.T, f *fixture) {
+	t.Helper()
+	exec(t, f.Pool, `update search_upkeep_state set marking = false, activated_at = null where id`)
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)

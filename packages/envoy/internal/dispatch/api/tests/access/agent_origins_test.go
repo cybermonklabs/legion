@@ -63,7 +63,6 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 	rig := &originRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, serving), failing: failing, comments: map[string]string{}}
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	for session, projects := range map[string][]string{
 		agentNamingPrivate: {apitest.PrivateTestProject}, agentOnceInPrivate: {apitest.PrivateTestProject}, agentThatReads: {apitest.PrivateTestProject},
 		agentOfOpen: {apitest.BrokerTestProject}, agentOfBoth: {apitest.BrokerTestProject, apitest.PrivateTestProject},

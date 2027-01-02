@@ -112,7 +112,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	ctx := context.Background()
 	db := openEmptyTestStore(t)
 	if _, err := db.Pool.Exec(ctx, `
-		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
+		create table comments (a text constraint a_known check (a in ('x', 'y'))); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
 		create table projects (key text primary key); create table marks (project_key text references projects); create table triggers (project_key text references projects); create table merge_bot_one (a text); create table merge_bot_two (a text);
 		create table older (key text primary key); create table old (older_key text references older);
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
@@ -130,6 +130,8 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
 		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
+		{"one, for a check with another rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x')) not valid`, ""},
+		{"one, for a check with the same rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x', 'y'))`, "stops the reads of comments and leaves it as it was"},
 		{"one, for a column that stands, and a new table that points to it", `set local lock_timeout = '3s'; alter table projects add column if not exists key text; create table fresh (project_key text references projects)`, "stops the reads of projects and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"a view's new predicate, 3 s", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet where a <> ''`, ""},

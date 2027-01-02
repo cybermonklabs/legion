@@ -177,7 +177,7 @@ func TestAStreamedListHidesEveryOriginItCannotAskFor(t *testing.T) {
 	rig := newOriginRig(t, testserver.TestServerOptions{Logger: logger})
 	rig.fillStreamedLists(t)
 	rig.MakePrivate(t)
-	apitest.SeedExec(t, rig.Database, "the mark of the filled pairs taken away", `alter table session_projects_filled rename to session_projects_filled_away`)
+	apitest.SeedExec(t, rig.Database, "the agents' projects taken away", `alter table session_projects rename to session_projects_away`)
 	for _, list := range streamedLists {
 		what := "while the agents cannot be asked for, an outsider reads " + list.path
 		mark, asked := logged.Len(), rig.failing.Asked.Load()

@@ -1382,13 +1382,11 @@ func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
 		}
 	}
 	requireNullRole("after the first retirement")
-	w.exec(`update artifacts set role = 'decisions' where id = $1`, id)
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`,
 		id, first.Add(time.Hour))
-	requireNullRole("after the rollback upload repaired the role")
+	requireNullRole("after a rollback edit")
 	second := first.Add(2 * time.Hour)
 	w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = 1 where artifact_id = $1`, id, second)
-	w.exec(`update artifacts set role = null where id = $1`, id)
 	retirement.VersionsThrough = 1
 	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
 	requireNullRole("after the second retirement")

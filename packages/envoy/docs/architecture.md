@@ -5614,12 +5614,6 @@ It asks on a goroutine of its own for each copy, so a slow answer holds back tha
 A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
 A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
 
-A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
-role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
-build left once their hour has ended (`postUndeliveredNotes`), through the issue message route's own
-writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
-moment the hour began and the events it names, so a post made again writes no second message.
-
 At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.

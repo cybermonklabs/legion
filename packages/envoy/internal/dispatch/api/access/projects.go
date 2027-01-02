@@ -50,8 +50,6 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankRevision); err != nil {
 		return model.Project{}, err
 	}
-	// kept for one release: check-narrowings
-	project.GatedSteps = core.GatedStepsWithout(project.GatedSteps)
 	return project, nil
 }
 

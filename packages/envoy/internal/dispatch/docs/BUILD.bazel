@@ -11,7 +11,6 @@ go_library(
     name = "docs",
     srcs = [
         "accept.go",
-        "anchor_blocks.go",
         "anchor_refresh.go",
         "api.go",
         "api_nohooks.go",
@@ -509,7 +508,6 @@ go_test(
         "anchor_refresh_cost_hooks_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
-        "anchor_spelling_fill_test.go",
         "answer_parties_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",

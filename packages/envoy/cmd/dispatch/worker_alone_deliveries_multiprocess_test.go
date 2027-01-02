@@ -254,16 +254,10 @@ func (r *workerAloneRig) seedOutbox() {
 	if err := r.conn.FlushWithContext(r.ctx); err != nil {
 		r.t.Fatal(err)
 	}
-	r.exec(`insert into outbox_role_undelivered_notes
-		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		values ($1, 'reviewer', 'ACME-1', 'issue.created', 1, 'expired', now() - interval '2 hours')`, r.outboxIDs[0])
 }
 
 func (r *workerAloneRig) checkOutbox() {
 	r.waitSQL(`select count(*) = $2 from event_delivery where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
-	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join comments c on c.id = n.comment_id
-		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and c.issue_key = 'ACME-1'
-		and c.body like '%reviewer%' and c.body like '%issue.created%')`, r.outboxIDs[0])
 	for i, sub := range r.subs {
 		msg, err := sub.NextMsgWithContext(r.ctx)
 		if err != nil {

@@ -403,7 +403,6 @@ func (s *server) background() Background {
 		EventHorizon:              s.Horizon,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
-		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
 		OwnSubjectEvents:          s.OwnSubjectEvents,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
@@ -481,13 +480,6 @@ type Background struct {
 	// head, or at a head an open pull request has left, and of the results or the failed CI runs
 	// that the state names.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
-	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage) as a
-	// comment written by actor, a system actor of Dispatch's own, through the writer by which an
-	// issue write leaves a comment (postSystemMessage, queueIssueCommentAs), and answers the
-	// comment's id; a post made again under the same id writes no second comment. Dispatch's outbox
-	// posts the note about the events that an older build noted as undelivered to a role with it
-	// (internal/dispatch/outbox, postUndeliveredNotes).
-	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 
 	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a

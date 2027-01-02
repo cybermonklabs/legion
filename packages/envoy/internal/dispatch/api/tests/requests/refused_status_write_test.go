@@ -80,7 +80,7 @@ func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
 			refused, key := closing(), uuid.NewString()
 			send("the close over an unsettled question", key, refused, http.StatusConflict, write.settled)
 			send("its repeat", key, refused, http.StatusConflict, nil)
-			send("a new close with the new sequence", uuid.NewString(), closing(), http.StatusOK, map[string]int{"event_write_ids": 1, "artifact_versions": 1, "doc_updates": 1})
+			send("a new close with the new sequence", uuid.NewString(), closing(), http.StatusOK, map[string]int{"artifact_versions": 1, "doc_updates": 1})
 			closed, err := api.ServerLoadIssueForTest(served, t.Context(), database.Pool, issue.Key)
 			if err != nil || closed.Status != "done" {
 				t.Fatalf("the issue after the new close: %q, %v, want done", closed.Status, err)

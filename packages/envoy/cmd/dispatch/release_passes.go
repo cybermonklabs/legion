@@ -64,12 +64,6 @@ var releasePasses = [...]releasePass{
 		},
 	},
 	{
-		Name: readiness.PassWorkflowStepOrderFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return env.Database.FillWorkflowStepOrder(ctx)
-		},
-	},
-	{
 		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowTaskAttemptKeys(ctx)

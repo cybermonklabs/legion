@@ -62,7 +62,6 @@
 ["TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons"]	300
 ["TestMyRepliesApprovalGatesUseThePageSnapshot"]	300
 ["TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates"]	300
-["TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep"]	300
 ["TestTheAskReadDoesNotMixOldAccessWithNewAsks"]	300
 ["TestTheCountReadsAgreeWithTheInbox"]	300
 ["TestTheDismissedNarrowingAnswersAtMostOnePage"]	300

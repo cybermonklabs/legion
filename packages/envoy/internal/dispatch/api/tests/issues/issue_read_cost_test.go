@@ -921,7 +921,7 @@ func TestTheBootReadReadsNoMoreDocumentsOfALargerIssue(t *testing.T) {
 				from (
 					select 'spec' as slug, null as role
 					union all
-					select slug, role from (values ('verification-md', 'verification'), ('plan-md', 'plan'), ('decisions-md', 'decisions')) d (slug, role) where $3
+					select slug, role from (values ('verification-md', 'verification'), ('plan-md', 'plan'), ('decisions-md', null)) d (slug, role) where $3
 					union all
 					select 'doc-' || n, null from generate_series(case when $3 then 5 else 2 end, $2::int) n
 				) named`, key, documents, form.roleDocuments)

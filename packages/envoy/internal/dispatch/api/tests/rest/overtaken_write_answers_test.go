@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -222,32 +221,21 @@ func TestAWriteThatAnotherProcessPassedGoesAfterIt(t *testing.T) {
 	}
 }
 
-func TestARemovalThatWaitedWaitsForTheApprovalOfAPersonAddedMeanwhile(t *testing.T) {
+func TestARemovalThatWaitedTakesOffThePersonAddedMeanwhile(t *testing.T) {
 	t.Parallel()
 	const person = "reader@example.com"
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
 	turnProject(t, process.handler, "TEST")
 	testserver.SeedMember(t, database, core.Deps{}, person, string(model.MemberRestricted), "")
-	approval := apitest.BeginGateHold(t, database, "an approval of the person's machine login")
-	if err := store.LockMachineLoginApprovals(testwait.Context(t), approval.Tx, person); err != nil {
-		t.Fatalf("begin an approval of the person's machine login: %v", err)
-	}
 	added := process.sendHeld(t, accessOf(http.MethodPut, person))
 	removal := process.send(t, accessOf(http.MethodDelete, person))
 	if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
 		t.Fatalf("the removal is not in memory while its project is busy: %s", place)
 	}
 	added.holds.release()
-	requireTurnsSucceed(t, added)
-	awaitAnsweredOrAtLock(t, process, removal)
-	approval.Release()
-	testwait.Receive(t, "the removal to answer", removal.done)
-	apitest.RequireTaken(t, "the removal", removal.response, http.StatusOK)
+	requireTurnsSucceed(t, added, removal)
 	if listed := apitest.CountRows(t, database, `select count(*) from project_access where principal = $1`, person); listed != 0 {
 		t.Error("the person is still on the project's list")
-	}
-	if owed := apitest.CountRows(t, database, `select count(*) from machine_login_revocations where email = $1 and done_at is null`, person); owed != 1 {
-		t.Errorf("%d revocations of the person's machine logins are owed, want one", owed)
 	}
 }

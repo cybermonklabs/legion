@@ -90,10 +90,6 @@ func (r *workerAloneRig) seedMeaningVectorsFill() {
 	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 }
 
-func (r *workerAloneRig) seedAnchorArtifactSpellingFill() {
-	r.exec(`update anchor_artifact_spelling_fill set done = false, started_at = null`)
-}
-
 func (r *workerAloneRig) seedCheckStates() {
 	r.exec(`insert into check_states_owed (issue_key) values ('ACME-2')`)
 }
@@ -332,14 +328,8 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`with stale as (
-			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
-			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1, 25)
-			returning instance
-		), recording as (
-			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
-		)
-		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
+	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1, 25)`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {

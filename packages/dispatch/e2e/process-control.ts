@@ -74,13 +74,7 @@ export async function killProcess(target: DispatchProcess): Promise<void> {
 }
 
 export async function deleteProcessRegistration(instance: string): Promise<void> {
-  await sql(`with removed as (
-      delete from server_processes where instance = ${sqlLiteral(instance)}::uuid
-      returning instance
-    ), upkeep as (
-      delete from server_process_search_upkeep s using removed where s.instance = removed.instance
-    )
-    delete from server_process_session_recording r using removed where r.instance = removed.instance`);
+  await sql(`delete from server_processes where instance = ${sqlLiteral(instance)}::uuid`);
 }
 
 export async function deregisterKilledProcess(target: DispatchProcess): Promise<void> {

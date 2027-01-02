@@ -92,14 +92,10 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
-		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, startup.fillPause(database.Pool, fileTextPauseLines), wakes.fileText)
 	})
 	runner.startJob(jobSearchCounts, func() {
 		search.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
-	})
-	runner.startJob(jobAnchorArtifactSpellingFill, func() {
-		documents.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobIndexRetirement, func() {
 		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)

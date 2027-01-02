@@ -352,9 +352,6 @@ func PersonClause(loginExpr, viewerParam string) string {
 // of another person used (agent_sessions.person), or whose newest tie names the person
 // (SessionOfPersonSQL). A private project that the viewer does not see hides such a session too.
 //
-// While a project is private and session_projects_filled holds no row, no session passes but the
-// viewer's own: a pair that hides a session can still be missing.
-//
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, which then reads no table. Every other
 // row asks session_clause_visible once. Its declared cost keeps the statements that bind this clause
@@ -363,11 +360,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[1]s) = %[2]s::jsonb->>'session'
 		or (%[4]s and not %[5]s)
-		or session_clause_visible((%[1]s), %[2]s::jsonb,
-			case when %[5]s then exists (
-				select 1 from session_projects_filled
-				offset 0)
-			else true end))`,
+		or session_clause_visible((%[1]s), %[2]s::jsonb, true))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
@@ -394,9 +387,7 @@ func rosterSessions(ids, viewerParam string) string {
 		select id collate "C" as id from unnest(` + ids + `) as roster(id)
 	), viewer as materialized (
 		select session, person, sees, open_viewer, all_sessions, has_private,
-			not all_sessions and case when has_private then
-				exists (select 1 from session_projects_filled)
-			else not open_viewer end as check_projects
+			not all_sessions and (has_private or not open_viewer) as check_projects
 		from (
 			select ` + viewerParam + `::jsonb->>'session' as session, ` + viewerParam + `::jsonb->>'person' as person,
 				case when jsonb_typeof(` + viewerParam + `::jsonb->'sees') = 'array' then ` + viewerParam + `::jsonb->'sees' else '[]'::jsonb end as sees,

@@ -53,7 +53,8 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 }
 
 // readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
-// triggers and a view's definition. Rights are left out: a grant takes no lock on the relation.
+// triggers, its checks, its foreign keys and a view's definition. Rights are left out: a grant takes no lock on the
+// relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
@@ -61,6 +62,7 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
 			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
+			(select string_agg(k.conname || ' ' || pg_get_constraintdef(k.oid), ', ' order by k.conname) from pg_constraint k where k.conrelid = c.oid and k.contype in ('c', 'f')),
 			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end)
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {

@@ -41,15 +41,6 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 			from ` + tables.blocks + ` b where ` + itemBlockCurrent + ` and b.` + tables.item + ` = ` + key
 	}
 	switch end + " " + kind {
-	case "from ask":
-		// kept for one release: asks-arms
-		return `g.kind in ('anchored_to', 'owned_by', 'followed_by')`, []string{
-			placedEdges("ask", "asks", `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`, key),
-			`select 'ask', f.ask_id::text, 'followed_by', 'session', f.session_id, f.since, null, null
-			from ask_followers f where ` + rowNamesNoNode(`f.node_kind`) + ` and f.ask_id = ` + key,
-			projectedEdges("asks", "ask", `t.from_id = `+address+` and t.kind in ('anchored_to', 'owned_by')`),
-			projectedEdges("ask_followers", "ask", `t.from_id = `+address+` and t.kind = 'followed_by'`),
-		}
 	case "from comment":
 		return `g.kind in ('anchored_to', 'owned_by', 'replies_to', 'answers')`, []string{
 			placedEdges("comment", "comments", `(x.anchor->>'artifact_id')::uuid`, key),
@@ -81,10 +72,7 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 		}
 	case "to artifact":
 		into := `t.to_kind = 'artifact' and t.to_id = ` + address + ` and t.kind = 'anchored_to'`
-		return `g.kind = 'anchored_to' and g.from_kind in ('ask', 'comment')`, []string{
-			// kept for one release: asks-arms
-			anchoredEdges("ask", "asks", "dispatch_ask_anchor_keys", address),
-			projectedEdges("asks", "ask", into),
+		return `g.kind = 'anchored_to' and g.from_kind = 'comment'`, []string{
 			anchoredEdges("comment", "comments", "dispatch_comment_anchor_keys", address),
 			projectedEdges("comments", "comment", into),
 		}

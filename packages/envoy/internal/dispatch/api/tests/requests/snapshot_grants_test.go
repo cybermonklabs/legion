@@ -220,7 +220,6 @@ func TestAListOfQuestionsNamesTheHolderOfARouteByTheGrantsOfItsOwnSnapshot(t *te
 			issue := rig.Issue(t, apitest.BrokerTestProject, "Routed to a session of another project", nil)
 			askTheReader(t, rig, issue)
 			apitest.SeedExec(t, rig.Database, "a route to the role of a session of "+apitest.PrivateTestProject, `
-				insert into session_projects_filled default values on conflict do nothing;
 				insert into session_projects (session_id, project_key) values ('ses-private', '`+apitest.PrivateTestProject+`');
 				update issues set route = 'role:reviewer' where key = '`+issue+`'`)
 			path := list.issues + issue + list.threads

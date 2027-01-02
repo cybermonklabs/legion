@@ -177,7 +177,6 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if err := copyMovedPosts(testwait.Context(t), side.database); err != nil {
 		t.Fatalf("%s: the copy's release pass: %v", side.name, err)
 	}
-	releaseOneExecDropped(t, side.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	releaseOneExecDropped(t, side.database, "place the sessions",
 		`insert into session_projects (session_id, project_key) select unnest($1::text[]), $2 on conflict do nothing`, side.sessions[:], side.project)
 	releaseOneExecDropped(t, side.database, "make the other project private",

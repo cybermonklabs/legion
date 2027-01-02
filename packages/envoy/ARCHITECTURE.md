@@ -980,8 +980,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Who follows an ask, and whom it waits on, are read from the tables.
   Who left it is read from the graph, from the newest `followed_by` link of the ask and the session (`recipients.Leaves`).
   Writing in the ask's thread again ends the leave.
-  It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
-  `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
+  It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the change below.
   `asks.RefreshAnchors` hands out none for a refresh that changes only the record of an ask's torn words, which no page shows, or that only says of an answered ask that its text is gone.
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
@@ -2520,7 +2519,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So the second one to store its answer ends the repository's evidence, as an event of GitHub does, and every process asks GitHub again before it answers lines.
   An answer that another one or an event has overtaken is stored too, as evidence that has ended, so that a third read which overlaps both still finds that it differs.
   An answer that differs from the stored one becomes evidence only if its read took its claim after the stored one was written, so a public one opens no file of a read that learned the repository is private.
-  An answer without the repository's id is stored as one that confirms no visibility, and it sends no lines: an installation event of GitHub names repositories by their ids alone, so none could end it.
+  An answer without the repository's id is stored as one that confirms no visibility, and it sends no lines: nothing says whose lines they are.
   Files are stored under the repository's name, which can pass to another repository.
   So an answer with another id than the stored one deletes the stored files of the name and ends its evidence, and so does the first id of a name that has files and no stored id.
   Each file carries the id that it was read under to the last check, which gives no lines of another id than the evidence names.
@@ -4574,7 +4573,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one on `events` runs for an act of a session on a project, or on a document that belongs to no issue.
   A pair says that an act named the session, not that a credential proved it.
   An unproved act in a private project can therefore only hide an agent, and one in a public project can show the name of an agent that has no pair in the private one.
-  The row in `session_projects_filled` says that the pairs of the acts before those triggers are written too; without it, a caller finds no session but its own while a project is private.
+  The acts before those triggers have their pairs too: a job that has ended in every database wrote them.
   The table has no unique key, so that a write never waits for another's open insert, and two writes at once can store one pair twice: ask whether a pair exists, and never count them.
 
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.

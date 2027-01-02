@@ -13,7 +13,6 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub_carol', 'PUB');
 		insert into session_owners (session_id, login) values ('ses_priv', 'carol@example.com'), ('ses_pub_carol', 'carol@example.com');
 		insert into issues (key, project_key, number, title, created_by, rank)

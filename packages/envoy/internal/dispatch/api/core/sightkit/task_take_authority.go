@@ -282,8 +282,7 @@ func tryTaskApprovalDocuments(ctx context.Context, tx pgx.Tx, issue string) (map
 	var documents map[string]string
 	if _, err = probe.Exec(ctx, `lock table design_gates in access share mode nowait`); err == nil {
 		err = probe.QueryRow(ctx, `select coalesce(jsonb_object_agg(step, artifact_id), '{}'::jsonb)
-			from design_gates where issue = $1 and step = any($2::text[]) and holds is distinct from false`,
-			issue, model.GatedStepsKnown).Scan(&documents)
+			from design_gates where issue = $1 and holds is distinct from false`, issue).Scan(&documents)
 	}
 	if rollbackErr := probe.Rollback(ctx); rollbackErr != nil {
 		return nil, false, errors.Join(err, rollbackErr)

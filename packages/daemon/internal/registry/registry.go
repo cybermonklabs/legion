@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -164,25 +163,15 @@ func readProcessStart(pid int) (string, bool, error) {
 }
 
 // Alive reports whether the process still matches the identity in the entry.
+// An entry with no process start matches no process.
 func Alive(entry Entry) bool {
-	pid := entry.PID
-	if pid <= 0 {
-		return false
-	}
-	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
-		return false
-	}
-	if entry.ProcessStart != "" {
-		return processMatches(pid, entry.ProcessStart)
-	}
-	// kept for one release: registry-legacy-process-identity
-	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil {
-		return true
-	}
-	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
-	name := filepath.Base(string(argv0))
-	return name == "legion" || name == "legiond"
+	return entry.ProcessStart != "" && processMatches(entry.PID, entry.ProcessStart)
+}
+
+// Unidentified reports whether a process has the entry's pid and the entry holds no process start,
+// so that nothing tells whether that process is the entry's daemon.
+func Unidentified(entry Entry) bool {
+	return entry.ProcessStart == "" && entry.PID > 0 && fault.ProcProbeExists(syscall.Kill(entry.PID, 0))
 }
 
 func write(path string, entries []Entry) error {

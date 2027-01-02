@@ -672,7 +672,6 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
 	apitest.SeedExec(t, rig.Database, "the reviewer works in the hidden project, and the planner in the open one",
 		`insert into session_projects (session_id, project_key) values ('reviewer', $1), ('planner', $2)`, repeatsHidden, repeatsOpen)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	person := personAtSignIn(rig.Handler)
 	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
 	emptyKey, path := uuid.NewString(), "/api/v2/broadcasts"

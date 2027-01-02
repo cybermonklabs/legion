@@ -28,7 +28,7 @@ type seeded struct {
 	ask, blockAsk, notes, handbook string
 }
 
-// seedRecords writes an issue with its primary document at two versions, its decisions document,
+// seedRecords writes an issue with its primary document at two versions,
 // a document with a decision block, a project document, an ask with replies, the writer's and
 // another session's comments and messages, a comment thread anchored in the document, a direct
 // message thread, and the reader's word records before and after recordAt.
@@ -54,14 +54,12 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	version := func(id string, number int, markdown string, written time.Time) {
 		exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4) returning id`, id, number, markdown, written)
 	}
-	spec := document("PRJ-1", "spec", true, nil)
-	version(spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
-	version(spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
-	decisions := document("PRJ-1", "decisions-md", false, "decisions")
-	version(decisions, 1, "# Decisions\n\n1. We keep one store.\n", at(-24*time.Hour))
 	s.notes = document("PRJ-1", "notes", false, nil)
 	version(s.notes, 1, "# Notes\n\nThe east region is the quiet one.\n\n:::ask{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n"+
 		"- A: one store\n- B: see [the memo](https://memo.test)\n:::\n", at(-24*time.Hour))
+	spec := document("PRJ-1", "spec", true, nil)
+	version(spec, 1, "# Spec\n\nThe first version.\n", at(-48*time.Hour))
+	version(spec, 2, "# Spec\n\nA version written after the text.\n", at(time.Hour))
 	s.handbook = document(nil, "handbook", false, nil)
 	version(s.handbook, 1, "# Handbook\n\nHow we work.\n", at(-24*time.Hour))
 
@@ -116,7 +114,7 @@ func entriesOf(entries []Entry) []string {
 }
 
 // The record of a held reply on an ask, at its time: the ask with its replies before it, the
-// issue's primary document at the version current then, its title and decisions document, the
+// issue's primary document at the version current then, its title, the
 // writer's posts on the issue, each once as a comment, the message the base wrote among them, and
 // the reader's words recorded before it.
 func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
@@ -140,9 +138,6 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	}
 	if want := (&Document{Name: "spec", Markdown: "# Spec\n\nThe first version.\n"}); !reflect.DeepEqual(record.Document, want) {
 		t.Errorf("document = %+v, want the primary document's version current at the text's time", record.Document)
-	}
-	if record.Decisions != "# Decisions\n\n1. We keep one store.\n" {
-		t.Errorf("decisions = %q", record.Decisions)
 	}
 	if want := []string{
 		"comment, the writer agent: It has the least load.",
@@ -270,8 +265,8 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	if record.Document == nil || record.Document.Name != "notes" || !record.Document.Holds || record.Document.BlockID != "blk" {
 		t.Fatalf("a decision block's document = %+v", record.Document)
 	}
-	if record.IssueKey != "PRJ-1" || record.Decisions == "" {
-		t.Errorf("a decision block's issue = %q, decisions %q", record.IssueKey, record.Decisions)
+	if record.IssueKey != "PRJ-1" {
+		t.Errorf("a decision block's issue = %q", record.IssueKey)
 	}
 	rewrite := record.Text
 	rewrite.Options = []model.AskOption{{Label: "A", Description: "one store"}, {Label: "B", Description: "wait for the memo"}}

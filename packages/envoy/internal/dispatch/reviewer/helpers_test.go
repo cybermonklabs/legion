@@ -131,7 +131,6 @@ func askRecord() Record {
 			Markdown: "# Spec\n\nThe store keeps rows.\n\n:::ask{#blk urgency=\"med\" multiple=\"false\"}\nWhich store?\n\n- A: one\n:::\n",
 		},
 		IssueKey: "PRJ-1", IssueTitle: "Ship the reviewer",
-		Decisions:   "1. We keep one store.",
 		WriterTexts: []Entry{{Kind: KindComment, Author: authorWriter, At: time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC), Text: "I moved the store."}},
 		Reader:      "sami",
 		ReaderWords: []string{"store"},

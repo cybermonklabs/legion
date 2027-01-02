@@ -101,9 +101,8 @@ func (state *startupState) configureWakes() {
 	}
 	searchItemsQueueWake := wakeFor(jobSearchItemsWorker, events.SearchQueueChannel)
 	fileTextWakes := documents.FileTextWakes{
-		Fresh:   wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
-		Backlog: wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
-		// kept for one release: file-search-roll-repair
+		Fresh:      wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
+		Backlog:    wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
 	var versionWordsWakes [search.VersionWordsBuilders]<-chan struct{}

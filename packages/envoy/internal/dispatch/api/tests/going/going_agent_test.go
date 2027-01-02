@@ -954,7 +954,6 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, mux, "ROST")
 	apitest.CreateReferenceAPIProject(t, mux, "RSALT")
 	if _, err := db.Pool.Exec(ctx, `
-		insert into session_projects_filled default values on conflict do nothing;
 		insert into session_projects (session_id, project_key) values
 			('ses-first', 'ROST'), ('ses-second', 'ROST'), ('ses-second', 'RSALT')`); err != nil {
 		t.Fatal(err)

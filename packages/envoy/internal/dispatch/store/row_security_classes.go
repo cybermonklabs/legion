@@ -293,7 +293,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_staging_left":           {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_tells":                  {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_tree_checks":            {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf, treeCheckMembersOf}, EachTarget: true, Unkeyed: true},
 	"merge_window_events":              {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_window_label_writes":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_window_stack_lending":       {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
@@ -359,7 +358,6 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
-	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository"},
 	"github_repository_observations":       {Class: RowSecurityServer, Holds: "provider evidence of repository names and identities"},
@@ -601,6 +599,7 @@ var RowSecurityClasses = RowSecurityList{
 }
 
 var droppedTables = RowSecurityList{
+	"github_read_claims":              {Class: RowSecurityServer, Holds: "a repository", Surface: "content", Activated: true},
 	"project_role_holder_marks":       {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
 	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},

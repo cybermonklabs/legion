@@ -12,72 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 )
-
-const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol, schema_version) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1, 25)`
-
-const recordsSessions = `insert into server_process_session_recording (instance, session_recording) select instance, 1 from server_processes`
-
-func requireOlderServerStop(t *testing.T, database *Store, err error) {
-	t.Helper()
-	if !errors.Is(err, ErrKeyFillOlderServer) {
-		t.Fatalf("beside a server that records no session's use the fill answers %v, want %v", err, ErrKeyFillOlderServer)
-	}
-	contentWant(t, database, `select paused || ' ' || stopped_because from key_fill_control`,
-		"true the key fill stopped itself, because a server runs that does not record a session's use: instance 9e000000-0000-4000-8000-000000000001, commit older1, started at 2026-12-01T10:00:00Z")
-}
-
-func TestTheKeyFillStopsBesideAServerThatRecordsNoSessionUse(t *testing.T) {
-	t.Parallel()
-	database, classes := openGuardedFill(t, nil)
-	changeRow(t, database, `delete from key_fills`)
-	changeRow(t, database, olderServer)
-	fills := []keyFill{{table: guardedParent}, {table: guardedChild}}
-	const begun = `select count(started_at)::text || ' ' || count(done_at) from key_fills`
-	goOn := func() {
-		t.Helper()
-		var stop string
-		if err := database.Pool.QueryRow(t.Context(), `select stopped_because from key_fill_control`).Scan(&stop); err != nil {
-			t.Fatal(err)
-		}
-		if err := database.ClearKeyFillStop(t.Context(), stop, "the older server has ended"); err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, `update key_fill_control set paused = false`)
-	}
-
-	requireOlderServerStop(t, database, database.fillKeys(t.Context(), discardLog, classes, fills))
-	contentWant(t, database, begun, "0 0")
-
-	changeRow(t, database, recordsSessions)
-	goOn()
-	batches := 0
-	fills[1].around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		if batches++; batches == 4 {
-			changeRow(t, database, `delete from server_process_session_recording`)
-		}
-		return batch()
-	}
-	requireOlderServerStop(t, database, database.fillKeys(t.Context(), discardLog, classes, fills))
-	contentWant(t, database, begun, "2 1")
-
-	fills[1].around = nil
-	changeRow(t, database, recordsSessions)
-	goOn()
-	if err := database.fillKeys(t.Context(), discardLog, classes, fills); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, begun, "2 2")
-	changeRow(t, database, `delete from server_process_session_recording`)
-	if err := database.fillKeys(t.Context(), discardLog, classes, fills); err != nil {
-		t.Errorf("an older server after the fill's end stops it: %v", err)
-	}
-	contentWant(t, database, `select paused::text from key_fill_control`, "false")
-}
 
 // TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch: a server that ends in that pause would lose the reason of the stop.
 func TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch(t *testing.T) {
@@ -85,16 +23,14 @@ func TestAStopOfTheKeyFillSkipsThePauseAfterItsBatch(t *testing.T) {
 	database := openTestStore(t)
 	changeRow(t, database, `update key_fill_control set paused = false, watched_until = null`)
 	wait := func(float64, int64, time.Duration, int64) time.Duration { return time.Hour }
-	for _, stop := range []error{ErrKeyFillOlderServer, ErrKeyFillStrayed} {
-		ctx, end := context.WithCancel(t.Context())
-		_, err := database.pausedAndPaced(clock.Real(), wait)(ctx, func() (bool, error) { end(); return false, stop })
-		if err != stop {
-			t.Errorf("after a batch that stops the fill, in a server that ends, the fill is told %v, want %v alone", err, stop)
-		}
+	ctx, end := context.WithCancel(t.Context())
+	_, err := database.pausedAndPaced(clock.Real(), wait)(ctx, func() (bool, error) { end(); return false, ErrKeyFillStrayed })
+	if err != ErrKeyFillStrayed {
+		t.Errorf("after a batch that stops the fill, in a server that ends, the fill is told %v, want %v alone", err, ErrKeyFillStrayed)
 	}
 }
 
-// TestAStopOfTheKeyFillIsKeptInAServerThatEnds: the batch that finds the older server ends beside its server's own end.
+// TestAStopOfTheKeyFillIsKeptInAServerThatEnds: the batch that stops the fill ends beside its server's own end.
 func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
 	t.Parallel()
 	database, classes := openGuardedFill(t, nil)
@@ -103,26 +39,15 @@ func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
 	batches := 0
 	fill := keyFill{table: guardedParent, around: func(_ context.Context, batch func() (bool, error)) (bool, error) {
 		if batches++; batches == 4 {
-			changeRow(t, database, olderServer)
-		}
-		done, err := batch()
-		if errors.Is(err, ErrKeyFillOlderServer) {
 			end()
+			return false, ErrKeyFillStrayed
 		}
-		return done, err
+		return batch()
 	}}
-	requireOlderServerStop(t, database, database.fillKeys(ctx, discardLog, classes, []keyFill{fill}))
-}
-
-func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T) {
-	t.Parallel()
-	database, classes := openGuardedFill(t, nil)
-	fillClock(t, database)
-	changeRow(t, database, `drop table server_process_session_recording`)
-	if err := database.fillKeys(t.Context(), discardLog, classes, []keyFill{{table: guardedParent}}); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-		t.Errorf("without the table the fill answers %v, want %s", err, pgerrcode.UndefinedTable)
+	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{fill}); !errors.Is(err, ErrKeyFillStrayed) {
+		t.Fatalf("the fill that stopped itself answers %v, want %v", err, ErrKeyFillStrayed)
 	}
-	contentWant(t, database, `select concat_ws(' ', paused, stopped_because like '%server_process_session_recording%', (select count(*) from guarded_parent where project_key is not null)) from key_fill_control`, "t t 0")
+	contentWant(t, database, `select paused || ' ' || stopped_because from key_fill_control`, "true "+ErrKeyFillStrayed.Error())
 }
 
 // TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the

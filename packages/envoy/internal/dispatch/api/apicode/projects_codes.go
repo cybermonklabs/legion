@@ -26,10 +26,6 @@ var (
 
 	AccessListFull = v2Only("ACCESS_LIST_FULL", http.StatusConflict, "The access list already names as many people as it holds.")
 
-	// MachineLoginApprovalInFlight means the removal could not take the person's machine-login
-	// approval lock. Retry the removal, under a new Idempotency-Key if the request was keyed.
-	MachineLoginApprovalInFlight = v2Only("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, which another write about the same person holds. Retry the removal, under a new Idempotency-Key if it was keyed.")
-
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden, "The route is an administrator's, and the caller is not an administrator of this Dispatch signed in as themselves rather than through an agent's credential.")
 
 	MemberInput = v2Only("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")

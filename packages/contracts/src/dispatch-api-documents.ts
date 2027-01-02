@@ -20,9 +20,8 @@ export const VersionSchema = /* @__PURE__ */ lazySchema("VersionSchema", () =>
   z.strictObject(versionFields).readonly()
 );
 
-// kept for one release: contract-read-side
 export const DocumentRoleSchema = /* @__PURE__ */ lazySchema("DocumentRoleSchema", () =>
-  z.enum(["verification", "plan", "decisions"])
+  z.enum(["verification", "plan"])
 );
 
 export type DocumentRole = z.output<typeof DocumentRoleSchema>;
@@ -80,7 +79,7 @@ export const artifactFields = /* @__PURE__ */ lazySchema("artifactFields", () =>
   name: z.string(),
   kind: z.enum(["doc", "image", "file"]),
   primary: z.boolean(),
-  role: DocumentRoleSchema.optional(),
+  role: z.string().optional(),
   created_by: ActorSchema,
   created_at: z.string(),
   versions: z.array(VersionSchema),

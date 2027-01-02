@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -283,20 +284,7 @@ func leadPathWithLauncherDir(t *testing.T, stateDir string) {
 
 func runningLegion(t *testing.T) int {
 	t.Helper()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Fatalf("find sleep to copy as the probe: %v", err)
-	}
-	body, err := os.ReadFile(sleep)
-	if err != nil {
-		t.Fatalf("read %s: %v", sleep, err)
-	}
-	path := filepath.Join(t.TempDir(), "legion")
-	if err := execfile.Write(path, body, 0o700); err != nil {
-		t.Fatalf("write the probe: %v", err)
-	}
-
-	probe := exec.Command(path, "infinity")
+	probe := exec.Command("sleep", "infinity")
 	if err := probe.Start(); err != nil {
 		t.Fatalf("start the probe: %v", err)
 	}
@@ -304,10 +292,23 @@ func runningLegion(t *testing.T) int {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
 	})
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(registry.Entry{PID: probe.Process.Pid}) }) {
-		t.Fatalf("the probe at %s never exec'd", path)
-	}
 	return probe.Process.Pid
+}
+
+func claimRunning(t *testing.T, legions string, e registry.Entry) {
+	t.Helper()
+	start, err := registry.ProcessStart(e.PID)
+	if err != nil {
+		t.Fatalf("read the start of pid %d: %v", e.PID, err)
+	}
+	if e.StateDir == "" {
+		e.StateDir = t.TempDir()
+	}
+	if err := os.MkdirAll(e.StateDir, 0o700); err != nil {
+		t.Fatalf("make the state directory of %s: %v", e.Team, err)
+	}
+	e.ProcessStart, e.Control = start, filepath.Join(e.StateDir, control.SocketName)
+	claim(t, legions, e)
 }
 
 func claim(t *testing.T, legions string, e registry.Entry) {
@@ -350,7 +351,7 @@ func healthzOn(t *testing.T, host string) int {
 func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	legions := legiontest.LegionState(t)
 	pid := runningLegion(t)
-	claim(t, legions, registry.Entry{
+	claimRunning(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: pid, Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
@@ -378,7 +379,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	legions := legiontest.LegionState(t)
 	config := legiontest.LegionConfig(t, "LEGION", 13370)
 	stateDir := filepath.Join(filepath.Dir(config), "state")
-	claim(t, legions, registry.Entry{
+	claimRunning(t, legions, registry.Entry{
 		Team: "WIDGETS", ConfigPath: "/srv/widgets.yaml", PID: runningLegion(t), Port: 14370,
 		Bind: "127.0.0.1", StateDir: stateDir, StartedAt: time.Now().UTC(),
 	})
@@ -537,7 +538,7 @@ func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 		t.Run(probe.name, func(t *testing.T) {
 			legions := legiontest.LegionState(t)
 			port := healthzOn(t, probe.serve)
-			claim(t, legions, registry.Entry{
+			claimRunning(t, legions, registry.Entry{
 				Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: port,
 				Bind: probe.record, StartedAt: time.Now().UTC(),
 			})
@@ -721,7 +722,7 @@ const twoProjectsWithDeploys = "projects:\n" +
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	legions := legiontest.LegionState(t)
-	claim(t, legions, registry.Entry{
+	claimRunning(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
@@ -760,7 +761,7 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartWarnsOnceAboutAnUncheckedDefault(t *testing.T) {
 	legions := legiontest.LegionState(t)
-	claim(t, legions, registry.Entry{
+	claimRunning(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})

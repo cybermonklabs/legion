@@ -46,7 +46,7 @@ select p.key,
        coalesce(lower(nullif(d.payload->>'assignee', '')), 'nobody@example.invalid'),
        coalesce(array(select s.step from jsonb_array_elements_text(
                           case jsonb_typeof(g.payload->'gated_steps') when 'array' then g.payload->'gated_steps' else '[]'::jsonb end) as s(step)
-                      where s.step in ('decisions', 'criteria', 'spec')), '{}')
+                      where s.step in ('criteria', 'spec')), '{}')
   from (select n.key, min(n.created_at) as first_at, max(n.own_seq) as own_seq
           from (select e.project as key, e.created_at,
                        case when e.issue_key is null and e.artifact_id is null then e.seq end as own_seq

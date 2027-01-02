@@ -17,8 +17,7 @@ type AccessGroupEventPayload struct {
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
-// list against. The `decisions` step is gone: no write of this build
-// stores it, and a stored list that holds it reads without it (api's GatedStepsWithout).
+// list against.
 const (
 	GatedStepCriteria = "criteria"
 	GatedStepSpec     = "spec"
