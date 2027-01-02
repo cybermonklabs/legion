@@ -4,10 +4,8 @@
       "items": {
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "minItems": 1,
+      "type": "array"
     }
   },
   "required": [

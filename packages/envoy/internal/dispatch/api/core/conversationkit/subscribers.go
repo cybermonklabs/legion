@@ -66,6 +66,13 @@ func exactTopics(topics []string, subjects ...EventSubject) []string {
 	return exact
 }
 
+func openExactTopics(request core.RecordedUnsubscribeRequest, subjects []EventSubject) []string {
+	if !request.Open {
+		return nil
+	}
+	return exactTopics(request.Topics, subjects...)
+}
+
 func topicUnder(topic string, subjects []EventSubject) bool {
 	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
 		return slices.ContainsFunc(subjects, func(subject EventSubject) bool { return contracts.FilterCovers(subject.everyEvent(), form) })
@@ -230,7 +237,7 @@ type UnsubscribeAnswer struct{}
 
 func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
 	if s.Deps.Envoy == nil {
-		return nil, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, errEnvoyUnconfigured()
 	}
 	var matched []string
 	for _, subject := range subjects {
@@ -257,6 +264,10 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ..
 
 func errNotSubscribed() error {
 	return core.Errorf(apicode.SubscriberNotFound, "session is not subscribed")
+}
+
+func errEnvoyUnconfigured() error {
+	return core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 }
 
 func namesNoTopicToRemove(err error) bool {
@@ -302,10 +313,7 @@ func (s *Server) recordUnsubscribeRequest(
 		}
 		topics = slices.Clone(listed)
 		for _, request := range requests {
-			if !request.Open {
-				continue
-			}
-			if pending := exactTopics(request.Topics, subjects...); len(pending) != 0 {
+			if pending := openExactTopics(request, subjects); len(pending) != 0 {
 				topics, refusal = mergedTopics(topics, pending), nil
 			}
 		}
@@ -351,7 +359,7 @@ func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, acto
 	if len(subjects) != 0 {
 		listed, refusal = s.listedTopics(r.Context(), sessionID, subjects...)
 	} else if s.Deps.Envoy == nil {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured"))
+		s.WriteHandlerError(w, r, errEnvoyUnconfigured())
 		return
 	}
 	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
@@ -380,10 +388,28 @@ func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, acto
 	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
+// RetryUnsubscribeTopics repeats a listener removal while its original request is open.
+func (s *Server) RetryUnsubscribeTopics(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string) {
+	if err := s.unlistUnlessReported(ctx, actor, own, requestID, sessionID, nil); err != nil {
+		s.Log().WarnContext(ctx, "dispatch: the retried unsubscribe request still holds its listener topics",
+			append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", requestID},
+				apirefusal.LogFields(err)...)...)
+	}
+}
+
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {
-	open, err := s.unsubscribeRequestOpen(ctx, own, requestID, sessionID)
-	if err != nil || !open {
+	request, err := s.openUnsubscribeRequest(ctx, own, requestID, sessionID)
+	if err != nil || request == nil {
 		return err
+	}
+	if topics == nil {
+		topics = request.Topics
+	}
+	if len(topics) == 0 {
+		return nil
+	}
+	if s.Deps.Envoy == nil {
+		return errEnvoyUnconfigured()
 	}
 	var asker envoy.Asker
 	if actor.Kind == "session" {
@@ -393,17 +419,20 @@ func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, ow
 	return err
 }
 
-func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, requestID int64, sessionID string) (bool, error) {
+func (s *Server) openUnsubscribeRequest(ctx context.Context, own core.Owner, requestID int64, sessionID string) (*core.RecordedUnsubscribeRequest, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return slices.ContainsFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
-		return request.ID == requestID && request.Open
-	}), nil
+	for i := range requests {
+		if requests[i].ID == requestID && requests[i].Open {
+			return &requests[i], nil
+		}
+	}
+	return nil, nil
 }

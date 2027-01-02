@@ -787,6 +787,15 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if got := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, after); after.Code != http.StatusOK || len(got.Items) != 0 {
 		t.Fatalf("open requests after reporting: %d %s", after.Code, after.Body.String())
 	}
+
+	apitest.SeedExec(t, rig.database, "the session now acts for Bob",
+		`insert into session_owners (session_id, login) values ($1, 'bob')`, session)
+	fresh := apitest.TokenRequest(t, rig.handler, http.MethodPost, path, body, personToken, "github-pr-follows-fresh")
+	apitest.RequireSessionOfAnotherPersonRefused(t, "a new request after ownership changed", fresh)
+	apitest.RequireSessionOfAnotherPersonRefused(t, "a repeated request after ownership changed", remove(personToken, body))
+	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 1 {
+		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and one listener write", len(got), rig.attempts())
+	}
 }
 
 func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
@@ -997,6 +1006,48 @@ func TestAnUnsubscribeStandsWhereTheListenerRefusesTheChange(t *testing.T) {
 				t.Fatalf("no warning names %s:\n%s", session, logs.String())
 			}
 		})
+	}
+}
+
+func TestGitHubUnsubscribeReplayRetriesTheListener(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	place := rig.removals[0]
+	const session, topic = "ses_retry_github", "notifications.github.example.widgets.pr.12.checks"
+	rig.Follow(session, topic, place.topic)
+	rig.listener.FailUnsubscribe = true
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	remove := func() *httptest.ResponseRecorder {
+		return apitest.TokenRequest(t, rig.handler, http.MethodPost, place.removePath+"/"+session+"/github-unsubscribe",
+			map[string]any{"topics": []string{topic}}, token, "retry-github-listener")
+	}
+	id := apitest.RequestNamedBy(t, "first request", remove())
+	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) {
+		t.Fatalf("topics after refusal = %v, want both topics", left)
+	}
+	rig.listener.Mu.Lock()
+	rig.listener.FailUnsubscribe = false
+	rig.listener.Mu.Unlock()
+	replay := remove()
+	if replay.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", replay) != id {
+		t.Fatalf("replay = %d %s, want 202 for event %d", replay.Code, replay.Body.String(), id)
+	}
+	if left := rig.follows(session); !slices.Equal(left, []string{place.topic}) {
+		t.Fatalf("topics after replay = %v, want the issue follow alone", left)
+	}
+	if stored := rig.Stored(t, place, session); len(stored) != 1 || rig.attempts() != 2 {
+		t.Fatalf("stored %d events and made %d listener attempts, want one event and two attempts", len(stored), rig.attempts())
+	}
+	report := apitest.AgentRequest(t, rig.handler, http.MethodPut,
+		fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests/dispatch-%d/report", session, id),
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+	apitest.WantStatus(t, "report the unsubscribe", report, http.StatusNoContent)
+	rig.Follow(session, topic, place.topic)
+	if replayed := apitest.RequestNamedBy(t, "replay after report", remove()); replayed != id {
+		t.Fatalf("replay after report names event %d, want %d", replayed, id)
+	}
+	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) || rig.attempts() != 2 {
+		t.Fatalf("replay after report left topics %v with %d listener attempts, want both topics and two attempts", left, rig.attempts())
 	}
 }
 
@@ -1918,7 +1969,6 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'NOISE-' || n, 'NOISE', n, 'Noise', '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 4, '0')
 		from generate_series(2, 501) n`)
-	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
 		set local session_replication_role = replica;
 		with written as (

@@ -26,10 +26,7 @@ func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, su
 	}
 	requested := make(map[string]Subscriber)
 	for _, request := range requests {
-		if !request.Open {
-			continue
-		}
-		topics := exactTopics(request.Topics, subjects...)
+		topics := openExactTopics(request, subjects)
 		if len(topics) == 0 {
 			continue
 		}

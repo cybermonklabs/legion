@@ -40,9 +40,7 @@ func githubUnsubscribeTopics(topics []string) ([]string, error) {
 			return nil, core.InputErrorf("topics", apicode.InvalidBody, "each topic must name a GitHub pull request")
 		}
 	}
-	topics = slices.Clone(topics)
-	slices.Sort(topics)
-	return slices.Compact(topics), nil
+	return slices.Compact(slices.Sorted(slices.Values(topics))), nil
 }
 
 func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {

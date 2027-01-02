@@ -19,7 +19,7 @@ type RecordedUnsubscribeRequest struct {
 }
 
 func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
-	return unsubscribeRequests(ctx, q, column, "", value)
+	return unsubscribeRequests(ctx, q, column, value, nil)
 }
 
 // SessionUnsubscribeRequests reads an owner's requests and reports for one session.
@@ -28,10 +28,14 @@ func SessionUnsubscribeRequests(ctx context.Context, q Queryer, own Owner, sessi
 	if err != nil {
 		return nil, err
 	}
-	return unsubscribeRequests(ctx, q, column, ` and payload ->> 'session_id' = $2`, value, sessionID)
+	return unsubscribeRequests(ctx, q, column, value, &sessionID)
 }
 
-func unsubscribeRequests(ctx context.Context, q Queryer, column, scope string, args ...any) ([]RecordedUnsubscribeRequest, error) {
+func unsubscribeRequests(ctx context.Context, q Queryer, column string, value any, sessionID *string) ([]RecordedUnsubscribeRequest, error) {
+	scope, args := "", []any{value}
+	if sessionID != nil {
+		scope, args = ` and payload ->> 'session_id' = $2`, append(args, *sessionID)
+	}
 	rows, err := q.Query(ctx, `
 		with subscription as (
 			select id, type, payload, created_at,
