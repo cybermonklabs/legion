@@ -341,7 +341,7 @@ function AnswerLine({
   };
   return (
     <fieldset
-      className={`${pageComposer.box} ${pageComposer.answering} max-h-[50dvh] overflow-y-auto pr-3`}
+      className={`${pageComposer.answering} max-h-[50dvh] overflow-y-auto pr-3`}
       data-composer-answer={askId}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;

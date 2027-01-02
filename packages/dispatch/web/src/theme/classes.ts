@@ -742,7 +742,7 @@ export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-p
 
 export const pageComposer = {
   answering:
-    "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
+    "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-waiting bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting any-pointer-coarse:gap-2",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
   controls:
     "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
