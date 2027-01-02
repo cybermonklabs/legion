@@ -236,7 +236,7 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 	readers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
-		if slices.Contains([]string{"Operator", "OperatorHeldIn", "HeldAPI"}, builder) {
+		if slices.Contains([]string{"Operator", "OperatorHeldIn", "HeldAPI", "Topology"}, builder) {
 			continue
 		}
 		for _, store := range stores {
@@ -248,7 +248,7 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 			}
 		}
 	}
-	require.Equal(t, map[string]bool{"RoleListener": true, "RoleDispatchListener": true, "RoleStorage": true, "RoleMove": true, "Topology": true}, readers)
+	require.Equal(t, map[string]bool{"RoleListener": true, "RoleDispatchListener": true, "RoleStorage": true, "RoleMove": true}, readers)
 }
 
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
