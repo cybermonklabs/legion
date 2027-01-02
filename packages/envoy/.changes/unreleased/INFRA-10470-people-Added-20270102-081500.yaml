@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/people` answers everyone who has signed in, in pages: each person's `email` and `name`. An administrator who is
+  signed in at their browser also reads each person's `member_kind`, and `left_out` names it for every other caller.
+  The routes that answered the same before still answer.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10470
