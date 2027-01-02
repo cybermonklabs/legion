@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  With `DISPATCH_EDITOR_CODE=on`, the document editor's own rules answer an agent's edit, its preview, and the accept or reject of a suggestion, in the editor's own code.
+  A refusal keeps its words.
+  A suggestion's new words on one line, for a part of a paragraph, stay text when it is accepted: "31. May" for "30. May" inside a sentence no longer becomes a numbered list.
+  Where the editor's code gives no answer, the edit ends in an error and the document stays as it was.
+time: 2027-01-02T12:45:00Z
+custom:
+  Issue: INFRA-8402

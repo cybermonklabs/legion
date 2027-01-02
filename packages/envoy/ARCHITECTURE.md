@@ -940,7 +940,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The batch then goes its usual way over these documents, so what concerns the server alone stays in Go: the guards, the checks of open questions and of anchored table rows, the elements that no write may make yet, the facts of the answer and each question to the database.
   A batch whose block stands in a place that cannot hold it gets the answers for the other places in the same call.
   An answer that the server cannot check whole is no answer, so the edit ends in an error and stores nothing (`internal/dispatch/docs/editor_refusals.go` makes each refusal the error value that the Go copy gives).
-  A preview, a repeated table deletion on a document whose marks were moved meanwhile, and the advice about a block that a guard names and the document lost still use the Go copy.
+  Each batch asks: a write and the check before it, the decision on a suggestion, the two previews, and the second tree of a table deletion.
+  The tree that a batch starts from carries the codec (`answeredBy`), and a batch that should have asked and did not ends in an error, so a caller that forgets to ask never edits by the Go copy in silence.
+  The advice about a block that a guard names and the document lost asks the same rules where a quote stands, and leaves the advice out where they give no answer.
 
 - An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
