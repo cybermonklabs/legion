@@ -289,11 +289,13 @@ func TestDecideReadsAnUnreadCarryAsMissing(t *testing.T) {
 	}
 }
 
-// TestDecideNamesARetryWhereACarryReadFailedForNow: a missing item that a carry read which failed
-// for now caused sets the decision's Retry, so a writer stores and posts nothing and decides again
-// later (spec R27): the worker's call failed, the worker left the range out, or the base is unread
-// until GitHub is read again. A carry read that no retry changes, such as no worker, and an ordinary
-// commit, still fail the decision and set no Retry.
+// TestDecideNamesARetryWhereACarryReadFailedForNow: a failing decision that asked a carry which a
+// read that failed for now left unread sets the decision's Retry, so a writer stores and posts
+// nothing and decides again later (spec R27): the worker's call failed, the worker left the range
+// out, or the base is unread until GitHub is read again. That holds also where the missing item
+// names another record, such as an older failure behind a pass whose carry is unread. A carry read
+// that no retry changes, such as no worker, and an ordinary commit, still fail the decision and set
+// no Retry.
 func TestDecideNamesARetryWhereACarryReadFailedForNow(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -306,6 +308,15 @@ func TestDecideNamesARetryWhereACarryReadFailedForNow(t *testing.T) {
 		"the worker left the range out": {edit: func(r *fakeReader) {
 			r.leaveOut = true
 		}, retry: "is unread: the conflict worker left the range unanswered"},
+		"an older failure behind a pass whose carry failed for now": {edit: func(r *fakeReader) {
+			r.answers[rangeTo(headA, headB)] = CarryAnswer{Unread: "the conflict worker did not answer", Retry: true}
+			r.steps[3] = accepted(headB, daemon)
+			for _, task := range []string{"impl", "base"} {
+				failed := pass(task, 2, headC)
+				failed.Verdict, failed.WrittenAt = workflowstore.VerdictFail, failed.WrittenAt.Add(-time.Hour)
+				r.attestations = append(r.attestations, failed)
+			}
+		}, retry: "is unread: the conflict worker did not answer"},
 		"the base is unread for now": {edit: func(r *fakeReader) {
 			r.base = &Base{Ref: "main", Unread: "two events of one second named different base branches", Retry: true}
 		}, retry: "is unread: the base main is unread: two events of one second named different base branches"},

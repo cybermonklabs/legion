@@ -296,11 +296,11 @@ func (r taskVerificationRig) decidedRetry(t *testing.T) string {
 // deleting main writes through the window's push record, a base branch for which Dispatch holds no
 // pull request, no kept push and no base commit on #70's own row, one that only a fork's pull
 // request has, one that two proven pull requests have, a base branch whose newest push Dispatch kept
-// is not the stored head of its pull request or disagrees with the base commit on #70's row, a base
-// commit on #70's row that an earlier head or event supplied, and a base branch a push deleted.
-// Where two events of one second named different base branches of #70, the base is unread until
-// GitHub is read again, so the decision also asks a writer to store and post nothing for now; no
-// other case does.
+// is not the stored head of its pull request, a base commit on #70's row that an earlier head or
+// event supplied, and a kept push of the base branch with no commit, with and without a pull request
+// of that branch. Where the kept push holds no commit, or two events of one second named different
+// base branches of #70, the base is unread until GitHub is read again, so the decision also asks a
+// writer to store and post nothing for now; no other case does.
 func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -343,23 +343,17 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, $3, now())`,
 				apitest.SettlementRepo, carryStackedRef, carryMovedTip)
 		}},
-		{name: "a deleted base branch", setup: func(t *testing.T, r taskVerificationRig) {
+		{name: "a kept push of the base branch with no commit", retry: true, setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
 			r.stackedPull(t, 72, apitest.SettlementRepo)
 			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, null, now())`,
 				apitest.SettlementRepo, carryStackedRef)
 		}},
-		{name: "a deleted base branch with no pull request", setup: func(t *testing.T, r taskVerificationRig) {
+		{name: "a kept push with no commit of a base branch with no pull request", retry: true, setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
 			r.holdRowBase(t, carryResolved)
 			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, null, now())`,
 				apitest.SettlementRepo, carryStackedRef)
-		}},
-		{name: "a kept push that disagrees with the base commit on the row", setup: func(t *testing.T, r taskVerificationRig) {
-			r.onStackedBase(t)
-			r.holdRowBase(t, carryResolved)
-			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, $2, $3, now())`,
-				apitest.SettlementRepo, carryStackedRef, carryMovedTip)
 		}},
 		{name: "a base commit on the row that an earlier head supplied", setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
@@ -399,8 +393,9 @@ func (r taskVerificationRig) holdRowBase(t *testing.T, sha string) {
 // TestTheVerificationDecisionCarriesOnABaseBranchWithNoPullRequest moves #70, whose base is a branch
 // that no open pull request has as its head branch, past every task's report. The decision reads
 // the carry against the commit that Dispatch holds for that branch (spec R41): the branch's kept
-// push, or the base commit on #70's own row, read at its current head, base branch and event, or
-// both where they agree. It counts the reports the worker's answer carries.
+// push, as for main, also beside an older base commit on #70's own row, or, where no push is kept,
+// that row's base commit, read at its current head, base branch and event. It counts the reports the
+// worker's answer carries.
 func TestTheVerificationDecisionCarriesOnABaseBranchWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -409,6 +404,7 @@ func TestTheVerificationDecisionCarriesOnABaseBranchWithNoPullRequest(t *testing
 		{name: "a kept push of the branch", tip: carryMovedTip, base: carryMovedTip},
 		{name: "the base commit on the row", rowBase: carryResolved, base: carryResolved},
 		{name: "a kept push and a base commit on the row that agree", tip: carryMovedTip, rowBase: carryMovedTip, base: carryMovedTip},
+		{name: "a kept push beside an older base commit on the row", tip: carryMovedTip, rowBase: carryResolved, base: carryMovedTip},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
