@@ -107,7 +107,8 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 }
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. A new row and a changed older one get the project of their issue.
+// key. A new row and a changed older one get the project of their issue. No server that writes a message runs beside the
+// files from linksCopiedVersion on.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
@@ -128,7 +129,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	}
 	write("older")
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
+		if migration.Version < first || migration.Version >= linksCopiedVersion {
 			continue
 		}
 		migrateAbove(t, database, last, migration.Version)

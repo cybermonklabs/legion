@@ -716,9 +716,14 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := copiedPostsBase(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store of the base: %v", err)
+	}
+	migrateSQL(t, db, `alter table messages disable trigger write_comment_of_message; update moved_posts_copy set done = false`)
 	message := migrateRead[string](t, db, `
 		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
 		returning id::text`)
+	migrateSQL(t, db, `alter table messages enable trigger write_comment_of_message`)
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin

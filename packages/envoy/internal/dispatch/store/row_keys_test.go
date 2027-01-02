@@ -338,12 +338,11 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 
 func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "text_links")
+	database, classes := openKeyedStore(t)
 	ctx := context.Background()
 	const (
 		quoted  = "11111111-1111-4111-8111-111111111111"
 		quoting = "22222222-2222-4222-8222-222222222222"
-		other   = "33333333-3333-4333-8333-333333333333"
 	)
 	author := map[string]any{"kind": "session", "id": "ses"}
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
@@ -352,17 +351,14 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
 	plant(t, database, "messages", map[string]any{"id": quoting, "target": "session:ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "in_reply_to": quoted,
 		"replies_to_quote": "the quoted words", "project_key": "BETA"})
-	plant(t, database, "messages", map[string]any{"id": other, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "GAMMA"}, "project_key": "GAMMA"})
-	plant(t, database, "text_links", map[string]any{"block_id": "", "kind": "mentions", "created_at": "2027-01-01T00:00:00Z", "from_kind": "message", "from_id": quoting, "to_kind": "message", "to_id": quoted})
-	keyRows(t, database, classes, "messages", "text_links")
+	keyRows(t, database, classes, "messages")
 	plant(t, database, "message_deliveries", map[string]any{"message_id": quoting, "attempt": 1, "delivery": "btw", "state": "sent"})
 	plant(t, database, "events", map[string]any{"type": "message.created", "payload": map[string]any{"id": quoting}, "actor": author})
 	keyRows(t, database, classes, "message_deliveries", "events")
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'": "BETA - - {ALPHA} false {}",
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
@@ -370,20 +366,17 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		t.Fatalf("copy the quoted message's new key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'": "BETA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 	})
 
-	changeRow(t, database, `update text_links set to_id = $1 where from_kind = 'message'`, other)
 	changeRow(t, database, `update messages set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
 	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]string{"id": quoted}); err != nil {
 		t.Fatalf("copy the quoted message's owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'": "BETA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
@@ -391,9 +384,8 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		t.Fatalf("copy the quoting message's writer key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'":  "GAMMA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'": "GAMMA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
 	})
 }

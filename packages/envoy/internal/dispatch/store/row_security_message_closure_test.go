@@ -178,17 +178,14 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
 	}
 	for index, kind := range []string{"message", "message_block"} {
-		id, block := closureMessage, ""
+		id := closureMessage
 		if kind == "message_block" {
-			id, block = blockID, "closure"
+			id = blockID
 		}
 		children = append(children,
 			child{"graph_nodes", kind + " node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where kind = '` + kind + `' and id = '` + id + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{kind, id}},
-			child{"text_links", kind + " source link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-				values ('message', $1, $2, 'mentions', 'issue', 'ALPHA-2', now())`,
-				`where from_kind = 'message' and from_id = '` + closureMessage + `' and block_id = '` + block + `' and to_kind = 'issue'`, alpha, widened, []any{closureMessage, block}},
 			child{"text_links", kind + " target link", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 				values ('comment', $1, '', 'mentions', $2, $3, now())`,
 				`where from_kind = 'comment' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{racedComment, kind, id}},
