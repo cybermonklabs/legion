@@ -353,6 +353,134 @@ func TestARescueWhoseDirectoryIsRefusedReleasesTheFence(t *testing.T) {
 	}
 }
 
+// A rescue reads the actor's work volume object while it holds the actor's key lock, so that read
+// has a bound: when Agent Substrate takes the call and never answers, the read ends at its bound,
+// the rescue fails with no copy, the key lock is free, and a resume that waited for the lock goes
+// on. The operator's own cancellation ends the read sooner: the read ends as canceled, not at its
+// bound, and the record holds the suspend it held before.
+//
+// Control: the same rescue, once the read answers, copies the actor's own directory.
+func TestAStalledVolumeReadEndsAtItsBoundAndReleasesTheKeyLock(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Second
+	var copied atomic.Int64
+	local := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "local"}}
+	g := newRig(t, func(o *Options) {
+		o.Rescue = &Rescue{ShareServer: rescueShare, RemovePod: (&podSpy{gone: true}).remove, Placements: actorrequests.Placements{"local": local},
+			VolumeReadBound: bound, Copy: func(_ context.Context, dir, _ string, _ actorrequests.Placement, out io.Writer) error {
+				copied.Add(1)
+				_, err := io.WriteString(out, "archive of "+dir)
+				return err
+			}}
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.answerVolumes(owner, nil)
+	keyHeld := func() bool {
+		held, _ := g.r.keys.Load(testIssue)
+		mu, ok := held.(*sync.Mutex)
+		if !ok {
+			return false
+		}
+		if mu.TryLock() {
+			mu.Unlock()
+			return false
+		}
+		return true
+	}
+	rescue := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			result, err := g.r.Serve(ctx, actorrequests.OpRescue, owner.Atespace, owner.UID, nil)
+			if stream, ok := result.(actorrequests.StreamResult); err == nil && ok {
+				err = stream(io.Discard)
+			} else if err == nil {
+				err = fmt.Errorf("Serve(rescue) = %T, want a StreamResult", result)
+			}
+			done <- err
+		}()
+		return done
+	}
+	// stalled waits until the rescue's read has begun and stalls, and checks that the rescue holds
+	// the actor's key lock meanwhile: the hazard the bound is for.
+	stalled := func(reads int) {
+		t.Helper()
+		for wait := time.Now().Add(10 * time.Second); len(g.readVolumes()) <= reads; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(wait) {
+				t.Fatal("the rescue read no work volume within 10s")
+			}
+		}
+		if !keyHeld() {
+			t.Fatal("while the rescue's read stalls, the actor's key lock is free: want it held, as each rescue holds it")
+		}
+	}
+	g.stallVolumes.Store(true)
+
+	before := g.owners.sleepOf(owner.UID)
+	canceled, cancel := context.WithCancel(g.ctx)
+	done := rescue(canceled)
+	stalled(0)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a rescue whose operator canceled during the stalled read = %v, want it canceled, before the read's bound", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the operator's cancellation did not end the rescue's stalled read within 10s")
+	}
+	if keyHeld() || copied.Load() != 0 {
+		t.Fatalf("after the canceled rescue the key lock is held %t and the copy ran %d times, want the lock free and no copy", keyHeld(), copied.Load())
+	}
+	if after := g.owners.sleepOf(owner.UID); after != before {
+		t.Fatalf("after the canceled rescue the record holds %+v, want the suspend it held before, %+v", after, before)
+	}
+
+	start := time.Now()
+	done = rescue(g.ctx)
+	stalled(1)
+	resumed := make(chan error, 1)
+	go func() {
+		_, err := g.r.Serve(g.ctx, actorrequests.OpResume, owner.Atespace, owner.UID, nil)
+		resumed <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "within "+bound.String()) {
+			t.Fatalf("a rescue whose read stalls = %v, want its read ended at its bound, %s", err, bound)
+		}
+		if took := time.Since(start); took < bound {
+			t.Fatalf("the rescue whose read stalls ended after %s, before the read's bound %s", took, bound)
+		}
+	case <-time.After(bound + 10*time.Second):
+		t.Fatalf("the rescue still holds the actor's key lock %s after its read stalled: the read has no bound", bound+10*time.Second)
+	}
+	select {
+	case err := <-resumed:
+		if err != nil {
+			t.Fatalf("the resume that waited for the key lock = %v, want the actor resumed", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the resume that waited for the key lock did not end within 30s after the rescue's read ended")
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateRunning || copied.Load() != 0 {
+		t.Fatalf("after the resume Agent Substrate's actor is %+v (held %t) and the copy ran %d times, want it RUNNING and no copy", actor, held, copied.Load())
+	}
+
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.stallVolumes.Store(false)
+	if out, err := g.rescueOf(owner); err != nil || out != "archive of "+shareDir(owner) || copied.Load() != 1 {
+		t.Fatalf("control: the rescue once the read answers = %q, %v, with %d copies; want the archive of %s", out, err, copied.Load(), shareDir(owner))
+	}
+}
+
 // An operator's suspend of an issue actor is refused while an agent in it waits for its own job
 // (SuspendHold, spec 222 and 236): the actor keeps running, and the record holds no suspend.
 // Control: the same suspend with no such wait suspends the actor.

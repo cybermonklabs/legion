@@ -168,14 +168,17 @@ func TestTheRescuePodMountsOnlyTheActorsDirectoryReadOnly(t *testing.T) {
 		t.Errorf("the copy ran %q, want %q", command, want)
 	}
 	spec := created.Spec
-	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || *spec.AutomountServiceAccountToken {
+	// The names are written out, not taken from RescueNamespace and RescueShareClaim: agent-infra's
+	// sessions program declares the claim actor-rescue/actor-rescue-share, and a pod that names any
+	// other claim mounts nothing.
+	if created.Name != "rescue-x1" || created.Namespace != "actor-rescue" || spec.ServiceAccountName != RescueAccount || *spec.AutomountServiceAccountToken {
 		t.Errorf("the rescue pod is %s/%s as %s (token mounted %t), want actor-rescue's pod rescue-x1 as %s with no token",
 			created.Namespace, created.Name, spec.ServiceAccountName, *spec.AutomountServiceAccountToken, RescueAccount)
 	}
 	wantVolumes := []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{
-		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: RescueShareClaim, ReadOnly: true}}}}
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "actor-rescue-share", ReadOnly: true}}}}
 	if !reflect.DeepEqual(spec.Volumes, wantVolumes) {
-		t.Errorf("the rescue pod's volumes are %+v, want only the claim %s, read-only", spec.Volumes, RescueShareClaim)
+		t.Errorf("the rescue pod's volumes are %+v, want only the claim actor-rescue/actor-rescue-share, read-only", spec.Volumes)
 	}
 	wantMounts := []corev1.VolumeMount{{Name: "work", MountPath: "/work", SubPath: "provisioned-name", ReadOnly: true}}
 	if len(spec.Containers) != 1 || len(spec.InitContainers) != 0 || !reflect.DeepEqual(spec.Containers[0].VolumeMounts, wantMounts) {

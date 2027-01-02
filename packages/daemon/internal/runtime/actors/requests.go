@@ -26,11 +26,20 @@ type Rescue struct {
 	Placements  actorrequests.Placements
 	Copy        func(ctx context.Context, dir, pod string, placement actorrequests.Placement, out io.Writer) error
 	RemovePod   func(ctx context.Context, pod string) (gone bool, err error)
+	// VolumeReadBound overrides rescueVolumeReadBound, for tests.
+	VolumeReadBound time.Duration
 }
 
 // rescueRemoveBound bounds the removal of a rescue pod after its copy, also once the operator's
 // request has ended.
 const rescueRemoveBound = time.Minute
+
+// rescueVolumeReadBound bounds a rescue's read of the actor's work volume object, which the rescue
+// makes while it holds the actor's key lock: a read that Agent Substrate takes and never answers
+// would otherwise hold the actor's spawn, resume and delete for as long as the operator's request
+// lasts. The operator's own cancellation still ends the read sooner. It is the bound of the claim
+// writer's call that the read replaces.
+const rescueVolumeReadBound = 30 * time.Second
 
 // Outcome is the answer of an admitted suspend, resume or reach-resume: the actor and its state.
 type Outcome struct {
@@ -186,9 +195,15 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 	if err != nil {
 		return fmt.Errorf("actor %s: %w: %w", current.Name, err, actorrequests.ErrRefused)
 	}
-	volume, err := r.substrate.ExternalVolume(ctx, current.Atespace, current.Volumes[0])
+	bound := r.rescue.VolumeReadBound
+	if bound <= 0 {
+		bound = rescueVolumeReadBound
+	}
+	reading, cancelRead := context.WithTimeout(ctx, bound)
+	volume, err := r.substrate.ExternalVolume(reading, current.Atespace, current.Volumes[0])
+	cancelRead()
 	if err != nil {
-		return fmt.Errorf("read actor %s's work volume %s/%s: %w", current.Name, current.Atespace, current.Volumes[0], err)
+		return fmt.Errorf("read actor %s's work volume %s/%s within %s: %w", current.Name, current.Atespace, current.Volumes[0], bound, err)
 	}
 	dir, err := actorrequests.RescueDir(volume, substrate.Ref{Atespace: current.Atespace, Name: current.Name, UID: current.UID},
 		current.Volumes[0], r.rescue.ShareServer)

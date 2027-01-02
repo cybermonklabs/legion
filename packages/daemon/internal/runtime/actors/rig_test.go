@@ -194,8 +194,11 @@ type rig struct {
 	answerNoActivation atomic.Bool
 	// volume answers the runtime's reads of an ExternalVolume object, which atefake does not keep;
 	// nil answers each read as a volume that is not there. volumeReads names each volume read.
-	volume      func(atespace, name string) substrate.Volume
-	volumeReads []string
+	// stallVolumes makes each read take the call and answer nothing until the read's context ends,
+	// as a call that Agent Substrate takes and never answers.
+	volume       func(atespace, name string) substrate.Volume
+	volumeReads  []string
+	stallVolumes atomic.Bool
 
 	adoptedRoles []string
 	options      Options
@@ -295,14 +298,19 @@ func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substra
 }
 
 // ExternalVolume answers from the rig's volume, since atefake keeps no ExternalVolume object.
-func (c spyClient) ExternalVolume(_ context.Context, atespace, name string) (substrate.Volume, error) {
+func (c spyClient) ExternalVolume(ctx context.Context, atespace, name string) (substrate.Volume, error) {
 	c.g.mu.Lock()
-	defer c.g.mu.Unlock()
 	c.g.volumeReads = append(c.g.volumeReads, atespace+"/"+name)
-	if c.g.volume == nil {
+	answer := c.g.volume
+	c.g.mu.Unlock()
+	if c.g.stallVolumes.Load() {
+		<-ctx.Done()
+		return substrate.Volume{}, fmt.Errorf("GetExternalVolume %s/%s: %w", atespace, name, ctx.Err())
+	}
+	if answer == nil {
 		return substrate.Volume{}, fmt.Errorf("GetExternalVolume %s/%s: %w", atespace, name, substrate.ErrGone)
 	}
-	return c.g.volume(atespace, name), nil
+	return answer(atespace, name), nil
 }
 
 // countReads is a client interceptor on the runtime's connection that counts each GetActor and
