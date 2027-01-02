@@ -111,7 +111,7 @@ var roleCoverFlags = []struct {
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
-		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it",
+		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private and state directories under <dir>/<slot>, a slot being named for the agent that runs in it; its broker keys are in <dir>/.broker-keys/<slot>, the controller's in <dir>/controller/agent-secrets",
 		def:   "",
 		at:    func(c *RoleCover) *string { return &c.RolesDir },
 	},

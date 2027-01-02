@@ -118,6 +118,7 @@ type taskEnd struct {
 	session    string
 	ended      bool
 	waiting    bool
+	ownJob     bool
 }
 
 func taskEndOfLaunch(launch store.SavedTaskLaunch) taskEnd {
@@ -157,9 +158,11 @@ func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.Sav
 		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !end.ended {
 			end.ended = !a.Current || taskReportReceipted(a, launch)
 		}
-		end.waiting = slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
-			return wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session
-		})
+		for _, wait := range snapshot.TaskWaits() {
+			if wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session {
+				end.waiting, end.ownJob = true, wait.OwnJob != nil && *wait.OwnJob
+			}
+		}
 		read = append(read, end)
 	}
 	e.mu.Lock()
@@ -186,6 +189,23 @@ func (e *taskEnds) ended(launch claim.TaskLaunch) bool {
 	}
 	at := slices.IndexFunc(read, func(end taskEnd) bool { return end.launch == launch })
 	return at < 0 || read[at].ended
+}
+
+func (e *taskEnds) waitsForOthers(issue string) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, read := range e.issues {
+		if slices.ContainsFunc(read, func(end taskEnd) bool {
+			of, _ := end.claim.Issue()
+			return of == issue && end.waiting && !end.ownJob && !end.ended
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *taskEnds) boundOpen(c supervise.Claim) bool {
