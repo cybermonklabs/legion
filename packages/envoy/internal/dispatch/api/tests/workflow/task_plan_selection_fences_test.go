@@ -124,8 +124,9 @@ func TestSuppliedPlanSelectionRecordsTheVerifiedArchitect(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t)
 			const architectID = "session-architect"
-			const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
-				":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
+			work := "dispatch://" + f.Issue.Key + "/artifact/plan-md#b-work"
+			authored := ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+				fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", work, work)
 			artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", authored)
 			if mode == "relay before custody" {
 				testserver.ActivateTaskTeamIssue(t, f.TaskWorkflowRig)
@@ -400,9 +401,8 @@ func TestSuppliedPlanRelayVerifiesTheArchitectOfTheParkedChildsTree(t *testing.T
 
 func TestSuppliedPlanSelectorNeedsTheDocumentsTaskGraph(t *testing.T) {
 	t.Parallel()
-	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
-		":::plan_task{#docs role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n\n" +
-		":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
+	const implemented = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#docs role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n\n"
 	check := func(fields map[string]any) map[string]any {
 		return apitest.WithFields(apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}}), fields)
 	}
@@ -422,6 +422,8 @@ func TestSuppliedPlanSelectorNeedsTheDocumentsTaskGraph(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
+			target := "dispatch://" + rig.Issue.Key + "/artifact/plan-md#b-work"
+			authored := implemented + fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", target, target)
 			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
 			testserver.ActivateTaskTeamIssue(t, rig)
 			before := apitest.EventHead(t, rig.Database)
@@ -442,8 +444,9 @@ func TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect(t *testing.T) {
 	project, private := core.LegionProjectOfForTest(rig.Issue.Key), rig.RouteTour.Project(t)
 	makeSightProjectPrivate(t, rig.RouteTour, private)
 	const architect = "session-architect"
-	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
-		":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
+	work := "dispatch://" + rig.Issue.Key + "/artifact/plan-md#b-work"
+	authored := ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", work, work)
 	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
 	testserver.ActivateTaskTeam(t, rig)
 	apitest.SeedExec(t, rig.Database, "place the architect also in a private project", `
