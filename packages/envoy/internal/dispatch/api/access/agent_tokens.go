@@ -81,15 +81,15 @@ type agentTokenReach struct {
 	sees  []string
 }
 
-func (s *Server) agentTokenReachOf(r *http.Request) (agentTokenReach, error) {
-	caller, _, ok := core.AdmittedCallerOf(r)
+func (s *Server) agentTokenReachOf(ctx context.Context) (agentTokenReach, error) {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return agentTokenReach{}, core.ErrNoAdmittedCaller
 	}
 	if caller.Kind == "user" && caller.Act == nil {
 		return agentTokenReach{every: true}, nil
 	}
-	viewer, err := s.CallerViewer(r)
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return agentTokenReach{}, err
 	}
@@ -116,15 +116,20 @@ func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach ag
 	return held, nil
 }
 
-func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
-	reach, err := s.agentTokenReachOf(r)
-	held, id := false, r.PathValue("id")
+func (s *Server) heldAgentToken(ctx context.Context, id, owner string, missing error) (agentTokenReach, error) {
+	reach, err := s.agentTokenReachOf(ctx)
+	held := false
 	if err == nil && uuid.Validate(id) == nil {
-		held, err = s.holdsAgentToken(r.Context(), id, owner, reach)
+		held, err = s.holdsAgentToken(ctx, id, owner, reach)
 	}
 	if err == nil && !held {
 		err = missing
 	}
+	return reach, err
+}
+
+func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
+	reach, err := s.heldAgentToken(r.Context(), r.PathValue("id"), owner, missing)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
@@ -164,7 +169,7 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 // revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
 // GET /api/v2/me/agent-tokens pages.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
-	reach, err := s.agentTokenReachOf(r)
+	reach, err := s.agentTokenReachOf(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +232,16 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.createAgentTokenFrom(w, r, actor, input)
+	s.answerNewAgentToken(w, r, actor, input)
+}
+
+func (s *Server) answerNewAgentToken(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
+	made, err := s.createAgentTokenFrom(r.Context(), actor, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, made)
 }
 
 // createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
@@ -235,20 +249,19 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // its body. An expires_at that is not after the database's now, or that is more than 366 days
 // after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
 // (agentTokenInsertNamingExpiry).
-func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
+func (s *Server) createAgentTokenFrom(ctx context.Context, actor model.Actor, input createAgentTokenInput) (CreateAgentTokenResponse, error) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
-		core.WriteError(w, r, apicode.AgentTokenInput, "name is required")
-		return
+		return CreateAgentTokenResponse{}, core.Errorf(apicode.AgentTokenInput, "name is required")
 	}
-	scopes, ok := tokenScopes(w, r, actor, input.Scopes)
-	if !ok {
-		return
+	scopes, err := tokenScopes(actor, input.Scopes)
+	if err != nil {
+		return CreateAgentTokenResponse{}, err
 	}
 	readOnly := slices.Contains(scopes, model.ScopeRead)
-	projects, ok := s.tokenProjects(w, r, input.Projects, readOnly)
-	if !ok {
-		return
+	projects, err := s.tokenProjects(ctx, input.Projects, readOnly)
+	if err != nil {
+		return CreateAgentTokenResponse{}, err
 	}
 	var insert string
 	switch {
@@ -271,32 +284,28 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if input.ExpiresAt != nil {
 		arguments = append(arguments, *input.ExpiresAt)
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return CreateAgentTokenResponse{}, err
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+	err = store.AsOwner(ctx, tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
+		token, err = scanAgentToken(tx.QueryRow(ctx, insert, arguments...))
 		return err
 	})
 	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.AgentTokenInput, fmt.Sprintf(
+		return CreateAgentTokenResponse{}, core.Errorf(apicode.AgentTokenInput,
 			"expires_at %s is not after now, or is more than 366 days after it: a token expires after its mint, and at most 366 days after it",
-			input.ExpiresAt.UTC().Format(time.RFC3339Nano)))
-		return
+			input.ExpiresAt.UTC().Format(time.RFC3339Nano))
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
-		return
+		return CreateAgentTokenResponse{}, fmt.Errorf("create agent token: %w", err)
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
-		return
+	if err := tx.Commit(ctx); err != nil {
+		return CreateAgentTokenResponse{}, fmt.Errorf("create agent token: %w", err)
 	}
-	routing.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	return CreateAgentTokenResponse{AgentToken: token, Token: plaintext}, nil
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -329,94 +338,93 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reach, err := s.agentTokenReachOf(r)
+	reach, err := s.agentTokenReachOf(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, reach, input)
+	s.answerAgentTokenScopes(w, r, actor, reach, input)
 }
 
-// updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
+func (s *Server) answerAgentTokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
+	token, err := s.updateAgentTokenScopesFrom(r.Context(), r.PathValue("id"), actor, reach, input, core.Errorf(apicode.NotFound, "not found"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, token)
+}
+
+// updateAgentTokenScopesFrom gives the caller's token that id names the set input holds
 // and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
 // /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
 // token keeps its expires_at: a change of scopes never extends a token. A token of another
-// person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
-// answered its own 404 for one already.
-func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
+// person's, one out of the request's reach, or none, is missing, the 404 of the caller's route.
+func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput, missing error) (model.AgentToken, error) {
 	if input.Scopes == nil {
-		core.WriteError(w, r, apicode.TokenScopesInput,
+		return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
 			"scopes is required: it is the whole set the token is to hold")
-		return
 	}
 	if slices.Contains(*input.Scopes, model.ScopeRead) {
-		core.WriteError(w, r, apicode.TokenScopesInput,
+		return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
 			"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
-		return
 	}
-	scopes, ok := tokenScopes(w, r, actor, input.Scopes)
-	if !ok {
-		return
-	}
-	tx, err := s.Begin(r.Context())
+	scopes, err := tokenScopes(actor, input.Scopes)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.AgentToken{}, err
 	}
-	defer tx.Rollback(r.Context())
-	listsProjects := credentialListsProjects(r)
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return model.AgentToken{}, err
+	}
+	defer tx.Rollback(ctx)
+	listsProjects := credentialListsProjects(ctx)
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+	err = store.AsOwner(ctx, tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
+		token, err = scanAgentToken(tx.QueryRow(ctx, `
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
 				and (not $7::boolean or projects <> '{}' or $3::text[] <@ scopes)
-			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, listsProjects))
+			returning `+agentTokenColumns, id, actor.ID, scopes, reach.every, reach.own, reach.sees, listsProjects))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		var readOnly, widensUnlisted bool
-		stop := core.AuthTimeOf(r.Context()).Span()
-		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-			return q.QueryRow(r.Context(), `
+		stop := core.AuthTimeOf(ctx).Span()
+		err := store.AsOwnerIn(ctx, tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
 				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2),
 					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 						and $6::boolean and projects = '{}')
-			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)
+			`, id, actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)
 		})
 		stop()
 		if err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
-			return
+			return model.AgentToken{}, fmt.Errorf("update agent token scopes: %w", err)
 		}
 		if readOnly {
-			core.WriteError(w, r, apicode.TokenScopesInput,
+			return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
 				"this token is read only, and a read-only token keeps the scopes it was made with. A person makes a new token for other scopes, and revokes this one")
-			return
 		}
 		if widensUnlisted {
-			core.WriteError(w, r, apicode.ProjectsRequired,
+			return model.AgentToken{}, core.Errorf(apicode.ProjectsRequired,
 				"this request's token lists projects, so it gives a token that lists none no scope that the other does not hold already")
-			return
 		}
-		core.WriteError(w, r, apicode.NotFound, "not found")
-		return
+		return model.AgentToken{}, missing
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
-		return
+		return model.AgentToken{}, fmt.Errorf("update agent token scopes: %w", err)
 	}
 	// The token's entry goes once the change commits, so this process's next request on the token
 	// acts under the new scopes. A commit that failed may have landed all the same, and a drop
 	// costs only a read, so it goes then too.
-	err = tx.Commit(r.Context())
+	err = tx.Commit(ctx)
 	s.Deps.IdentityCache.ForgetToken(token.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
-		return
+		return model.AgentToken{}, fmt.Errorf("update agent token scopes: %w", err)
 	}
-	routing.WriteJSON(w, http.StatusOK, token)
+	return token, nil
 }
 
 // tokenWords is the set the personal token APIs accept, including the read-only marker.
@@ -432,46 +440,42 @@ var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 // token nothing: it narrows the token to reading. A read-only token holds read alone or beside
 // person, never beside approve, p0, settings or issue-create, since those scopes permit writes.
 // A scope named twice is stored once.
-func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requested *[]string) ([]string, bool) {
+func tokenScopes(actor model.Actor, requested *[]string) ([]string, error) {
 	if requested == nil {
-		return callerScopes(actor), true
+		return callerScopes(actor), nil
 	}
 	// At most the words this deployment knows, whatever the body holds: an unknown word is
 	// refused and a repeat is folded, so a long array buys no room.
 	scopes := make([]string, 0, len(tokenWords))
 	for _, scope := range *requested {
 		if !slices.Contains(tokenWords, scope) {
-			core.WriteError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
+			return nil, core.Errorf(apicode.TokenScopesInput,
 				"%q is no scope this deployment knows; the scopes are %s, %s, %s, %s, %s and %s",
-				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate, model.ScopeRead))
-			return nil, false
+				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate, model.ScopeRead)
 		}
 		// Act is nil for a browser, whose person holds every scope, which is what Holds answers
 		// for one; a token's act carries the set its own row names.
 		if scope != model.ScopeRead && !actor.Act.Holds(scope) {
-			core.RefuseMissingScope(w, r, scope, fmt.Sprintf(
+			return nil, core.MissingScopeError(scope, fmt.Sprintf(
 				"this request's credential does not hold the %s scope, so it cannot give it to a token", scope))
-			return nil, false
 		}
 		if !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
 	}
 	if slices.Contains(scopes, model.ScopeApprove) && !slices.Contains(scopes, model.ScopePerson) {
-		core.WriteError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
+		return nil, core.Errorf(apicode.TokenScopesInput,
 			"a token holding %s holds %s too: settling what a person settles needs a credential that acts as that person",
-			model.ScopeApprove, model.ScopePerson))
-		return nil, false
+			model.ScopeApprove, model.ScopePerson)
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
 		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
 			slices.Contains(scopes, model.ScopeSettings) || slices.Contains(scopes, model.ScopeIssueCreate)) {
-		core.WriteError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
+		return nil, core.Errorf(apicode.TokenScopesInput,
 			"a token holding %s holds it alone or beside %s, never beside %s, %s, %s or %s: those scopes permit writes",
-			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate))
-		return nil, false
+			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate)
 	}
-	return scopes, true
+	return scopes, nil
 }
 
 // defaultTokenScopes is scopes without the ones a mint must name (contracts.DispatchExplicitOnlyScopes:
@@ -504,11 +508,14 @@ func callerScopes(actor model.Actor) []string {
 // own check holds the column to.
 const maxTokenProjects = 16
 
-func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested []string, readOnly bool) ([]string, bool) {
-	viewer, err := s.CallerViewer(r)
+func (s *Server) tokenProjects(ctx context.Context, requested []string, readOnly bool) ([]string, error) {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return nil, core.ErrNoAdmittedCaller
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	projects := slices.Compact(slices.Sorted(slices.Values(requested)))
 	if projects == nil {
@@ -517,32 +524,27 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 	}
 	switch {
 	case len(projects) == 0 && viewer.Restricted:
-		core.WriteError(w, r, apicode.ProjectsRequired,
+		return nil, core.Errorf(apicode.ProjectsRequired,
 			"a restricted member's token lists the projects it works in, and reads those alone: name them in projects")
-		return nil, false
-	case len(projects) == 0 && !readOnly && credentialListsProjects(r):
-		core.WriteError(w, r, apicode.ProjectsRequired,
+	case len(projects) == 0 && !readOnly && credentialListsProjects(ctx):
+		return nil, core.Errorf(apicode.ProjectsRequired,
 			"this request's token lists projects, so a writing token that it makes lists projects too: name them in projects")
-		return nil, false
 	case len(projects) > 0 && readOnly:
-		core.WriteError(w, r, apicode.TokenProjectsInput,
+		return nil, core.Errorf(apicode.TokenProjectsInput,
 			"a read-only token lists no projects: mint a token without read to list them")
-		return nil, false
 	case len(projects) > maxTokenProjects:
-		core.WriteError(w, r, apicode.TokenProjectsInput, fmt.Sprintf("a token lists at most %d projects", maxTokenProjects))
-		return nil, false
+		return nil, core.Errorf(apicode.TokenProjectsInput, "a token lists at most %d projects", maxTokenProjects)
 	}
 	for _, key := range projects {
 		if !viewer.Reads(key) {
-			core.WriteError(w, r, apicode.TokenProjectsInput, fmt.Sprintf("%q is no project this request's credential sees", key))
-			return nil, false
+			return nil, core.Errorf(apicode.TokenProjectsInput, "%q is no project this request's credential sees", key)
 		}
 	}
-	return projects, true
+	return projects, nil
 }
 
-func credentialListsProjects(r *http.Request) bool {
-	caller, _, _ := core.AdmittedCallerOf(r)
+func credentialListsProjects(ctx context.Context) bool {
+	caller, _, _ := core.AdmittedCallerIn(ctx)
 	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
@@ -562,7 +564,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "token", apicode.TokenIDInput) {
 		return
 	}
-	reach, err := s.agentTokenReachOf(r)
+	reach, err := s.agentTokenReachOf(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

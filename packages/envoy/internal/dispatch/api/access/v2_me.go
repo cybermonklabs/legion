@@ -100,7 +100,7 @@ func (s *Server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.createAgentTokenFrom(w, r, actor, core.V2Body[createAgentTokenInput](r))
+	s.answerNewAgentToken(w, r, actor, core.V2Body[createAgentTokenInput](r))
 }
 
 func missingAgentTokenV2(id string) error {
@@ -169,10 +169,10 @@ func (s *Server) tokenRevokeRule(r *http.Request) (ownerrule.Rule, agentTokenRea
 		return "", agentTokenReach{}, core.ErrNoAdmittedCaller
 	}
 	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
-	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(r) && !approveOnly {
+	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(r.Context()) && !approveOnly {
 		return store.OwnerRevokesAnyPersonalToken, agentTokenReach{every: true}, nil
 	}
-	reach, err := s.agentTokenReachOf(r)
+	reach, err := s.agentTokenReachOf(r.Context())
 	return store.OwnerManagesPersonalTokens, reach, err
 }
 
@@ -220,5 +220,5 @@ func (s *Server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, reach, core.V2Body[updateAgentTokenScopesInput](r))
+	s.answerAgentTokenScopes(w, r, actor, reach, core.V2Body[updateAgentTokenScopesInput](r))
 }
