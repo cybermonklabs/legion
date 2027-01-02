@@ -313,14 +313,18 @@ func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
 // TestAStopChangeUnderOneKeyIsMadeOnce sends a stop under a key, then a resume under another key,
 // then the stop again under the first key, as a client does that lost the stop's reply. The repeat
 // answers the first answer again, marked Idempotency-Replayed, and changes nothing: the resume
-// stands and the record holds one stop. Then a stop whose transaction Postgres ends with a
-// serialization failure at each try saves nothing and answers a 5xx; once the failure is gone, its
-// repeat under the same key makes the stop once. The control sends the first stop under a new key,
-// which stops the landings again.
+// stands and the record holds one stop. The control sends the same stop under a new key, which
+// stops the landings again.
+//
+// Then the first try of a stop's insert fails, once, with connection_failure, as a lost reply does:
+// the request tries once, saves nothing and answers a 5xx, and its repeat under the same key makes
+// the stop once. Last, the first try fails, once, with serialization_failure: Dispatch runs the
+// write again within the request, since Postgres ended its transaction, and the stop is made at the
+// second try. A sequence counts each try of the insert, outside the transactions.
 //
 // Fails where a repeat under the key of a change that committed makes the change again, so that a
-// client that lost the reply of a stop undoes a later resume, or where a failed try saves part of
-// its change.
+// client that lost the reply of a stop undoes a later resume; or where the server tries a change
+// again after a failure that may follow a commit, as a retry inside the store does.
 func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newStopServer(t)
@@ -351,29 +355,62 @@ func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 			repeat.Body.String(), repeat.Header().Get("Idempotency-Replayed"), first.Body.String())
 	}
 	stands("after the repeat under the stop's key", false, "main is green", 1)
+	requireStopSettings(t, keyed(uuid.NewString(), true, "main is red"), "control: the same stop under a new key", stopRepo)
+	stands("control: after the same stop under a new key", true, "main is red", 2)
+	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the second resume", stopRepo)
 
-	apitest.SeedExec(t, database, "a trigger that fails each stop's transaction", `create function fail_operator_stop() returns trigger language plpgsql as $$
-		begin raise exception 'the stop fails here' using errcode = 'serialization_failure'; end $$;
-		create trigger fail_operator_stop before insert on merge_bot_operator_stops
-		for each row execute function fail_operator_stop()`)
+	failFirstTry := func(code string) {
+		t.Helper()
+		apitest.SeedExec(t, database, "a trigger that fails the first try of a stop's insert with "+code, `drop trigger if exists fail_first_operator_stop on merge_bot_operator_stops;
+			drop sequence if exists stop_insert_tries;
+			create sequence stop_insert_tries;
+			create or replace function fail_first_operator_stop() returns trigger language plpgsql as $$
+			begin
+				if nextval('stop_insert_tries') = 1 then
+					raise exception 'the first try of the stop fails here' using errcode = tg_argv[0];
+				end if;
+				return new;
+			end $$;
+			create trigger fail_first_operator_stop before insert on merge_bot_operator_stops
+			for each row execute function fail_first_operator_stop('`+code+`')`)
+	}
+	tries := func() int64 {
+		t.Helper()
+		var n int64
+		if err := database.Pool.QueryRow(t.Context(), `select case when is_called then last_value else 0 end from stop_insert_tries`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	failFirstTry("connection_failure")
 	failing := uuid.NewString()
 	if response := keyed(failing, true, "main is red again"); response.Code < http.StatusInternalServerError {
-		t.Fatalf("a stop whose transaction fails at each try = %d %s, want a 5xx", response.Code, response.Body.String())
+		t.Fatalf("a stop whose first try failed with connection_failure = %d %s, want a 5xx", response.Code, response.Body.String())
 	} else {
-		t.Logf("a stop whose transaction fails at each try answers %d %s", response.Code, strings.TrimSpace(response.Body.String()))
+		t.Logf("a stop whose first try failed with connection_failure answers %d %s", response.Code, strings.TrimSpace(response.Body.String()))
 	}
-	stands("after the failed stop", false, "main is green", 1)
-	apitest.SeedExec(t, database, "drop the trigger", `drop trigger fail_operator_stop on merge_bot_operator_stops`)
+	if got := tries(); got != 1 {
+		t.Fatalf("a stop whose first try failed with connection_failure tried its insert %d times, want once", got)
+	}
+	stands("after the failed stop", false, "main is green", 2)
 	again := keyed(failing, true, "main is red again")
 	requireStopSettings(t, again, "the repeat of the failed stop under its key", stopRepo)
 	if again.Header().Get("Idempotency-Replayed") != "" {
 		t.Fatalf("the repeat of the failed stop was answered from the key (Idempotency-Replayed %q), want it made", again.Header().Get("Idempotency-Replayed"))
 	}
-	stands("after the repeat of the failed stop", true, "main is red again", 2)
+	if got := tries(); got != 2 {
+		t.Fatalf("after the repeat the stop's insert was tried %d times, want twice", got)
+	}
+	stands("after the repeat of the failed stop", true, "main is red again", 3)
+	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the third resume", stopRepo)
 
-	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the second resume", stopRepo)
-	requireStopSettings(t, keyed(uuid.NewString(), true, "main is red"), "control: the first stop under a new key", stopRepo)
-	stands("control: after the first stop under a new key", true, "main is red", 3)
+	failFirstTry("serialization_failure")
+	requireStopSettings(t, keyed(uuid.NewString(), true, "a stop that met a conflict"), "a stop whose first try Postgres ended as a serialization failure", stopRepo)
+	if got := tries(); got != 2 {
+		t.Fatalf("a stop whose first try Postgres ended tried its insert %d times, want twice, the second within the same request", got)
+	}
+	stands("after the stop that met a conflict", true, "a stop that met a conflict", 4)
 }
 
 // TestStopSettingsReportsTheReasonsForItsOwnRepositories fails if a refusal omits a known

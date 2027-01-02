@@ -179,9 +179,12 @@ process records no send and sends nothing. When Dispatch removes a process becau
 stopped, that process records no send, and so sends no merge call and posts no `merge-bot` success,
 until its next heartbeat registers it again under the same id.
 
-A change of the stop runs once. When its transaction fails, it saves nothing and the answer is an
-error, and the `dispatch` client sends the change again under the same `Idempotency-Key`. Dispatch
-marks that key in the transaction of the change, so a change whose reply was lost is not made again.
+A change of the stop runs in one transaction. When Postgres ends that transaction because it met
+another write (a serialization failure or a deadlock), Dispatch runs the change again, up to three
+times in all, since nothing of it was saved. When it fails for any other cause, it saves nothing and
+the answer is an error, and the `dispatch` client sends the change again under the same
+`Idempotency-Key`. Dispatch marks that key in the transaction of the change, so a change whose reply
+was lost is not made again.
 A repeat of the state that stands changes nothing. A resume also makes the repository's next staging
 step due, in the same transaction: the bot takes that step at once when the resume wakes it, and
 does not wait out the staging interval (two minutes) that its last step under the stop started. One
@@ -269,13 +272,16 @@ To halt merging in an incident:
 
 To give merging back to people, do these steps in this order:
 
-1. Halt merging as above: set the stop and get a `200`, then check the journal and the heads.
+1. Halt merging as above: set the stop and get a `200`, then check the journal and the heads. Note
+   the id of the stop in `dispatch merge-bot-stops --repo <owner/name>`. That stop must stand, with
+   no resume, until you change the ruleset: a resume lets the bot send merge calls again, and a
+   stack merge that GitHub accepted in that time runs on after a new stop answers `200`. Tell the
+   other people who may stop or resume the landings that a handback is under way.
 2. Read `dispatch merge-bot-stops --repo <owner/name>` back to the last time that merging was given
-   back, or to the start. Each stop or resume whose `removed_sends` is not null removed sends that
-   may still reach GitHub. The `removed_sends` of the current stop is not enough: it counts only
-   the removals made while that change was the latest, and each resume and each new stop starts at
-   zero.
-3. If any of those changes removed sends, read the journal for each UTC day of the bot's landings
+   back, or to the start. Each record whose `removed_sends` is not null removed sends that may still
+   reach GitHub. The `removed_sends` of the current stop is not enough: a resume keeps the counts on
+   the record of the stop that it cleared, and a new stop starts a new record at zero.
+3. If any of those records removed sends, read the journal for each UTC day of the bot's landings
    in that span. For each merge that the journal does not show as confirmed with its commit, check
    on GitHub that its pull request is merged or closed, or that its head is no longer the head that
    the journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
@@ -285,8 +291,10 @@ To give merging back to people, do these steps in this order:
    the risk.
 4. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
    `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
-   the bot that it reads is still out. Do not roll Dispatch back below this release until merging
-   is given back: a process of an earlier release does not read the stop.
+   the bot that it reads is still out. Then check in `dispatch merge-bot-stops` that the stop that
+   stands is still the stop of step 1, with the same id and no clear. If it is not, someone resumed
+   in between: start again at step 1. Do not roll Dispatch back below this release until merging is
+   given back: a process of an earlier release does not read the stop.
 5. Remove `merge-bot` and `merge-window` from the ruleset in one change.
 6. Set the repository's mode back to `stage`, through `drain` as above.
 7. Then the [train run by hand](#clean-groups-for-a-train-run-by-hand) merges again.
