@@ -1007,6 +1007,51 @@ func TestAFirstArchitectWaitsForParentageAsNewAsItsAdmission(t *testing.T) {
 	}
 }
 
+func TestAFirstArchitectOnOlderDispatchNeedsCurrentParentage(t *testing.T) {
+	t.Parallel()
+	const tree, root, other = "LEGION-168", "LEGION-214", "LEGION-170"
+	queued := recordedOn(root, tree, "in_progress")
+	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "in_progress", 6
+	queued.Parent = record.ParentOf(tree)
+	line := newAncestryLine(t, tree, queued)
+	line.client.issues[other] = observedUnder(other, "in_progress", "", 8, true)
+	w := line.w
+	w.dispatchProject = queued.Project
+	current := supervise.Claim{Token: mustClaimToken(t, root, claim.RoleArchitect), Issue: root, Tree: tree, Role: claim.RoleArchitect}
+	noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
+	for _, tc := range []struct {
+		name, parent, status, unreadable string
+		workflowErr                      error
+		starts                           bool
+	}{
+		{name: "unchanged owner", parent: tree, status: "in_progress", workflowErr: noRoute, starts: true},
+		{name: "moved to another owner", parent: other, status: "in_progress", workflowErr: noRoute},
+		{name: "held by Dispatch", parent: tree, status: "backlog", workflowErr: noRoute},
+		{name: "ancestor read failed", parent: tree, status: "in_progress", unreadable: tree, workflowErr: noRoute},
+		{name: "workflow read failed", parent: tree, status: "in_progress", workflowErr: errors.New("Dispatch is restarting")},
+		{name: "isolated without a reader", starts: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line.client.issues[root] = observedUnder(root, tc.status, tc.parent, 8, true)
+			line.client.failing = tc.unreadable
+			w.taskIssues = &taskIssueQueue{}
+			if tc.workflowErr != nil {
+				w.taskIssues.client = linkedRootSnapshot{err: tc.workflowErr}
+			} else {
+				w.dispatch = nil
+			}
+			err := w.checkArchitectProcessStart(t.Context(), current)
+			if tc.starts {
+				if err != nil {
+					t.Fatalf("the first architect waited despite valid placement: %v", err)
+				}
+			} else if !errors.Is(err, supervise.ErrLaunchWaits) {
+				t.Fatalf("the first architect was allowed to start without current Dispatch authority: %v", err)
+			}
+		})
+	}
+}
+
 type architectAdmissionBoard struct {
 	*chainDispatch
 	dispatch.TaskIssueClient

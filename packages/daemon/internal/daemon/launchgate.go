@@ -105,7 +105,11 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		}
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
-		stopped, native, revision, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
+		var client dispatch.TaskIssueClient
+		if w.taskIssues != nil {
+			client = w.taskIssues.client
+		}
+		stopped, native, revision, err := firstArchitectAdmissionStopped(ctx, client, *issue, w.clockNow())
 		if err != nil {
 			return fmt.Errorf("start the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
@@ -113,20 +117,24 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
 		var parents intake.AncestryRead
-		if native {
-			parents, err = w.readPlacementParents(ctx, *issue)
+		if client != nil {
+			row, err := w.readPlacementIssue(ctx, *issue)
 			if err != nil {
-				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 			}
-			if parents.Seq != revision {
+			if native && row.LastSeq != revision {
 				return fmt.Errorf("the architect of %s waits for a matching Dispatch eligibility and parentage revision (workflow %d, parentage %d): %w",
-					c.Issue, revision, parents.Seq, supervise.ErrLaunchWaits)
+					issue.Key, revision, row.LastSeq, supervise.ErrLaunchWaits)
 			}
+			if !native && (!row.HandedOver || row.Status == "" || record.OutOfWorkflow(row.Status)) {
+				return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", issue.Key, supervise.ErrLaunchWaits)
+			}
+			parents = w.readAncestry(ctx, make(ancestry), issue.Key, issue.Project, intake.ParentKey(row.Parent), row.LastSeq)
 		}
 		w.admissionWaits.Store(issue.Key, c.Token)
 		allowed, err := store.ReadOnly(ctx, w.pool, "read the architect's current local admission",
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				if native {
+				if client != nil {
 					current, err := w.records.Issue(ctx, tx, c.Issue)
 					if err != nil || current == nil || current.StoppedBy != "" ||
 						current.Tree != issue.Tree || current.Generation != issue.Generation || c.Tree != "" && current.Tree != c.Tree {
