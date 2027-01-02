@@ -29,9 +29,10 @@
 --
 -- Two nullable columns with no default are a change to the catalog alone; the function is new. The
 -- release before neither reads nor writes the columns, every insert of it names its columns, and its
--- updates never name them, so the trigger fires for it as before. Rolling back past this migration is
--- an image rollback (internal/dispatch/store/README.md, "Rolling releases"); its down file puts the
--- schema back once no process of this release serves.
+-- updates never name them. The trigger now also fires when the release before changes read_via
+-- alone, and check_scope_owe_head_update already owes the check states of that row's issue for such a
+-- change. Rolling back past this migration is an image rollback (internal/dispatch/store/README.md,
+-- "Rolling releases"); its down file puts the schema back once no process of this release serves.
 --
 -- Its number is above every migration of the set it was merged into, as the view and the functions
 -- that read its columns (20270101233007, 20270101233008) are: the runner applies each file a database

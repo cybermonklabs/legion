@@ -103,10 +103,10 @@ var writtenAgain = map[string]string{
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"function check_states_owe_commit":                               "each mark that the first one gives the later one gives too, and the arms that it lacks need a head_repo, which no row has before the build of 20270101233006 serves",
 	"function ci_check_map_heads_owe":                                "each head that the first one owes the later one owes too, and the arm that it lacks needs a head_repo, which no row has before the build of 20270101233006 serves",
-	"function pull_request_head_in_repo":                             "the first one also answers true for a pull request whose head is a fork's, and the function only reads",
+	"function pull_request_head_in_repo":                             "the first one also answers true for a pull request whose head is a fork's, and the check states that the release before stores by it are owed again: the later check_states_owe_head_update owes them when this build fills head_repo, and oweParentStates owes each open row with a read_via once every live process serves this build",
 	"function pull_request_moves_owe":                                "the later one only also sets owed_again, which its own file adds in the same step, so no row has that column while the first one stands",
-	"trigger check_states_owe_head_update on pull_request_heads":     "the first one is the release before's, which writes no head_repo, and each update that it owes for the later one owes for too",
-	"view ci_repair_needs":                                           "a view holds no row, and the later one answers a superset of the first one's rows in the same columns",
+	"trigger check_states_owe_head_update on pull_request_heads":     "each update that the first one owes for the later one owes for too, the release before writes no head_repo, and check_scope_owe_head_update owes the check states of a change of read_via alone",
+	"view ci_repair_needs":                                           "a view holds no row, and the later one keeps the columns of the first one: it adds the needs of a fork's head, and leaves out the need 9 of a former head of an open pull request through its head repository",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.

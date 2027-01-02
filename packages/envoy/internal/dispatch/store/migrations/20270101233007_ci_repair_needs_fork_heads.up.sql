@@ -19,10 +19,12 @@
 -- pull_request_heads, and 20270101233006 locks the table first, so one migration that did both could
 -- close a lock cycle.
 --
--- The view keeps its columns in their order and answers a superset of 20261230123000's rows, so the
--- release before, which reads it, reads it unchanged. Rolling back past this migration is an image
--- rollback (internal/dispatch/store/README.md, "Rolling releases"); its down file puts back the view
--- of 20261230123000. A view alone, so no row is rewritten.
+-- The view keeps its columns in their order, so the release before, which reads it, reads it
+-- unchanged. Its rows are those of 20261230123000 and the rows of a fork's head, less the need-9 rows
+-- of a quiet head that is a former head of an open pull request through that pull request's head
+-- repository. Rolling back past this migration is an image rollback (internal/dispatch/store/README.md,
+-- "Rolling releases"); its down file puts back the view of 20261230123000. A view alone, so no row is
+-- rewritten.
 --
 -- The change waits for the open reads of the view, and later reads wait behind it, so a try gives up
 -- after three seconds and the runner tries again.
