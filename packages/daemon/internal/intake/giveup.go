@@ -725,7 +725,7 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMes
 		return failedEventOwner{}, false, err
 	}
 	if !agentEvent(message, project) {
-		return failedEventOwner{}, !projectEvent(subject), nil
+		return failedEventOwner{}, false, nil
 	}
 	owner, found, err := failedEventClaim(ctx, tx, message, decoded, project)
 	return owner, err == nil && !found, err
