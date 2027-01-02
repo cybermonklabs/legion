@@ -1,0 +1,98 @@
+{
+ "clients": [
+  {
+   "name": "identity-abort",
+   "error": "TradeUnansweredError: the trade of the fake subject has not reached the secrets broker yet: this machine is still reading the identity to trade, and the trade goes on in the background",
+   "log": []
+  },
+  {
+   "name": "identity-timeout",
+   "error": "TradeRetryingError: the trade of the fake subject did not reach the secrets broker within 0.05 s: this machine was still reading the identity to trade, and the trade is being retried in the background",
+   "log": [
+    "the trade of the fake subject did not reach the secrets broker within 0.05 s: this machine was still reading the identity to trade; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "unsent-timeout",
+   "error": "TradeRetryingError: the trade of the fake subject did not get its request's body out within 0.05 s: this machine was still signing its request to the secrets broker, resolving the broker's name, connecting or writing the request's headers, and the trade is being retried in the background",
+   "log": [
+    "the trade of the fake subject did not get its request's body out within 0.05 s: this machine was still signing its request to the secrets broker, resolving the broker's name, connecting or writing the request's headers; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "answered-timeout",
+   "error": "TradeRetryingError: the secrets broker began answering the trade of the fake subject, but this machine had not read its answer within 0.05 s, and the trade is being retried in the background",
+   "log": [
+    "the secrets broker began answering the trade of the fake subject, but this machine had not read its answer within 0.05 s; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "sent-timeout",
+   "error": "TradeRetryingError: the trade of the fake subject had no answer within 0.05 s: this machine received no response headers after its runtime began reading the body of its request to the secrets broker 0.0 s into that time, and the trade is being retried in the background",
+   "log": [
+    "the trade of the fake subject had no answer within 0.05 s: this machine received no response headers after its runtime began reading the body of its request to the secrets broker 0.0 s into that time; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "lock-held",
+   "error": "TradeRetryingError: the trade of the fake subject could not be made: another process of this machine held the device login's lock for all of this trade's time, so nothing was sent to the secrets broker, and the trade is being retried in the background",
+   "log": [
+    "the trade of the fake subject could not be made: another process of this machine held the device login's lock for all of this trade's time, so nothing was sent to the secrets broker; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "actor-failed",
+   "error": "TradeRetryingError: the trade of the fake subject could not be made: read the machine this person signed in on: no metadata server, and the trade is being retried in the background",
+   "log": [
+    "the trade of the fake subject could not be made: read the machine this person signed in on: no metadata server; trading again in 8 s (1 failed, the first 0 s ago)"
+   ]
+  },
+  {
+   "name": "pending-then-granted",
+   "error": "",
+   "log": [
+    "the secrets broker has no registration for this pod's session s-1 yet (pod_session_not_registered: No registration says this pod may write under the session name 's-1'. A pod writes under a session name its deployment registered for it.); trading again in 1 s (1 failed, the first 0 s ago)",
+    "the secrets broker answered this pod's session s-1 once it was registered, 1 s and 1 failed trades after the first"
+   ]
+  },
+  {
+   "name": "pending-then-ended",
+   "error": "BrokerRefusedError: the secrets broker refused the fake subject: HTTP 400 invalid_grant: The machine login has ended.",
+   "log": [
+    "the secrets broker has no registration for this pod's session s-1 yet (pod_session_not_registered: No registration says this pod may write under the session name 's-1'. A pod writes under a session name its deployment registered for it.); trading again in 1 s (1 failed, the first 0 s ago)",
+    "the wait for this pod's session s-1 to be registered ended in a refusal no trade cures: the secrets broker refused the fake subject: HTTP 400 invalid_grant: The machine login has ended."
+   ]
+  },
+  {
+   "name": "closed",
+   "error": "TokenClientClosedError: the secrets broker client was closed, and trades no more",
+   "log": []
+  }
+ ],
+ "projects": [
+  {
+   "value": " INFRA CORE\tAB ",
+   "got": [
+    "AB",
+    "CORE",
+    "INFRA"
+   ]
+  },
+  {
+   "value": "CORE bad",
+   "error": "Error: AGENT_SECRETS_PROJECTS: \"bad\" is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE"
+  },
+  {
+   "value": "CORE INFRA CORE",
+   "error": "SettingError: AGENT_SECRETS_PROJECTS names a project twice, and a list names each project once"
+  },
+  {
+   "value": "AA AB AC AD AE AF AG AH AI AJ AK AL AM AN AO AP AQ",
+   "error": "SettingError: AGENT_SECRETS_PROJECTS: 17 projects are named, and a token names at most 16"
+  },
+  {
+   "value": "",
+   "got": []
+  }
+ ]
+}

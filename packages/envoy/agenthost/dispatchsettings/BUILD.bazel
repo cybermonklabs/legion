@@ -43,6 +43,7 @@ go_library(
 go_test(
     name = "dispatchsettings_test",
     srcs = [
+        "broker_client_test.go",
         "broker_refusal_patterns_test.go",
         "codexrole_test.go",
         "command_test.go",

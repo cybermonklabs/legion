@@ -91,6 +91,7 @@ type tokenClientOptions struct {
 	asOf             string
 	held             *hookkit.Held
 	log              func(string)
+	random           func() float64
 }
 
 type brokerTokenClient struct {
@@ -127,6 +128,9 @@ func newBrokerTokenClient(options tokenClientOptions) (*brokerTokenClient, error
 	dispatchhttp.HoldURLUserinfo(brokerURL, options.held)
 	if options.log == nil {
 		options.log = func(string) {}
+	}
+	if options.random == nil {
+		options.random = rand.Float64
 	}
 	closed, closeFn := context.WithCancel(context.Background())
 	return &brokerTokenClient{
@@ -272,7 +276,7 @@ func (c *brokerTokenClient) drop(accessToken string, named bool) {
 }
 
 func (c *brokerTokenClient) jittered(ms float64) float64 {
-	return math.Round(ms/2 + rand.Float64()*(ms/2))
+	return math.Round(ms/2 + c.options.random()*(ms/2))
 }
 
 func (c *brokerTokenClient) outageLeft(now time.Time) float64 {
