@@ -101,12 +101,11 @@ The block index and document-window pass also leave overtaken work owed rather t
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
 
-## The tables of the old delivery record
+## The delivery change log
 
-This server sends no statement to the eleven tables of the old delivery record: `delivery_settings`, `delivery_pull_requests`, `delivery_runs`, `delivery_run_jobs`, `delivery_run_warnings`, `delivery_reconcile_progress`, `delivery_session_groups`, `delivery_session_group_members`, `pull_request_deploys`, `delivery_changes` and `delivery_changes_pending`.
-They stay in the schema for one release, because a process of the release before still reads and writes them during a roll.
-The triggers of `issue_facts` and `issue_filings` still log each change in `delivery_changes_pending`, which a write of those two tables, such as the delete of a project, reaches.
-The index retirement drops the indexes `delivery_run_jobs_named`, `delivery_run_jobs_failing`, `delivery_pull_requests_search_keys` and `delivery_changes_ref` in the background, and this server does not build them again.
+Triggers of the delivery tables log each change in `delivery_changes`, and those of `issue_facts` and `issue_filings` log theirs in `delivery_changes_pending`.
+This server reads neither table, moves no row from one to the other and deletes no row of them.
+It still builds the index `delivery_changes_ref` of `delivery_changes` in the background where that index is missing, and where the table is missing too, each process logs that failed build once, with SQLSTATE 42P01.
 This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
 While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
@@ -137,7 +136,7 @@ The start of a whole read is stored before the daemon is called, so that a proce
 ## The GitHub intake
 
 Messages about one pull request or one workflow run are handled one after the other, in the order of their delivery.
-The handler of a pull request's event can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
+The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 
@@ -149,7 +148,7 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
   Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), or the App is not installed on the repository.
 
 - **Kept at once:** a part that another try within minutes does not help.
-  GitHub answered with its rate limit, the App cannot read the repository, or an event names too little for the merge window.
+  GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
 
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
@@ -164,6 +163,12 @@ To keep a part, the intake saves the event in `delivery_owed_envelopes` for the 
 It writes that repair row last, so that an event that goes back leaves none behind.
 The acknowledgement of such an event says `give_up` in its `envoy.durable_ack` line, because no later pass applies the event: the repair reads from GitHub what it names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
+A failure is only logged where other work makes the same thing again:
+
+- the write of `last_event_at`: the next event
+
+- the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
+
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
@@ -174,7 +179,7 @@ It reads pull request webhooks from `delivery-pull-requests` on the notification
 It stores the pull request's IDs, head, base, state and any attribution it can determine from the event.
 Name the issue in the branch or with a `Dispatch: KEY` line in the pull request body.
 If Dispatch needs commit messages to decide attribution, the row remains incomplete until a later event supplies enough information or a worker with a GitHub reader checks it.
-The pull request durable has its own position, so acknowledgements leave every event of the shared delivery durable available to a worker with a GitHub reader.
+The pull request durable has its own position, so acknowledgements leave the shared delivery durable's workflow, deploy and merged delivery events available to a worker with a GitHub reader.
 The pull request head replay runs under its own lease.
 It leaves the saved envelope and retry schedule for work that requires a reader.
 When a worker gains a GitHub reader, it uses the shared delivery durable.
@@ -213,9 +218,10 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-Each pass of the delivery reconcile refreshes the pull request heads, prunes old records of applied GitHub deliveries, and does the work of the deliveries that the intake kept.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
-A pass takes up to 100 pull request events and up to 100 others, those that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.
+A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.
 A process with no GitHub App key whose intake runs with the read-only broker reader also runs the reconcile, but a pass there only does the work of the kept events with that reader and deletes what is too old.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
@@ -252,3 +258,11 @@ When GitHub does not answer the repository metadata request, the worker can stil
 After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
+Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.
+Where GitHub's list is not whole, or names a job that has not ended, the event's work has failed, so the rule of the GitHub intake has the jobs read again.
+
+The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
+After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.
+A pull request's turn ends at the first deploy that GitHub gives no answer for, because a later deploy must not be taken for the first one that holds the merge.
+The attribution needs both `recorded_at` and `deployed_at` at or after the merge, because a sender can report a `deployed_at` that is too late, and a deploy can be recorded long after it ran.
+`attributionTurnCalls` allows more deploys than the one or two that a merge into the default branch usually needs, to leave room for rollbacks and several programs.

@@ -238,7 +238,7 @@ Both histograms clamp a negative duration to zero, so clock skew can hide or inf
 ### GitHub events that were not applied
 
 [`envoy_dispatch_delivery_unapplied_total`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go) counts the parts of GitHub's events that Dispatch did not apply as they came.
-Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `merge_window`, `merge_group` or `authority`.
+Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
 Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
 [The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
 Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
