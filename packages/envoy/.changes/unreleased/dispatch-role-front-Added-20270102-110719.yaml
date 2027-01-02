@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch can take its service accounts' roles and its administrators from the role front, the Envoy
+  and Open Policy Agent front that checks each caller and sets `x-theorem-roles` to the caller's
+  groups. With `DISPATCH_ROLE_FRONT` unset or `off`, nothing changes and Dispatch never reads the
+  header. With `DISPATCH_ROLE_FRONT=enforce`, the roles `access-read`, `repo-read`, `session-move`
+  and `privacy-<store>` decide what `DISPATCH_ACCESS_ACCOUNTS`, `DISPATCH_PROJECT_REPOSITORY_READERS`,
+  `DISPATCH_SESSION_MOVE_CONSUMERS` (with the legacy watch) and `DISPATCH_PRIVACY_STORES` decided, a
+  service-account request without the header is `401 UNAUTHORIZED`, and the administrators are the
+  members of the admin role's group in place of `DISPATCH_ADMINS`. `DISPATCH_ROLE_GROUP` gives each
+  role's group address and `DISPATCH_ROLE_PRINCIPAL_PREFIX` the start of a workload principal's name.
+  The new route `PUT /api/internal/groups`, for a caller with the role `group-set`, takes the whole
+  group set read from Google Workspace and keeps each group as `workspace.<local part>`; a set
+  older than the held one is `409 GROUPS_OUTDATED`. Fifteen minutes after the held set was read,
+  every administrator check fails closed, the administrators' routes answer
+  `503 GROUP_SET_STALE`, and within 30 seconds a job empties every workspace group and logs one
+  warning. `DISPATCH_OIDC_GOOGLE_AUDIENCE` makes Dispatch verify Google ID tokens as the issuer
+  `google`; under enforce it refuses `401 OIDC_TOKEN_INVALID` a Google ID token of a workload
+  principal or of no email.
+time: 2027-01-02T11:07:19Z
+custom:
+  Issue: INFRA-10531
