@@ -1,5 +1,5 @@
-NAME=Rt SCALE=1 LIVE=84000 TRIALBRANCH=infra-7377-restore-trials-3
-git fetch -q --no-tags https://github.com/cybermonklabs/legion.git refs/heads/infra-7377-tester-kit-diag-3 && KITPIN=$(git rev-parse FETCH_HEAD) || { echo 'PROVES NOTHING: no kit'; exit 71; }  # for the gate of the settings alone: afterwards this Job follows the branch
+NAME=Rt SCALE=1 LIVE=84000 TRIALBRANCH=infra-7377-restore-trials-4
+git fetch -q --no-tags https://github.com/cybermonklabs/legion.git refs/heads/infra-7377-tester-kit-diag-4 && KITPIN=$(git rev-parse FETCH_HEAD) || { echo 'PROVES NOTHING: no kit'; exit 71; }  # for the gate of the settings alone: afterwards this Job follows the branch
 O=/work/out/times; mkdir -p "$O" /work/tmp/bins; A=packages/envoy/internal/dispatch/api
 SH=af8d418221db93536f8ed7c9804bb2458d246f70; SHP=c291de1737b279c2d9dee8a654ade4b1a9441cdc; TX=c7d1438e43b7223a48113b9496ed814ba536524f
 for c in $SH $TX; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q --no-tags https://github.com/cybermonklabs/legion.git $c || { echo "CANNOT FETCH $c"; exit 71; }; done
@@ -16,7 +16,7 @@ P
 overlay /work/tmp/base || { echo "PROVES NOTHING: overlay"; exit 71; }
 echo "NAMED base $(git -C /work/tmp/base rev-parse HEAD)"
 (cd /work/tmp/base/packages/envoy && go test -tags testhooks -c -o /work/tmp/bins/base.test $D/api/) || exit 71
-rc=0; URL=https://github.com/cybermonklabs/legion.git; KITREF=infra-7377-tester-kit-diag-3; mkdir -p /work/tmp/state; ls /work/tmp/base/packages/envoy/internal/dispatch/store/migrations > /work/tmp/state/built-migrations
+rc=0; URL=https://github.com/cybermonklabs/legion.git; KITREF=infra-7377-tester-kit-diag-4; mkdir -p /work/tmp/state; ls /work/tmp/base/packages/envoy/internal/dispatch/store/migrations > /work/tmp/state/built-migrations
 run() { local name=$1 bin=$2 test=$3; shift 3; (cd /work/tmp/base/$A && env "$@" timeout 14000 /work/tmp/bins/$bin.test -test.v -test.timeout 0 -test.run "^$test\$" > $O/$name.log 2>&1); local c=$?
   echo "NAMED $name exit $c"; tr -d '\026' < $O/$name.log | grep -aE '^ZZ|zz?_[a-z_]+_test\.go:[0-9]+: |^panic|^--- ' | grep -av 'cloned from' | sed 's/^/NAMED /' | cut -c1-520 | head -40; [ $c = 0 ] || rc=1; return $c; }
 mkdir -p /work/tmp/live && git archive $KITPIN | tar x -C /work/tmp/live || exit 71
