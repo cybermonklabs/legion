@@ -94,10 +94,7 @@ const (
 	keptReadAgainThere    = "after another one by the architect of a tree that the issue left"
 )
 
-var (
-	keptUntoldReads   = map[keptFateState]string{keptStored: keptReadBesideStored, keptLost: keptReadBesideLost}
-	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure}
-)
+var keptUntoldReads = map[keptFateState]string{keptStored: keptReadBesideStored, keptLost: keptReadBesideLost}
 
 func keptUnreadBy(reason, what string) string { return reason + " " + what }
 
@@ -106,22 +103,32 @@ func keptUnreadElsewhere(stands keptStanding, settled bool) string {
 }
 
 func (c keptCounts) unreached() []string {
-	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
-		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
-	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft, keptReadAgainThere) {
-		reached["further reads "+cause] = c.reads[cause]
-	}
-	for _, what := range []string{keptReplacedRead, keptReplacedEnded} {
-		reached[what] = c.unread[what]
+	reached := map[string]int{
+		"sends answered stored":              c.publishes[keptStores],
+		"sends answered ended":               c.publishes[keptEnds],
+		"sends whose answer was lost":        c.publishes[keptLosesAnswer],
+		"further reads " + keptReadTakenBack: c.reads[keptReadTakenBack],
 	}
 	for _, reason := range keptUnreadReasons {
-		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap, keptToldAgainFirst, keptRowWaits, keptCopyWaits}
+		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap, keptRowWaits, keptCopyWaits}
 		for _, stands := range keptStandingsElsewhere {
 			wanted = append(wanted, keptUnreadElsewhere(stands, true), keptUnreadElsewhere(stands, false))
 		}
 		for _, what := range wanted {
 			reached[keptUnreadBy(reason, what)] = c.unread[keptUnreadBy(reason, what)]
 		}
+	}
+	return neverCounted(reached)
+}
+
+func (c keptCounts) furtherReadsUnreached() []string {
+	reached := map[string]int{keptReplacedRead: c.unread[keptReplacedRead], keptReplacedEnded: c.unread[keptReplacedEnded]}
+	for _, cause := range []string{keptReadBesideStored, keptReadBesideLost, keptReadAfterFailure, keptReadInTheTreeLeft, keptReadAgainThere} {
+		reached["further reads "+cause] = c.reads[cause]
+	}
+	for _, reason := range keptUnreadReasons {
+		what := keptUnreadBy(reason, keptToldAgainFirst)
+		reached[what] = c.unread[what]
 	}
 	return neverCounted(reached)
 }

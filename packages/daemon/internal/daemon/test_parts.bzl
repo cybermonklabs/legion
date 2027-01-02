@@ -216,6 +216,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    kept_further_reads = anchored(_KEPT_PROPERTY) + "/^further_reads$$"
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
@@ -224,9 +225,34 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_KEPT_PROPERTY),
+            "-test.skip",
+            kept_further_reads,
         ],
         deadline = 120,
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:768",
+            "x86_64",
+        ],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_kept_further_reads_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            kept_further_reads,
+        ],
+        deadline = 60,
         services = [
             "nats_jetstream",
             "postgres",
