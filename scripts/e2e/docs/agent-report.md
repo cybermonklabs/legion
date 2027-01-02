@@ -3,7 +3,7 @@
 The script shows on staging that a report of a real agent arrives in Dispatch once, also when Dispatch does not answer or the agent program has died.
 It judges what Dispatch, the pod and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-report.sh --program claude-code|omp --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-report.sh --program claude-code|omp --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 The script reads from the processes of the pod which program the implementer runs, and prints it.
 It can read only the conversations of Claude Code and Oh My Pi (`omp`), so a run with any other program exits 2 and names that program.
 When Oh My Pi moves a command to the background, its output comes later, in a message or as the result of its tool `wait`.
@@ -26,7 +26,7 @@ Run them before every other case of a slot, and run no other case when one of th
 **The cases.**
 The launcher of the agent program sends each saved report to Dispatch itself; the daemon sends none.
 "Away" means that no new request from the pod of the issue reaches Dispatch, and no report of the issue.
-In `lost-answer`, `killed` and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
+In `lost-answer`, the three cases whose names begin with `killed`, and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
 Two minutes later no agent may have started again for work that Dispatch has a report of.
 The plan has one task for the implementer, so a second attempt is an agent that started again too.
 
@@ -34,8 +34,15 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 |---|---|---|
 |`lost-answer`|Dispatch takes the report, and nobody gets its answer for 2 minutes|The report is sent again, and the receipt is that of the first send|
 |`killed`|Away for 15 minutes, and the agent program is killed|No agent program runs at the end of that time, else the run shows nothing|
+|`killed-daemon-down`|The daemon stops, the agent program is killed, and 5 minutes later the fault ends|The report counts before the daemon starts again, so only the launcher can have sent it|
+|`killed-launcher`|Away for 5 minutes, and the agent program and the launcher are killed|The launcher's container has started again in the same pod before the fault ends, else the run shows nothing|
 |`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker hears once of each refused report, with the code and the text of Dispatch|
 |`replaced`|Away for 15 minutes, and a planned replacement of the pod is due|The daemon holds the replacement because of the report, and replaces the pod after the answer|
+
+In every case but `lost-answer`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
+With `--control unsaved`, `killed` shows that the script sees this.
+When the agent program is dead, the run deletes the saved report from the disk (`do ISSUE lose-saved`), as if the agent had sent it without saving it first.
+Then nobody can send it, and the run passes only when the judge says so.
 
 In `refused` the first summary of the agent holds an ask block, which a report cannot hold: Dispatch refuses it with 400 `DECISION_BLOCK_IN_BODY` at every send.
 A pull request that does not exist does not do for this case: Dispatch keeps such a report pending (503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`) and does not refuse it.
@@ -79,10 +86,10 @@ Envoy must have taken it (a status 2xx).
 After the restart no message with another idempotency key comes; a repeat with the same key is the same message, since Envoy delivers a key once.
 `dispatch report` printed the error in the answer in which it said that the report is saved (`"saved":true`, with the report's key).
 A reading of the daemon earlier than 30 minutes after the save, or a report that Dispatch has before the restart, shows nothing, and the run exits 2.
-Both restart the project's daemon, which every case of the project needs, so `agent-report.runs` marks them `alone`: they run one by one after the other cases.
+Both restart the project's daemon and `killed-daemon-down` stops it, and every case of the project needs it, so `agent-report.runs` marks these three `alone`: they run one by one after the other cases.
 
 `AGENT_REPORT_HOLD` changes the seconds of the fault, of the watch after the loss in `lost-disk-counted` and `lost-disk-unread`, or of the watch after the save in `no-answer` and `no-answer-pull`, and the line `ok` of a case names them.
-Each case holds for one issue, so the cases can run side by side, apart from the two that restart the daemon.
+Each case holds for one issue, so the cases can run side by side, apart from the three that stop or restart the daemon.
 The receipt in Dispatch is compared with the answer on the disk, and with what the report of that answer says, when a reading saw them: the launcher removes both when the agent no longer needs them.
 
 ## The fault

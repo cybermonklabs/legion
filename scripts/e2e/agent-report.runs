@@ -2,6 +2,8 @@ first agent-report.sh --program omp --case through --spec-file agent-report-text
 first agent-report.sh --program omp --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case lost-answer --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case killed --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case killed --control unsaved --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case killed-launcher --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case refused --spec-file agent-report-texts/refused.md
 agent-report.sh --program omp --case replaced --spec-file agent-report-texts/replaced.md
 agent-report.sh --program omp --case lost-disk-counted --spec-file agent-report-texts/work.md
@@ -9,10 +11,13 @@ agent-report.sh --program omp --case lost-disk --spec-file agent-report-texts/wo
 agent-report.sh --program omp --case lost-disk-unread --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer-pull --spec-file agent-report-texts/no-answer.md
+alone agent-report.sh --program omp --case killed-daemon-down --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case killed --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case killed --control unsaved --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case killed-launcher --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
 agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/replaced.md
 agent-report.sh --program claude-code --case lost-disk-counted --spec-file agent-report-texts/work.md
@@ -20,3 +25,4 @@ agent-report.sh --program claude-code --case lost-disk --spec-file agent-report-
 agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md
+alone agent-report.sh --program claude-code --case killed-daemon-down --spec-file agent-report-texts/work.md
