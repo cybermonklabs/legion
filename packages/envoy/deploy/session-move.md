@@ -6,6 +6,23 @@ It takes the session's place in the log and its topics along.
 While a move is open nobody serves the session, and its mail is kept.
 On the way back, a program that is still connected to the native path is served there until its logins end.
 
+## Before a session is offered the native path
+
+A session without a stored path goes to the path that its token names at its first sign-in at the hub.
+If that is the native one, it goes there without a move, also while a listener serves it.
+A listener that serves a session therefore has the old path stored for it, with each registration and each heartbeat.
+
+- Every listener that serves sessions must run the release that does so, and every copy of the sign-in service must take it from each of them.
+  A copy from before that release passes over it in silence.
+  A listener whose account lacks the right counts it on `envoy_listener_serves_untold_total`, so that metric must stay 0.
+
+- Offer a session the native path only once its path is stored: `GET /v1/nats/sessions/<session>/path` answers `legacy` and not `none`.
+  This holds until new sessions begin on the native path by themselves.
+
+- The session's program must reach the listener with the session's own token, and not with a shared one (`ENVOY_TOKEN`).
+  A request with a shared token stores no path.
+  Where the command answers `no_path`, a registration with the session's own token ends that too, and not only a sign-in.
+
 ## Before a move
 
 The command needs the platform identity token of the tool that moves sessions, which only an administrator can get.

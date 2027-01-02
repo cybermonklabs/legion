@@ -160,6 +160,8 @@ Times are in Unix seconds.
 - `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
 
+- `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
+
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.

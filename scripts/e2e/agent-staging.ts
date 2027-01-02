@@ -24,7 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
-  agent-staging.ts read ISSUE starts|reports|daemon|pods|claims
+  agent-staging.ts read ISSUE starts|reports|daemon|daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts --self-test
@@ -1683,6 +1683,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return reportsOf(issue);
     case "daemon":
       return daemonNow();
+    case "daemon-pods":
+      return (await podsWith(selectorOf(await deploymentOfDaemon())))
+        .filter(({ live }) => live)
+        .map(({ uid }) => uid);
     case "records":
       return recordsOf(issue, role);
     default:
