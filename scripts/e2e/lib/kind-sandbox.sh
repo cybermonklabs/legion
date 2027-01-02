@@ -215,7 +215,7 @@ kind_sandbox_install_gvisor() {
     kind_sandbox_deadline 300 docker cp "$1/gvisor/$part" "$node:/usr/local/bin/$part"
   done
   kind_sandbox_deadline 300 docker exec "$node" sh -c 'chown -R root:root /usr/local/bin/gvisor-bin &&
-    printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n" >>/etc/containerd/config.toml &&
+    printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n  pod_annotations = [\"dev.gvisor.*\"]\n" >>/etc/containerd/config.toml &&
     systemctl restart containerd'
   kind_k_within 180 wait --for=condition=Ready "node/$node" --timeout=120s
   kind_k_within 120 apply -f - <<EOF
@@ -238,6 +238,59 @@ EOF
   kind_sandbox_capture 60 docker exec "$node" /usr/local/bin/runsc --version || true
   note "a runtimeClassName: gvisor pod runs under ${kind_sandbox_captured%%$'\n'*}"
   kind_k_within 120 delete pod gvisor-check --wait=false
+}
+
+kind_sandbox_memory_volumes_as_gke() {
+  kind_k_within 120 apply -f - <<'EOF'
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: gvisor-empty-dirs
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods]}
+  matchConditions:
+    - name: gvisor
+      expression: object.spec.?runtimeClassName.orValue("") == "gvisor" && has(object.metadata.annotations)
+  variables:
+    - name: empty
+      expression: object.spec.?volumes.orValue([]).filter(v, has(v.emptyDir))
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".type",
+            value: v.emptyDir.?medium.orValue("") == "Memory" ? "tmpfs" : "bind"}) +
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".share", value: "pod"}) +
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".options", value: "rw,rprivate"})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: gvisor-empty-dirs
+spec:
+  policyName: gvisor-empty-dirs
+EOF
+  local check=(run gvisor-memory --image="$kind_busybox" --restart=Never --annotations=legion.dev/check=memory --overrides='{"spec":{"runtimeClassName":"gvisor",
+    "containers":[{"name":"gvisor-memory","image":"'"$kind_busybox"'","command":["mount"],"volumeMounts":[{"name":"memory","mountPath":"/memory"}]}],
+    "volumes":[{"name":"memory","emptyDir":{"medium":"Memory"}}]}}')
+  for _ in $(seq 60); do
+    kind_k_capture 30 "${check[@]}" --dry-run=server -o jsonpath='{.metadata.annotations}'
+    [[ $kind_sandbox_captured != *dev.gvisor.spec.mount.memory* ]] || break
+    sleep 1
+  done
+  kind_k_within 120 "${check[@]}"
+  kind_k_within 240 wait --for=jsonpath='{.status.phase}'=Succeeded pod/gvisor-memory --timeout=180s
+  kind_k_capture 120 logs gvisor-memory
+  [[ $kind_sandbox_captured == *' on /memory type tmpfs '* ]] ||
+    fail "a memory volume of a gvisor pod is no tmpfs inside it, so a socket in it has two links and Claude Code refuses it: $kind_sandbox_captured"
+  kind_k_within 120 delete pod gvisor-memory --wait=false
 }
 
 kind_sandbox_load_image() {

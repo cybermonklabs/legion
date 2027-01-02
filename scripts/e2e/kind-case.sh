@@ -194,6 +194,7 @@ case $run in *architect-fails) roles='architect implementer' ;; *) roles=impleme
 kind_sandbox_create "kind-case-$$" "$work" "$work/storage" "$agents_node"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
+kind_sandbox_memory_volumes_as_gke
 sandbox='{type: gvisor}'
 if [ "$runtime" = microvm ]; then
   kind_microvm_install "$work" kind-microvm kind-microvm-nodes
@@ -317,10 +318,7 @@ kind_k_within 60 -n legion create secret generic legion-daemon-files --from-file
 kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file=SESSION_DSN="$work/session-dsn" >/dev/null
 filled "$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
 case $program in
-  claude-code)
-    printf 'worker_backends: {%s: claude}\n' "${roles/ /: claude, }" >>"$work/legion.yaml"
-    sed -i 's|^\( *\)ANTHROPIC_BASE_URL: .*|&\n\1DEBUG: "1"|' "$work/legion.yaml"
-    ;;
+  claude-code) printf 'worker_backends: {%s: claude}\n' "${roles/ /: claude, }" >>"$work/legion.yaml" ;;
   codex) printf 'worker_backends: {%s: codex}\n' "${roles/ /: codex, }" >>"$work/legion.yaml" ;;
 esac
 if [ "$case" = hung-call ]; then
