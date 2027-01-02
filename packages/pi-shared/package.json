@@ -109,37 +109,9 @@
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
     },
-    "./goal-context": {
-      "types": "./src/goal-context.ts",
-      "bun": "./src/goal-context.ts"
-    },
-    "./handoff-record": {
-      "types": "./src/handoff-record.ts",
-      "bun": "./src/handoff-record.ts"
-    },
-    "./git-lock": {
-      "types": "./src/git-lock.ts",
-      "bun": "./src/git-lock.ts"
-    },
-    "./legion-phase-ops": {
-      "types": "./src/legion-phase-ops.ts",
-      "bun": "./src/legion-phase-ops.ts"
-    },
-    "./task-report-store": {
-      "types": "./src/task-report-store.ts",
-      "bun": "./src/task-report-store.ts"
-    },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
-    },
-    "./claim-first-turn-bound": {
-      "types": "./src/claim-first-turn-bound.ts",
-      "bun": "./src/claim-first-turn-bound.ts"
-    },
-    "./register-retry-budget": {
-      "types": "./src/register-retry-budget.ts",
-      "bun": "./src/register-retry-budget.ts"
     },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
@@ -149,25 +121,9 @@
       "types": "./src/shorter-interval.ts",
       "bun": "./src/shorter-interval.ts"
     },
-    "./phase-stall": {
-      "types": "./src/phase-stall.ts",
-      "bun": "./src/phase-stall.ts"
-    },
-    "./phase-reminder": {
-      "types": "./src/phase-reminder.ts",
-      "bun": "./src/phase-reminder.ts"
-    },
-    "./session-activity": {
-      "types": "./src/session-activity.ts",
-      "bun": "./src/session-activity.ts"
-    },
     "./stall-limits": {
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
-    },
-    "./workspace-recreated": {
-      "types": "./src/workspace-recreated.ts",
-      "bun": "./src/workspace-recreated.ts"
     },
     "./provider-refusal": {
       "types": "./src/provider-refusal.ts",
@@ -180,10 +136,6 @@
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
-    },
-    "./update-answered": {
-      "types": "./src/update-answered.ts",
-      "bun": "./src/update-answered.ts"
     },
     "./check-in-timer": {
       "types": "./src/check-in-timer.ts",

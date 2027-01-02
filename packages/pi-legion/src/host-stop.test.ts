@@ -21,9 +21,7 @@ afterEach(async () => {
   children.clear();
 });
 
-type Kind = "pane" | "controller";
-
-function startClaim(kind: Kind, ready: "at-stop" | "now") {
+function startClaim(ready: "at-stop" | "now") {
   const child = Bun.spawn([process.execPath, CHILD], {
     cwd: SCRATCH,
     env: {
@@ -37,8 +35,7 @@ function startClaim(kind: Kind, ready: "at-stop" | "now") {
       LEGION_STATE_DIR: SCRATCH,
       LEGION_PROJECT: "legion",
       LEGION_DAEMON_URL: "http://daemon.test",
-      ...(kind === "controller" ? { LEGION_CONTROLLER: "1" } : {}),
-      HOST_STOP_PANE_KIND: kind,
+      LEGION_CONTROLLER: "1",
       HOST_STOP_PANE_READY: ready,
     },
     stdin: "ignore",
@@ -67,11 +64,11 @@ async function ended(child: Subprocess): Promise<number> {
 }
 
 describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
-  test.each(["pane", "controller"] as const)(
-    "a %s exits only after pi-envoy's stop has sent its DELETE",
-    async (kind) => {
+  test(
+    "a controller exits only after pi-envoy's stop has sent its DELETE",
+    async () => {
       useRowGuard(ROW_TIMEOUT_MS);
-      const claim = startClaim(kind, "at-stop");
+      const claim = startClaim("at-stop");
       await settled("the claim process's first line", claim.ready);
       claim.child.kill("SIGTERM");
       const status = await ended(claim.child);
@@ -82,10 +79,10 @@ describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
     ROW_TIMEOUT_MS
   );
 
-  test.each(["pane", "controller"] as const)(
-    "a %s with no stop begun exits at once, with status 1",
-    async (kind) => {
-      const claim = startClaim(kind, "now");
+  test(
+    "a controller with no stop begun exits at once, with status 1",
+    async () => {
+      const claim = startClaim("now");
       const status = await ended(claim.child);
 
       expect(await claim.lines).toEqual(["ready", "exit 1", "release"]);

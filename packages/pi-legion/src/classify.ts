@@ -1,48 +1,10 @@
-import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
-export type LegionSessionKind =
-  | { kind: "controller" }
-  | { kind: "root-architect"; tree: string }
-  | {
-      kind: "phase-worker";
-      role: LegionStepRole;
-      tree: string;
-      issue: string;
-      type?: string;
-      generatedRetro?: true;
-    }
-  | { kind: "not-legion" };
+export type LegionSessionKind = { kind: "controller" } | { kind: "not-legion" };
 
 export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
-  if (env.LEGION_CONTROLLER !== undefined && env.LEGION_TREE !== undefined) {
-    throw new Error("Legion session has both controller and tree launch markers");
-  }
-
-  if (env.LEGION_CONTROLLER === "1") return { kind: "controller" };
-
-  if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
-
-  if (!isStepRole(env.LEGION_ROLE)) {
-    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
-  }
-  const tree = requiredEnvironment(env, "LEGION_TREE");
-  const issue = requiredEnvironment(env, "LEGION_ISSUE");
-  if (env.LEGION_ROLE === "architect" && issue === tree) {
-    return { kind: "root-architect", tree };
-  }
-  const type = env.LEGION_ROLE_TYPE;
-  return {
-    kind: "phase-worker",
-    role: env.LEGION_ROLE,
-    tree,
-    issue,
-    ...(type ? { type } : {}),
-    ...(env.LEGION_ROLE === "retro" && type === "review" && env.LEGION_GENERATED_RETRO === "1"
-      ? { generatedRetro: true }
-      : {}),
-  };
+  return { kind: env.LEGION_CONTROLLER === "1" ? "controller" : "not-legion" };
 }
 
 export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string {

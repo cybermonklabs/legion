@@ -1,58 +1,46 @@
 import { isLegionRole, LEGION_ROLES, tokenAgent } from "@legion/contracts";
+import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
-  LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
-import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-commands/document-targets";
-import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
-import { messageFor } from "@legion/envoy-client/errors";
 import {
-  type DaemonRestartRetry,
+  LegionDaemonApiError,
   type LegionDaemonClient,
-  retryWhileDaemonRestarts,
   type StateReader,
-  withBound,
 } from "@legion/pi-shared/daemon-client";
-import { OMITTED_PARTS, omittedRecords, readGoalState } from "@legion/pi-shared/goal-context";
-import {
-  type ClaimCapability,
-  executePhaseOp,
-  isPhaseOp,
-  legionToolDescription,
-  mintClaimGrant,
-  PHASE_OP_SENTENCES,
-  type PhaseOpRuntime,
-  phaseOpParameters,
-  pluginBuildOf,
-  readBuild,
-  unknownFieldsRefusal,
-} from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { z } from "zod";
 import pkg from "../package.json";
-import { GOAL_CONTEXT_DEADLINE_MS } from "./goal-context-hook";
+
+interface PluginBuild {
+  readonly name: string;
+  readonly version: string;
+  readonly pluginContract: number;
+}
+
+function pluginBuildOf(
+  manifest: PluginManifest & { readonly name: string; readonly version: string },
+  from: string
+): PluginBuild {
+  return {
+    name: manifest.name,
+    version: manifest.version,
+    pluginContract: daemonContract(manifest, from),
+  };
+}
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
-export type LegionToolRole = "architect" | "phase-worker" | "controller";
-
-export interface LegionClaimToolSession extends ClaimCapability {
-  readonly kind: "architect" | "phase-worker";
-}
-
 export interface LegionControllerToolSession {
-  readonly kind: "controller";
   readonly sessionID: string;
   readonly reader: StateReader;
 }
-
-export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
 const AGENT_ACTIONS = ["fresh_session", "compact", "stop", "retry"] as const;
 
@@ -63,57 +51,22 @@ const isAgentAction = (operation: string): operation is AgentAction =>
 
 const AGENT_FIELDS = ["claim"] as const;
 
-const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
-  architect: [
-    "register_plan",
-    "take_task",
-    "request_backward_move",
-    "escalate",
-    "sign_off",
-    "report_defect",
-    "withdraw_defect",
-    "close_root",
-    "read_record",
-    "handoff_complete",
-    "ready_for_update",
-    "declare_wait",
-    "acknowledge_wait",
-    "read_build",
-    "read_goal_context",
-  ],
-  "phase-worker": [
-    "request_backward_move",
-    "read_record",
-    "handoff_complete",
-    "ready_for_update",
-    "declare_wait",
-    "read_build",
-    "report_defect",
-  ],
-  controller: [
-    "read_build",
-    "read_state",
-    "replace_pod",
-    ...AGENT_ACTIONS,
-    "pause",
-    "resume",
-    "set_p0_bound",
-    "clear_p0_bound",
-    "replay_give_up",
-    "discard_give_up",
-  ],
-};
+const OPERATIONS: readonly string[] = [
+  "read_build",
+  "read_state",
+  "replace_pod",
+  ...AGENT_ACTIONS,
+  "pause",
+  "resume",
+  "set_p0_bound",
+  "clear_p0_bound",
+  "replay_give_up",
+  "discard_give_up",
+];
 
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
-  take_task: ["issue", "task"],
-  escalate: ["reason"],
-  sign_off: ["issue", "task"],
-  withdraw_defect: ["issue", "defect", "reason"],
-  close_root: ["issue", "reason"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
-  read_goal_context: ["part", "after"],
   replace_pod: ["issue"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
@@ -123,6 +76,51 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   replay_give_up: ["giveUp", "consumer", "throughSeq"],
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
+
+const unknownFieldsRefusal = (
+  op: string,
+  refused: readonly string[],
+  takes: readonly string[]
+): string =>
+  [
+    ...refused.map((field) => `${op} does not accept field "${field}"`),
+    `it takes ${takes.length === 0 ? "none" : takes.join(", ")}`,
+  ].join("; ");
+
+const DAEMON_STATED_NO_CONTRACT = "the daemon stated no contract";
+const DAEMON_REFUSED_ROUTE = "the daemon refused the health route";
+const DAEMON_DID_NOT_ANSWER = "the daemon did not answer at all";
+
+async function statedDaemonContract(
+  daemon: LegionDaemonClient
+): Promise<{ readonly contract: number | null; readonly note: string | null }> {
+  let stated: number | undefined;
+  try {
+    stated = await daemon.daemonContract();
+  } catch (error) {
+    return {
+      contract: null,
+      note: error instanceof LegionDaemonApiError ? DAEMON_REFUSED_ROUTE : DAEMON_DID_NOT_ANSWER,
+    };
+  }
+  return stated === undefined
+    ? { contract: null, note: DAEMON_STATED_NO_CONTRACT }
+    : { contract: stated, note: null };
+}
+
+async function readBuild(runtime: {
+  readonly daemon: LegionDaemonClient;
+  readonly build: PluginBuild;
+}): Promise<Readonly<Record<string, unknown>>> {
+  const stated = await statedDaemonContract(runtime.daemon);
+  return {
+    plugin: runtime.build.name,
+    version: runtime.build.version,
+    pluginContract: runtime.build.pluginContract,
+    daemonContract: stated.contract,
+    daemonContractNote: stated.note,
+  };
+}
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -438,84 +436,19 @@ function readState(state: LegionState, parameters: Record<string, unknown>): Too
 
 function toolSchema(pi: PiApi): unknown {
   const z = pi.zod;
-  const phaseOp = phaseOpParameters(z);
   return z.object({
-    op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
-    issue: phaseOp.issue,
-    plan_in_force: phaseOp.plan_in_force,
-    artifactId: z
-      .string()
-      .describe(
-        "Give the issue document's artifact ID, slug or filename. Use the plan for register_plan."
-      )
-      .optional(),
-    version: z.number().optional(),
-    cancellations: z
-      .array(z.object({ task: z.string(), reason: z.string() }))
-      .describe(
-        "Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks."
-      )
-      .optional(),
-    transfers: z
-      .array(z.object({ task: z.string(), binding: z.string() }))
-      .describe("The removed tasks to continue under new bindings in this task-form plan.")
-      .optional(),
-    archives: z
-      .array(
-        z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
-      )
-      .describe(
-        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the retained commit."
-      )
-      .optional(),
+    op: z.enum([...OPERATIONS]),
+    issue: z.string().optional(),
     issues: z.array(z.string()).optional(),
-    task: z
-      .string()
-      .describe(
-        "For take_task, give the original task key or slug, or @plan for the issue's plan. " +
-          "For sign_off or request_backward_move, give the plan_task block ID if multiple tasks have open steps or multiple are in accepting."
-      )
-      .optional(),
-    to: phaseOp.to,
     reason: z
       .string()
-      .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
-      )
+      .describe("Required for pause, set_p0_bound, clear_p0_bound and discard_give_up.")
       .optional(),
-    summary: phaseOp.summary,
-    verdict: phaseOp.verdict,
-    wake_at: phaseOp.wake_at,
-    waiting_on: phaseOp.waiting_on,
-    wait_id: phaseOp.wait_id,
-    ask_id: phaseOp.ask_id,
-    ask_revision: phaseOp.ask_revision,
-    answer_event_id: phaseOp.answer_event_id,
-    deadline_event_id: phaseOp.deadline_event_id,
-    check_opened_at: phaseOp.check_opened_at,
-    look_id: phaseOp.look_id,
-    plan_rating: phaseOp.plan_rating,
-    plan_reason: phaseOp.plan_reason,
-    return_to: phaseOp.return_to,
-    failed_tasks: phaseOp.failed_tasks,
-    report: phaseOp.report,
-    task_report: phaseOp.task_report,
-    round: phaseOp.round,
-    defect: phaseOp.defect,
-    head: phaseOp.head,
-    check: phaseOp.check,
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
     claim: z
       .string()
       .describe("The agent token from `read_state`, required for an agent action")
-      .optional(),
-    part: z.enum(OMITTED_PARTS).describe("Which omitted goal context records to read").optional(),
-    after: z
-      .string()
-      .describe(
-        "read_goal_context: copy the cursor from the goal context's omission line, if it names one"
-      )
       .optional(),
     giveUp: z
       .number()
@@ -585,15 +518,6 @@ function giveUpSelection(
   return { consumer, throughSeq };
 }
 
-function namedTask(
-  parameters: Record<string, unknown>,
-  operation: string
-): { readonly task?: string } {
-  return parameters.task === undefined
-    ? {}
-    : { task: requiredString(parameters, operation, "task") };
-}
-
 function assertOperationInput(parameters: Record<string, unknown>, operation: string): void {
   const fields = OPERATION_FIELDS[operation];
   if (fields === undefined) throw new Error(`Unsupported legion operation: ${operation}`);
@@ -602,555 +526,194 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   throw new Error(unknownFieldsRefusal(operation, refused, fields));
 }
 
-async function documentIdOf(
-  dispatch: () => Promise<DispatchClient | undefined>,
-  issue: string,
-  reference: string
-): Promise<string> {
-  // The document id as register_plan's own request to the daemon takes it.
-  if (LegionPlanRegisterRequest.shape.artifactId.safeParse(reference).success) return reference;
-  const board = await dispatch();
-  if (board === undefined) {
-    throw new Error(
-      `register_plan cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
-    );
-  }
-  try {
-    return await resolveIssueDocumentId(board, issue, reference);
-  } catch (error) {
-    throw new Error(
-      `register_plan could not look up document "${reference}" on ${issue} in Dispatch: ${messageFor(error)}`
-    );
-  }
-}
-
 export function createLegionTool(deps: {
   readonly pi: PiApi;
-  readonly daemon: (signal?: AbortSignal) => LegionDaemonClient;
-  readonly session: (context: SessionContext) => LegionToolSession;
+  readonly daemon: () => LegionDaemonClient;
+  readonly session: (context: SessionContext) => LegionControllerToolSession;
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
-
-  readonly onUpdateAnswered: (context: SessionContext) => void;
-  readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
-  readonly env?: PhaseOpRuntime["env"];
-  readonly handoffReport: PhaseOpRuntime["handoffReport"];
-  readonly branchHead: PhaseOpRuntime["branchHead"];
-  readonly dispatch: (
-    sessionID?: string,
-    options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
-  ) => Promise<DispatchClient | undefined>;
-  readonly tellAgent?: NonNullable<PhaseOpRuntime["tellAgent"]>;
-  readonly publishWait?: PhaseOpRuntime["publishWait"];
-  readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
-  const {
-    pi,
-    daemon,
-    session,
-    controllerGrant,
-    onUpdateAnswered,
-    handoffReport,
-    branchHead,
-    dispatch,
-    restartClock,
-  } = deps;
+  const { pi, daemon, session, controllerGrant } = deps;
   return {
     name: "legion",
     label: "legion",
-    description: legionToolDescription({
-      envoyPublish: "envoy_publish",
-      before:
-        "Every role can call `read_build`. Controllers use the Controller operations section. " +
-        "Architects and phase workers use the shared operations for their assigned roles. " +
-        "Architects use the Architect operations section.\n\n" +
-        PHASE_OP_SENTENCES.readRecord,
-      after:
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.readBuild +
-        "### Architect operations\n\n" +
-        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. " +
-        "Copy the ID from `report_defect`. Legion records some reasons itself, such as one for an unmerged task commit, and gives no ID for them: " +
-        "call `withdraw_defect` with an ID the issue does not hold, such as `list`. The `DEFECT_NOT_FOUND` refusal names the ID and kind of each open defect, and changes nothing. " +
-        "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
-        "For a failed check, change the Verification document and obtain approval instead. " +
-        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
-        "and shows the commit of each other open or merged pull request of the issue. Otherwise merge that commit. " +
-        "An ordinary defect already carried by a merged change cannot be withdrawn. " +
-        "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
-        "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +
-        "\n#### Approval and plan\n\n" +
-        "- Request approval of the root's documents in Dispatch. Legion starts the work that needs the approval when a person approves. " +
-        "There is nothing to register.\n" +
-        "- `register_plan (issue, artifactId, version)`: Register a Markdown plan at a positive version number. " +
-        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename.\n" +
-        "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch. " +
-        "For an unrecorded child using ordered steps, Dispatch must show `triage`, `backlog`, `icebox` or `todo`.\n" +
-        "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
-        "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
-        "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
-        "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +
-        "  - In a task-form plan, record what happens to removed work. To cancel a task in the selected plan, remove it from the next version. The new version can have no tasks. " +
-        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
-        "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
-        "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task` so Dispatch can verify the tag reaches the retained commit.\n" +
-        "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
-        "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
-        "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
-        "Legion reads these files at one commit of the default branch and stores their definitions with this plan version. " +
-        "Only files for built-in roles can set `mode: overlay` or `mode: replace`. They change the built-in role's text, not its definition.\n" +
-        "  - For a plan that uses ordered `steps` instead of `role`, list built-in and custom roles in execution order. " +
-        "Use each role once per task. Omit `steps` to use the project's `default_steps`, which can name only built-in roles. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
-        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "Each task that merges separately and each task that joins several inputs includes the built-in `implementer`. " +
-        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
-        "A non-merging task with one input may omit the implementer if its steps need no pull request.\n" +
-        "  - Add an optional identity key after the role, as in `planner:k implementer:k tester reviewer`. " +
-        "Use lowercase letters, digits and hyphens, starting with a letter. Use at most 32 bytes. Use `owner` for acceptance. " +
-        "Reuse a key to keep an agent identity, not to share a session across roles. Assign independent checks to a different agent from the implementer.\n" +
-        "    A retained key keeps its agent name when the role matches and no other agent reserves it. " +
-        "Legion uses the step's own role claim otherwise and assigns numbered names when necessary, such as `implementer-2`. " +
-        "Steps without keys have separate agents.\n" +
-        "  - List dependencies in `needs` using the plan's document slug: `dispatch://<KEY>/artifact/<slug>#b-<id>`. " +
-        "For example, use `plan-md` for `plan.md`. For a primary document you can use `dispatch://<KEY>/spec#b-<id>`.\n" +
-        "  - In a plan with ordered steps, a task waits for a needed task's separate merge unless its own step attests that input before the merge. " +
-        "Its implementer joins needed work that does not merge separately. Passing an input's own steps does not authorize a merge. " +
-        "Independent tasks can run together. Set `merges` to `true` for a separate merge or `false` to opt out. " +
-        "Without `merges`, a top-level task with work to merge merges separately if no other task needs it. Each merging task has its own retro.\n" +
-        "  - In a task-form plan, changes to a task's text or model apply to its next attempt. A running attempt continues. " +
-        "For a plan with ordered steps, a later version can change a running task's text or separate-merge choice without restarting its current step. " +
-        "Use `running` to find the current step and role before messaging its worker. " +
-        "The `register_plan` result lists tasks, their dependencies and the added tasks. " +
-        "Read `role` on a task-form task. For a plan with ordered steps, `steps: []` can mean the task uses defaults.\n" +
-        "  - Correct every cause of `PLAN_REFUSED`. The result can give examples and a count of further causes. " +
-        "For a plan with ordered steps, keep tasks with implementation work, including unmerged work from earlier runs. " +
-        "A branch, pull request or step run can count as work even if there is no open pull request. " +
-        "Legion refuses changes to finished tasks and plans for work that started before it tracked plans.\n" +
-        "  - Use the same document and a newer version to change the plan. " +
-        "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
-        "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
-        "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's newest plan records experiment group `default` or `owner-alone`, register only a version for the same run that matches it in all but the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other version with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
-        "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
-        "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
-        "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
-        "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
-        "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
-        "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
-        "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
-        "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
-        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
-        "- `escalate (reason)`: Ask your project's controller to act on an agent or help move a tree to `backlog` under the deployment's status-write rules. " +
-        "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
-        "An automatic retry after a daemon restart does not send a second notice.\n" +
-        "\n#### Acceptance and close\n\n" +
-        "- `sign_off (issue, task?)`: For a plan with ordered steps, accept a task in `accepting` on an issue you own. " +
-        "Wait for the task's first step to start before accepting (`SIGNOFF_JOIN_WAITING`). " +
-        "Legion requires `task` when multiple tasks have open steps or multiple are in `accepting` (`TASK_REQUIRED`). " +
-        "Acceptance advances the task but writes no Dispatch status. A non-merging task can finish its steps as `passed` and can still be sent back. " +
-        "A merging task can wait for proof about its joined commits before entering `merging`. " +
-        "New runs open the retro on first entering `merging`. Runs that kept a separate `retro` phase can complete it before merging. " +
-        "A pull request that already merged with no remaining hold needs no merger. " +
-        "A return from `merging` ends the open retro. A later acceptance does not open it again. Check the task record after signing off. " +
-        "On `SIGNOFF_STALE_GENERATION` or `SIGNOFF_STALE_ENTRY`, read the issue and its evidence again before deciding.\n" +
-        "  - Finish issues below yours that are still in the workflow, except those in `verifying`. " +
-        "Finish or end open Dispatch children too, including children running as their own trees: `SIGNOFF_CHILD_OPEN` names them. " +
-        "Prove that the parent's tested base contains every merge it needs from its children. " +
-        "Follow the architect's acceptance procedure if evidence is missing. It specifies who independently decides each check and what proof they need. " +
-        "Missing evidence alone needs no backward move.\n" +
-        "  - When a parent waits in `awaiting_children`, act on its open children. " +
-        "When no open child remains, Legion restores the held start. " +
-        "If the parent's pull request has not merged and the held step is after `implementer`, the task returns to its first step after `implementer`. " +
-        "That step can use a custom role. Read the record again, including when the parent's pull request merged during the wait: a merged parent may still need sign-off.\n" +
-        "- `close_root (issue, reason)`: Request verified close in Dispatch for a root or child you own. " +
-        "Legion queues the request and writes no status itself. Only Dispatch closes the issue, and Legion takes the close from Dispatch's event. " +
-        "Dispatch requires protected delivery and passing checks. It refuses close if a child, an attributed pull request or a defect remains open. " +
-        "It also refuses close if an ask remains unanswered and unresolved. " +
-        "On a `close-refused` notice, use Dispatch's code and reason (`CLOSE_CHILD_OPEN`, `CLOSE_PULL_REQUEST_OPEN`, `CLOSE_DELIVERY_MISSING`, " +
-        "`CLOSE_CHECK_FAILED`, `CLOSE_CHECK_PENDING`, `CLOSE_DEFECT_OPEN` or `CLOSE_ASK_OPEN`) to resolve the hold before calling `close_root` again. " +
-        "On `CLOSE_REVISION_STALE`, read the issue again before deciding.\n" +
-        "\n#### Children\n\n" +
-        "- Before you end a child, preserve its work and tell its architect why. If another issue takes over the work, move the dependents as described below. " +
-        "To stop an active child you manage, use `dispatch issue-update --issue <child> --status backlog` from your proven architect session. " +
-        "The child stays open for verified close. You can return a child parked by your session to `todo` if it can run and the parent is unchanged. " +
-        "To request verified close for a child you own, use `close_root`.\n" +
-        "  - If the child's work was abandoned or superseded, close it as ended. " +
-        "Use the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
-        "The tree of the child, and of each ancestor, is the one the daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
-        "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the child's tree, " +
-        "and before an ancestor whose tree differs from the child's. " +
-        "An ancestor whose key is the child's tree counts as reporting that tree. While the child's tree is known, an ancestor whose tree is unknown, " +
-        "as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the parent's architect. " +
-        "While the child's own tree is unknown, no tree stops the walk. " +
-        "The parent's architect may not end a child that reports itself as a tree root, a child whose key is its own tree, " +
-        "or one whose tree differs from the parent's. " +
-        "Read the child's `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`, then run " +
-        "`dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>`. " +
-        "Say in the reason why the work was abandoned or superseded. The CLI sends one reasoned close request to Dispatch. " +
-        "Dispatch records a cancellation with the request ID and the reason when it finds unfinished work and no open child. " +
-        "It refuses with `CLOSE_CHILD_OPEN` while a child of that child is not done: end that one first. " +
-        "Cancellation leaves the child's tasks in the plan and its check results, and supplies no delivery or passing result. " +
-        "If the reply is lost, read the child: `done` means the close landed. " +
-        "Delivered work whose checks fail or have not run is not ended: fix it and call `close_root`.\n" +
-        "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
-        "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
-        "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
-        "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
-        "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
-        "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before an ended close, move or remove the link of each issue that waits on the child: " +
-        "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
-        "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
-        "Have the worker push any work the carrier needs before you message the child's architect.\n" +
-        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
-        "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
-        "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
-        "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
-        "- Say why in a Dispatch comment on the child; a fold or an ended close also records its reason on the close. Leave children already at `done` unchanged.\n" +
-        "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
-        "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
-        "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
-        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then add its own `legion` label and set it to `todo` in Dispatch: " +
-        "`dispatch issue-update --issue <child> --labels-add legion --status todo`. Admission needs the child's own label. " +
-        "The status confirms the write, not admission. If the child does not start, read its `why` with `read_record`.\n" +
-        "- A child in another project is not yours to start or end. It runs as the top of its own tree in its own project once it has `todo` and the `legion` label. " +
-        "Its own architect or a person moves it.\n" +
-        "- Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch.\n" +
-        "\n### Controller operations\n\n" +
-        "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
-        "It shows GitHub read or App installation failures for repositories Legion has checked. " +
-        "It also lists recorded issues, including each active issue's slot, hold, gate, claims and last turn times. " +
-        "For a done or unrecorded issue, the summary shows detail only if it still has a claim to show. It omits retired claims and, for a done issue, queued claims. " +
-        "For full records, supply exactly one of `issue`, `issues`, `phase` or `settings: true`.\n" +
-        "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
-        "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
-        "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
-        "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
-        "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
-        "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +
-        "A `done` status write is a manual close. " +
-        "On `ISSUE_CHANGED`, read the issue again, decide again and write with its new `last_seq`. " +
-        "After three `ISSUE_CHANGED` refusals for one issue in one turn, wait until the next wake. Say so in your reply.\n" +
-        "- To restart a root:\n" +
-        "  1. Move it to `backlog`.\n" +
-        "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
-        "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
-        "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
-        "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
-        "\n#### Pods\n\n" +
-        "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
-        "Use this instead of deleting the Sandbox, which gives no role time to push. " +
-        "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
-        "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
-        "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
-        "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
-        "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
-        "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
-        "  - An unready repository cache that the replacement needs can also hold the round. " +
-        "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
-        "Legion still checks the cache resources needed for provisioning. " +
-        "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
-        "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
-        "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
-        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
-        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
-        "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
-        "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
-        "No update round opens while paused.\n" +
-        "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
-        "On `POD_UPDATE_DISK_INCOMPATIBLE`, the storage settings cannot reuse the retained disk. " +
-        "Ask the operator to apply the selection the refusal names, or to restore compatible storage settings, and retry after that configuration is active. " +
-        "This request opens no new round, replaces no pod and deletes no disk.\n" +
-        "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
-        "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
-        "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
-        "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +
-        "On `POD_UPDATE_NOT_RECORDED` or `POD_UPDATE_FAILED`, check the claims' `updateRound` before retrying. The round can still open.\n" +
-        "\n#### Agents\n\n" +
-        "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
-        "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
-        "`stop` and `retry` return the claim state: queued, starting, running, failed to start or exhausted. An exhausted agent used up its restarts. " +
-        "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
-        "- `stop`: Stop the agent immediately, including in a turn. Its claim becomes queued and keeps its recorded session. " +
-        "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. " +
-        "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
-        "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
-        "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
-        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
-        "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
-        "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
-        "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
-        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of an agent that is queued, failed to start or is exhausted. " +
-        "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked `inTurn`.\n" +
-        "- `fresh_session`: Replace the session of an agent that needs recovery. The old conversation is lost. " +
-        "Legion can restart a claim marked `inTurn` with no live process and return the task from its interrupted turn. " +
-        "It also reaches a claim that is starting and has not reported ready.\n" +
-        "If a phase worker owes no task, Legion tries to start its current phase. Read `read_state` for a launch in progress or queued. " +
-        "An empty result means the launch started or was queued, not that the agent is running. " +
-        "If `phaseNotRestarted` names an admission wait, a claim that failed to start or is exhausted keeps that state until a slot opens. " +
-        "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
-        "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
-        "A missing or unreadable process record is not proof that the process is gone.\n\n" +
-        "\n#### Project controls\n\n" +
-        "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
-        "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
-        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
-        "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
-        "- `resume`: End the project's pause, including one the operator started. " +
-        "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
-        "Roles on issues in `backlog` stay stopped. " +
-        "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
-        "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
-        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
-        "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
-        "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
-        "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +
-        "\n#### Intake give-ups\n\n" +
-        "- `replay_give_up`: Retry messages that Legion could not decode, or that failed too many times when it tried to apply them. " +
-        "Replay after a fix for the recorded error is running. Legion processes the messages as live deliveries without publishing them again. " +
-        "Select one ID with `giveUp`, or select open records with `consumer` and `throughSeq`. Replaying by ID can undo a discard. " +
-        "Legion tries at most 100 records in stream order and continues past failures. " +
-        "The result lists each outcome and the number of open records left in the selection. " +
-        "`applied`, `already applied` and `no fact` close a record. `failed` returns the new error and Legion tries to store it. " +
-        "An open record stays open. A discarded record stays discarded.\n" +
-        "- `discard_give_up`: Close records that can never apply without applying them. Use the same selection as replay. " +
-        "Give a nonblank reason of at most 2,048 characters. The result lists the IDs it closed. " +
-        "Replay refuses a record that an earlier replay closed. Discard refuses any closed record. " +
-        "If a replay holds the record, wait for its result before trying again. These operations require a daemon that runs intake.\n\n",
-    }),
+    description:
+      "### Controller operations\n\n" +
+      "read_build reports the package and version this process loaded and the API contract it supports. " +
+      "Cite that version instead of the version at a path on disk. " +
+      "If Legion cannot read the daemon's contract, `daemonContract` is null and `daemonContractNote` explains why.\n\n" +
+      "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
+      "It shows GitHub read or App installation failures for repositories Legion has checked. " +
+      "It also lists recorded issues, including each active issue's slot, hold, gate, claims and last turn times. " +
+      "For a done or unrecorded issue, the summary shows detail only if it still has a claim to show. It omits retired claims and, for a done issue, queued claims. " +
+      "For full records, supply exactly one of `issue`, `issues`, `phase` or `settings: true`.\n" +
+      "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
+      "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
+      "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
+      "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
+      "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
+      "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
+      "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +
+      "A `done` status write is a manual close. " +
+      "On `ISSUE_CHANGED`, read the issue again, decide again and write with its new `last_seq`. " +
+      "After three `ISSUE_CHANGED` refusals for one issue in one turn, wait until the next wake. Say so in your reply.\n" +
+      "- To restart a root:\n" +
+      "  1. Move it to `backlog`.\n" +
+      "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
+      "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
+      "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
+      "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
+      "\n#### Pods\n\n" +
+      "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
+      "Use this instead of deleting the Sandbox, which gives no role time to push. " +
+      "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
+      "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
+      "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
+      "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
+      "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
+      "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
+      "  - An unready repository cache that the replacement needs can also hold the round. " +
+      "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
+      "Legion still checks the cache resources needed for provisioning. " +
+      "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
+      "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
+      "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
+      "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
+      "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
+      "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
+      "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
+      "No update round opens while paused.\n" +
+      "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
+      "On `POD_UPDATE_DISK_INCOMPATIBLE`, the storage settings cannot reuse the retained disk. " +
+      "Ask the operator to apply the selection the refusal names, or to restore compatible storage settings, and retry after that configuration is active. " +
+      "This request opens no new round, replaces no pod and deletes no disk.\n" +
+      "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
+      "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
+      "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
+      "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +
+      "On `POD_UPDATE_NOT_RECORDED` or `POD_UPDATE_FAILED`, check the claims' `updateRound` before retrying. The round can still open.\n" +
+      "\n#### Agents\n\n" +
+      "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
+      "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
+      "`stop` and `retry` return the claim state: queued, starting, running, failed to start or exhausted. An exhausted agent used up its restarts. " +
+      "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
+      "- `stop`: Stop the agent immediately, including in a turn. Its claim becomes queued and keeps its recorded session. " +
+      "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. " +
+      "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
+      "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
+      "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
+      "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
+      "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
+      "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
+      "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
+      "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of an agent that is queued, failed to start or is exhausted. " +
+      "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked `inTurn`.\n" +
+      "- `fresh_session`: Replace the session of an agent that needs recovery. The old conversation is lost. " +
+      "Legion can restart a claim marked `inTurn` with no live process and return the task from its interrupted turn. " +
+      "It also reaches a claim that is starting and has not reported ready.\n" +
+      "If a phase worker owes no task, Legion tries to start its current phase. Read `read_state` for a launch in progress or queued. " +
+      "An empty result means the launch started or was queued, not that the agent is running. " +
+      "If `phaseNotRestarted` names an admission wait, a claim that failed to start or is exhausted keeps that state until a slot opens. " +
+      "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
+      "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
+      "A missing or unreadable process record is not proof that the process is gone.\n\n" +
+      "\n#### Project controls\n\n" +
+      "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
+      "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
+      "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
+      "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
+      "- `resume`: End the project's pause, including one the operator started. " +
+      "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
+      "Roles on issues in `backlog` stay stopped. " +
+      "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
+      "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
+      "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
+      "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
+      "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
+      "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +
+      "\n#### Intake give-ups\n\n" +
+      "- `replay_give_up`: Retry messages that Legion could not decode, or that failed too many times when it tried to apply them. " +
+      "Replay after a fix for the recorded error is running. Legion processes the messages as live deliveries without publishing them again. " +
+      "Select one ID with `giveUp`, or select open records with `consumer` and `throughSeq`. Replaying by ID can undo a discard. " +
+      "Legion tries at most 100 records in stream order and continues past failures. " +
+      "The result lists each outcome and the number of open records left in the selection. " +
+      "`applied`, `already applied` and `no fact` close a record. `failed` returns the new error and Legion tries to store it. " +
+      "An open record stays open. A discarded record stays discarded.\n" +
+      "- `discard_give_up`: Close records that can never apply without applying them. Use the same selection as replay. " +
+      "Give a nonblank reason of at most 2,048 characters. The result lists the IDs it closed. " +
+      "Replay refuses a record that an earlier replay closed. Discard refuses any closed record. " +
+      "If a replay holds the record, wait for its result before trying again. These operations require a daemon that runs intake.\n\n",
     defaultInactive: true,
     parameters: toolSchema(pi),
-    execute: async (_id, parameters, signal, onUpdate, context) => {
-      const restart: DaemonRestartRetry = {
-        ...restartClock,
-        ...(signal === undefined ? {} : { signal }),
-        onRetrying: (message) => {
-          if (typeof onUpdate === "function") {
-            onUpdate({ content: [{ type: "text", text: message }], details: {} });
-          }
-        },
-      };
+    execute: async (_id, parameters, _signal, _onUpdate, context) => {
       try {
         const active = session(context);
         const operation = requiredString(parameters, "legion", "op");
-        if (!OPERATIONS[active.kind].includes(operation)) {
-          throw new Error(
-            `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
-          );
-        }
-        if (active.kind !== "controller" && isPhaseOp(operation)) {
-          const answer = await executePhaseOp(
-            {
-              daemon: daemon(),
-              claim: active,
-              build: BUILD,
-              handoffReport,
-              branchHead,
-              dispatch: () => dispatch(active.sessionID),
-              restart,
-              onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
-              ...(deps.tellAgent === undefined ? {} : { tellAgent: deps.tellAgent }),
-              publishWait: deps.publishWait,
-              ...(deps.env === undefined ? {} : { env: deps.env }),
-            },
-            parameters
-          );
-          if (operation === "ready_for_update") onUpdateAnswered(context);
-          return jsonSuccess(answer);
+        if (!OPERATIONS.includes(operation)) {
+          throw new Error(`${operation} is not available to a controller session`);
         }
         assertOperationInput(parameters, operation);
-        if (operation === "read_goal_context") {
-          if (
-            active.kind !== "architect" ||
-            active.issue !== active.tree ||
-            context.agent?.kind === "sub"
-          ) {
-            throw new Error("read_goal_context is available only to the registered root architect");
-          }
-          const requested = parameters.part;
-          const part = OMITTED_PARTS.find((option) => option === requested);
-          if (part === undefined) {
-            throw new Error("read_goal_context requires part: tasks, headlines, or unlinked");
-          }
-          const after =
-            parameters.after === undefined
-              ? undefined
-              : requiredString(parameters, operation, "after");
-          const { claimToken, secret, tree: root } = active;
-          const lines = await withBound(async (deadline) => {
-            const reading = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
-            const goal = await readGoalState(daemon(reading), { claimToken, secret }, root);
-            if (goal.state.issues[root]?.goal === undefined)
-              throw new Error(`${root} has no open goal`);
-            const board = await dispatch(active.sessionID, {
-              deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
-              retryNoRoute: false,
-              signal: reading,
-            });
-            if (board === undefined) throw new Error("this session has no Dispatch configuration");
-            return await omittedRecords(
-              { root, ...goal, dispatch: board, now: Date.now },
-              part,
-              after
-            );
-          }, GOAL_CONTEXT_DEADLINE_MS);
-          return toolSuccess(lines.join("\n"), { lines });
-        }
         const client = daemon();
-        if (active.kind === "controller") {
-          if (operation === "read_build") {
-            return jsonSuccess(await readBuild({ daemon: client, build: BUILD }));
-          }
-          if (operation === "read_state")
-            return readState(await client.state(active.reader), parameters);
-          if (isAgentAction(operation)) {
-            const claim = requiredString(parameters, operation, "claim");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, { grantId, claim });
-          }
-          if (operation === "pause") {
-            const reason = requiredString(parameters, operation, "reason");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.projectPause({ grantId, reason }));
-          }
-          if (operation === "resume") {
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.projectResume({ grantId }));
-          }
-          if (operation === "set_p0_bound" || operation === "clear_p0_bound") {
-            const reason = requiredString(parameters, operation, "reason");
-            if (operation === "clear_p0_bound") {
-              const { grantId } = await controllerGrant(active.sessionID);
-              return jsonSuccess(await client.p0BoundClear({ grantId, reason }));
-            }
-            const { bound, unbounded } = parameters;
-            if ((bound === undefined) === (unbounded !== true)) {
-              throw new Error(
-                "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both"
-              );
-            }
-            const checked = bound === undefined ? undefined : LegionP0BoundNumber.safeParse(bound);
-            if (checked !== undefined && !checked.success) {
-              throw new Error("set_p0_bound's bound is a whole number from 1 to 2147483647");
-            }
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(
-              await client.p0Bound(
-                checked === undefined
-                  ? { grantId, unbounded: true, reason }
-                  : { grantId, bound: checked.data, reason }
-              )
-            );
-          }
-          if (operation === "replay_give_up") {
-            const selection = giveUpSelection(parameters, operation);
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.intakeReplay({ grantId, ...selection }));
-          }
-          if (operation === "discard_give_up") {
-            const selection = giveUpSelection(parameters, operation);
-            const reason = requiredString(parameters, operation, "reason");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
-          }
-          if (operation === "replace_pod") {
-            const issue = requiredString(parameters, operation, "issue");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
-          }
-          throw new Error(`Unsupported legion operation: ${operation}`);
+        if (operation === "read_build") {
+          return jsonSuccess(await readBuild({ daemon: client, build: BUILD }));
         }
-        switch (operation) {
-          case "register_plan": {
-            const issue = requiredString(parameters, operation, "issue");
-            const reference = requiredString(parameters, operation, "artifactId");
-            const version = parameters.version;
-            if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
-              throw new Error("register_plan requires a positive integer version");
-            }
-            const cancellations = LegionPlanRegisterRequest.shape.cancellations.parse(
-              parameters.cancellations
-            );
-            const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
-            const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
-            const artifactId = await documentIdOf(dispatch, issue, reference);
-            const taken = await retryWhileDaemonRestarts(
-              "register_plan",
-              async () =>
-                client.planRegister({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  artifactId,
-                  version,
-                  ...(cancellations === undefined ? {} : { cancellations }),
-                  ...(transfers === undefined ? {} : { transfers }),
-                  ...(archives === undefined ? {} : { archives }),
-                }),
-              restart
-            );
-            return jsonSuccess(taken);
-          }
-          case "take_task": {
-            const issue = requiredString(parameters, operation, "issue");
-            const task = requiredString(parameters, operation, "task");
-            return jsonSuccess(
-              await retryWhileDaemonRestarts(
-                "take_task",
-                async () =>
-                  client.taskTake({ grantId: await mintClaimGrant(client, active), issue, task }),
-                restart
-              )
-            );
-          }
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
-              restart
-            );
-            return jsonSuccess({});
-          }
-          case "sign_off": {
-            const issue = requiredString(parameters, operation, "issue");
-            const task = namedTask(parameters, operation);
-            await retryWhileDaemonRestarts(
-              "sign_off",
-              async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
-              restart
-            );
-            return jsonSuccess({});
-          }
-          case "withdraw_defect": {
-            const issue = requiredString(parameters, operation, "issue");
-            const defect = requiredString(parameters, operation, "defect");
-            const reason = requiredString(parameters, operation, "reason");
-            const grantId = await mintClaimGrant(client, active);
-            return jsonSuccess(await client.withdrawDefect({ grantId, issue, defect, reason }));
-          }
-          case "close_root": {
-            const grantId = await mintClaimGrant(client, active);
-            await client.rootClose({
-              grantId,
-              issue: requiredString(parameters, operation, "issue"),
-              reason: requiredString(parameters, operation, "reason"),
-            });
-            return jsonSuccess({});
-          }
-          default:
-            throw new Error(`Unsupported legion operation: ${operation}`);
+        if (operation === "read_state")
+          return readState(await client.state(active.reader), parameters);
+        if (isAgentAction(operation)) {
+          const claim = requiredString(parameters, operation, "claim");
+          const { grantId } = await controllerGrant(active.sessionID);
+          return await agentAction(client, operation, { grantId, claim });
         }
+        if (operation === "pause") {
+          const reason = requiredString(parameters, operation, "reason");
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(await client.projectPause({ grantId, reason }));
+        }
+        if (operation === "resume") {
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(await client.projectResume({ grantId }));
+        }
+        if (operation === "set_p0_bound" || operation === "clear_p0_bound") {
+          const reason = requiredString(parameters, operation, "reason");
+          if (operation === "clear_p0_bound") {
+            const { grantId } = await controllerGrant(active.sessionID);
+            return jsonSuccess(await client.p0BoundClear({ grantId, reason }));
+          }
+          const { bound, unbounded } = parameters;
+          if ((bound === undefined) === (unbounded !== true)) {
+            throw new Error(
+              "set_p0_bound requires bound, a whole number from 1 to 2147483647, or unbounded true, not both"
+            );
+          }
+          const checked = bound === undefined ? undefined : LegionP0BoundNumber.safeParse(bound);
+          if (checked !== undefined && !checked.success) {
+            throw new Error("set_p0_bound's bound is a whole number from 1 to 2147483647");
+          }
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(
+            await client.p0Bound(
+              checked === undefined
+                ? { grantId, unbounded: true, reason }
+                : { grantId, bound: checked.data, reason }
+            )
+          );
+        }
+        if (operation === "replay_give_up") {
+          const selection = giveUpSelection(parameters, operation);
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(await client.intakeReplay({ grantId, ...selection }));
+        }
+        if (operation === "discard_give_up") {
+          const selection = giveUpSelection(parameters, operation);
+          const reason = requiredString(parameters, operation, "reason");
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
+        }
+        if (operation === "replace_pod") {
+          const issue = requiredString(parameters, operation, "issue");
+          const { grantId } = await controllerGrant(active.sessionID);
+          return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
+        }
+        throw new Error(`Unsupported legion operation: ${operation}`);
       } catch (error) {
         return toolFailure(error);
       }

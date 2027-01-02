@@ -4,11 +4,10 @@ import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { postmortem } from "@oh-my-pi/pi-utils";
-import { createClaimSession } from "../src/claim-session";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
 
-const { HOST_STOP_PANE_KIND = "pane", HOST_STOP_PANE_READY = "at-stop" } = process.env;
+const { HOST_STOP_PANE_READY = "at-stop" } = process.env;
 const SESSION = "ses_host_stop_pane";
 
 const say = (line: string): void => {
@@ -29,11 +28,7 @@ const daemon = createLegionDaemonClient("http://daemon.test", {
   fetch: (async (input) => {
     const route = new URL(input.toString()).pathname;
     if (route === "/healthz") return fixture("health.json");
-    if (route === "/legion/v1/claims/register") {
-      return fixture(
-        HOST_STOP_PANE_KIND === "controller" ? "register-controller.json" : "register.json"
-      );
-    }
+    if (route === "/legion/v1/claims/register") return fixture("register-controller.json");
     if (route === "/legion/v1/claims/ready") {
       if (HOST_STOP_PANE_READY === "at-stop") await stopBegan.promise;
       return Response.json({ error: "this claim's process was retired" }, { status: 409 });
@@ -76,18 +71,11 @@ const context = {
 const transcript = { sessionFile: "/sessions/-x/host-stop-pane/Worker.jsonl", agentId: SESSION };
 
 say("ready");
-const claimed =
-  HOST_STOP_PANE_KIND === "controller"
-    ? createControllerSession({
-        ...host,
-        daemon: () => daemon,
-        persistedTranscript: async () => transcript,
-        pi: {} as PiApi,
-      }).handleSessionStart(context)
-    : createClaimSession({
-        ...host,
-        daemon: () => daemon,
-        persistedTranscript: async () => transcript,
-      }).bootstrap(context);
+const claimed = createControllerSession({
+  ...host,
+  daemon: () => daemon,
+  persistedTranscript: async () => transcript,
+  pi: {} as PiApi,
+}).handleSessionStart(context);
 claimed.catch((error: unknown) => say(`failed: ${String(error)}`));
 setInterval(() => undefined, 2 ** 30);

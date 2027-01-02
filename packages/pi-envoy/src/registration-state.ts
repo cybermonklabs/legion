@@ -15,7 +15,6 @@ import {
   type SubscribeResult,
   UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport";
-import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger, type Hold } from "./hand-back-ledger";
 import { createListenerReads, type InterestRead, type RoleHolderRead } from "./listener-reads";
 import type { RoleTopicFollows } from "./role-topics";
@@ -97,7 +96,6 @@ export interface LeftHold {
 
 interface RoleReassertion {
   readonly decided: boolean;
-  readonly regain?: RoleRegainReason;
   readonly lostTo?: string;
 }
 
@@ -126,7 +124,7 @@ export interface TaskHandle {
       readonly retryState?: RoleClaimRetryState;
     }
   ) => Promise<RoleClaimOutcome>;
-  readonly reassertRole: (role: string, afterOutage: boolean) => Promise<RoleReassertion>;
+  readonly reassertRole: (role: string) => Promise<RoleReassertion>;
   readonly noteNoticesClosed: (role: string) => void;
 
   readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
@@ -541,7 +539,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
     };
 
-    const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
+    const reassertRole = async (role: string): Promise<RoleReassertion> => {
       const id = actingFor();
       guard();
       const topic = ROLE_TOPIC_PREFIX + role;
@@ -558,7 +556,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (!stillHolds()) return { decided: false };
       if (roleHeldBy(holding, id, clientInstanceID)) {
         keepHold({ topic, id });
-        return afterOutage ? { decided: true, regain: "reregistered" } : { decided: true };
+        return { decided: true };
       }
       const result = await sendClaim({ sessionID: id, role, soft: true });
       guard();
@@ -587,7 +585,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         sessionID: id,
         previousHolder: holding?.holder ?? null,
       });
-      return { decided: true, regain: "reclaimed" };
+      return { decided: true };
     };
 
     let startReleased: (() => void) | undefined;

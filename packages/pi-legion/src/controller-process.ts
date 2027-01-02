@@ -1,5 +1,5 @@
 export function controllerProcess(env: NodeJS.ProcessEnv): boolean {
-  return env.LEGION_CONTROLLER === "1" && env.LEGION_TREE === undefined;
+  return env.LEGION_CONTROLLER === "1";
 }
 
 export function daemonLaunchedController(env: NodeJS.ProcessEnv): boolean {

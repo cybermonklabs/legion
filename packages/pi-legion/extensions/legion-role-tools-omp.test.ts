@@ -17,10 +17,6 @@ import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 
 const { skip, setup } = ompNatsGuard();
 
-const TREE = "TOOLS-1";
-
-type Role = "architect" | "reviewer" | "merger";
-
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
@@ -44,21 +40,15 @@ afterEach(async () => {
 
 async function toolsPane(
   run: { readonly binary: string; readonly nats: string },
-  pane: { readonly role: Role; readonly root: boolean },
   replies: readonly Reply[]
 ): Promise<LegionPane> {
-  const { role, root } = pane;
-  const issue = root ? TREE : "TOOLS-2";
   return runLegionPane(
     run.binary,
     replies,
     {
       name: "tools",
       nats: run.nats,
-      role,
-      tree: TREE,
-      issue,
-      prompt: `Check the ${role} pane's tools on ${issue}.`,
+      prompt: "Check the controller pane's tools.",
       env: {
         JJ_USER: "Legion Test",
         JJ_EMAIL: "legion-test@example.invalid",
@@ -107,10 +97,10 @@ async function expectEverySucceeded(pane: LegionPane, count: number): Promise<To
 }
 
 test.skipIf(skip)(
-  "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
+  "a controller runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await toolsPane(setup(), { role: "architect", root: true }, [
+    const pane = await toolsPane(setup(), [
       [call("bash", { command: "jj log" })],
       [call("bash", { command: "cat /proc/self/cgroup" })],
       ...SCRATCH_TURNS,
@@ -118,26 +108,6 @@ test.skipIf(skip)(
     const [jjLog, cgroup] = await expectEverySucceeded(pane, 6);
     expect(jjLog?.text).toContain("role tools scratch");
     expect(cgroup?.text).toMatch(/^\d+:.*:/m);
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "a reviewer writes, reads and edits a file; jj undo --help runs",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await toolsPane(setup(), { role: "reviewer", root: false }, SCRATCH_TURNS);
-    await expectEverySucceeded(pane, 4);
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "a merger writes, reads and edits a file; jj undo --help runs",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await toolsPane(setup(), { role: "merger", root: false }, SCRATCH_TURNS);
-    await expectEverySucceeded(pane, 4);
   },
   COLD_PANE_GUARD_MS
 );
