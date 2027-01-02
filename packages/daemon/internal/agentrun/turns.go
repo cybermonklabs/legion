@@ -430,8 +430,8 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 func (r *runner) hadPrompt(t *turn, late bool) bool {
 	name := commandIn(t.blocks)
 	switch {
-	case r.unmarked() && (t.worked || t.ending != nil && t.answered()):
-		return true
+	case r.unmarked():
+		return t.worked || t.ending != nil && t.answered()
 	case !t.sent || t.ending == nil || t.ending.Reason == launcherwire.EndReasonInterrupted:
 		return false
 	case r.commands[name]:

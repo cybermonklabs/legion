@@ -118,17 +118,30 @@ func TestTheSpecOfAProgramOfAFileCarriesItsFile(t *testing.T) {
 	}
 }
 
-func TestAProgramOfAFileSetsNoVariableOfTheRuntime(t *testing.T) {
+func TestAProgramOfAFileSetsNoVariableOfThePod(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		launch shimwire.LauncherProgramFile
 		want   string
 	}{
-		"in its environment":            {shimwire.LauncherProgramFile{Environment: map[string]string{"GH_TOKEN": "x"}}, "GH_TOKEN"},
-		"for the text of its role":      {shimwire.LauncherProgramFile{RoleText: "XDG_STATE_HOME"}, "XDG_STATE_HOME"},
-		"control: variables of its own": {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "x"}, RoleText: "HELPER_ROLE"}, ""},
+		"in its environment":                {shimwire.LauncherProgramFile{Environment: map[string]string{"GH_TOKEN": "x"}}, "GH_TOKEN"},
+		"for the text of its role":          {shimwire.LauncherProgramFile{RoleText: "XDG_STATE_HOME"}, "XDG_STATE_HOME"},
+		"the command for the model key":     {shimwire.LauncherProgramFile{Environment: map[string]string{"LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE": "/missing"}}, "LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
+		"a variable of the worker image":    {shimwire.LauncherProgramFile{Environment: map[string]string{"HOME": "/tmp"}}, "HOME"},
+		"a name of provider_keys":           {shimwire.LauncherProgramFile{RoleText: "HELPER_MODELS"}, "HELPER_MODELS"},
+		"from one that no role has":         {shimwire.LauncherProgramFile{Environment: map[string]string{"HELPER_ROOT": "$HELPER_STATE/x"}}, "$HELPER_STATE"},
+		"skills below one that no role has": {shimwire.LauncherProgramFile{Skills: "$HELPER_STATE/skills"}, "$HELPER_STATE"},
+		"control: variables of its own": {shimwire.LauncherProgramFile{
+			Environment: map[string]string{"HELPER_ROOT": "$XDG_STATE_HOME/$$1", "HELPER_URL": "$OPERATOR_URL", "HELPER_KEY_FILE": "$LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"},
+			RoleText:    "HELPER_ROLE", Skills: "$HELPER_ROOT/skills",
+		}, ""},
 	} {
-		err := checkProgramVariables(map[runtime.Backend]config.AgentProgram{"helper": {File: "/etc/legion/helper.yaml", ProgramFile: runtime.ProgramFile{Launch: tc.launch}}})
+		_, err := checkOperatorConfig(config.Config{
+			ModelKeyCommand: "cat /etc/model-key",
+			ProviderKeys:    []config.ProviderKey{{Env: "HELPER_MODELS", Secret: "helper-models"}},
+			AgentPrograms:   map[runtime.Backend]config.AgentProgram{"helper": {File: "/etc/legion/helper.yaml", ProgramFile: runtime.ProgramFile{Launch: tc.launch}}},
+			Runtime:         config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{Pod: config.PodConfig{Env: map[string]string{"OPERATOR_URL": "http://models"}}}},
+		}, func(string) (string, bool) { return "", false })
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "/etc/legion/helper.yaml")) {
 			t.Errorf("%s: the answer is %v, want a refusal of %q with the file", name, err, tc.want)
 		}

@@ -18,16 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 )
 
-// conversationsDir holds one file for each conversation, in the state directory of the role. Its name is Legion's ID of
-// the conversation, and it holds the program's own ID.
 const conversationsDir = "legion-conversations"
 
-// maxLine bounds one line of the program, as acpclient does.
 const maxLine = 10 << 20
 
-// ids are the two IDs of each conversation. Legion, Envoy and Dispatch know a conversation by a UUID of Legion's own,
-// because Dispatch takes no other and two pods can run programs that give the same ID. The program knows it by the ID
-// that it gave.
 type ids struct {
 	directory string
 	mu        sync.Mutex
@@ -64,7 +58,6 @@ func (i *ids) program(ours string) (string, bool) {
 	return theirs, known
 }
 
-// legion gives Legion's ID of the program's conversation, and saves a new one before anybody hears of it.
 func (i *ids) legion(theirs string) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -77,6 +70,17 @@ func (i *ids) legion(theirs string) (string, error) {
 	}
 	i.theirs[ours], i.ours[theirs] = theirs, ours
 	return ours, nil
+}
+
+func (i *ids) forget(ours string) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	delete(i.ours, i.theirs[ours])
+	delete(i.theirs, ours)
+	if err := os.Remove(filepath.Join(i.directory, ours)); err != nil {
+		return err
+	}
+	return syncDirectory(i.directory)
 }
 
 func save(directory, name, content string) error {
@@ -92,7 +96,18 @@ func save(directory, name, content string) error {
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(written, filepath.Join(directory, name))
+	if err := os.Rename(written, filepath.Join(directory, name)); err != nil {
+		return err
+	}
+	return errors.Join(syncDirectory(directory), syncDirectory(filepath.Dir(directory)))
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }
 
 type translated struct {
@@ -157,8 +172,6 @@ func (t *translated) Write(from []byte) (int, error) {
 	}
 }
 
-// renamed gives the line of ACP with the ID of its conversation replaced by what to gives. A line that names no
-// conversation stays as it is.
 func renamed(line []byte, to func(string) (string, error)) ([]byte, error) {
 	var message map[string]json.RawMessage
 	if json.Unmarshal(line, &message) != nil {

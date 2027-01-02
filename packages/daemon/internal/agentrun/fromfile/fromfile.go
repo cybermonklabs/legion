@@ -141,7 +141,7 @@ func (p *Program) open(ctx context.Context, conn *acpclient.Conn, id string) (*a
 	}
 	session, err := conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: p.settings.Directory, McpServers: servers})
 	if errors.Is(err, acpclient.ErrNoSession) {
-		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
+		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, errors.Join(err, p.ids.forget(id)))
 	}
 	return session, err
 }

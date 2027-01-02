@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -77,7 +76,8 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
 		audience = broker.ExchangeAudience
 	}
-	if err := checkProgramVariables(cfg.AgentPrograms); err != nil {
+	exchange := sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)
+	if err := checkProgramFiles(cfg, names, exchange); err != nil {
 		return nil, err
 	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
@@ -85,20 +85,17 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
 	blockWork := microVM != nil && microVM.BlockWork != nil
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, exchange, blockWork); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil
 }
 
-func checkProgramVariables(programs map[runtime.Backend]config.AgentProgram) error {
-	owned := rolestart.RuntimeOwned()
-	for _, name := range slices.Sorted(maps.Keys(programs)) {
-		program := programs[name]
-		for _, variable := range append(slices.Sorted(maps.Keys(program.Launch.Environment)), program.Launch.RoleText) {
-			if owned[variable] {
-				return fmt.Errorf("agent_programs.%s: the file %s sets %s, which Legion's runtime sets in every pod", name, program.File, variable)
-			}
+func checkProgramFiles(cfg config.Config, launchSecrets []string, exchange sandbox.PodExchange) error {
+	for _, name := range slices.Sorted(maps.Keys(cfg.AgentPrograms)) {
+		program := cfg.AgentPrograms[name]
+		if err := sandbox.CheckProgramFile(program.Launch, sandbox.Pod(cfg.Runtime.Kubernetes.Pod), providerSecretKeys(cfg.ProviderKeys), launchSecrets, exchange); err != nil {
+			return fmt.Errorf("agent_programs.%s: the file %s %w", name, program.File, err)
 		}
 	}
 	return nil

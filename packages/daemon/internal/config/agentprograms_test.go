@@ -110,7 +110,11 @@ func TestAWrongFileOfAProgramIsRefused(t *testing.T) {
 		"a wrong name of a variable":   {change("HELPER_ROOT:", "HELPER-ROOT:"), "HELPER-ROOT"},
 		"a key in the file":            {change("HELPER_ROOT:", "HELPER_API_KEY:"), "HELPER_API_KEY"},
 		"a file as role-text":          {change("role-text: HELPER_ROLE", "role-text: /etc/role.md"), "/etc/role.md"},
+		"a key as role-text":           {change("role-text: HELPER_ROLE", "role-text: ANTHROPIC_API_KEY"), "ANTHROPIC_API_KEY"},
 		"skills below no directory":    {change("$HELPER_ROOT/skills", ".agents/skills"), ".agents/skills"},
+		"skills below a dollar sign":   {change("$HELPER_ROOT/skills", "$$HELPER_ROOT/skills"), "$$HELPER_ROOT/skills"},
+		"skills below no known path":   {change("$HELPER_ROOT/skills", "$LEGION_ISSUE/skills"), "$LEGION_ISSUE/skills"},
+		"skills below a relative path": {change("$XDG_STATE_HOME/helper", "helper"), "$HELPER_ROOT/skills"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
