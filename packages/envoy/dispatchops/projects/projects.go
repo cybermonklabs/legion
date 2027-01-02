@@ -33,7 +33,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 		Sight:         routing.SightPath,
 		OnRequestPool: true,
 		Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		Refusals:      []apicode.Refusal{undeclaredKey, projectMissing},
+		Refusals:      []apicode.Refusal{inputInvalid, projectMissing},
 	},
 })
 
@@ -63,7 +63,7 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 })
 
 var (
-	undeclaredKey    = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	inputInvalid     = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	ownerBusy        = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	projectMissing   = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 	sourceInvalid    = apicode.Refusal{Condition: apicode.SourceInputInvalid, Code: apicode.SourceInput}
@@ -82,7 +82,7 @@ func sourceWrite(refusals ...apicode.Refusal) routing.Policy {
 		Sight:     routing.SightProjectSettings,
 		Scope:     routing.ScopeProject,
 		ProjectOf: routing.ProjectPathProject,
-		Refusals:  append([]apicode.Refusal{undeclaredKey, ownerBusy}, refusals...),
+		Refusals:  append([]apicode.Refusal{inputInvalid, ownerBusy}, refusals...),
 	}
 }
 
@@ -153,7 +153,7 @@ type DaemonPart struct {
 
 type Daemon struct {
 	StateURL  string      `json:"state_url"`
-	CreatedBy model.Actor `json:"created_by" doc:"Who first named a daemon for the project."`
+	CreatedBy model.Actor `json:"created_by"`
 	UpdatedAt time.Time   `json:"updated_at"`
 }
 
