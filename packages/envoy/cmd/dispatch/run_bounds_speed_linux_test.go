@@ -402,7 +402,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		env = append(env, runBoundsDelayPathEnv+"="+fixed, runBoundsDelayFileEnv+"="+delayFile)
 	}
 	var explains explainLog
-	explaining := os.Getenv(speedExplainEnv) == "1"
+	explaining := os.Getenv(speedExplainEnv) != "0"
 	if explaining {
 		var err error
 		if explains, err = s.explainSlowStatements(t); err != nil {
