@@ -85,12 +85,13 @@ jobs:
           set -euo pipefail
           testlogs=$(bazel info --config=ci bazel-testlogs)
           log=$testlogs/scripts/composed_workflows_test/test.log
+          deadline=(--test_timeout=1800 "--run_under=//bazel/sh:test_path_ci $GITHUB_WORKSPACE/.github/scripts/infra-3570-case-deadline.sh 1500")
           run_case() {
             local name=$1 case_name=$2 test=$3 want=$4 expect=$5
             shift 5
             local status=0 started=$SECONDS
-            bazel test --config=ci --nocache_test_results --test_output=errors //scripts:composed_workflows_test \
-              --test_arg=--cases --test_arg="$case_name" "$@" || status=$?
+            bazel test --config=ci --nocache_test_results --test_output=errors "${deadline[@]}" //scripts:composed_workflows_test \
+              --test_arg=--cases --test_arg="$case_name" "$@" </dev/null || status=$?
             cp "$log" "$RUNNER_TEMP/evidence/$name.log" || : > "$RUNNER_TEMP/evidence/$name.log"
             printf '%s\tbazel exit %s after %s s\n' "$name" "$status" "$((SECONDS - started))" | tee -a "$RUNNER_TEMP/evidence/cases.txt"
             if [[ $want == pass && $status -ne 0 ]]; then

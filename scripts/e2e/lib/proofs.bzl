@@ -257,7 +257,7 @@ def live_proofs():
         script = "composed-workflows.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
-        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH", "LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",

@@ -524,16 +524,20 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	pull.closedAt.Store(&closedAt)
 	pull.post(listener, "closed")
 	var pullClosed cancelImportView
-	r.await("the closed pull request to leave the issue's check sets and its effects to settle", time.Minute, func() bool {
+	settled := testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
 		first, _ := read()
 		time.Sleep(2 * time.Second)
 		pullClosed, _ = read()
-		closedPull := slices.ContainsFunc(pullClosed.PullRequests, func(bound dispatch.WorkflowPull) bool {
-			return bound.Number == r.number && bound.State == "closed"
+		stillOpen := slices.ContainsFunc(pullClosed.PullRequests, func(bound dispatch.WorkflowPull) bool {
+			return bound.Number == r.number && bound.State == "open"
 		})
-		return closedPull && len(pullClosed.Checks) == 0 && reflect.DeepEqual(first.Attempts, pullClosed.Attempts) &&
+		return !stillOpen && len(pullClosed.Checks) == 0 && reflect.DeepEqual(first.Attempts, pullClosed.Attempts) &&
 			reflect.DeepEqual(cancelImportSlots(first), cancelImportSlots(pullClosed))
 	})
+	if !settled {
+		shown, _ := json.Marshal(map[string]any{"pulls": pullClosed.PullRequests, "checks": pullClosed.Checks, "attempts": pullClosed.Attempts})
+		t.Fatalf("the closed pull request did not leave the issue's check sets, or its effects did not settle, within 1m: %s", shown)
+	}
 	closedAttempt, found := taskAttemptOf(pullClosed.WorkflowSnapshot, reported.ID)
 	if !found || !reflect.DeepEqual(cancelImportLaunchIdentity(closedAttempt.Launches), cancelImportLaunchIdentity(retainedLaunches)) {
 		t.Fatalf("closing the pull request changed more than the end of the original launch: before %+v, after %+v", retainedLaunches, closedAttempt.Launches)

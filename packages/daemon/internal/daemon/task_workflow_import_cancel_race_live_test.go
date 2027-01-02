@@ -232,7 +232,7 @@ func runCancelRace(t *testing.T, input *twoTreeInputs) {
 	if err := provider.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	github := cancelImportGitHub(t, r, remote, main, work, opened, int64(810000+r.number))
+	github := cancelImportGitHub(t, r, remote, &cancelImportPull{r: r, id: int64(810000 + r.number), main: main, work: work, opened: opened})
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
