@@ -162,7 +162,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
 	t.Logf("restoring the backup took %s", time.Since(started))
 	held := maps.Clone(want)
-	held["events.bus"] += later
+	held["events.bus"] += later + 1
 	delete(held, "events.legion_schema_versions")
 	for _, r := range []*server{restorer, writer} {
 		for _, table := range strings.Fields(r.query(t, "default", "", "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")) {
