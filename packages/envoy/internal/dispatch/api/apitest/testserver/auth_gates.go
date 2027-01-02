@@ -65,7 +65,7 @@ var UnmarkedGates = []string{
 	"select issue_key from check_results where id = $1",
 	"left join check_results result on result.id = listed.id",
 	"select number, lower(repo) = lower($1) from pull_request_former_heads",
-	"select project_key from issues where repo = $1 and project_key is not null",
+	"not bool_or(naming.project = any($2::text[])) as unseen",
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
 	"select coalesce(bool_and(newest.login = $2), false) from",
 	"c.number, 1 as depth",
