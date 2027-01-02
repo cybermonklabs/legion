@@ -2205,10 +2205,12 @@ _MULTIPROCESS_PHASES = [
             "//packages/contracts:dist",
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
+        ]) + [
+            "e2e/multiprocess-run.sh",
             ":layout_postgres_template",
-        ]) + ["e2e/multiprocess-run.sh"] + inputs,
+        ] + inputs,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
         }) | ({
             "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
@@ -2218,7 +2220,7 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["tar"]),
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]

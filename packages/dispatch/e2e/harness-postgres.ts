@@ -508,11 +508,10 @@ async function startPrivateCluster(
   dir: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-  database = databaseName
+  signal?: AbortSignal
 ): Promise<StackDatabase> {
-  const url = socketUrl("postgres", database, dir);
-  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
+  const url = socketUrl("postgres", databaseName, dir);
+  const what = "the restored Postgres";
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
   // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
@@ -595,7 +594,6 @@ function binariesProvider(
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
   const previousKey = env[previousPgKeyVariable];
-  const freshWebStack = env[supervisedStackVariable] === "web";
   const previousDigest = env[previousPgDigestVariable];
   let previousArchive: PreviousArchive | undefined;
   if (previousKey || previousDigest) {
@@ -605,6 +603,7 @@ function binariesProvider(
     }
     previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
   }
+  const inMemory = previousArchive !== undefined || env[supervisedStackVariable] === "web";
   let template: Promise<string> | undefined;
   const initializeArgs = (data: string): string[] => [
     "-D",
@@ -691,7 +690,7 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        if (previousArchive || freshWebStack) {
+        if (templateArchive !== undefined && inMemory) {
           const url = socketUrl("postgres", databaseName, stackDir);
           const scratch = mkdtempSync(
             join(privatePostgresRootFor(stackDir), "dispatch-e2e-release-pg-")
@@ -703,7 +702,7 @@ function binariesProvider(
             stopReaping(key);
           };
           const privateData = join(scratch, "pgdata");
-          const databaseSource = previousArchive ? "restored earlier-B" : "fresh web";
+          const databaseSource = previousArchive ? "restored earlier-B" : "prebuilt web pair";
           console.error(
             `e2e/harness-postgres.ts: ${databaseSource} PostgreSQL data in ${privateData}`
           );
@@ -713,36 +712,18 @@ function binariesProvider(
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
               await stall?.built();
-              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
             } else {
-              await stall?.built();
-              const initialize = new Supervisor();
-              const abort = () => initialize.interrupt();
-              signal?.addEventListener("abort", abort, { once: true });
-              if (signal?.aborted) abort();
-              try {
-                await initialize.run(
-                  [join(bin, "initdb"), ...initializeArgs(privateData)],
-                  stackDir,
-                  {
-                    ...server,
-                    TZ: "UTC",
-                  }
-                );
-              } finally {
-                signal?.removeEventListener("abort", abort);
-                await initialize.stop(2_000);
-              }
-              db = await startPrivateCluster(
-                bin,
+              mkdirSync(privateData);
+              await extractWithStall(templateArchive, privateData, signal);
+            }
+            db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
+            if (!previousArchive) {
+              await rebaseArchiveClock(
+                templateArchive,
                 privateData,
-                stackDir,
-                env,
-                server,
-                signal,
-                "postgres"
+                socketUrl("postgres", "postgres", stackDir),
+                signal
               );
-              await seed(db.url, url, signal);
             }
           } catch (error) {
             return await tearDown(

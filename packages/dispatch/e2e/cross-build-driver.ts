@@ -279,6 +279,8 @@ if (import.meta.main) {
     process.env.DISPATCH_E2E_BINARY_B !== undefined
   ) {
     throw new Error("The web pair uses two current executables and no earlier database");
+  } else if (!process.env.DISPATCH_E2E_PG_TEMPLATE) {
+    throw new Error("The web pair starts from the prebuilt database: set DISPATCH_E2E_PG_TEMPLATE");
   }
   if (process.env.DISPATCH_E2E_PROCESSES !== "2" || !process.env.DISPATCH_E2E_WEB_DIST_B) {
     throw new Error("cross-build-run: the private stack needs two servers and two web builds");
@@ -329,7 +331,7 @@ if (import.meta.main) {
           const { startStacks, stopStacks } = await import("./harness-pool");
           stopPool = stopStacks;
           const [stack] = await startStacks(1, {
-            databaseTemplate: mode === "binary" ? archive : undefined,
+            databaseTemplate: mode === "binary" ? archive : process.env.DISPATCH_E2E_PG_TEMPLATE,
             signal,
             // requireOneTerminalCase below holds such a run to one case.
             terminalCase: process.env.DISPATCH_E2E_TERMINAL_CASE === "1",

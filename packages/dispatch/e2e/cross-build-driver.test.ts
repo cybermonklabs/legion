@@ -15,17 +15,33 @@ import { procStat } from "./harness-reaper";
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
 
+const noEarlierDatabase = "The web pair uses two current executables and no earlier database";
+
 test.each([
-  ["an earlier executable", { DISPATCH_E2E_BINARY_B: "/another/dispatch" }],
-  ["an earlier database archive", { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "/another/pg.tar.gz" }],
-  ["an empty earlier database archive path", { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "" }],
-] as const)("the web pair refuses %s before starting Playwright", async (_name, input) => {
+  ["an earlier executable", { DISPATCH_E2E_BINARY_B: "/another/dispatch" }, noEarlierDatabase],
+  [
+    "an earlier database archive",
+    { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "/another/pg.tar.gz" },
+    noEarlierDatabase,
+  ],
+  [
+    "an empty earlier database archive path",
+    { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "" },
+    noEarlierDatabase,
+  ],
+  [
+    "a start with no prebuilt database",
+    { DISPATCH_E2E_PG_TEMPLATE: "" },
+    "The web pair starts from the prebuilt database",
+  ],
+] as const)("the web pair refuses %s before starting Playwright", async (_name, input, refusal) => {
   const child = Bun.spawn([process.execPath, driver], {
     env: Object.assign(
       {
         DISPATCH_E2E_SUPERVISED_STACK: "web",
         DISPATCH_E2E_PROCESSES: "2",
         DISPATCH_E2E_PG_CONNECTIONS: "12",
+        DISPATCH_E2E_PG_TEMPLATE: "/prebuilt/pg.tar",
         DISPATCH_E2E_WEB_DIST_B: "/earlier/web",
       },
       input
@@ -35,7 +51,7 @@ test.each([
   });
   const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
   expect(status).toBe(1);
-  expect(stderr).toContain("The web pair uses two current executables and no earlier database");
+  expect(stderr).toContain(refusal);
 });
 
 const client = `

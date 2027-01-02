@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -n "${DISPATCH_E2E_PG_IMAGE:-}" && "${1:-}" != two-builds ]]; then
-  echo "e2e/multiprocess-run.sh: unset DISPATCH_E2E_PG_IMAGE outside two-builds; layout archives require DISPATCH_E2E_PG_BIN or the Bazel tool (PGBIN)" >&2
+if [[ -n "${DISPATCH_E2E_PG_IMAGE:-}" ]]; then
+  echo "e2e/multiprocess-run.sh: unset DISPATCH_E2E_PG_IMAGE; layout archives require DISPATCH_E2E_PG_BIN or the Bazel tool (PGBIN)" >&2
   exit 2
 fi
-if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
+if [[ -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
   if [[ -z "${PGBIN:-}" ]]; then
-    echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_BIN or run with the Bazel tool (PGBIN); two-builds also accepts DISPATCH_E2E_PG_IMAGE" >&2
+    echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_BIN or run with the Bazel tool (PGBIN)" >&2
     exit 2
   fi
   for program in initdb pg_ctl psql pg_dump pg_restore; do
@@ -80,6 +80,7 @@ case "${1:-}" in
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     printf 'startup phase %s declared asset retention verified\n' "$EPOCHREALTIME" >&2
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    use_layout_archive
     source e2e/tools/dispatch-release-chromium.sh
     export DISPATCH_E2E_MODELS=fake
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
