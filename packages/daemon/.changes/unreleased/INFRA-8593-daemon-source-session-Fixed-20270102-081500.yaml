@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `role_service: true`, a role message that the daemon sends again after the setting changed now
+  reaches the role's holder once. Before, the daemon named its session `legion-daemon:<PROJECT>` only
+  on a send to the Envoy listener and not on a send to the role service. For a role that the role
+  service serves, the service then took the same message from the two ways as two messages, and the
+  holder got both.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-8593
