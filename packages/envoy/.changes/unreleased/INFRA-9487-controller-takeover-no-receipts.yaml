@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where no `ENVOY_CONTROLLER_FEED_RECEIPTS` store exists, a controller's role takeover copies controller feeds as the takeover before controller feed receipts copied role messages: only those inside their keep window. It no longer copies to the next holder every feed past its keep window on the previous holder's subject, the ones the previous holder already took among them, because without a receipt store nothing tells a taken feed from an unread one. With a receipt store, an unread feed past its keep window still reaches the next holder and a taken one does not.
+time: 2027-01-02T04:54:12Z
+custom:
+  Issue: INFRA-9487
