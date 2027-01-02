@@ -121,7 +121,7 @@ func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, is
 		}
 		for _, event := range []recordedEvent{
 			{kind: "issue.updated", payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "A title", "changed": ["title"]}`, issue))},
-			{kind: model.PlanRecordedEventType, payload: json.RawMessage(`{"tasks": [{"id": "a", "needs": []}]}`)},
+			{kind: "handoff.recorded", payload: json.RawMessage(`{"handoff_id": "50000000-0000-4000-8000-000000000002", "phase": "review", "version": 1}`)},
 		} {
 			event.recording, event.actor = event.kind+" of "+author.agent, json.RawMessage(encoded(actor))
 			recorded[event.store(t, rig, issue)] = event
