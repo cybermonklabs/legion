@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -65,6 +66,34 @@ func TestSeedFinishLeavesOnACopyWhatItsDumpOwed(t *testing.T) {
 			exec(`delete from document_block_versions where artifact_id = $1`, made)
 			if _, _, err = finish(); !strings.Contains(fmt.Sprint(err), "still owes block_index_documents (2)") {
 				t.Errorf("on a copy of a seed, seed-finish ended with %v, want it held by both documents", err)
+			}
+		})
+	}
+}
+
+func TestSeedFinishReportsALongWait(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		settled time.Duration
+		reports int
+	}{
+		{"settled before the first report is due", 14 * time.Minute, 0},
+		{"settled after 50 minutes", 50 * time.Minute, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &logtest.Buffer{}
+			f, clock := fakeFinisher(10*time.Hour, logged)
+			start := *clock
+			err := f.waitOwed(t.Context(), func(context.Context) (int64, error) {
+				if clock.Sub(start) >= c.settled {
+					return 0, nil
+				}
+				return 3, nil
+			}, func(n int64) string { return fmt.Sprintf("%d graphs unbuilt", n) })
+			if got := strings.Count(logged.String(), "still waiting: 3 graphs unbuilt\n"); err != nil || got != c.reports {
+				t.Errorf("the wait ended with %v and %d reports, want none and %d:\n%s", err, got, c.reports, logged.String())
 			}
 		})
 	}
