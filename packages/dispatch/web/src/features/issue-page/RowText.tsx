@@ -36,23 +36,33 @@ import {
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
+export function rowTableKey({
+  id,
+  source,
+}: {
+  readonly id: string;
+  readonly source?: TextSource | undefined;
+}): string {
+  if (source?.kind === "artifact") return `${sourceTableKey(source)}:row:${id}`;
+  if (source?.kind === "ask") return `${sourceTableKey(source)}:question`;
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${id}`;
+}
+
 export function RowText({
   focused,
   markdown,
   onRedrawn,
-  row,
   source,
-  tableKey,
   tabStops = false,
+  tableKey,
   tree,
 }: {
   focused?: boolean;
   markdown: string;
   onRedrawn?: () => void;
-  row?: string;
   source?: TextSource;
-  tableKey?: string | undefined;
   tabStops?: boolean;
+  tableKey?: string | undefined;
   tree?: DisplayTree;
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
@@ -69,15 +79,11 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
-      tableKey={tableKey ?? (row === undefined ? undefined : rowTableKey(row, source))}
+      tableKey={tableKey}
       taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );
-}
-
-export function rowTableKey(row: string, source: TextSource | undefined): string {
-  return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }
 
 interface RowNames extends RowReferenceNaming {
@@ -241,8 +247,8 @@ function DrawnText({
   markdown,
   onRedrawn,
   source,
-  tableKey,
   tabStops,
+  tableKey,
   taskComments,
   tree,
 }: {
@@ -250,8 +256,8 @@ function DrawnText({
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
-  tableKey: string | undefined;
   tabStops: boolean;
+  tableKey: string | undefined;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
 }): ReactNode {

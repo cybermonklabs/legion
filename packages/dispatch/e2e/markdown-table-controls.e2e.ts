@@ -26,19 +26,21 @@ import {
 import { listTrigger, pickFromList } from "./filters";
 import { expectIssuePageDrawn, focusRow, READER, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import {
+  COMMENT_MIXED_VALUES,
+  COMMENT_TABLE_HEADERS,
+  seedWideComment,
+  tableMarkdown,
+} from "./markdown-table-fixtures";
 import { expectLayout, readTable } from "./markdown-table-layout";
 import { tableIn, visitBlockPlaces } from "./markdown-table-places";
 import { engineTables } from "./read-back";
 import { isPhone } from "./reading-pane";
-import {
-  conversationTurn,
-  expandedComment,
-  expectIssueReference,
-  type NamedIssue,
-} from "./reference-surfaces";
+import { conversationTurn, expandedComment, expectIssueReference } from "./reference-surfaces";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { pressFinger } from "./touch";
+import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 function cellsOf(markdown: string): string {
@@ -60,13 +62,22 @@ const source = `| Item | Note |
 
 const sourceOrder = ["10", "item-1075", "", "Banana", "9", "item-998", "apple"];
 
+const seededMixedOrder = [
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  ...COMMENT_MIXED_VALUES,
+  "item-1075",
+  "item-998",
+];
+const seededCodeOrder = codes(Array.from({ length: 30 }, (_, index) => (index % 25) + 1));
+
 // SLOW(>=2s): opens one stored document in two browser contexts and reads back the saved text.
 test("a document table sorts both ways and returns to document order @phone @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: source, title: "Release checks" });
+  const { issue } = await seedWideComment({ includeSpec: true });
   const artifactId = issue.primary_artifact_id;
   const before = (await getArtifactText(artifactId)).markdown;
   const versions = (await getArtifact(artifactId)).versions;
@@ -75,74 +86,64 @@ test("a document table sorts both ways and returns to document order @phone @web
     await Promise.all([page.goto(url), peer.goto(url)]);
     const table = documentEditor(page).locator("table");
     const other = documentEditor(peer).locator("table");
-    const values = table.locator("tr:visible > td:first-child");
-    const otherValues = other.locator("tr:visible > td:first-child");
-    await expect(values).toHaveText(sourceOrder);
-    await expect(otherValues).toHaveText(sourceOrder);
-
-    const header = table.getByRole("columnheader", { name: /Item/ });
-    const sort = header.getByRole("button", { name: /Sort/ });
-    const next = [
-      {
-        direction: "ascending",
-        values: ["9", "10", "apple", "Banana", "item-998", "item-1075", ""],
-      },
-      {
-        direction: "descending",
-        values: ["item-1075", "item-998", "Banana", "apple", "10", "9", ""],
-      },
-      { direction: null, values: sourceOrder },
-    ];
-    for (const order of next) {
+    const values = shownColumn(table, 7);
+    const otherValues = shownColumn(other, 7);
+    const header = table.getByRole("columnheader", { name: /^Mixed\b/ });
+    const sort = sortButton(table, "Mixed");
+    const frame = tableFrame(table);
+    const groups = [
+      ["9", 4],
+      ["10", 4],
+      ["apple", 4],
+      ["Banana", 4],
+      ["item-998", 5],
+      ["item-1075", 5],
+    ] as const;
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(otherValues).toHaveText(seededMixedOrder);
+    for (const [direction, ordered] of [
+      ["ascending", groups],
+      ["descending", groups.toReversed()],
+    ] as const) {
       await sort.click();
-      await expect(values).toHaveText(order.values);
-      await expect(table.locator("tr:visible > td:nth-child(2)").first()).toHaveCSS(
-        "text-align",
-        "right"
-      );
-      await expect(otherValues).toHaveText(sourceOrder);
-      if (order.direction === null) {
-        await expect(header).not.toHaveAttribute("aria-sort");
-      } else {
-        await expect(header).toHaveAttribute("aria-sort", order.direction);
-      }
+      await expect(values).toHaveText([
+        ...ordered.flatMap(([value, count]) => Array<string>(count).fill(value)),
+        ...Array<string>(4).fill(""),
+      ]);
+      await expect(table.locator("tr:visible").first().locator("th")).toHaveCount(12);
+      await expect(shownColumn(table, 12).first()).toHaveCSS("text-align", "right");
+      await expect(header).toHaveAttribute("aria-sort", direction);
+      await expect(otherValues).toHaveText(seededMixedOrder);
+      await expect(other.locator("th[aria-sort]")).toHaveCount(0);
     }
     await sort.click();
-    const note = table.getByRole("columnheader", { name: /Note/ });
-    await note.getByRole("button", { name: "Sort by Note" }).click();
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(otherValues).toHaveText(seededMixedOrder);
     await expect(header).not.toHaveAttribute("aria-sort");
-    await expect(note).toHaveAttribute("aria-sort", "ascending");
-    await expect(otherValues).toHaveText(sourceOrder);
+    await expect(shownColumn(table, 12).first()).toHaveCSS("text-align", "right");
+    await sort.click();
+    const team = table.getByRole("columnheader", { name: /^Team\b/ });
+    await sortButton(table, "Team").click();
+    await expect(header).not.toHaveAttribute("aria-sort");
+    await expect(team).toHaveAttribute("aria-sort", "ascending");
+    await expect(otherValues).toHaveText(seededMixedOrder);
+    await frame.getByRole("button", { name: /^Sorted by Team, A to Z/ }).click();
+    await expect(team).not.toHaveAttribute("aria-sort");
+    await expect(values).toHaveText(seededMixedOrder);
+    await expect(shownColumn(table, 10)).toHaveText(seededCodeOrder);
   });
   expect((await getArtifactText(artifactId)).markdown).toBe(before);
   expect((await getArtifact(artifactId)).versions).toEqual(versions);
 });
 
-function filterFixture(references: readonly string[]): string {
-  const header = "| At limit | Above limit | Large list | Status | Milestone | Reference |";
-  const alignment = "| --- | --- | --- | --- | --- | --- |";
-  const rows = Array.from({ length: 30 }, (_, row) => {
-    const status = row < 3 ? "Open" : row < 15 ? "Done" : "Waiting";
-    const words = row < 3 ? "Traffic review" : "Cache check";
-    const ref = references[row % references.length];
-    return `| Group ${(row % 20) + 1} | Check ${(row % 21) + 1} | Batch ${(row % 25) + 1} | ${status} | ${words} | dispatch://${ref} |`;
-  });
-  return [header, alignment, ...rows].join("\n");
-}
-
-// SLOW(>=2s): opens a read-only document and drives both shared column filter modes.
+// SLOW(>=2s): opens two read-only documents and observes the reference order for five seconds.
 test("a read-only document supports search and filter at the 20-value boundary @phone", async ({
   browser,
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "Zulu shipment" });
-  const second = await createIssue({ project: "CORE", title: "Middle shipment" });
-  const third = await createIssue({ project: "CORE", title: "Alpha shipment" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: filterFixture([third.key, second.key, first.key]),
-    title: "Release stages",
+  const { issue, references } = await seedWideComment({
+    includeSpec: true,
+    withBoundaryColumns: true,
   });
   await patchIssue(issue.key, { status: "done" });
   const url = `/issues/${issue.key}/spec`;
@@ -152,6 +153,7 @@ test("a read-only document supports search and filter at the 20-value boundary @
     const frame = editor.locator("[data-markdown-table-frame]");
     const table = editor.locator("table");
     const rows = table.locator("tr:visible:has(> td)");
+    const displayedCodes = shownColumn(table, 10);
     const peerEditor = documentEditor(peer);
     const peerRows = peerEditor.locator("table tr:visible:has(> td)");
     const peerChips = peerEditor.locator('[data-control="chip"]');
@@ -167,61 +169,69 @@ test("a read-only document supports search and filter at the 20-value boundary @
     await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
     await expect(frame.locator('[data-control="control-row"]')).toHaveCount(1);
     await expect(search).toHaveAttribute("data-control", "search-box");
-    await expect(columnFilters).toHaveCount(6);
-    await search.fill("TRAFFIC OPEN");
-    await expect(rows).toHaveCount(3);
+    await expect(columnFilters).toHaveCount(14);
+    await search.fill("COBALT LANTERN");
+    await expect(displayedCodes).toHaveText(codes([3, 5, 11]));
     await expect(frame.getByText("3 of 30 rows", { exact: true })).toBeVisible();
     await expect(peerRows).toHaveCount(30);
-    await table.getByRole("button", { exact: true, name: "Filter Status" }).click();
-    await expect(page.getByRole("option", { name: /^Open.*3 rows$/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /^Done.*12 rows$/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /^Waiting.*15 rows$/ })).toBeVisible();
-    await page.getByLabel("Search Status", { exact: true }).fill("open");
-    await expect(page.getByRole("option")).toHaveCount(1);
-    await page.getByRole("option", { name: /^Open.*3 rows$/ }).click();
+    await columnFilter(table, "Team").click();
+    const team = page.getByRole("listbox", { name: "Team options" });
+    await expect(team.getByRole("option", { name: "Alpha, 12 rows", exact: true })).toBeVisible();
+    await expect(team.getByRole("option", { name: "Beta, 10 rows", exact: true })).toBeVisible();
+    await expect(team.getByRole("option", { name: "Gamma, 8 rows", exact: true })).toBeVisible();
+    await page.getByLabel("Search Team", { exact: true }).fill("ALP");
+    await expect(team.getByRole("option")).toHaveCount(1);
+    await team.getByRole("option", { name: "Alpha, 12 rows", exact: true }).click();
     await page.keyboard.press("Escape");
-    await expect(chips).toHaveCount(1);
+    await expect(displayedCodes).toHaveText(codes([3, 11]));
+    const chip = frame.getByRole("button", { name: "Remove Team: Alpha filter", exact: true });
+    await expect(chip).toHaveAttribute("data-control", "chip");
+    await expect(peerRows).toHaveCount(30);
     await expect(peerChips).toHaveCount(0);
-    await chips.getByText(/Open/).click();
+    await chip.click();
     await expect(chips).toHaveCount(0);
+    await expect(displayedCodes).toHaveText(codes([3, 5, 11]));
 
-    await table.getByRole("button", { exact: true, name: "Filter At limit" }).click();
-    await page.getByLabel("Search At limit", { exact: true }).fill("Group 2");
-    await page.getByRole("option", { name: /^Group 2.*2 rows$/ }).click();
+    await columnFilter(table, "At limit").click();
+    const atLimit = page.getByRole("listbox", { name: "At limit options" });
+    await expect(atLimit.getByRole("option")).toHaveCount(20);
+    await page.getByLabel("Search At limit", { exact: true }).fill("Group 3");
+    await atLimit.getByRole("option", { name: "Group 3, 2 rows", exact: true }).click();
     await page.keyboard.press("Escape");
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText("Check 2");
-    await table.getByRole("button", { name: "Filter Above limit", exact: true }).click();
-    await page.getByRole("textbox", { name: "Filter Above limit" }).fill("CHECK 3");
+    await expect(displayedCodes).toHaveText(codes([3]));
+    await columnFilter(table, "Above limit").click();
+    await page.getByRole("textbox", { name: "Filter Above limit", exact: true }).fill("CHECK 4");
     await expect(rows).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await sortButton(table, "Mixed").click();
+    await expect(table.locator("th[aria-sort]")).toHaveCount(1);
     const clear = frame.getByRole("button", { exact: true, name: "Clear" });
     await clear.click();
     await expect(rows).toHaveCount(30);
     await expect(search).toHaveValue("");
+    await expect(chips).toHaveCount(0);
+    await expect(table.locator("th[aria-sort]")).toHaveCount(0);
 
-    await table.getByRole("button", { exact: true, name: "Filter Large list" }).click();
-    await page.getByRole("textbox", { name: "Filter Large list" }).fill("BATCH 25");
-    await expect(rows).toHaveCount(1);
+    await columnFilter(table, "Code").click();
+    await page.getByRole("textbox", { name: "Filter Code", exact: true }).fill("DELTA-25");
+    await expect(displayedCodes).toHaveText(codes([25]));
     await page.keyboard.press("Escape");
     await clear.click();
-    await search.fill(first.key.toLowerCase());
-    await expect(rows).toHaveCount(10);
-    await table.getByRole("button", { exact: true, name: "Filter Reference" }).click();
-    for (const { key } of [first, second, third]) {
+    await search.fill(references[0].key.toLowerCase());
+    await expect(displayedCodes).toHaveText(codes([2, 5, 8, 11, 14, 17, 20, 23, 1, 4]));
+    await columnFilter(table, "Reference").click();
+    const options = page.getByRole("listbox", { name: "Reference options" });
+    await expect(options.getByRole("option")).toHaveCount(3);
+    for (const { key } of references) {
       await expect(
-        page.getByRole("option", { name: new RegExp(`^${key}.*10 rows$`) })
+        options.getByRole("option", { name: `${key}, 10 rows`, exact: true })
       ).toBeVisible();
     }
     await page.keyboard.press("Escape");
     await clear.click();
-    await table.getByRole("button", { exact: true, name: "Sort by Reference" }).click();
-    const links = table.locator(
-      "tr:visible td:last-child a:is([data-dispatch-ref], [data-dispatch-href])"
-    );
-    const order = [first, second, third].flatMap(({ key }) =>
-      Array.from({ length: 10 }, () => `dispatch://${key}`)
-    );
+    await sortButton(table, "Reference").click();
+    const links = shownColumn(table, 8).locator("a");
+    const order = references.flatMap(({ key }) => Array<string>(10).fill(`dispatch://${key}`));
     const addresses = () =>
       links.evaluateAll((found) =>
         found.map(
@@ -230,19 +240,20 @@ test("a read-only document supports search and filter at the 20-value boundary @
         )
       );
     await expect.poll(addresses).toEqual(order);
-    await expect(links.first()).toHaveAttribute("aria-label", /Zulu shipment/);
-    await expect(links.last()).toHaveAttribute("aria-label", /Alpha shipment/);
+    await expect(links.first()).toHaveAttribute("aria-label", /Zebra target/);
+    await expect(links.last()).toHaveAttribute("aria-label", /Alpha target/);
+    await page.waitForTimeout(5_000);
     await expect.poll(addresses).toEqual(order);
     await expect(peerRows).toHaveCount(30);
     await expect(peerRows.first().locator("a.dispatch-reference")).toHaveAttribute(
       "aria-label",
-      /Alpha shipment/
+      /Alpha target/
     );
     await expect(peerChips).toHaveCount(0);
     await frame.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(search).toHaveCount(0);
     await expect(columnFilters).toHaveCount(0);
-    await expect(rows.first()).toContainText("Check 1");
+    await expect(displayedCodes).toHaveText(seededCodeOrder);
   });
 });
 
@@ -361,23 +372,42 @@ test("a sorted document takes no edits and shows peer changes", async ({
   });
 });
 
+async function expectRestingTableCopy(
+  page: Page,
+  table: Locator,
+  sourceMarkdown: string,
+  heading: string,
+  columns: number,
+  rows: number
+) {
+  const original = engineTables(sourceMarkdown);
+  expect(original).toHaveLength(1);
+  expect(original[0]).toHaveLength(rows);
+  expect(original[0][0]).toHaveLength(columns);
+  await page.evaluate(() => navigator.clipboard.writeText("before resting table copy"));
+  await expect(table.locator("th[aria-sort]")).toHaveCount(0);
+  await expect(tableSearch(tableFrame(table))).toHaveCount(0);
+  await placeCaret(page, "after", heading, table.locator("th").first());
+  for (let column = 1; column < columns; column += 1) {
+    await page.keyboard.press("Shift+ArrowRight");
+  }
+  for (let row = 1; row < rows; row += 1) {
+    await page.keyboard.press("Shift+ArrowDown");
+  }
+  await expect(table.locator(".selectedCell")).toHaveCount(columns * rows);
+  await page.keyboard.press("ControlOrMeta+c");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(engineTables(copied)).toEqual(original);
+  expect(copied).not.toMatch(/Search and filter|Sorted by|Sort by|\bColumns\b/u);
+}
+
 // SLOW(>=2s): sorts and filters a stored document, copies through Chromium's clipboard and saves the paste.
 test("copy from a sorted and filtered document preserves only its seven visible rows", async ({
   context,
   page,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await createProject({ key: "CORE", name: "Core" });
-  const reference = await createIssue({ project: "CORE", title: "Shipment witness" });
-  const body = Array.from({ length: 30 }, (_, row) => {
-    const item = row + 1;
-    return `| ${item} | ${item % 4 === 0 ? "**Shipment**" : "Hold"} | [Witness](dispatch://${reference.key}) |`;
-  });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: ["| Item | Stage | Note |", "| --- | --- | ---: |", ...body].join("\n"),
-    title: "Shipment checks",
-  });
+  const { issue, references } = await seedWideComment({ includeSpec: true });
   const receiver = await createIssue({
     project: "CORE",
     spec: "Pasted release checks follow.\n",
@@ -387,17 +417,27 @@ test("copy from a sorted and filtered document preserves only its seven visible 
   const editor = documentEditor(page);
   const table = editor.locator("table");
   const frame = editor.locator("[data-markdown-table-frame]");
-  const values = table.locator("tr:visible > td:first-child");
-  await expect(values).toHaveCount(30);
-  const sort = table.getByRole("button", { exact: true, name: "Sort by Item" });
+  const values = shownColumn(table, 10);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(values).toHaveText(seededCodeOrder);
+  const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+  await test.step("copy every resting document row in stored order", async () => {
+    await expectRestingTableCopy(page, table, stored, "Recommendation", 12, 31);
+  });
+  const mixed = shownColumn(table, 7);
+  const sort = sortButton(table, "Mixed");
   await sort.click();
-  await expect(values.first()).toHaveText("1");
+  await expect(mixed.first()).toHaveText("9");
   await sort.click();
-  await expect(values.first()).toHaveText("30");
-  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
-  await frame.getByRole("searchbox", { name: "Search this table" }).fill("Shipment");
-  const order = ["28", "24", "20", "16", "12", "8", "4"];
+  await expect(mixed.first()).toHaveText("item-1075");
+  const search = await openTableSearch(frame);
+  await search.fill("middle");
+  await columnFilter(table, "Team").click();
+  await page.getByRole("option", { name: "Gamma, 8 rows", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const order = codes([8, 4, 3, 20, 10, 18, 19]);
   await expect(values).toHaveText(order);
+  await expect(frame.getByText("7 of 30 rows", { exact: true })).toBeVisible();
   await editor.focus();
   await table.evaluate((element) => {
     const selection = element.ownerDocument.getSelection();
@@ -413,10 +453,13 @@ test("copy from a sorted and filtered document preserves only its seven visible 
       text: await (await item.getType("text/plain")).text(),
     };
   });
-  expect(engineTables(clipboard.text)[0]?.map((row) => row[0])).toEqual(["Item", ...order]);
-  expect(clipboard.text).toContain(`dispatch://${reference.key}`);
-  expect(clipboard.text).toContain("**Shipment**");
-  expect(clipboard.text).not.toMatch(/Search and filter|of 30 rows|Sorted by/);
+  const copied = engineTables(clipboard.text);
+  expect(copied).toHaveLength(1);
+  expect(copied[0][0]).toEqual(COMMENT_TABLE_HEADERS);
+  expect(copied[0].slice(1).map((row) => row[9])).toEqual(order);
+  expect(clipboard.text).toContain(`[Zebra link](dispatch://${references[0].key})`);
+  expect(clipboard.text).toContain("**9**");
+  expect(clipboard.text).not.toMatch(/Search and filter|of 30 rows|Sorted by|\bColumns\b/u);
   expect(clipboard.html).toContain("<table");
   expect(clipboard.html).not.toContain("<button");
 
@@ -426,11 +469,8 @@ test("copy from a sorted and filtered document preserves only its seven visible 
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
   await expect
-    .poll(async () => {
-      const saved = (await getArtifactText(receiver.primary_artifact_id)).markdown;
-      return engineTables(saved)[0]?.map((row) => row[0]);
-    })
-    .toEqual(["Item", ...order]);
+    .poll(async () => engineTables((await getArtifactText(receiver.primary_artifact_id)).markdown))
+    .toEqual(copied);
 });
 
 const milestoneSizes = [55, 78, 54, 144];
@@ -713,7 +753,7 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
   });
 });
 
-const columnsResizeSource = `| Stage | Owner |
+const shortStageTable = `| Stage | Owner |
 | --- | --- |
 | Prepare the shipment and record the verifier's observations in the release notes | Alice |
 | Review the open items and confirm the next delivery date | Bob |
@@ -721,191 +761,254 @@ const columnsResizeSource = `| Stage | Owner |
 
 // SLOW(>=2s): resizes by clicks and keys with a second reader and a ten-second save observation.
 test("a reader resizes a column from Columns without a drag @phone", async ({ browser, page }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: columnsResizeSource,
-    title: "Release stages",
-  });
+  const viewport = isPhone(page) ? page.viewportSize() : { width: 1652, height: 900 };
+  if (viewport === null) throw new Error("The resize row needs a fixed viewport");
+  await page.setViewportSize(viewport);
+  const { comment, issue } = await seedWideComment({ includeSpec: true });
   const artifactId = issue.primary_artifact_id;
-  const url = `/issues/${issue.key}/spec`;
+  const before = (await getArtifactText(artifactId)).markdown;
+  const versions = (await getArtifact(artifactId)).versions;
+  const storedComment = (await getComment(comment.id)).comment.body;
+  const history = await getCommentHistory(comment.id);
+
   await withPeer(browser, async (peer) => {
-    await Promise.all([page.goto(url), peer.goto(url)]);
-    await expect(connectedDot(page)).toHaveText("connected");
-    await expect(connectedDot(peer)).toHaveText("connected");
-    const before = (await getArtifactText(artifactId)).markdown;
-    const versions = (await getArtifact(artifactId)).versions;
-    const frame = documentEditor(page).locator("[data-markdown-table-frame]");
-    const headers = frame.getByRole("columnheader");
-    const peerHeaders = documentEditor(peer).getByRole("columnheader");
-    await expect(headers).toHaveCount(2);
-    await expect(peerHeaders).toHaveCount(2);
-    await Promise.all(
-      [page, peer].map((reader) =>
-        reader.evaluate(() => document.fonts.ready.then(() => undefined))
-      )
-    );
+    await peer.setViewportSize(viewport);
+    for (const place of ["document", "comment"] as const) {
+      await test.step(place, async () => {
+        const currentTable = async (reader: Page) => {
+          if (place === "comment") {
+            const card = await expandTableComment(reader, comment.id);
+            return card.locator(POST_TABLE);
+          }
+          await expect(connectedDot(reader)).toHaveText("connected");
+          return documentEditor(reader).locator("table");
+        };
+        const tab = place === "document" ? "spec" : "conversation";
+        const url = `/issues/${issue.key}/${tab}`;
+        await Promise.all([page.goto(url), peer.goto(url)]);
+        const [table, other] = await Promise.all([currentTable(page), currentTable(peer)]);
+        const startWidths = await resizeFromColumns(page, table, other);
 
-    const headerWidths = (columns: typeof headers) =>
-      columns.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
-    const stage = headers.first();
-    const startWidths = await headerWidths(headers);
-    const [startWidth] = startWidths;
-    if (startWidth === undefined) throw new Error("Stage has no measured start width");
-    const peerWidths = await headerWidths(peerHeaders);
-    const floor = await stage.evaluate((cell) => {
-      const style = getComputedStyle(cell);
-      return (
-        3 * Number.parseFloat(style.fontSize) +
-        Number.parseFloat(style.paddingInlineStart) +
-        Number.parseFloat(style.paddingInlineEnd) +
-        Number.parseFloat(style.borderInlineStartWidth) +
-        Number.parseFloat(style.borderInlineEndWidth)
-      );
-    });
-    expect(startWidth - floor, "fixture leaves room for a full Narrower step").toBeGreaterThan(25);
-
-    const expectWidth = async (width: number, action: string) => {
-      await expect
-        .poll(
-          async () => {
-            const actual = await stage.evaluate((cell) => cell.getBoundingClientRect().width);
-            return Math.abs(actual - width);
-          },
-          { message: `${action} leaves Stage ${width}px wide (within 1px)` }
-        )
-        .toBeLessThanOrEqual(1);
-      expect(await headerWidths(peerHeaders), `second reader after ${action}`).toEqual(peerWidths);
-    };
-    const columns = frame.getByRole("button", { exact: true, name: "Columns" });
-    const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
-    const narrower = menu.getByRole("button", { exact: true, name: "Make Stage narrower" });
-    const wider = menu.getByRole("button", { exact: true, name: "Make Stage wider" });
-    const reset = menu.getByRole("button", { exact: true, name: "Stage default width" });
-
-    await test.step("change widths by clicks alone", async () => {
-      const pointerMoves = await page.evaluateHandle(() => {
-        const moves = { held: 0 };
-        document.addEventListener(
-          "pointermove",
-          (event) => {
-            if (event.buttons !== 0) moves.held += 1;
-          },
-          { capture: true }
-        );
-        return moves;
+        await page.reload();
+        const restored = (await currentTable(page)).getByRole("columnheader");
+        await expect(restored).toHaveCount(12);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await expect
+          .poll(() => headerWidths(restored), { message: "reload restores all start widths" })
+          .toEqual(startWidths);
       });
-      await expect(columns, "the resting table offers Columns").toBeVisible();
-      await columns.click();
-      await expect(narrower, "Columns offers a narrower width for Stage").toBeVisible();
-      await narrower.click();
-      await expectWidth(startWidth - 24, "clicking Narrower");
-      await wider.click();
-      await expectWidth(startWidth, "clicking Wider from the narrower width");
-      await wider.click();
-      await expectWidth(startWidth + 24, "clicking Wider from the start width");
-      await reset.click();
-      await expectWidth(startWidth, "clicking Default width");
-
-      const pressesToFloor = Math.ceil((startWidth - floor) / 24);
-      for (let press = 0; press < pressesToFloor && (await narrower.isEnabled()); press += 1) {
-        await narrower.click();
-      }
-      await expectWidth(floor, "clicking Narrower until it stops at 3em plus padding and borders");
-      await expect(narrower).toHaveAttribute("aria-disabled", "true");
-      await narrower.click({ force: true });
-      await expectWidth(floor, "clicking Narrower again at the floor");
-
-      await reset.click();
-      await expectWidth(startWidth, "resetting from the floor");
-      await columns.click();
-      await expect(columns).toBeFocused();
-      await expect(menu).toHaveCount(0);
-      expect(await pointerMoves.jsonValue(), "resizing by clicks makes no drag").toEqual({
-        held: 0,
-      });
-    });
-
-    await test.step("open Columns and change widths by keys alone", async () => {
-      const search = frame.getByRole("button", { name: "Search and filter" });
-      await page.keyboard.press("Tab");
-      await expect(search).toBeFocused();
-      await page.keyboard.press("Shift+Tab");
-      await expect(columns).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(narrower).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expectWidth(startWidth - 24, "pressing Enter on Narrower");
-      await page.keyboard.press("ArrowRight");
-      await expect(wider, "ArrowRight from Narrower reaches Wider").toBeFocused();
-      await page.keyboard.press("Enter");
-      await expectWidth(startWidth, "pressing Enter on Wider from the narrower width");
-      await page.keyboard.press("Enter");
-      await expectWidth(startWidth + 24, "pressing Enter on Wider from the start width");
-      await page.keyboard.press("ArrowRight");
-      await expect(reset, "ArrowRight from Wider reaches Default width").toBeFocused();
-      await page.keyboard.press("Enter");
-      await expectWidth(startWidth, "pressing Enter on Default width");
-      await page.keyboard.press("ArrowLeft");
-      await expect(wider).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expectWidth(startWidth + 24, "leaving a custom width before reloading");
-    });
-
-    await page.waitForTimeout(10_000);
-    await expectWidth(startWidth + 24, "keeping the custom width open for ten seconds");
-    expect((await getArtifactText(artifactId)).markdown).toBe(before);
-    expect((await getArtifact(artifactId)).versions).toEqual(versions);
-    await page.reload();
-    await expect(connectedDot(page)).toHaveText("connected");
-    await expect(headers).toHaveCount(2);
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await expect
-      .poll(() => headerWidths(headers), { message: "reload restores all start widths" })
-      .toEqual(startWidths);
+    }
   });
+
+  expect((await getArtifactText(artifactId)).markdown).toBe(before);
+  expect((await getArtifact(artifactId)).versions).toEqual(versions);
+  expect((await getComment(comment.id)).comment.body).toBe(storedComment);
+  expect(await getCommentHistory(comment.id)).toEqual(history);
 });
 
-// SLOW(>=2s): opens a stored document at phone width and mounts its React header filter.
-test("a frame's controls keep their size on a phone @phone", async ({ hasTouch, page }) => {
-  test.skip(!hasTouch, "Requires a coarse pointer");
-  await page.setViewportSize({ height: 844, width: 390 });
+function headerWidths(headers: Locator): Promise<number[]> {
+  return headers.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
+}
+
+function headerContentBox(header: Locator): Promise<{ width: number; em: number }> {
+  return header.evaluate((cell) => {
+    const { promise, resolve } = Promise.withResolvers<{ width: number; em: number }>();
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry === undefined) return;
+      observer.disconnect();
+      resolve({
+        width: entry.contentRect.width,
+        em: Number.parseFloat(getComputedStyle(cell).fontSize),
+      });
+    });
+    observer.observe(cell);
+    return promise;
+  });
+}
+
+async function resizeFromColumns(page: Page, table: Locator, other: Locator): Promise<number[]> {
+  const headers = table.getByRole("columnheader");
+  const peerHeaders = other.getByRole("columnheader");
+  await expect(headers).toHaveCount(12);
+  await expect(peerHeaders).toHaveCount(12);
+  await Promise.all(
+    [page, other.page()].map((reader) =>
+      reader.evaluate(() => document.fonts.ready.then(() => undefined))
+    )
+  );
+  const stage = headers.nth(1);
+  await expect(stage).toHaveAccessibleName(/^Stage\b/);
+  const startWidths = await settledValue("reader's start widths", () => headerWidths(headers));
+  const [, startWidth] = startWidths;
+  if (startWidth === undefined) throw new Error("Stage has no measured start width");
+  const peerWidths = await settledValue("second reader's widths", () => headerWidths(peerHeaders));
+  const startContent = await headerContentBox(stage);
+  expect(
+    startContent.width - 3 * startContent.em,
+    "fixture leaves room for a full Narrower step"
+  ).toBeGreaterThan(25);
+
+  const expectStageWidth = async (width: number, action: string) => {
+    await expect
+      .poll(() => headerWidth(stage).then((actual) => Math.abs(actual - width)), {
+        message: `${action} leaves Stage ${width}px wide (within 1px)`,
+      })
+      .toBeLessThanOrEqual(1);
+    expect(await headerWidths(peerHeaders), `second reader after ${action}`).toEqual(peerWidths);
+  };
+  const frame = tableFrame(table);
+  const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+  const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+  const narrower = menu.getByRole("button", { exact: true, name: "Make Stage narrower" });
+  const wider = menu.getByRole("button", { exact: true, name: "Make Stage wider" });
+  const reset = menu.getByRole("button", { exact: true, name: "Stage default width" });
+
+  await test.step("change widths by clicks alone", async () => {
+    const pointerMoves = await page.evaluateHandle(() => {
+      const moves = { held: 0 };
+      document.addEventListener(
+        "pointermove",
+        (event) => {
+          if (event.buttons !== 0) moves.held += 1;
+        },
+        { capture: true }
+      );
+      return moves;
+    });
+    await expect(columns, "the resting table offers Columns").toBeVisible();
+    await columns.click();
+    await expect(narrower, "Columns offers a narrower width for Stage").toBeVisible();
+    await narrower.click();
+    await expectStageWidth(startWidth - 24, "clicking Narrower");
+    await wider.click();
+    await expectStageWidth(startWidth, "clicking Wider from the narrower width");
+    await wider.click();
+    await expectStageWidth(startWidth + 24, "clicking Wider from the start width");
+    await reset.click();
+    await expectStageWidth(startWidth, "clicking Default width");
+
+    const maxPresses = Math.ceil(startWidth / 24);
+    for (let press = 0; press < maxPresses && (await narrower.isEnabled()); press += 1) {
+      await narrower.click();
+    }
+    const minimum = await headerContentBox(stage);
+    expect(
+      minimum.width,
+      "the available Stage content width is at least 3em"
+    ).toBeGreaterThanOrEqual(3 * minimum.em - 0.5);
+    expect(
+      minimum.width,
+      "Narrower reaches 3em of available Stage content width"
+    ).toBeLessThanOrEqual(3 * minimum.em + 2);
+    await expect(narrower).toHaveAttribute("aria-disabled", "true");
+    const floorWidth = await headerWidth(stage);
+    await narrower.click({ force: true });
+    await expectStageWidth(floorWidth, "clicking Narrower again at the floor");
+
+    await reset.click();
+    await expectStageWidth(startWidth, "resetting from the floor");
+    await columns.click();
+    await expect(columns).toBeFocused();
+    await expect(menu).toHaveCount(0);
+    expect(await pointerMoves.jsonValue(), "resizing by clicks makes no drag").toEqual({
+      held: 0,
+    });
+    await pointerMoves.dispose();
+  });
+
+  await test.step("open Columns and change widths by keys alone", async () => {
+    const search = frame.getByRole("button", { name: "Search and filter" });
+    await page.keyboard.press("Tab");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(columns).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu.getByRole("button", { name: "Make Recommendation narrower" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(narrower).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth - 24, "pressing Enter on Narrower");
+    await page.keyboard.press("ArrowRight");
+    await expect(wider, "ArrowRight from Narrower reaches Wider").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth, "pressing Enter on Wider from the narrower width");
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth + 24, "pressing Enter on Wider from the start width");
+    await page.keyboard.press("ArrowRight");
+    await expect(reset, "ArrowRight from Wider reaches Default width").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth, "pressing Enter on Default width");
+    await page.keyboard.press("ArrowLeft");
+    await expect(wider).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth + 24, "leaving a custom width before reloading");
+  });
+
+  await page.waitForTimeout(10_000);
+  await expectStageWidth(startWidth + 24, "keeping the custom width open for ten seconds");
+  return startWidths;
+}
+
+async function openShortTableAtTouchWidth(page: Page, width: number): Promise<Locator> {
+  await page.setViewportSize({ height: 844, width });
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec: columnsResizeSource, title: "Phone table" });
+  const issue = await createIssue({ project: "CORE", spec: shortStageTable, title: "Phone table" });
   await page.goto(`/issues/${issue.key}/spec`);
   expect(
     await page.evaluate(() => ({
       coarse: matchMedia("(any-pointer: coarse)").matches,
       width: window.innerWidth,
     }))
-  ).toEqual({ coarse: true, width: 390 });
-
+  ).toEqual({ coarse: true, width });
   const frame = documentEditor(page).locator("[data-markdown-table-frame]");
-  const header = frame.getByRole("columnheader", { name: /^Stage\b/ });
-  const filter = header.getByRole("button", { exact: true, name: "Filter Stage" });
-  await expect(header).toBeVisible();
+  await expect(frame.getByRole("columnheader")).toHaveCount(2);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return frame;
+}
 
+// SLOW(>=2s): opens a stored document at phone width and mounts its React header filter.
+test("a frame's controls keep their size on a phone @phone", async ({ hasTouch, page }) => {
+  test.skip(!hasTouch, "Requires a coarse pointer");
+  const frame = await openShortTableAtTouchWidth(page, 390);
+  const header = frame.getByRole("columnheader", { name: /^Stage\b/ });
+  const slot = header.locator("[data-markdown-table-header-controls]");
+  const filter = columnFilter(header, "Stage");
   const readGeometry = () =>
-    header.evaluate((cell) => {
-      const controls = cell.querySelector("[data-markdown-table-header-controls]");
-      if (controls === null) throw new Error("Stage has no header controls slot");
+    slot.evaluate((controls) => {
       const { height, width } = controls.getBoundingClientRect();
-      const { minHeight, minWidth } = getComputedStyle(controls);
-      return {
-        headerWidth: cell.getBoundingClientRect().width,
-        height,
-        reservedHeight: Number.parseFloat(minHeight),
-        reservedWidth: Number.parseFloat(minWidth),
-        width,
-      };
+      return { height, width };
     });
   await expect(filter).toHaveCount(0);
   const before = await readGeometry();
   expect(before.width, "resting header controls slot width").toBeGreaterThanOrEqual(44);
   expect(before.height, "resting header controls slot height").toBeGreaterThanOrEqual(44);
-  expect(before.reservedWidth, "width reserved by the slot itself").toBeGreaterThanOrEqual(44);
-  expect(before.reservedHeight, "height reserved by the slot itself").toBeGreaterThanOrEqual(44);
+  const sort = sortButton(header, "Stage");
+  await expect(sort).toBeVisible();
+  const restingWithoutSort = await slot.evaluate((controls) => {
+    const button = controls.querySelector("button[data-markdown-table-sort]");
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Stage's slot has no sort button");
+    const { style } = button;
+    const display = style.getPropertyValue("display");
+    const priority = style.getPropertyPriority("display");
+    style.setProperty("display", "none", "important");
+    try {
+      const { width, height } = controls.getBoundingClientRect();
+      return { width, height };
+    } finally {
+      if (display === "") style.removeProperty("display");
+      else style.setProperty("display", display, priority);
+    }
+  });
+  expect(
+    restingWithoutSort.width,
+    "the resting slot reserves width without the sort button"
+  ).toBeGreaterThanOrEqual(44);
+  expect(
+    restingWithoutSort.height,
+    "the resting slot reserves height without the sort button"
+  ).toBeGreaterThanOrEqual(44);
+  await expect(sort).toBeVisible();
+  const stageWidth = await headerWidth(header);
 
   await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
   await expect(filter, "Search and filter mounts Stage's React header control").toBeVisible();
@@ -913,10 +1016,89 @@ test("a frame's controls keep their size on a phone @phone", async ({ hasTouch, 
   expect(after.width, "mounted header controls slot width").toBeGreaterThanOrEqual(44);
   expect(after.height, "mounted header controls slot height").toBeGreaterThanOrEqual(44);
   expect(
-    Math.abs(after.headerWidth - before.headerWidth),
-    "Stage header width shift"
+    Math.abs((await headerWidth(header)) - stageWidth),
+    "mounting the filter keeps the body-driven Stage column's width"
   ).toBeLessThanOrEqual(0.5);
 });
+
+// SLOW(>=2s): opens a stored document and measures the same Columns trigger through its handoff.
+test("the resting Columns button keeps its geometry when its menu mounts @phone", async ({
+  hasTouch,
+  page,
+}) => {
+  test.skip(!hasTouch, "Requires a coarse pointer");
+  const frame = await openShortTableAtTouchWidth(page, 390);
+  const resting = frame.locator("[data-markdown-table-resting]");
+  const columns = resting.getByRole("button", { exact: true, name: "Columns" });
+  const builder = columns.and(resting.locator("[data-markdown-table-columns-button]"));
+  const react = columns.and(resting.locator('[data-control="columns-menu"]'));
+  const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+  const readTrigger = (trigger: Locator) =>
+    trigger.evaluate((button) => {
+      const restingRow = button.closest("[data-markdown-table-resting]");
+      if (restingRow === null) throw new Error("Columns is outside the resting row");
+      const row = restingRow.getBoundingClientRect();
+      const { height, left, top, width } = button.getBoundingClientRect();
+      return { height, left: left - row.left, top: top - row.top, width };
+    });
+
+  await expect(builder).toBeVisible();
+  await expect(react).toHaveCount(0);
+  await expect(builder).toHaveAttribute("aria-expanded", "false");
+  const before = await readTrigger(builder);
+  await builder.tap();
+  await expect(
+    menu.getByRole("button", { name: "Make Stage narrower", exact: true })
+  ).toBeVisible();
+  await expect(react).toHaveAttribute("aria-expanded", "true");
+  await expect(builder).toBeHidden();
+  await expect(columns).toHaveCount(1);
+  const after = await readTrigger(react);
+  for (const edge of ["width", "height", "left", "top"] as const) {
+    expect(after[edge], `Columns ${edge} in the same resting row`).toBeCloseTo(before[edge], 0);
+  }
+  await react.tap();
+  await expect(menu).toHaveCount(0);
+});
+
+for (const width of [390, 1280]) {
+  // SLOW(>=2s): opens Columns in a stored document and hit-tests its width actions.
+  test(`a Columns width row keeps separate touch targets at ${width}px @phone`, async ({
+    hasTouch,
+    page,
+  }) => {
+    test.skip(!hasTouch, "Requires a coarse pointer");
+    const frame = await openShortTableAtTouchWidth(page, width);
+    await frame.getByRole("button", { exact: true, name: "Columns" }).tap();
+    const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+    const labels = ["Make Stage narrower", "Make Stage wider", "Stage default width"] as const;
+    const row = menu.locator("[data-columns-menu-entry]").filter({
+      has: page.getByRole("button", { exact: true, name: labels[0] }),
+    });
+    const buttons = row.getByRole("button");
+    await expect(buttons).toHaveCount(3);
+    await row.scrollIntoViewIfNeeded();
+
+    await expect
+      .poll(
+        () =>
+          buttons.evaluateAll((controls) =>
+            controls.map((button) => {
+              const { height, left, top, width } = button.getBoundingClientRect();
+              const x = left + width / 2;
+              const y = top + height / 2;
+              const edge = Math.max(22, width / 2) - 1;
+              const [leftHit, rightHit] = [x - edge, x + edge].map((point) =>
+                document.elementFromPoint(point, y)?.closest("button")?.getAttribute("aria-label")
+              );
+              return { action: button.getAttribute("aria-label"), leftHit, rightHit };
+            })
+          ),
+        { message: "each width action owns the left and right edges of its touch target" }
+      )
+      .toEqual(labels.map((action) => ({ action, leftHit: action, rightHit: action })));
+  });
+}
 
 // SLOW(>=2s): stores a later version, opens the first and drives the table with the keyboard.
 test("keyboard reaches search, sort and the scrolling table in an earlier document version", async ({
@@ -925,14 +1107,10 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await createProject({ key: "CORE", name: "Core" });
   const headings = Array.from({ length: 12 }, (_, index) => `Check ${index + 1}`);
   const paragraph = "Prepare the shipment and record the verifier's observations. ".repeat(7);
-  const row = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  const markdown = [
-    "[Earlier words](https://example.invalid/earlier)",
-    "",
-    row(headings),
-    row(headings.map(() => "---")),
-    row(headings.map(() => paragraph)),
-  ].join("\n");
+  const markdown = `[Earlier words](https://example.invalid/earlier)\n\n${tableMarkdown(headings, [
+    headings.map(() => paragraph),
+    headings.map(() => "Audit the cache"),
+  ])}`;
   const issue = await createIssue({ project: "CORE", spec: markdown, title: "An earlier release" });
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
@@ -950,8 +1128,12 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await page.keyboard.press("Enter");
   const search = frame.getByRole("searchbox", { name: "Search this table" });
   await expect(search).toBeFocused();
-  await search.fill("shipment");
-  await expect(frame.locator("tr:visible:has(> td)")).toHaveCount(1);
+  const rows = frame.locator("tr:visible:has(> td)");
+  await expect(rows).toHaveCount(2);
+  await page.keyboard.type("shipment");
+  await expect(search).toHaveValue("shipment");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Prepare the shipment");
   const close = frame.getByRole("button", { exact: true, name: "Close" });
   await page.keyboard.press("Tab");
   await expect(frame.getByRole("button", { exact: true, name: "Clear" })).toBeFocused();
@@ -972,13 +1154,67 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await expect(scroller).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-  await page.keyboard.press("Tab");
-  const firstSort = frame.getByRole("button", { exact: true, name: "Sort by Check 1" });
-  await expect(firstSort).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
-    frame.getByRole("columnheader", { name: /Check 1 Sort by Check 1/ })
-  ).toHaveAttribute("aria-sort", "ascending");
+  for (const [index, heading] of headings.entries()) {
+    await page.keyboard.press("Tab");
+    await expect(
+      frame.getByRole("button", { exact: true, name: `Sort by ${heading}` }),
+      `Tab reaches Sort by ${heading}`
+    ).toBeFocused();
+    await page.keyboard.press(index % 2 === 0 ? "Enter" : "Space");
+    await expect(frame.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") }))
+      .toHaveAttribute("aria-sort", "ascending");
+    await expect(frame.locator("th[aria-sort]")).toHaveCount(1);
+  }
+});
+
+// SLOW(>=2s): opens an earlier document version and holds its lazy table frame chunk.
+test("keyboard focus stays on Columns when a paged table loads @phone", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `[Before the table](https://example.invalid/before)\n\n${numberedTable(51)}\n`,
+    title: "A paged checkpoint list",
+  });
+  await editArtifact(issue.primary_artifact_id, {
+    ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
+  });
+
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  let chunkHeld = false;
+  await page.route(/\/assets\/MarkdownTableFrame-[\w-]+\.js$/, async (route) => {
+    chunkHeld = true;
+    await released;
+    await route.continue();
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`, { waitUntil: "commit" });
+    const editor = documentEditor(page);
+    const frame = editor.locator("[data-markdown-table-frame]");
+    const resting = frame.locator("[data-markdown-table-resting]");
+    const columns = resting.getByRole("button", { exact: true, name: "Columns" });
+    const builder = resting.locator("[data-markdown-table-columns-button]");
+    const replacement = columns.and(resting.locator('[data-control="columns-menu"]'));
+
+    await expect(frame.locator("tr:visible:has(> td)")).toHaveCount(50);
+    await expect.poll(() => chunkHeld, { message: "the frame chunk is held" }).toBe(true);
+    await expect(builder).toBeVisible();
+    await expect(replacement).toHaveCount(0);
+    const beforeTable = editor.getByRole("link", { exact: true, name: "Before the table" });
+    await beforeTable.focus();
+    await expect(beforeTable).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(builder).toBeFocused();
+
+    release();
+    await expect(builder).toBeHidden();
+    await expect(replacement).toBeVisible();
+    await expect(columns).toHaveCount(1);
+    await expect(replacement, "focus follows the original Columns button").toBeFocused();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 // SLOW(>=2s): navigates to the Inbox and back, then reloads the live document.
@@ -1032,7 +1268,33 @@ test("a live document table keeps its state through remount and resets on a relo
   await expect(search).toHaveCount(0);
 });
 
-// SLOW(>=2s): saves a cell and header edit, deletes an empty row, and follows references in three views.
+// SLOW(>=2s): leaves the live editor and waits for a new editor after Back.
+test("a live document table keeps its state with only a width through remount", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: source, title: "Keep a column width" });
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  const table = editor.locator("table");
+  const values = shownColumn(table, 1);
+  await expect(values).toHaveText(sourceOrder);
+  const originalEditor = await editor.elementHandle();
+  const header = table.getByRole("columnheader", { name: /^Item\b/ });
+  const naturalWidth = await settledValue("the original column width", () => headerWidth(header));
+  await dragResizeEdge(header, 80, "mouse");
+  await expectWidth(header, naturalWidth + 80, "the column widened before leaving the editor");
+  await openFromSidebar(page, "Inbox");
+  await expect(editor).toHaveCount(0);
+  await page.goBack();
+  await expect(editor).toBeVisible();
+  expect(await originalEditor.evaluate((root) => root.isConnected)).toBe(false);
+  await expectWidth(header, naturalWidth + 80, "the rebuilt editor restores a width on its own");
+  await expect(values).toHaveText(sourceOrder);
+  await expect(tableSearch(tableFrame(table))).toHaveCount(0);
+});
+
+// SLOW(>=2s): edits, deletes and copies cells in a live document and follows references in three views.
 test("an inactive document table does today what it did before @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const target = await createIssue({ project: "CORE", title: "Reference in a table" });
@@ -1082,6 +1344,12 @@ test("an inactive document table does today what it did before @phone", async ({
       return engineTables(saved)[0]?.map((row) => row[0]);
     })
     .toEqual(["Stage now", "Ready kept", "Hold"]);
+  const saved = (await getArtifactText(artifactId)).markdown;
+  expect(saved).not.toMatch(/Search and filter|Sorted by|Sort by|\bColumns\b/u);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await expectRestingTableCopy(page, table, saved, "Stage now", 3, 3);
+  await placeCaret(page, "before", "After the table.");
+  await expect(table.locator(".selectedCell")).toHaveCount(0);
 
   const address = `dispatch://${target.key}`;
   const reference = table.locator(
@@ -1100,9 +1368,13 @@ test("an inactive document table does today what it did before @phone", async ({
         ]);
       }
       if (view === "filtered") {
-        await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
-        await frame.getByRole("searchbox", { name: "Search this table" }).fill("Ready kept");
-        await expect(table.locator("tr:visible > td:first-child")).toHaveText(["Ready kept"]);
+        const search = await openTableSearch(frame);
+        await columnFilter(table, "Stage now").click();
+        await page.getByRole("option", { exact: true, name: "Ready kept, 1 row" }).click();
+        await page.keyboard.press("Escape");
+        await expect(search).toHaveValue("");
+        await expect(table.locator("th[aria-sort]")).toHaveCount(0);
+        await expect(shownColumn(table, 1)).toHaveText(["Ready kept"]);
       }
       await expect(reference).toHaveCount(1);
       await reference.click();
@@ -1119,10 +1391,66 @@ async function dragResizeEdge(
   const page = header.page();
   const edge = header.locator("[data-markdown-table-resize]");
   await expect(edge).toBeVisible();
-  const from = await centerOf(edge);
+  const { from, onGrip } = await edge.evaluate((grip) => {
+    grip.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const { x, y, width, height } = grip.getBoundingClientRect();
+    const from = { x: x + width / 2, y: y + height / 2 };
+    return { from, onGrip: document.elementFromPoint(from.x, from.y) === grip };
+  });
+  expect(onGrip, "the resize edge is unobscured at its center").toBe(true);
   const to = { x: from.x + delta, y: from.y };
   if (pointer === "touch") {
-    await touchDrag(page, from, to, 0);
+    const offset = await page.evaluate(() => ({
+      x: visualViewport?.offsetLeft ?? 0,
+      y: visualViewport?.offsetTop ?? 0,
+    }));
+    const touchStart = { x: from.x - offset.x, y: from.y - offset.y };
+    const probe = await edge.evaluateHandle((grip) => {
+      const controller = new AbortController();
+      const down = {
+        onGrip: false,
+        trusted: false,
+        pointer: "",
+        target: "",
+        label: "",
+        bounds: "",
+      };
+      document.addEventListener(
+        "pointerdown",
+        (event) => {
+          const element = event.target instanceof Element ? event.target : null;
+          const button = element?.closest("button");
+          down.onGrip = element === grip;
+          down.trusted = event.isTrusted;
+          down.pointer = event.pointerType;
+          down.target = element?.localName ?? "";
+          down.label = (button ?? element)?.getAttribute("aria-label") ?? "";
+          down.bounds = JSON.stringify((button ?? element)?.getBoundingClientRect().toJSON());
+        },
+        { capture: true, once: true, signal: controller.signal }
+      );
+      return { controller, down };
+    });
+    try {
+      const finger = await pressFinger(page, touchStart);
+      try {
+        const down = await probe.evaluate(({ down }) => down);
+        expect(
+          down,
+          `a trusted touch starts on the resize edge\n${JSON.stringify(down)}`
+        ).toMatchObject({
+          onGrip: true,
+          trusted: true,
+          pointer: "touch",
+        });
+        await finger.moveTo({ x: touchStart.x + delta, y: touchStart.y });
+      } finally {
+        await finger.lift();
+      }
+    } finally {
+      await probe.evaluate(({ controller }) => controller.abort());
+      await probe.dispose();
+    }
     return;
   }
   if (pointer === "pen") {
@@ -1170,12 +1498,6 @@ async function expectWidth(header: Locator, expected: number, message: string): 
     .toBeLessThanOrEqual(2);
 }
 
-const resizeSource = `| Release | Gate |
-| --- | --- |
-| Check the deployed changes | Ready |
-| Review the release results | Hold |
-`;
-
 // SLOW(>=2s): opens both stored tables with two readers and observes storage ten seconds after the last drag.
 test("a reader resizes a column with mouse, pen and touch @phone", async ({
   browser,
@@ -1183,45 +1505,54 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
 }, info) => {
   const phone = isPhone(page);
   if (!phone) await page.setViewportSize({ width: 1652, height: 900 });
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: resizeSource,
-    title: "Read the release status",
-  });
-  const { id } = await createComment(issue.key, { body: resizeSource });
+  const {
+    comment: { id },
+    issue,
+  } = await seedWideComment({ includeSpec: true });
   const artifactId = issue.primary_artifact_id;
   const cliHome = info.outputPath("cli-home");
   await mkdir(cliHome, { recursive: true });
   const command = ["doc-read", "--issue", issue.key, "--artifact", "spec"];
   const saved = await runDispatch(command, cliHome);
   expect(saved.code, saved.stderr).toBe(0);
-  expect(saved.stdout).toContain("Check the deployed changes");
+  expect(saved.stdout).toContain("Preflight check step");
   const versions = (await getArtifact(artifactId)).versions;
   const post = (await getComment(id)).comment.body;
   const history = await getCommentHistory(id);
   const spec = async (reader: Page) => {
     await reader.goto(`/issues/${issue.key}/spec`);
-    const table = documentEditor(reader).locator("table");
-    await expect(table).toContainText("Check the deployed changes");
-    return table;
+    return documentEditor(reader).locator("table");
   };
   await withPeer(browser, async (peer) => {
     if (!phone) await peer.setViewportSize({ width: 1652, height: 900 });
     for (const [place, open] of [
       ["document", spec],
-      ["comment", async (reader: Page) => (await openTableComment(reader, issue.key, id)).locator(POST_TABLE)],
+      [
+        "comment",
+        async (reader: Page) => (await openTableComment(reader, issue.key, id)).locator(POST_TABLE),
+      ],
     ] as const) {
       await test.step(place, async () => {
         const table = await open(page);
         const other = await open(peer);
-        const header = table.getByRole("columnheader", { name: /Release/ });
-        const peerHeader = other.getByRole("columnheader", { name: /Release/ });
-        const sibling = table.getByRole("columnheader", { name: /Gate/ });
-        await expect(table).toContainText("Check the deployed changes");
-        await expect(other).toContainText("Check the deployed changes");
+        const headers = table.getByRole("columnheader");
+        const peerHeaders = other.getByRole("columnheader");
+        await expect(headers).toHaveCount(12);
+        await expect(peerHeaders).toHaveCount(12);
+        await expect(shownColumn(table, 2)).toHaveCount(30);
+        await expect(shownColumn(other, 2)).toHaveCount(30);
+        const header = headers.nth(1);
+        const peerHeader = peerHeaders.nth(1);
+        const sibling = headers.first();
+        await expect(header).toContainText("Stage");
+        await expect(peerHeader).toContainText("Stage");
+        await expect(sibling).toContainText("Recommendation");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await peer.evaluate(() => document.fonts.ready.then(() => undefined));
+        if (phone) {
+          await assertPageFits(page);
+          expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+        }
         const initial = await settledValue("starting width", () => headerWidth(header));
         const otherInitial = await settledValue("other reader's width", () =>
           headerWidth(peerHeader)
@@ -1243,7 +1574,7 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
         await expectWidth(peerHeader, otherInitial, "the second reader keeps the original width");
         await dragResizeEdge(header, -1_000, pointer);
         await expectWidth(header, minimum, "a long drag stops at 3em plus padding");
-        const cell = table.getByRole("cell", { name: "Check the deployed changes" });
+        const cell = shownColumn(table, 2).filter({ hasText: "Preflight check step" }).first();
         const lines = await cell.evaluate((element) => {
           const words = element.querySelector("p") ?? element;
           const range = element.ownerDocument.createRange();
@@ -1258,6 +1589,14 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
         }
         await expectWidth(sibling, siblingInitial, "narrowing preserves the other column's width");
         await expectWidth(peerHeader, otherInitial, "the other reader remains unchanged");
+        if (phone) {
+          const sort = sortButton(table, "Stage");
+          await expect(header).not.toHaveAttribute("aria-sort");
+          await sort.tap();
+          await expect(header).toHaveAttribute("aria-sort", "ascending");
+          await expect(peerHeader).not.toHaveAttribute("aria-sort");
+          await expectWidth(header, minimum, "sorting preserves the resized width");
+        }
         await page.reload();
         if (place === "comment") await expandTableComment(page, id);
         await expectWidth(header, initial, "reload restores the original width");
@@ -1267,89 +1606,18 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
   await page.waitForTimeout(10_000);
   const after = await runDispatch(command, cliHome);
   expect(after.code, after.stderr).toBe(0);
-  expect(after.stdout).toBe(saved.stdout);
-  expect((await getArtifact(artifactId)).versions).toEqual(versions);
-  expect((await getComment(id)).comment.body).toBe(post);
-  expect(await getCommentHistory(id)).toEqual(history);
+  expect(after.stdout, "a resize leaves the stored document text unchanged").toBe(saved.stdout);
+  expect((await getArtifact(artifactId)).versions, "a resize creates no document versions").toEqual(
+    versions
+  );
+  expect((await getComment(id)).comment.body, "a resize leaves the stored post unchanged").toBe(
+    post
+  );
+  expect(await getCommentHistory(id), "a resize creates no post revisions").toEqual(history);
 });
 
-const COMMENT_TABLE_HEADERS = [
-  "Recommendation",
-  "Stage",
-  "Tag",
-  "Plan",
-  "Sample",
-  "Token",
-  "Mixed",
-  "Reference",
-  "Team",
-  "Code",
-  "Center",
-  "Sum",
-] as const;
-const COMMENT_MIXED_VALUES = ["item-1075", "item-998", "10", "9", "", "apple", "Banana"];
-const COMMENT_REFERENCE_TITLES = ["Zebra target", "Mango target", "Alpha target"];
 const POST_TABLE = ".dispatch-markdown:not([data-markdown-preview]) table";
 const PAGER = '[data-control="pager"]';
-
-function tableMarkdown(
-  headers: readonly string[],
-  rows: readonly (readonly string[])[],
-  alignment = headers.map(() => "---")
-): string {
-  return [headers, alignment, ...rows].map((cells) => `| ${cells.join(" | ")} |`).join("\n");
-}
-
-async function seedWideComment(withBoundaryColumns = false) {
-  await createProject({ key: "CORE", name: "Core" });
-  const references: NamedIssue[] = [];
-  for (const title of COMMENT_REFERENCE_TITLES) {
-    references.push(await createIssue({ project: "CORE", title }));
-  }
-  const issue = await createIssue({ project: "CORE", title: "Markdown table in a comment" });
-  const prose =
-    "Check the cache before opening the gate for traffic. ".repeat(8) +
-    "Then read the logs before shipping the build today.";
-  const body = Array.from({ length: 30 }, (_, index) => {
-    const reference = `dispatch://${references[(index + 2) % 3].key}`;
-    const bothWords = index === 2 || index === 4 || index === 10;
-    const center = index === 0 ? "mid" : "Middle of row";
-    const mixed =
-      index === 17
-        ? "**9**"
-        : index === 19
-          ? "[apple](https://example.invalid/apple)"
-          : COMMENT_MIXED_VALUES[index % 7];
-    const row = [
-      "Ready",
-      "Preflight check step",
-      "yes",
-      prose,
-      index === 0 ? "read".repeat(10) : "seen",
-      index === 0 ? "read".repeat(33) : "none",
-      mixed,
-      index === 28 ? `[Zebra link](${reference})` : reference,
-      index % 10 < 4 ? "Alpha" : index % 10 < 7 || index === 29 ? "Beta" : "Gamma",
-      `delta-${(index % 25) + 1}`,
-      bothWords ? "**cobalt** check" : index === 8 ? "cobalt solo" : center,
-      bothWords ? "lantern total" : index === 6 ? "lantern solo" : "Right aligned total",
-    ];
-    if (withBoundaryColumns) {
-      row.push(`Group ${(index % 20) + 1}`, `Check ${(index % 21) + 1}`);
-    }
-    return row;
-  });
-  const headers = withBoundaryColumns
-    ? [...COMMENT_TABLE_HEADERS, "At limit", "Above limit"]
-    : COMMENT_TABLE_HEADERS;
-  const markdown = tableMarkdown(
-    headers,
-    body,
-    headers.map((name) => (name === "Center" ? ":---:" : name === "Sum" ? "---:" : "---"))
-  );
-  const comment = await createComment(issue.key, { body: markdown }, { login: "bob" });
-  return { comment, issue, references };
-}
 
 async function openTableComment(page: Page, issueKey: string, commentId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}/conversation`);
@@ -1451,7 +1719,9 @@ test("a comment table sorts both ways and returns to the order of the comment @p
         await sort.click();
         await expect(header).toHaveAttribute("aria-sort", direction);
         await expect(table.locator("tr:visible").first().locator("th")).toHaveCount(12);
-        await expect(mixed).toHaveText(ordered.flatMap(({ value, codes }) => codes.map(() => value)));
+        await expect(mixed).toHaveText(
+          ordered.flatMap(({ value, codes }) => codes.map(() => value))
+        );
         await expect(shownColumn(table, 10)).toHaveText(
           codes(ordered.flatMap((group) => group.codes))
         );
@@ -1517,7 +1787,7 @@ test("a comment table sorts both ways and returns to the order of the comment @p
 
 // SLOW(>=2s): applies list and text filters over the stored 30-row comment in the browser.
 test("a comment table searches and filters at the 20-value boundary @phone", async ({ page }) => {
-  const { comment, issue, references } = await seedWideComment(true);
+  const { comment, issue, references } = await seedWideComment({ withBoundaryColumns: true });
   const { comment: before } = await getComment(comment.id);
   const card = await openTableComment(page, issue.key, comment.id);
   const table = card.locator(POST_TABLE);
@@ -1618,16 +1888,50 @@ test("a comment table searches and filters at the 20-value boundary @phone", asy
   });
 });
 
-async function copyCommentTable(page: Page, table: Locator) {
+interface CopyBoundary {
+  readonly selector: string;
+  readonly text: string;
+  readonly offset: number;
+}
+
+async function copyCommentSelection(
+  page: Page,
+  contents: Locator,
+  boundaries?: { readonly start: CopyBoundary; readonly end?: CopyBoundary }
+) {
   await page.evaluate(() => navigator.clipboard.writeText("No table copied yet."));
-  await table.evaluate((element) => {
+  await contents.evaluate((element, boundaries) => {
     const document = element.ownerDocument;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement) focused.blur();
     const selection = document.getSelection();
     if (!selection) throw new Error("The document has no selection");
-    selection.selectAllChildren(element);
-  });
+    if (boundaries === undefined) {
+      selection.selectAllChildren(element);
+      return;
+    }
+    const point = ({ selector, text, offset }: CopyBoundary) => {
+      const target = element.querySelector(selector);
+      if (target === null) throw new Error(`No clipboard selection boundary matches ${selector}`);
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        if (!(node instanceof Text)) continue;
+        const start = node.data.indexOf(text);
+        if (start >= 0) return { node, offset: start + offset };
+      }
+      throw new Error(`The clipboard selection boundary has no text ${text}`);
+    };
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const start = point(boundaries.start);
+    range.setStart(start.node, start.offset);
+    if (boundaries.end !== undefined) {
+      const end = point(boundaries.end);
+      range.setEnd(end.node, end.offset);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, boundaries);
   await page.keyboard.press("ControlOrMeta+c");
   return page.evaluate(async () => {
     const [item] = await navigator.clipboard.read();
@@ -1638,13 +1942,16 @@ async function copyCommentTable(page: Page, table: Locator) {
     const rows = Array.from(document.querySelectorAll("table tr"), (row) =>
       Array.from(row.querySelectorAll("th, td"), (cell) => cell.textContent?.trim() ?? "")
     );
-    return { html, rows, text };
+    const links = Array.from(document.querySelectorAll("a[href]"), (link) =>
+      link.getAttribute("href")
+    );
+    return { html, links, rows, text };
   });
 }
 
 async function expectCommentTablePaste(
   page: Page,
-  table: Locator,
+  contents: Locator,
   title: string,
   headings: readonly string[],
   identifyingColumn: number,
@@ -1655,9 +1962,14 @@ async function expectCommentTablePaste(
     spec: `${title} follows.\n`,
     title,
   });
-  const clipboard = await copyCommentTable(page, table);
+  const clipboard = await copyCommentSelection(page, contents);
   const frameWords =
-    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows\b|\bColumns\b/u;
+    /Search and filter|Sorted by|Sort by|Rows per page|Page \d+ of \d+|\b\d+ (?:of \d+ )?rows?\b|\bColumns\b/u;
+  expect({
+    control: clipboard.html.match(/<(?:button|input)\b/u)?.[0],
+    frame: clipboard.html.match(/\bdata-markdown-table-[\w-]+/u)?.[0],
+    text: clipboard.text.match(frameWords)?.[0],
+  }).toEqual({ control: undefined, frame: undefined, text: undefined });
   const expected = [headings[identifyingColumn], ...values];
   const plainTables = engineTables(clipboard.text);
   expect(plainTables).toHaveLength(1);
@@ -1665,9 +1977,7 @@ async function expectCommentTablePaste(
   expect(plainTables[0].map((row) => row[identifyingColumn])).toEqual(expected);
   expect(clipboard.rows[0]).toEqual(headings);
   expect(clipboard.rows.map((row) => row[identifyingColumn])).toEqual(expected);
-  expect(clipboard.text).not.toMatch(frameWords);
   expect(clipboard.html).not.toMatch(frameWords);
-  expect(clipboard.html).not.toMatch(/<button|<input/u);
 
   await page.goto(`/issues/${receiver.key}/spec`);
   await expect(connectedDot(page)).toHaveText("connected");
@@ -1685,13 +1995,110 @@ async function expectCommentTablePaste(
   return { clipboard, stored };
 }
 
-// SLOW(>=2s): copies two filtered comments through Chromium and reads both saved pastes.
+// SLOW(>=2s): copies three comments through Chromium and reads the saved pastes.
 test("copy from a sorted and filtered comment preserves every row the view keeps", async ({
   context,
   page,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { comment, issue, references } = await seedWideComment();
+  await test.step("paste a resting table with its surrounding prose and reference", async () => {
+    const reference = references[0];
+    const address = `dispatch://${reference.key}`;
+    const headings = ["Check", "Result"];
+    const tableText = tableMarkdown(
+      headings,
+      [["**Ready**", "[Release notes](https://example.invalid/release)"]],
+      ["---", "---:"]
+    );
+    const shortComment = await createComment(issue.key, {
+      body: `Before the table, see ${address}\n\n${tableText}\n\nAfter the table.`,
+    });
+    const card = await openTableComment(page, issue.key, shortComment.id);
+    const body = card.locator(".dispatch-markdown:not([data-markdown-preview])").filter({
+      has: page.getByRole("table"),
+    });
+    await expectIssueReference(body.locator(`a[data-dispatch-ref="${address}"]`), reference);
+    await expect(
+      tableFrame(body.getByRole("table")).getByText("1 row", { exact: true })
+    ).toBeVisible();
+    const { clipboard, stored } = await expectCommentTablePaste(
+      page,
+      body,
+      "Copied resting release check",
+      headings,
+      0,
+      ["Ready"]
+    );
+    expect(clipboard.text.trim()).toMatch(
+      new RegExp(`^Before the table, see ${address}\\s+\\| Check[\\s\\S]*After the table\\.$`, "u")
+    );
+    expect(clipboard.text).toContain("**Ready**");
+    expect(clipboard.text).toContain("[Release notes](https://example.invalid/release)");
+    expect(clipboard.rows).toEqual([headings, ["Ready", "Release notes"]]);
+    expect(clipboard.html).toContain(`<strong>Ready</strong>`);
+    expect(clipboard.html).toContain('href="https://example.invalid/release"');
+    expect(clipboard.html).toContain(`/issues/${reference.key}`);
+    expect(stored).toContain("Before the table, see");
+    expect(stored).toContain("After the table.");
+    expect(stored).toContain("**Ready**");
+  });
+
+  await test.step("copy a partial table range and a single header without sort controls", async () => {
+    const headerReference = references[0];
+    const rowReference = references[1];
+    const headerAddress = `dispatch://${headerReference.key}`;
+    const rowAddress = `dispatch://${rowReference.key}`;
+    const shortComment = await createComment(issue.key, {
+      body: tableMarkdown(
+        ["Check", headerAddress],
+        [
+          ["Selected item", rowAddress],
+          ["Outside the selection", "Later"],
+        ]
+      ),
+    });
+    const card = await openTableComment(page, issue.key, shortComment.id);
+    const table = card.locator(POST_TABLE);
+    const headerLink = `a[data-dispatch-ref="${headerAddress}"]`;
+    const rowLink = `a[data-dispatch-ref="${rowAddress}"]`;
+    await expectIssueReference(table.locator(headerLink), headerReference);
+    await expectIssueReference(table.locator(rowLink), rowReference);
+    const headerHref = new URL(`/issues/${headerReference.key}`, page.url()).href;
+    const rowHref = new URL(`/issues/${rowReference.key}`, page.url()).href;
+    const frameMarkup = /<(?:button|input)\b|\bdata-markdown-table-[\w-]+/u;
+
+    const partial = await copyCommentSelection(page, table, {
+      start: {
+        offset: 1,
+        selector: "th:first-child [data-markdown-table-header-text]",
+        text: "Check",
+      },
+      end: { offset: 1, selector: rowLink, text: rowReference.key },
+    });
+    expect.soft(partial.html, "clipboard markup from the partial table").not.toMatch(frameMarkup);
+    expect(partial.text.trim()).toMatch(/^heck\b/u);
+    expect(partial.text).toContain("Selected item");
+    expect(partial.text).toContain(rowAddress);
+    expect(partial.text).not.toContain("Outside the selection");
+    expect(partial.links).toEqual([headerHref, rowHref]);
+
+    const heading = await copyCommentSelection(page, table.getByRole("columnheader").nth(1), {
+      start: { offset: 1, selector: headerLink, text: headerReference.key },
+    });
+    expect.soft(heading.html, "clipboard markup from a single header").not.toMatch(frameMarkup);
+    expect(heading.text.trim()).toBe(headerAddress);
+    expect(heading.links).toEqual([headerHref]);
+
+    const bodyRow = await copyCommentSelection(
+      page,
+      table.getByRole("row").filter({ hasText: "Outside the selection" })
+    );
+    expect(bodyRow.rows, "native clipboard table markup from a single body row").toEqual([
+      ["Outside the selection", "Later"],
+    ]);
+  });
+
   await test.step("paste the seven selected rows", async () => {
     const card = await openTableComment(page, issue.key, comment.id);
     const table = card.locator(POST_TABLE);
@@ -1874,7 +2281,9 @@ test("a comment table pages at fifty rows", async ({ browser, page }) => {
 });
 
 // SLOW(>=2s): remounts a live spec and waits for a cell edit to reach the saved Markdown.
-test("a document table's page size choice takes no edits until it is 50 again", async ({ page }) => {
+test("a document table's page size choice takes no edits until it is 50 again", async ({
+  page,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
@@ -1899,7 +2308,34 @@ test("a document table's page size choice takes no edits until it is 50 again", 
   const sourceNote = table
     .locator("tbody[data-markdown-table-content] > tr > td:nth-child(2)")
     .first();
+  await expect(sourceNote).toBeHidden();
   await placeCaret(page, "after", "Ready", sourceNote);
+  const { caret, proposed, unchanged } = await sourceNote.evaluate((cell) => {
+    const editor = cell.closest(".ProseMirror");
+    const handle = editor === null ? undefined : window.__dispatchEditorHandles?.get(editor);
+    const text = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT).nextNode();
+    if (handle === undefined || text?.nodeValue !== "Ready") {
+      throw new Error("The editor has no source text for Checkpoint 1's note");
+    }
+    const { view } = handle;
+    const at = view.posAtDOM(text, text.nodeValue.length);
+    const { doc, selection, tr } = view.state;
+    if (selection.toJSON().type !== "text") throw new Error("The editor has no text caret");
+    const TextSelection = selection.constructor as unknown as {
+      create(target: typeof doc, anchor: number): typeof selection;
+    };
+    view.dispatch(tr.setSelection(TextSelection.create(doc, at)));
+    const transaction = view.state.tr.insertText(" blocked");
+    const proposed = transaction.doc.textBetween(at, at + " blocked".length);
+    view.dispatch(transaction);
+    return {
+      caret: { empty: true, from: at, to: at },
+      proposed,
+      unchanged: view.state.doc.eq(doc),
+    };
+  });
+  expect({ proposed, unchanged }).toEqual({ proposed: " blocked", unchanged: true });
+  expect((await editorDocument(editor)).selection).toEqual(caret);
   await page.keyboard.type(" blocked");
   expect((await editorDocument(editor)).markdown).toBe(before);
   expect(await read()).toBe(stored);
@@ -1929,10 +2365,19 @@ test("a document table's page size choice takes no edits until it is 50 again", 
 });
 
 // SLOW(>=2s): waits for the author's edit on a second connection while the first reader searches.
-test("a table keeps its state through repaint and reload", async ({ browser, page }) => {
+test("a table keeps its state through repaint and reload @phone", async ({ browser, page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two tables in one comment" });
-  const sibling = tableMarkdown(["Item", "Note"], [["Zebra", "fruit"], ["Apple", "fruit"]]);
+  const siblingOrder = [
+    "Zebra",
+    "Apple",
+    ...Array.from({ length: 180 }, (_, index) => `Sibling ${index + 1}`),
+  ];
+  const sibling = tableMarkdown(
+    ["Item", "Note"],
+    siblingOrder.map((item) => [item, "fruit"])
+  );
+  const siblingFirstPage = siblingOrder.slice(0, 50);
   const body = `${source}\n${sibling}`;
   const comment = await createComment(issue.key, { body }, { login: "bob" });
   const card = await openTableComment(page, issue.key, comment.id);
@@ -1944,7 +2389,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   const values = shownColumn(first, 1);
   const siblingValues = shownColumn(second, 1);
   await expect(values).toHaveText(sourceOrder);
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
   const header = first.getByRole("columnheader", { name: /^Item\b/ });
   const siblingHeader = second.getByRole("columnheader", { name: /^Item\b/ });
   const naturalWidth = await settledValue("the first comment table's width", () =>
@@ -1958,9 +2403,10 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   const sort = sortButton(first, "Item");
   await sort.click();
   await expect(values).toHaveText(["9", "10", "apple", "Banana", "item-998", "item-1075", ""]);
-  await expect(siblingValues, "sorting the first table leaves the second in source order").toHaveText(
-    ["Zebra", "Apple"]
-  );
+  await expect(
+    siblingValues,
+    "sorting the first table leaves the second in source order"
+  ).toHaveText(siblingFirstPage);
   await expect(second.locator("th[aria-sort]")).toHaveCount(0);
   const search = await openTableSearch(frame);
   await search.fill("a");
@@ -1971,19 +2417,45 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expect(chip).toBeVisible();
   await expect(values).toHaveText(["apple", "Banana"]);
   await search.focus();
-  await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(1, 1));
+  await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(0, 0));
   await expect(search).toBeFocused();
   const originalSearch = await search.elementHandle();
   const originalTable = await first.elementHandle();
+  const focusedSearch = { caret: [0, 0], focused: true, sameInput: true };
+  const searchState = (afterTwoFrames = false) =>
+    search.evaluate(
+      async (element, { original, afterTwoFrames }) => {
+        if (afterTwoFrames) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          await promise;
+        }
+        const input = element as HTMLInputElement;
+        return {
+          caret: [input.selectionStart, input.selectionEnd],
+          focused: input.ownerDocument.activeElement === input,
+          sameInput: input === original,
+        };
+      },
+      { original: originalSearch, afterTwoFrames }
+    );
 
   await withPeer(browser, async (peer) => {
     const peerCard = await openTableComment(peer, issue.key, comment.id);
-    await savePeerComment(
-      peer,
-      peerCard,
-      comment.id,
-      body.replace("| apple | fruit |", "| apricot | fruit |")
+    await peerCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await peerCard
+      .getByRole("textbox", { name: "Edit comment", exact: true })
+      .fill(body.replace("| apple | fruit |", "| apricot | fruit |"));
+    await search.focus();
+    await search.evaluate((input) => (input as HTMLInputElement).setSelectionRange(0, 0));
+    expect(await searchState(), "reader's search immediately before Save").toEqual(focusedSearch);
+    const saved = peer.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
     );
+    await peerCard.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await saved).ok()).toBe(true);
     await expect(values).toHaveText(["apricot", "Banana"]);
   });
   expect(await originalTable.evaluate((element) => element.isConnected)).toBe(false);
@@ -1991,15 +2463,20 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expectWidth(siblingHeader, siblingWidth, "the other table keeps its own width");
   await expect(search).toHaveValue("a");
   await expect(search).toBeFocused();
-  expect(
-    await search.evaluate((element, original) => element === original, originalSearch)
-  ).toBe(true);
+  expect(await searchState(), "reader's search after repaint").toEqual(focusedSearch);
+  expect(await search.evaluate((element, original) => element === original, originalSearch)).toBe(
+    true
+  );
+  expect(await searchState(true), "reader's search after two animation frames").toEqual(
+    focusedSearch
+  );
   await expect(chip).toBeVisible();
   await expect(first.getByRole("columnheader", { name: /^Item\b/ })).toHaveAttribute(
     "aria-sort",
     "ascending"
   );
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
+  await page.keyboard.press("End");
   await page.keyboard.type("p");
   await expect(search).toHaveValue("ap");
   await expect(values).toHaveText(["apricot"]);
@@ -2008,7 +2485,7 @@ test("a table keeps its state through repaint and reload", async ({ browser, pag
   await expandTableComment(page, comment.id);
   await expect(values).toHaveText(["10", "item-1075", "", "Banana", "9", "item-998", "apricot"]);
   await expectWidth(header, naturalWidth, "a page reload clears the post width");
-  await expect(siblingValues).toHaveText(["Zebra", "Apple"]);
+  await expect(siblingValues).toHaveText(siblingFirstPage);
   await expect(search).toHaveCount(0);
   await expect(chip).toHaveCount(0);
   await expect(tables.locator("th[aria-sort]")).toHaveCount(0);
@@ -2018,15 +2495,9 @@ const PLACE_VIEWPORT = { width: 1280, height: 900 };
 const TABLE_SCROLL = "[data-markdown-table-scroll]";
 const TABLE_SCROLL_NAME = "Table, scrolls sideways";
 
-function markdownTable(headings: readonly string[], rows: readonly (readonly string[])[]): string {
-  return [headings, headings.map(() => "---"), ...rows]
-    .map((cells) => `|${cells.join("|")}|`)
-    .join("\n");
-}
-
 function placeTable(citation?: string): string {
   const words = "Check the cache before opening the gate for traffic today ".repeat(6).trim();
-  return markdownTable(
+  return tableMarkdown(
     ["Name", "Words", "Stage", "Note"],
     [
       ["Delta", citation === undefined ? words : `dispatch://${citation}`, "d", "1"],
@@ -2158,7 +2629,7 @@ test("each place draws the frame: posts", async ({ browser, page }, info) => {
 
 const KEYBOARD_HEADERS = Array.from({ length: 12 }, (_, index) => `Check ${index + 1}`);
 const KEYBOARD_LEAD = "[Before table](https://example.invalid/before-table)";
-const KEYBOARD_TABLE = markdownTable(KEYBOARD_HEADERS, [
+const KEYBOARD_TABLE = tableMarkdown(KEYBOARD_HEADERS, [
   KEYBOARD_HEADERS.map(() => "Prepare the shipment and record the observations. ".repeat(6).trim()),
   KEYBOARD_HEADERS.map(() => "One short row"),
 ]);
@@ -2249,7 +2720,7 @@ test("keyboard reaches table controls and search in a new issue row", async ({ b
     title: "Keyboard table in an issue row",
   });
   const linkName = "Freight manifest";
-  const grid = markdownTable(KEYBOARD_HEADERS, [
+  const grid = tableMarkdown(KEYBOARD_HEADERS, [
     [`[${linkName}](https://example.invalid/freight)`, ...KEYBOARD_HEADERS.slice(1)],
     KEYBOARD_HEADERS.map(() => "One short row"),
   ]);
@@ -2311,8 +2782,8 @@ test("keyboard reaches table controls and search in a new issue row", async ({ b
 test("keyboard continues to the second table search in an issue row", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Two table searches in an issue row" });
-  const shipments = markdownTable(["Shipment"], [["Fresh cargo"], ["Dry goods"]]);
-  const storage = markdownTable(["Storage"], [["Fresh stock"], ["Sealed containers"]]);
+  const shipments = tableMarkdown(["Shipment"], [["Fresh cargo"], ["Dry goods"]]);
+  const storage = tableMarkdown(["Storage"], [["Fresh stock"], ["Sealed containers"]]);
   const comment = await createComment(issue.key, {
     body: `${KEYBOARD_LEAD}\n\n${shipments}\n\nStorage checks\n\n${storage}`,
   });
@@ -2371,7 +2842,7 @@ test("keyboard skips table links beyond the first page in an issue row", async (
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Keyboard table with pages" });
   const linkName = "Manifest on page 2";
-  const grid = markdownTable(["Record"], [
+  const grid = tableMarkdown(["Record"], [
     ...Array.from({ length: 50 }, (_, index) => [`Record ${index + 1}`]),
     [`[${linkName}](https://example.invalid/page-2)`],
   ]);
@@ -2474,4 +2945,33 @@ test("keyboard reaches live editor table controls and moves the caret to the las
     "aria-sort",
     "ascending"
   );
+});
+
+// SLOW(>=2s): waits for a second reader's comment edit to replace the painted table.
+test("a comment table keeps its state with only a width through repaint", async ({
+  browser,
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep a comment column width" });
+  const comment = await createComment(issue.key, { body: source }, { login: "bob" });
+  const card = await openTableComment(page, issue.key, comment.id);
+  const table = card.locator(POST_TABLE);
+  const values = shownColumn(table, 1);
+  await expect(values).toHaveText(sourceOrder);
+  const originalTable = await table.elementHandle();
+  const header = table.getByRole("columnheader", { name: /^Item\b/ });
+  const naturalWidth = await settledValue("the original column width", () => headerWidth(header));
+  await dragResizeEdge(header, 80, "mouse");
+  await expectWidth(header, naturalWidth + 80, "the column widened before the repaint");
+  await withPeer(browser, async (peer) => {
+    const peerCard = await openTableComment(peer, issue.key, comment.id);
+    const body = source.replace("| apple | fruit |", "| apricot | fruit |");
+    await savePeerComment(peer, peerCard, comment.id, body);
+    await expect(values.last()).toHaveText("apricot");
+  });
+  expect(await originalTable.evaluate((element) => element.isConnected)).toBe(false);
+  await expectWidth(header, naturalWidth + 80, "the repainted post restores a width on its own");
+  await expect(table.locator("th[aria-sort]")).toHaveCount(0);
+  await expect(tableSearch(tableFrame(table))).toHaveCount(0);
 });

@@ -1,6 +1,17 @@
-import { markScrollStop, tableResizePress } from "@legion/proof-editor/table-frame-dom";
+import {
+  activateTableSortOnTouch,
+  markScrollStop,
+  tableResizePress,
+} from "@legion/proof-editor/table-frame-dom";
 import { REVEAL_ROWS_EVENT } from "@legion/proof-editor/table-rows";
-import { lazy, type ReactNode, Suspense, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import { cancelColumnDrag } from "../../components/markdown-table-resize";
 import type { MarkdownTableViews } from "../../components/markdown-table-state";
 import { updateRowTableOverflow } from "../../components/scroll-box-names";
@@ -15,7 +26,9 @@ let controls: Promise<{ default: typeof MarkdownTableFrames }> | undefined;
 
 export function loadMarkdownTableFrames() {
   controls ??= importWhenOnline(() =>
-    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({ default: MarkdownTableFrames }))
+    import("./MarkdownTableFrame").then(({ MarkdownTableFrames }) => ({
+      default: MarkdownTableFrames,
+    }))
   );
   return controls;
 }
@@ -40,9 +53,11 @@ export function PostTableFrames({
       typeof ResizeObserver === "undefined"
         ? undefined
         : new ResizeObserver(() => {
-            for (const { frame } of frames) {
-              const { scrollBox } = frame;
-              const overflowing = scrollBox.scrollWidth > scrollBox.clientWidth;
+            const measured = frames.map(({ frame: { scrollBox } }) => ({
+              scrollBox,
+              overflowing: scrollBox.scrollWidth > scrollBox.clientWidth,
+            }));
+            for (const { scrollBox, overflowing } of measured) {
               if (!updateRowTableOverflow(scrollBox, overflowing)) {
                 markScrollStop(scrollBox, SCROLLER_LABELS.table, overflowing);
               }
@@ -51,7 +66,7 @@ export function PostTableFrames({
     const cleanups = frames.map(({ frame }) => {
       sizes?.observe(frame.scrollBox);
       sizes?.observe(frame.table);
-      function click({ target }: MouseEvent): void {
+      function pressControl({ target }: Event): void {
         if (!(target instanceof Node)) return;
         if (frame.columnsButton.contains(target)) {
           press.onPress(frame, { kind: "columns" });
@@ -64,6 +79,9 @@ export function PostTableFrames({
         const column = frame.headers.findIndex(({ sort }) => sort.contains(target));
         if (column >= 0) press.onPress(frame, { kind: "sort", column });
       }
+      function touchEnd(event: TouchEvent): void {
+        activateTableSortOnTouch(event, () => pressControl(event));
+      }
       function pointerDown(event: PointerEvent): void {
         const resize = tableResizePress(frame, event);
         if (resize !== undefined) press.onPress(frame, resize);
@@ -72,11 +90,13 @@ export function PostTableFrames({
         press.onPress(frame, { kind: "all-rows" });
         frame.readPaging();
       }
-      frame.frame.addEventListener("click", click);
+      frame.frame.addEventListener("click", pressControl);
+      frame.frame.addEventListener("touchend", touchEnd, { passive: false });
       frame.frame.addEventListener("pointerdown", pointerDown);
       frame.frame.addEventListener(REVEAL_ROWS_EVENT, reveal);
       return () => {
-        frame.frame.removeEventListener("click", click);
+        frame.frame.removeEventListener("click", pressControl);
+        frame.frame.removeEventListener("touchend", touchEnd);
         frame.frame.removeEventListener("pointerdown", pointerDown);
         cancelColumnDrag(frame);
         frame.frame.removeEventListener(REVEAL_ROWS_EVENT, reveal);

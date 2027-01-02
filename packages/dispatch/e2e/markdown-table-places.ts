@@ -1,18 +1,18 @@
 import { type Ask, DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
 
+import { pinnedItemMarker } from "../web/src/features/issue/pins";
 import { agentRow, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
   answerAsk,
-  createAgentMessage,
   createArtifactComment,
   createAsk,
   createBroadcast,
   createComment,
+  createDirectPost,
   createHandoff,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createPriority,
   createProject,
   createProjectDocument,
@@ -20,10 +20,14 @@ import {
   editAsk,
   getArtifactText,
   getArtifactVersion,
+  getComment,
+  getMyState,
   listPriorities,
   publishAgentStreamFrame,
   putArchitectureSource,
-  replyToMessageDelivery,
+  putIssueState,
+  replyToCommentDelivery,
+  replyToDirectPost,
   requestApproval,
   resolveAsk,
   reviewArtifact,
@@ -56,7 +60,7 @@ import {
 import { asSession, replyRowId } from "./inbox-threads";
 import { issueFootReferences } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { daemonOf, handoffLineOf, historyItem, historyPanel } from "./issue-page-m";
+import { daemonOf, handoffFieldsOf, handoffLineOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
@@ -67,6 +71,7 @@ import {
   COMPONENT_TITLE,
   collapsedMarginThread,
   conversationTurn,
+  expandedComment,
   openMarginThread,
   referenceSession,
   SESSION_ID,
@@ -74,7 +79,7 @@ import {
 } from "./reference-surfaces";
 import { searchable } from "./search";
 import { sqlLiteral } from "./seed";
-import { MESSAGE_REFUSED, refusePosts } from "./sends";
+import { DIRECT_POST_REFUSED, refusePosts } from "./sends";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -97,7 +102,7 @@ const REQUIRED_POST_PLACES = [
   "margin-comment-body",
   "inbox-thread-turn",
   "ask-card-question",
-  "conversation-message",
+  "margin-comment-body (Conversation root)",
   "conversation-handoff-body",
   "agent-turn-text",
 ] as const;
@@ -111,7 +116,7 @@ export const ROW_TEXT_PLACES = [
 export type RowTextPlace = (typeof ROW_TEXT_PLACES)[number];
 
 type OpenPlace = () => Promise<Locator>;
-type NamedPlace = { name: string; open: OpenPlace };
+type NamedPlace = { group?: PostPlaceGroup; name: string; open: OpenPlace };
 
 export type StoredSource = () => Promise<string>;
 
@@ -310,17 +315,6 @@ const READING_MOUNTS: Partial<
     ),
     "features/conversation/HandoffTurn.tsx HandoffFields #2": body("conversation-handoff-body"),
   },
-  "conversation-message": {
-    "features/conversation/ConversationCards.tsx MessageTurnText": body("conversation-message"),
-  },
-  "conversation-reply": {
-    "features/conversation/ConversationCards.tsx ConversationReply": body("conversation-reply"),
-  },
-  "conversation-targeted-message": {
-    "features/conversation/ConversationCards.tsx MessageTurnText": body(
-      "conversation-targeted-message"
-    ),
-  },
   "dispatch-reference-card": {
     "features/refs/Unfurl.tsx DispatchUnfurl": preview(
       "DispatchUnfurl's description, inside the card's link"
@@ -384,11 +378,19 @@ const READING_MOUNTS: Partial<
     ),
   },
   "issue-page-history-turn": {
-    "features/issue-page/history-entries.tsx Turn": body("issue-page-history-turn"),
+    "features/issue-page/history-entries.tsx Turn": body(
+      "issue-page-history-turn",
+      "issue-page-history-turn (legacy message address)"
+    ),
   },
   "margin-comment-body": {
-    "features/margin/ThreadCard.tsx CommentBody #1": body("margin-comment-body"),
-    "features/margin/ThreadCard.tsx CommentBody #2": body("margin-comment-body (suggestion note)"),
+    "features/margin/ThreadCard.tsx CommentBody #1": body(
+      "margin-comment-body",
+      "margin-comment-body (suggestion note)",
+      "margin-comment-body (Conversation root)",
+      "margin-comment-body (Conversation targeted comment)"
+    ),
+    "features/margin/ThreadCard.tsx CommentBody #2": body("margin-comment-body (Conversation reply)"),
   },
   "margin-decision-passage": {
     "features/margin/DecisionCard.tsx DecisionCard": inline(
@@ -397,7 +399,10 @@ const READING_MOUNTS: Partial<
     "features/margin/DecisionCard.tsx MarginDecisionText": body("margin-decision-passage"),
   },
   "margin-pinned-conversation": {
-    "features/margin/PinnedTab.tsx PinnedTab": body("margin-pinned-conversation"),
+    "features/margin/PinnedTab.tsx PinnedTab": body(
+      "margin-pinned-conversation",
+      "margin-pinned-conversation (legacy message pin)"
+    ),
   },
   "margin-suggestion-diff": {
     "features/margin/ThreadCard.tsx SuggestionDiff #1": inline(
@@ -522,10 +527,6 @@ export async function visitBlockPlaces(
   const spec = { id: host.primary_artifact_id, slug: "spec" };
   const key = host.key;
   const conversation = `/issues/${key}/conversation`;
-  const conversationMessage = (id: string) =>
-    page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(conversationTurn(page, "message", id));
   let outline: BrowserContext | undefined;
   let outlinePage: Page | undefined;
   const getOutlinePage = async () => {
@@ -559,8 +560,12 @@ export async function visitBlockPlaces(
       await expect(record.locator("[data-ask-result]")).toHaveCount(0);
       return record;
     };
-    const targetedMessage = (body: string, delivery: "aside" | "steer") =>
-      createMessage(key, { body, delivery, target: `session:${SESSION_ID}` });
+    const targetedComment = (body: string, delivery: "aside" | "steer") =>
+      createComment(key, { body, delivery, mentions: [{ target: `session:${SESSION_ID}` }] });
+    const openConversationThread = async (rootId: string) => {
+      await page.goto(conversation);
+      return expandedComment(page, rootId);
+    };
     const openAgentRow = async () => {
       await page.goto("/agents");
       const row = agentRow(page, SESSION_ID);
@@ -589,14 +594,17 @@ export async function visitBlockPlaces(
       await page.goto(`/agents/${SESSION_ID}/live`);
       return frontLiveView(page);
     };
-    const openPinned = async (target: Locator) => {
-      await target.hover();
-      await target.getByRole("button", { exact: true, name: "Pin" }).click();
-      await expect(target.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
+    const openPinnedTab = async () => {
       await setSheet(page, project, true);
       const margin = page.getByTestId("margin-sheet");
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
+    };
+    const openPinned = async (target: Locator) => {
+      await target.hover();
+      await target.getByRole("button", { exact: true, name: "Pin" }).click();
+      await expect(target.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
+      return openPinnedTab();
     };
     const openPinnedEvent = async (line: string, words: string) => {
       await page.goto(`/issues/${key}/activity`);
@@ -743,17 +751,23 @@ export async function visitBlockPlaces(
         AGENT
       );
     }
-    if (group === "conversation" || group === "issue-page" || group === "posts") {
-      await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
-    }
-    const openAgentMessage = async (id: string) => {
+    const handoff =
+      group === "conversation" || group === "issue-page" || group === "posts"
+        ? await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor)
+        : undefined;
+    const openAgentPost = async (id: string) => {
       const row = await openAgentRow();
-      return row.locator(`li[data-turn="message:${id}"]`);
+      return row.locator(conversationTurn(page, "comment", id));
     };
-    const openAgentReply = async (id: string) => {
-      const reply = await replyToMessageDelivery(id, { attempt: 1, body: markdown }, AGENT.actor);
+    const openAgentReply = async (
+      id: string,
+      replyTo: typeof replyToCommentDelivery | typeof replyToDirectPost
+    ) => {
+      const reply = await replyTo(id, { attempt: 1, body: markdown }, AGENT.actor);
       if (!("id" in reply)) throw new Error("the delivery did not create a reply turn");
-      return openAgentMessage(reply.id);
+      const turn = await openAgentPost(reply.id);
+      await expect(turn).toHaveAttribute("data-reply", "");
+      return turn;
     };
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
       "activity-event-body": turns(async () => {
@@ -789,8 +803,8 @@ export async function visitBlockPlaces(
         await expect(view.getByTestId("agent-message-assistant")).toContainText(lead);
         const refuse = await refusePosts(
           page,
-          `**/api/v1/agents/${SESSION_ID}/messages`,
-          MESSAGE_REFUSED
+          `**/api/v2/agents/${SESSION_ID}/comments`,
+          DIRECT_POST_REFUSED
         );
         const held = view.getByTestId("agent-send-held");
         try {
@@ -804,12 +818,12 @@ export async function visitBlockPlaces(
         return held;
       }),
       "agents-row-message": agents(async () => {
-        const message = await targetedMessage(markdown, "aside");
-        return openAgentMessage(message.id);
+        const comment = await targetedComment(markdown, "aside");
+        return openAgentPost(comment.id);
       }),
       "agents-row-reply": agents(async () => {
-        const message = await targetedMessage("Report on the checks.", "aside");
-        return openAgentReply(message.id);
+        const comment = await targetedComment("Report on the checks.", "aside");
+        return openAgentReply(comment.id, replyToCommentDelivery);
       }),
       "answered-ask": inbox(async () => {
         const asked = await ask(markdown);
@@ -951,7 +965,7 @@ export async function visitBlockPlaces(
         });
         const recipient = sent.recipients?.[0];
         if (recipient === undefined) throw new Error("the broadcast reached no recipient");
-        await replyToMessageDelivery(
+        await replyToDirectPost(
           recipient.message.id,
           { attempt: 1, body: markdown },
           AGENT.actor
@@ -998,26 +1012,6 @@ export async function visitBlockPlaces(
         await card.getByRole("button", { name: "Show fields" }).click();
         return card.locator(HANDOFF_SUMMARY);
       }),
-      "conversation-message": turns(async () => {
-        const message = await createMessage(key, { body: markdown }, AGENT);
-        await page.goto(conversation);
-        return conversationMessage(message.id);
-      }),
-      "conversation-reply": turns(async () => {
-        const root = await createMessage(key, { body: "Report on the checks." });
-        const reply = await createMessage(key, { body: markdown, in_reply_to: root.id }, AGENT);
-        await page.goto(conversation);
-        const turn = conversationMessage(reply.id);
-        await expect(turn).toHaveAttribute("data-reply", "");
-        return turn;
-      }),
-      "conversation-targeted-message": turns(async () => {
-        const message = await targetedMessage(markdown, "steer");
-        await page.goto(conversation);
-        const turn = conversationMessage(message.id);
-        await expect(turn).toContainText(`Sent to ${SESSION_TITLE} (Send)`);
-        return turn;
-      }),
       "inbox-thread-turn": inbox(async () => {
         const root = await createComment(key, { body: "Report on the checks." });
         const reply = await createComment(key, { body: markdown, reply_to: root.id }, AGENT);
@@ -1032,32 +1026,45 @@ export async function visitBlockPlaces(
         return card;
       }),
       "issue-page-history-handoff-body": issuePage(async () => {
+        if (handoff === undefined) throw new Error("the issue history has no seeded handoff");
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
-        return historyPanel(outlinePage).locator(HANDOFF_SUMMARY);
+        await handoffLineOf(outlinePage, handoff.id).scrollIntoViewIfNeeded();
+        return handoffFieldsOf(outlinePage, handoff.id).and(outlinePage.locator(HANDOFF_SUMMARY));
       }),
       "issue-page-history-turn": issuePage(async () => {
-        const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
+        const turn = await createComment(key, { body: markdown }, daemonOf(PROJECT));
         const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
         return historyItem(outlinePage, turn.id);
       }),
-      "margin-comment-body": documents(async () => {
-        const { artifact } = await createProjectDocument(
-          PROJECT,
-          { content: ANCHOR, name: "margin-notes.md" },
-          AGENT
-        );
-        const root = await createArtifactComment(
-          artifact.id,
-          { anchor: { artifact: artifact.slug, quote: ANCHOR }, body: markdown },
-          AGENT
-        );
-        await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
-        await expect(documentEditor(page)).toContainText(ANCHOR);
-        await expect(connectedDot(page)).toHaveText("connected");
-        return openMarginThread(page, project, root.id);
-      }),
+      "margin-comment-body": documents(
+        async () => {
+          const { artifact } = await createProjectDocument(
+            PROJECT,
+            { content: ANCHOR, name: "margin-notes.md" },
+            AGENT
+          );
+          const root = await createArtifactComment(
+            artifact.id,
+            { anchor: { artifact: artifact.slug, quote: ANCHOR }, body: markdown },
+            AGENT
+          );
+          await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
+          await expect(documentEditor(page)).toContainText(ANCHOR);
+          await expect(connectedDot(page)).toHaveText("connected");
+          return openMarginThread(page, project, root.id);
+        },
+        {
+          group: "conversation",
+          name: "Conversation root",
+          open: async () => {
+            const root = await createComment(key, { body: markdown }, AGENT);
+            const turn = await openConversationThread(root.id);
+            return turn.getByTestId(`margin-comment-${root.id}`);
+          },
+        }
+      ),
       "margin-decision-passage": documents(async () => {
         await openSpec(page, key, ANCHOR);
         await setSheet(page, project, true);
@@ -1067,9 +1074,9 @@ export async function visitBlockPlaces(
       }),
       "margin-pinned-conversation": turns(async () => {
         const lead = "Pinned release checks";
-        const message = await createMessage(key, { body: `${lead}\n\n${markdown}` }, AGENT);
+        const comment = await createComment(key, { body: `${lead}\n\n${markdown}` }, AGENT);
         await page.goto(conversation);
-        const pinned = await openPinned(conversationMessage(message.id));
+        const pinned = await openPinned(conversationTurn(page, "comment", comment.id));
         return pinned.filter({ hasText: lead });
       }),
       "node-row-words": issuePage(async () => {
@@ -1161,11 +1168,11 @@ export async function visitBlockPlaces(
         {
           name: "direct-message",
           open: async () => {
-            const message = await createAgentMessage(SESSION_ID, {
+            const comment = await createDirectPost(SESSION_ID, {
               body: markdown,
               delivery: "aside",
             });
-            return openAgentMessage(message.id);
+            return openAgentPost(comment.id);
           },
         },
       ],
@@ -1173,11 +1180,11 @@ export async function visitBlockPlaces(
         {
           name: "direct-message",
           open: async () => {
-            const message = await createAgentMessage(SESSION_ID, {
+            const comment = await createDirectPost(SESSION_ID, {
               body: "Report on the checks directly.",
               delivery: "aside",
             });
-            return openAgentReply(message.id);
+            return openAgentReply(comment.id, replyToDirectPost);
           },
         },
       ],
@@ -1336,7 +1343,49 @@ export async function visitBlockPlaces(
           },
         },
       ],
+      "issue-page-history-turn": [
+        {
+          name: "legacy message address",
+          open: async () => {
+            const turn = await createComment(key, { body: markdown }, daemonOf(PROJECT));
+            const outlinePage = await getOutlinePage();
+            await outlinePage.goto(`/issues/${key}/messages/${turn.id}`);
+            const entry = historyItem(outlinePage, turn.id);
+            await expect(entry).toHaveAttribute("aria-current", "true");
+            return entry;
+          },
+        },
+      ],
       "margin-comment-body": [
+        {
+          group: "conversation",
+          name: "Conversation reply",
+          open: async () => {
+            const root = await createComment(key, { body: "Report on the checks." });
+            const reply = await createComment(key, { body: markdown, reply_to: root.id }, AGENT);
+            const turn = await openConversationThread(root.id);
+            return turn
+              .getByRole("list", { name: "Replies" })
+              .locator(`li[data-reply][data-issue-comment-result="${reply.id}"]`);
+          },
+        },
+        {
+          group: "conversation",
+          name: "Conversation targeted comment",
+          open: async () => {
+            const comment = await targetedComment(markdown, "steer");
+            const { comment: stored } = await getComment(comment.id);
+            expect(stored.deliveries).toMatchObject([
+              { delivery: "steer", target: `session:${SESSION_ID}` },
+            ]);
+            const turn = await openConversationThread(comment.id);
+            const card = turn.getByTestId(`margin-comment-${comment.id}`);
+            const deliveries = card.getByRole("list", { name: "Mention deliveries" });
+            await expect(deliveries).toContainText(SESSION_TITLE);
+            await expect(deliveries).toContainText("sent");
+            return card;
+          },
+        },
         {
           name: "suggestion note",
           open: async () => {
@@ -1355,6 +1404,27 @@ export async function visitBlockPlaces(
             const card = openedThreadCard(page, project, root.id);
             await expect(card).toHaveAttribute("aria-expanded", "true");
             return card;
+          },
+        },
+      ],
+      "margin-pinned-conversation": [
+        {
+          name: "legacy message pin",
+          open: async () => {
+            const lead = "Release checks pinned before the comment cutover";
+            const comment = await createComment(key, { body: `${lead}\n\n${markdown}` }, AGENT);
+            const dismissed = (await getMyState())[key]?.dismissed ?? [];
+            await putIssueState(key, {
+              dismissed: [...dismissed, pinnedItemMarker(`message:${comment.id}`)],
+            });
+            await page.goto(conversation);
+            await expect(
+              conversationTurn(page, "comment", comment.id).getByRole("button", {
+                exact: true,
+                name: "Unpin",
+              })
+            ).toBeVisible();
+            return (await openPinnedTab()).filter({ hasText: lead });
           },
         },
       ],
@@ -1474,9 +1544,9 @@ export async function visitBlockPlaces(
         ];
         return [
           { due: owned, group: route.group, name: surface, open: route.open },
-          ...more.map(({ due, name, open }) => ({
+          ...more.map(({ due, group = route.group, name, open }) => ({
             due,
-            group: route.group,
+            group,
             name: `${surface} (${name})`,
             open,
           })),

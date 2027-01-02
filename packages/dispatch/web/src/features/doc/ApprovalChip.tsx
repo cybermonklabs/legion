@@ -267,6 +267,7 @@ export function ReviewsDialog({
                       markdown={review.reason}
                       source={documentSourceOf(artifactId, issueKey)}
                       surface="approval-review-reason"
+                      tableKey={`artifact:${artifactId}:review:${review.id}`}
                       tree={review.reason_tree}
                       wholeText
                     />

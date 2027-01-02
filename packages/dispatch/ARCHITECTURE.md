@@ -19,13 +19,14 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
-- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+- In the proof editor, Markdown tables in live documents, earlier document versions and priority descriptions draw inside a scroll box owned by the table node view.
   Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
   Short columns keep their natural width.
   Wrapping columns use the remaining pane width.
   The table scrolls sideways in its box when its minimum widths exceed that space.
   The node views supply slots for the shared search field, column filters, chips and pager.
   A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  Measurements of cells on hidden pages are batched across animation frames so those cells contribute to the column minimums on every page.
   A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
   A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
   Read by page moves a writer's selection out of the rows that the first page hides.
@@ -38,7 +39,10 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   A copy of a whole table gives its matching rows in the order shown.
 
 - Block Markdown in posts uses the same table frame and page controls as documents.
-  The renderer pairs each frame with its source table node and restores the view by post and table ordinal after a repaint.
+  The renderer pairs each frame with its source table node and restores its view after a repaint using the source key and the table's position among the tables in that source.
+  The source key identifies the record and, where needed, the field that supplies the text, such as an ask's question or answer.
+  A Markdown body without a source key uses a key tied to that rendered instance.
+  When a paged table with unchanged headers repaints on the same surface, the replacement keeps the last completed column minimums while the new rows are measured.
   The first 50 rows are drawn without a row model, which is loaded on a sort or a press on Search and filter.
   The inline preview paths draw no controls.
 
@@ -441,4 +445,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

@@ -351,11 +351,18 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
-    if (table === null) throw new Error("the row draws no table scroll box");
-    sizes.resize(table);
+    const scrollBox = view.container.querySelector(
+      "[data-node-words] [data-markdown-table-scroll]"
+    );
+    if (scrollBox === null) throw new Error("the row draws no table scroll box");
+    sizes.resize(scrollBox);
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
-    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(scrollBox)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
 
     view.rerender(
       wrap(
@@ -370,7 +377,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
       role: "region",
       tabIndex: "0",
     });
-    expect(readScroller(table)).toEqual({
+    expect(readScroller(scrollBox)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
       role: "region",
@@ -385,7 +392,12 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
       )
     );
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
-    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(scrollBox)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
   } finally {
     view.unmount();
     sizes.restore();
@@ -435,11 +447,18 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
-    if (table === null) throw new Error("the row draws no table scroll box");
-    sizes.resize(table);
+    const scrollBox = view.container.querySelector(
+      "[data-node-words] [data-markdown-table-scroll]"
+    );
+    if (scrollBox === null) throw new Error("the row draws no table scroll box");
+    sizes.resize(scrollBox);
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
-    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(scrollBox)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
 
     view.rerender(draw("held"));
     await act(async () => {});
@@ -449,7 +468,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
       role: "region",
       tabIndex: "0",
     });
-    expect(readScroller(table)).toEqual({
+    expect(readScroller(scrollBox)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
       role: "region",
@@ -459,7 +478,12 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     view.rerender(draw("elsewhere"));
     await act(async () => {});
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
-    expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
+    expect(readScroller(scrollBox)).toEqual({
+      kept: false,
+      label: null,
+      role: null,
+      tabIndex: "-1",
+    });
   } finally {
     view.unmount();
     sizes.restore();

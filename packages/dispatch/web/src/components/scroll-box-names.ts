@@ -5,7 +5,7 @@ import { SCROLLER_LABELS } from "./scroller-labels";
 const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
 const TABLE_SCROLL_BOX = "[data-markdown-table-scroll]";
-const FRAMED_TABLE = `${TABLE_SCROLL_BOX} table`;
+const FRAMED_TABLE = `${TABLE_SCROLL_BOX} > table`;
 
 const SCROLLABLE = `pre, table, ${TABLE_SCROLL_BOX}, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 

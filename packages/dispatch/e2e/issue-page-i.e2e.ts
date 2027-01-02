@@ -48,7 +48,6 @@ import {
   getIssueResults,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   listMyReplies,
   patchIssue,
   recordCheckResult,
@@ -567,11 +566,6 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     if (ask.state === "open") frontier.add(askNodeId(ask, slugOf));
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
-  for (const thread of await listIssueMessages(seeded.key)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(message.id, message.body);
-    }
-  }
   for (const requirement of (await getIssueCoverage(seeded.key)).requirements ?? []) {
     const id = blockNodeId(slug(seeded.specArtifactId), requirement.block_id);
     add(id, requirement.text);
@@ -632,9 +626,12 @@ function rowsOfTheWholeIssue(seeded: WholeIssueSeed): Record<string, number> {
     ask: 2,
     check: checks,
     child_issue: seeded.children.keys.length,
-    comment: seeded.comments.threads.length + seeded.comments.replies.length + 1,
+    comment:
+      seeded.comments.threads.length +
+      seeded.comments.replies.length +
+      1 +
+      Object.keys(seeded.messages).length,
     decision: seeded.decisions.length,
-    message: Object.keys(seeded.messages).length,
     plan_task: seeded.planTasks.length,
     requirement: seeded.requirements.length + 1,
     result: checks - 1,
@@ -650,7 +647,7 @@ function rowsByKind(rows: readonly DrawnRow[]): Record<string, number> {
   return kinds;
 }
 
-// SLOW(>=2s): the whole issue seeded and read back through seven API reads, one load waited out
+// SLOW(>=2s): the whole issue seeded and read back through six API reads, one load waited out
 test("with no filter the page is the conversation, each node edited once, folded to the frontier", async ({
   browser,
 }) => {
@@ -3714,7 +3711,6 @@ function focusAgainstRow(row: Locator): Promise<string> {
       const table = focused.querySelector("table") !== null;
       const scrolls = focused.scrollWidth > focused.clientWidth;
       if (what === "pre" || (code && !table && scrolls)) return "its code block";
-      if (what === "table" || (table && !code && scrolls)) return "its table";
       return `a ${what} inside the row`;
     }
     if (element.closest('[role="tree"]')?.contains(focused) === true) {
@@ -3738,18 +3734,18 @@ test("Tab from the focused row stops on its code block and its table, then leave
       })
       .toBe(seeded.wide);
     const row = nodeRow(page, seeded.wide).first();
+    const code = rowWords(row).locator("pre");
+    const tableScroll = rowWords(row).locator("[data-markdown-table-scroll]");
     for (const [block, what] of [
-      ["pre", "code block"],
-      ["[data-markdown-table-scroll]", "table"],
+      [code, "code block"],
+      [tableScroll, "table"],
     ] as const) {
       await expect
         .poll(
           () =>
-            rowWords(row)
-              .locator(block)
-              .evaluateAll((found) =>
-                found.some((element) => element.scrollWidth > element.clientWidth)
-              ),
+            block.evaluateAll((found) =>
+              found.some((element) => element.scrollWidth > element.clientWidth)
+            ),
           { message: `the focused comment's row never drew a ${what} wider than its own box` }
         )
         .toBe(true);
@@ -3767,7 +3763,6 @@ test("Tab from the focused row stops on its code block and its table, then leave
       "the code block's tab stop is not named for what it holds"
     ).toHaveAccessibleName(SCROLLER_LABELS.code);
 
-    const code = rowWords(row).locator("pre");
     await page.keyboard.press("ArrowRight");
     await expect
       .poll(() => code.evaluate((element) => element.scrollLeft), {
@@ -3813,15 +3808,25 @@ test("Tab from the focused row stops on its code block and its table, then leave
         .toBe("its code block");
     }
     await page.keyboard.press("Tab");
-    await expect
-      .poll(() => focusAgainstRow(row), {
-        message: "Tab from the focused comment's code block did not stop on its table",
-      })
-      .toBe("its table");
     await expect(
-      focused,
+      tableScroll,
+      "Tab from the focused comment's code block did not stop on its table's scroll box"
+    ).toBeFocused();
+    await expect(
+      tableScroll,
       "the table's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(SCROLLER_LABELS.table);
+    ).toHaveAccessibleName("Table, scrolls sideways");
+    await expect(
+      tableScroll.locator(":scope > table"),
+      "the table inside the scroll box has its own tab index"
+    ).not.toHaveAttribute("tabindex", /.+/u);
+    await page.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => tableScroll.evaluate((element) => element.scrollLeft), {
+        message: "Right on the focused comment's table did not scroll it sideways",
+      })
+      .toBeGreaterThan(0);
+    await expect(tableScroll).toBeFocused();
     await page.keyboard.press("Tab");
     await expect
       .poll(() => focusAgainstRow(row), {

@@ -148,6 +148,7 @@ function excerptIsWholeText(edge: GraphEdge): boolean {
 function Excerpt({
   rendered,
   source,
+  tableKey,
   text,
   tokens,
   tree,
@@ -156,6 +157,7 @@ function Excerpt({
 }: {
   rendered: boolean;
   source: TextSource | undefined;
+  tableKey: string;
   text: string;
   tokens: { readonly excerpt: string };
   tree: DisplayTree | undefined;
@@ -170,6 +172,7 @@ function Excerpt({
           markdown={text}
           source={source}
           surface="referenced-by-excerpt"
+          tableKey={tableKey}
           taskComments={EMPTY_CUT}
           tree={tree}
           wholeText={wholeText}
@@ -205,6 +208,7 @@ function Excerpt({
               markdown={text}
               source={source}
               surface="referenced-by-excerpt"
+              tableKey={tableKey}
               taskComments={EMPTY_CUT}
               tree={tree}
               wholeText={wholeText}
@@ -526,6 +530,7 @@ export function ListDrawing({
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
+                          tableKey={`excerpt:${referencedByRowKey(edge)}:${edge.excerpt.block_id ?? ""}`}
                           text={edge.excerpt.text}
                           tokens={tokens}
                           tree={edge.excerpt.text_tree}

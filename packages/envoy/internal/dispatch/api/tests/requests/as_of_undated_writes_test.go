@@ -893,6 +893,11 @@ func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 			commentAtTheCut(comment.ID), afterTheRestoration)
 	})
 
+}
+
+func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
+	t.Parallel()
+
 	t.Run("an accept that writes a callout under another id", func(t *testing.T) {
 		world := newClearedAnchorWorld(t, "AOCG", "An accept that clears the block")
 		created := apitest.SessionRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.key+"/comments", map[string]any{

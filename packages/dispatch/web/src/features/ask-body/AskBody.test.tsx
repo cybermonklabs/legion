@@ -225,6 +225,76 @@ test.each(["answered", "resolved"] as const)(
   }
 );
 
+test.each(["compact", "framed"] as const)(
+  "tied earlier answers keep separate table sorts in the %s ask",
+  async (place) => {
+    const current = {
+      ...firstAnswer,
+      at: "2026-10-08T02:00:00Z",
+      selected: ["Hold"],
+      text: DESCRIPTION_TABLE,
+    };
+    const ask = answeredAsk({
+      answer: current,
+      options: [{ label: "Ship **west**" }, { label: "Ship **south**" }, { label: "Hold" }],
+      question: LABEL_TABLE,
+    });
+    const view = draw(
+      <MarkdownTableViewsProvider>
+        <AskCompletionCard
+          answers={[
+            {
+              ...firstAnswer,
+              selected: ["Ship **west**"],
+              text: "| Check |\n| - |\n| West |\n| East |",
+            },
+            {
+              ...firstAnswer,
+              selected: ["Ship **south**"],
+              text: "| Check |\n| - |\n| South |\n| North |",
+            },
+            current,
+          ]}
+          artifactSlug={undefined}
+          ask={ask}
+          edits={[]}
+          framed={place === "framed"}
+        />
+      </MarkdownTableViewsProvider>
+    );
+    try {
+      const scope = within(view.container);
+      const questionCell = await scope.findByRole("cell", { name: "Two" });
+      const answerCell = await scope.findByRole("cell", { name: "Delta" });
+      const summary = scope.getByText("Show 2 earlier answers", { selector: "summary" });
+      const history = summary.closest("details");
+      const question = questionCell.closest("table");
+      const answer = answerCell.closest("table");
+      if (history === null || question === null || answer === null) {
+        throw new Error("missing completed ask sections");
+      }
+      const user = userEvent.setup();
+      await user.click(summary);
+      const archived = within(history);
+      const [first, second] = await archived.findAllByRole("table");
+      if (first === undefined || second === undefined) throw new Error("missing earlier answers");
+      expect(within(first).getByRole("cell", { name: "West" })).toBeInTheDocument();
+      expect(within(second).getByRole("cell", { name: "South" })).toBeInTheDocument();
+      expect(archived.getByText("west", { selector: "strong" })).toBeInTheDocument();
+      expect(archived.getByText("south", { selector: "strong" })).toBeInTheDocument();
+      const header = (table: HTMLElement) => within(table).getByRole("columnheader", { name: /^Check/u });
+      await user.click(within(first).getByRole("button", { name: "Sort by Check" }));
+      await waitFor(() => expect(header(first)).toHaveAttribute("aria-sort", "ascending"));
+      await afterFrameAndTasks();
+      expect(header(second)).not.toHaveAttribute("aria-sort");
+      expect(header(question)).not.toHaveAttribute("aria-sort");
+      expect(header(answer)).not.toHaveAttribute("aria-sort");
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("Dashboard keeps a description table sorted when only its option label changes", async () => {
   const option = { description: DESCRIPTION_TABLE, label: "Smoke checks" };
   const other = { label: "Full checks" };

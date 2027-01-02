@@ -73,7 +73,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowLabel, type RowLabelKind, type RowLabelPlace } from "./RowLabel";
-import { RowText, useOutOfTabOrder } from "./RowText";
+import { RowText, rowTableKey, useOutOfTabOrder } from "./RowText";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
 import { TextMargin, TextMarginThread } from "./TextMargin";
@@ -267,9 +267,9 @@ export function NodeRow({
                   focused={focused}
                   markdown={node.text}
                   onRedrawn={redrawn}
-                  row={node.id}
                   source={node.source}
                   tabStops={tabStops}
+                  tableKey={rowTableKey(node)}
                   tree={node.tree}
                 />
               ) : (
@@ -821,9 +821,13 @@ export function AskAnswer({
           <RowText
             focused={focused}
             markdown={answer.text}
-            row={`${node.id}:answer`}
             source={node.source}
             tabStops={tabStops}
+            tableKey={
+              node.source?.kind === "ask"
+                ? `ask:${node.source.id}:answer`
+                : rowTableKey({ id: `${node.id}:answer`, source: node.source })
+            }
             tree={answer.textTree}
           />
         </div>

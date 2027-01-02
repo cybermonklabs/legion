@@ -61,28 +61,37 @@ export function applyColumnWidths(
   host.setWidths(keys.map((key, index) => view.widths.get(key) ?? starts[index]));
 }
 
+function viewWithWidth(
+  previous: MarkdownTableView,
+  key: string,
+  width: number | undefined,
+  starts: MarkdownTableView["starts"]
+): MarkdownTableView {
+  if (previous.widths.get(key) === width) return previous;
+  const widths = new Map(previous.widths);
+  if (width === undefined) widths.delete(key);
+  else widths.set(key, width);
+  return {
+    ...previous,
+    starts: widths.size === 0 ? undefined : (starts ?? previous.starts),
+    widths,
+  };
+}
+
 function writeWidth(
   host: TableFrameHost,
   keys: readonly string[],
   key: string,
   width: number | undefined,
-  starts: ReadonlyMap<string, number> | undefined,
+  starts: MarkdownTableView["starts"],
   views: MarkdownTableViews,
   stateKey: string
 ): void {
-  views.update(stateKey, (previous) => {
-    if (previous.widths.get(key) === width) return previous;
-    const widths = new Map(previous.widths);
-    if (width === undefined) widths.delete(key);
-    else widths.set(key, width);
-    const view = {
-      ...previous,
-      starts: widths.size === 0 ? undefined : (starts ?? previous.starts),
-      widths,
-    };
-    applyColumnWidths(host, keys, view);
-    return view;
-  });
+  const previous = views.read(stateKey);
+  const view = viewWithWidth(previous, key, width, starts);
+  if (view === previous) return;
+  applyColumnWidths(host, keys, view);
+  views.update(stateKey, () => view);
 }
 
 export function setWidth(
@@ -135,20 +144,53 @@ export function beginColumnDrag(
     (event.pointerType === "mouse" && event.button !== 0)
   )
     return;
-  const bounds = columnWidthBounds(host, keys, views.read(stateKey));
+  const view = views.read(stateKey);
+  const bounds = columnWidthBounds(host, keys, view);
+  if (bounds.length !== keys.length) return;
   const bound = bounds[column];
+  const initialWidth = view.widths.get(key);
+  let width = initialWidth;
   const starts = new Map(keys.map((id, index) => [id, bounds[index].start]));
   const header = host.node.firstChild;
   const { pointerId, clientX } = event;
   const controller = new AbortController();
   const options = { signal: controller.signal };
-  const cancel = () => {
+  const isCurrent = () =>
+    host.node.firstChild === header && edge.isConnected && host.table.contains(edge);
+  const draw = (widths: MarkdownTableView["widths"], preview: number | undefined) => {
+    if (preview === undefined && !keys.some((id) => id !== key && widths.has(id))) {
+      host.setWidths(null);
+      return;
+    }
+    host.setWidths(
+      keys.map((id, index) => (id === key ? preview : widths.get(id)) ?? bounds[index].start)
+    );
+  };
+  const release = () => {
     drags.delete(host);
     controller.abort();
     edge.removeAttribute("data-resizing");
     if (edge.hasPointerCapture(pointerId)) edge.releasePointerCapture(pointerId);
   };
+  const cancel = () => {
+    release();
+    if (width === initialWidth) return;
+    const { widths } = views.read(stateKey);
+    if (host.node.firstChild === header) draw(widths, widths.get(key));
+    else if (widths.size === 0) host.setWidths(null);
+  };
   const finish = (end: PointerEvent) => {
+    if (end.pointerId !== pointerId) return;
+    if (!isCurrent()) {
+      cancel();
+      return;
+    }
+    release();
+    if (width !== initialWidth) {
+      views.update(stateKey, (previous) => viewWithWidth(previous, key, width, starts));
+    }
+  };
+  const interrupted = (end: PointerEvent) => {
     if (end.pointerId === pointerId) cancel();
   };
 
@@ -160,16 +202,27 @@ export function beginColumnDrag(
     "pointermove",
     (move) => {
       if (move.pointerId !== pointerId) return;
-      if (move.buttons === 0 || host.node.firstChild !== header || !host.table.contains(edge)) {
+      if (move.buttons === 0 || !isCurrent()) {
         cancel();
         return;
       }
-      const kept = resizedWidth(bound.current + move.clientX - clientX, bound);
-      writeWidth(host, keys, key, kept, starts, views, stateKey);
+      const next =
+        move.clientX === clientX
+          ? initialWidth
+          : resizedWidth(bound.current + move.clientX - clientX, bound);
+      if (next === width) return;
+      width = next;
+      draw(views.read(stateKey).widths, width);
     },
     options
   );
   edge.addEventListener("pointerup", finish, options);
-  edge.addEventListener("pointercancel", finish, options);
-  edge.addEventListener("lostpointercapture", finish, options);
+  edge.ownerDocument.addEventListener("pointercancel", interrupted, {
+    ...options,
+    capture: true,
+  });
+  edge.ownerDocument.addEventListener("lostpointercapture", interrupted, {
+    ...options,
+    capture: true,
+  });
 }

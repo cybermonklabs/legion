@@ -154,6 +154,7 @@ export interface FocusedNode {
   readonly keys: readonly string[];
   readonly node: HTMLElement;
   readonly matches: readonly (readonly HTMLElement[])[];
+  readonly tableDialog?: HTMLElement;
 }
 
 function focusTwin(
@@ -189,7 +190,38 @@ function focusedNode(element: HTMLElement, node: HTMLElement): FocusedNode {
     keys,
     matches: keys.map((key, rank) => focusMatches(element, node.tagName, rank, key)),
     node,
+    tableDialog:
+      node.closest("[data-markdown-table-frame]") === null
+        ? undefined
+        : (element.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? undefined),
   };
+}
+
+function restoreTableFocus(element: HTMLElement, control: HTMLElement, dialog: HTMLElement): void {
+  const page = element.ownerDocument;
+  const view = page.defaultView;
+  if (view === null) return;
+  const intent = new AbortController();
+  const options = { capture: true, signal: intent.signal };
+  const cancel = () => intent.abort();
+  page.addEventListener("pointerdown", cancel, options);
+  page.addEventListener("keydown", cancel, options);
+  page.addEventListener(
+    "focusin",
+    ({ target }) => {
+      if (target !== dialog) cancel();
+    },
+    options
+  );
+  view.requestAnimationFrame(() => {
+    const shouldRestore =
+      !intent.signal.aborted &&
+      page.activeElement === dialog &&
+      dialog.contains(element) &&
+      element.contains(control);
+    cancel();
+    if (shouldRestore) focusCopy(control, control);
+  });
 }
 
 export function holdFocus(
@@ -199,19 +231,28 @@ export function holdFocus(
 ): FocusHold {
   const page = element.ownerDocument;
   let held = carried;
+  let dialogFallback: HTMLElement | undefined;
   let released = false;
   const drop = (): void => {
     held = undefined;
+    dialogFallback = undefined;
   };
   const left = ({ target }: FocusEvent): void => {
+    if (held?.node.isConnected === false && target === held.tableDialog) {
+      dialogFallback = held.tableDialog;
+      return;
+    }
     if (target instanceof Node && (target === element || !element.contains(target))) drop();
   };
   const sample = (): void => {
     if (released) return;
     const now = page.activeElement;
     if (now instanceof HTMLElement && now !== element && element.contains(now)) {
-      if (now !== held?.node) held = focusedNode(element, now);
-    } else if (held?.node.isConnected === true || !focusLost()) {
+      if (now !== held?.node) {
+        held = focusedNode(element, now);
+        dialogFallback = undefined;
+      }
+    } else if (now !== dialogFallback && (held?.node.isConnected === true || !focusLost())) {
       drop();
     }
   };
@@ -230,6 +271,10 @@ export function holdFocus(
     },
     restore: () => {
       if (held === undefined) return false;
+      if (dialogFallback !== undefined && page.activeElement === dialogFallback) {
+        if (element.contains(held.node)) restoreTableFocus(element, held.node, dialogFallback);
+        return false;
+      }
       if (page.activeElement === held.node || !focusLost()) return false;
       const match = element.contains(held.node) ? held.node : focusTwin(element, held);
       if (match === undefined) return true;

@@ -42,7 +42,7 @@ import {
   isReader,
   NODE_TYPE_NAMES,
 } from "../page-words";
-import { RowText } from "../RowText";
+import { RowText, rowTableKey } from "../RowText";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -152,8 +152,8 @@ export function DecisionsRow({
               <RowText
                 focused={focused}
                 markdown={node.text}
-                row={node.id}
                 source={node.source}
+                tableKey={rowTableKey(node)}
                 tree={node.tree}
               />
             ) : (
@@ -189,12 +189,7 @@ export function DecisionsRow({
             />
           )}
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
-            <Declined
-              by={person(entry.declined.by)}
-              declined={entry.declined}
-              focused={focused}
-              row={node.id}
-            />
+            <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
           )}
           {entry.kind !== "decision" || entry.change === undefined ? null : (
             <Changed by={person(entry.change.by)} change={entry.change} focused={focused} />
@@ -324,12 +319,10 @@ function Declined({
   by,
   declined,
   focused,
-  row,
 }: {
   by: RowPerson;
   declined: AskDeclined;
   focused: boolean;
-  row: string;
 }): ReactNode {
   const { note } = declined;
   const own = by.reader && note !== undefined;
@@ -358,8 +351,8 @@ function Declined({
           <RowText
             focused={focused}
             markdown={note}
-            row={`${row}:declined`}
             source={declined.source}
+            tableKey={`ask:${declined.source.id}:resolution`}
             tree={declined.tree}
           />
         </div>
@@ -434,8 +427,8 @@ function Changed({
         <RowText
           focused={focused}
           markdown={change.body}
-          row={change.id}
           source={change.source}
+          tableKey={rowTableKey(change)}
           tree={change.tree}
         />
         <EditedMark at={change.editedAt} marks={pageChrome} />

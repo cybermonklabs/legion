@@ -199,8 +199,8 @@ export function EventBody({
   if (isBodyEvent(event)) {
     const message = event.type.startsWith("message.");
     const deleted = postDeletion(event.payload);
-    const whole =
-      deleted === null && event.payload.body_truncated === true ? wholeItemPath(event) : undefined;
+    const truncated = event.payload.body_truncated === true;
+    const whole = deleted === null && truncated ? wholeItemPath(event) : undefined;
     return (
       <>
         <PostBody
@@ -216,7 +216,7 @@ export function EventBody({
             event.actor.kind
           )}
           surface="activity-event-body"
-          tableKey={`event:${event.id}:body`}
+          tableKey={truncated ? `event:${event.id}:body` : undefined}
           tree={payloadTree(event, "payload.body")}
           wholeText
         />

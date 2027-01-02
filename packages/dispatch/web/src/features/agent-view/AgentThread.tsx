@@ -107,14 +107,14 @@ import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follo
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
-const AgentSession = createContext<string | undefined>(undefined);
+const AgentTableScope = createContext<string | undefined>(undefined);
 
 function usePartTableKey(): string | undefined {
-  const session = useContext(AgentSession);
+  const scope = useContext(AgentTableScope);
   const turn = useTurnKey();
   const { query } = useAui().part;
   const part = query !== null && "index" in query ? query.index : 0;
-  return session === undefined ? undefined : `agent:${session}:${turn}:${part}`;
+  return scope === undefined ? undefined : `${scope}:${turn}:${part}`;
 }
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
@@ -782,6 +782,7 @@ export interface AgentTranscriptProps {
   sessionId: string;
   showRest?: (() => void) | undefined;
   storedPending?: boolean | undefined;
+  subagentId?: string | undefined;
   testId?: string | undefined;
 }
 
@@ -805,8 +806,13 @@ export function AgentTranscript({
   sessionId,
   showRest,
   storedPending,
+  subagentId,
   testId = "agent-thread",
 }: AgentTranscriptProps): ReactNode {
+  const tableScope =
+    subagentId === undefined
+      ? `agent:${sessionId}`
+      : `agent-subagent:${JSON.stringify([sessionId, subagentId])}`;
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const floorSpacer = useRef<HTMLDivElement>(null);
   const follow = useLiveFollow({
@@ -913,9 +919,9 @@ export function AgentTranscript({
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
               <ToolRunsProvider breaks={gapControls}>
-                <AgentSession.Provider value={sessionId}>
+                <AgentTableScope.Provider value={tableScope}>
                   <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                </AgentSession.Provider>
+                </AgentTableScope.Provider>
               </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>

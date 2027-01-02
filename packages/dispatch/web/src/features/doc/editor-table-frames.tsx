@@ -1,6 +1,14 @@
 import type { TableFrameOptions } from "@legion/proof-editor";
 import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
-import { type ComponentProps, lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import {
   type MarkdownTableViews,
   useMarkdownTableViews,
@@ -10,7 +18,7 @@ import { needsTableControls, tablePress } from "../refs/markdown-table-press";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
 type UnboundFrames = Omit<ComponentProps<typeof MarkdownTableFrames>, "engine">;
-let controlsCode: Promise<{ readonly default: (props: UnboundFrames) => ReactNode }> | undefined;
+let controlsCode: Promise<{ readonly default: ComponentType<UnboundFrames> }> | undefined;
 
 export function loadEditorTableFrames() {
   controlsCode ??= importWhenOnline(async () => {
@@ -92,7 +100,9 @@ export function EditorTableControls({ tables }: { readonly tables: EditorTables 
   const { reports, stable, views } = tables;
   const frames = useSyncExternalStore(reports.subscribe, reports.read, reports.read);
   useSyncExternalStore(views.subscribe, views.revision, views.revision);
-  const interactive = frames.some(({ frame, stateKey }) => needsTableControls(frame, views.read(stateKey)));
+  const interactive = frames.some(({ frame, stateKey }) =>
+    needsTableControls(frame, views.read(stateKey))
+  );
   return !interactive ? null : (
     <Suspense fallback={null}>
       <Frames

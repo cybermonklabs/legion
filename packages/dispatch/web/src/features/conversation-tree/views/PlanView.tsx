@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { MarkdownBody } from "../../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { StepTaskRows } from "../../steps/steps-model";
 import {
@@ -37,12 +37,15 @@ function StepState({ runs }: { readonly runs: StepTaskRows }): ReactNode {
 }
 
 function Step({ step }: { readonly step: ViewStep }): ReactNode {
+  const tableKey =
+    step.source === undefined ? undefined : `${sourceTableKey(step.source)}:step:${step.id}`;
   return (
     <StepItem step={step}>
       <div className="min-w-0 text-sm leading-prose [overflow-wrap:anywhere] text-page-ink">
         <MarkdownBody
           markdown={step.text}
           source={step.source}
+          tableKey={tableKey}
           taskComments={WHOLE_TEXT}
           tree={step.tree}
         />

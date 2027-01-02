@@ -1,4 +1,9 @@
-import type { DOMSerializer, ProseMirrorNode, RenderSpecWithAttrs } from "@legion/proof-editor/display";
+import type {
+  DOMSerializer,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
+} from "@legion/proof-editor/display";
+import { carryColumnHints, releaseColumnHints } from "@legion/proof-editor/display";
 import {
   applyWidths,
   frameHeaderCell,
@@ -86,14 +91,13 @@ export function frameTables(element: HTMLElement): void {
     for (const cell of header?.children ?? []) {
       if (cell instanceof HTMLTableCellElement) frameHeaderCell(cell);
     }
-    rows.forEach((row, index) => row.setAttribute(marks.row, String(index)));
+    for (const [index, row] of rows.entries()) row.setAttribute(marks.row, String(index));
     countRows(count, rows.length);
     frame.toggleAttribute(FIRST_PAGE_ATTR, rows.length > TABLE_PAGE_SIZE);
   }
 }
 
-const PORTAL_MARKS = [marks.bar, marks.pager, marks.headerControls];
-const OPAQUE_SLOTS = [...PORTAL_MARKS, marks.projected, marks.colgroup]
+const OPAQUE_SLOTS = [marks.bar, marks.pager, marks.headerControls, marks.projected, marks.colgroup]
   .map((mark) => `[${marks.frame}] [${mark}]`)
   .join(", ");
 
@@ -144,13 +148,17 @@ function postHost(
   const search = resting.querySelector<HTMLButtonElement>(":scope > button");
   if (table === null || search === null) throw new Error("Incomplete painted table frame");
   countRows(slot(resting, marks.count), Math.max(0, node.childCount - 1));
-  const headers = Array.from(contentDOM.firstElementChild?.children ?? []).flatMap((cell, column) => {
-    if (!(cell instanceof HTMLTableCellElement)) return [];
-    const sort = slot<HTMLButtonElement>(cell, marks.sort);
-    const name = node.firstChild?.maybeChild(column)?.textContent.trim();
-    sort.setAttribute("aria-label", name ? `Sort by ${name}` : "Sort column");
-    return [{ cell, filters: slot(cell, marks.filterSlot), resize: slot(cell, marks.resize), sort }];
-  });
+  const headers = Array.from(contentDOM.firstElementChild?.children ?? []).flatMap(
+    (cell, column) => {
+      if (!(cell instanceof HTMLTableCellElement)) return [];
+      const sort = slot<HTMLButtonElement>(cell, marks.sort);
+      const name = node.firstChild?.maybeChild(column)?.textContent.trim();
+      sort.setAttribute("aria-label", name ? `Sort by ${name}` : "Sort column");
+      return [
+        { cell, filters: slot(cell, marks.filterSlot), resize: slot(cell, marks.resize), sort },
+      ];
+    }
+  );
   const host: TableFrameHost = {
     bar: slot(frame, marks.bar),
     colgroup: slot<HTMLTableColElement>(frame, marks.colgroup),
@@ -189,6 +197,55 @@ function postHost(
   return host;
 }
 
+function* matchingTables(
+  element: ParentNode,
+  parsed: ProseMirrorNode,
+  tableKey: string,
+  previous: readonly PostTableEntry[]
+) {
+  const frames = element.querySelectorAll<HTMLElement>(`[${marks.frame}][${marks.node}]`);
+  if (frames.length === 0) return;
+  const nodes = tableNodesOf(parsed);
+  const priorByKey = new Map(previous.map((entry) => [entry.stateKey, entry.frame] as const));
+  for (const frame of frames) {
+    const mark = frame.getAttribute(marks.node);
+    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
+    const node = nodes[ordinal];
+    if (node === undefined) continue;
+    const stateKey = `${tableKey}:${ordinal}`;
+    const prior = priorByKey.get(stateKey);
+    yield { frame, node, ordinal, stateKey, prior };
+  }
+}
+
+function carryTableHints(
+  table: HTMLTableElement,
+  node: ProseMirrorNode,
+  prior: TableFrameHost | undefined
+): void {
+  const oldHeader = prior?.node.firstChild;
+  if (
+    prior !== undefined &&
+    oldHeader != null &&
+    node.childCount > TABLE_PAGE_SIZE + 1 &&
+    node.firstChild?.eq(oldHeader)
+  ) {
+    carryColumnHints(prior.table, table);
+  }
+}
+
+export function stagePostTableHints(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  tableKey: string,
+  previous: readonly PostTableEntry[]
+): void {
+  for (const { frame, node, prior } of matchingTables(element, parsed, tableKey, previous)) {
+    const table = slot(frame, marks.scroll).querySelector<HTMLTableElement>(":scope > table");
+    if (table !== null) carryTableHints(table, node, prior);
+  }
+}
+
 export function postTableHosts(
   element: HTMLElement,
   parsed: ProseMirrorNode,
@@ -197,32 +254,27 @@ export function postTableHosts(
   previous: readonly PostTableEntry[] = NO_TABLES,
   swapped?: Map<HTMLElement, HTMLElement>
 ): readonly PostTableEntry[] {
-  const frames = element.querySelectorAll<HTMLElement>(`[${marks.frame}][${marks.node}]`);
-  if (frames.length === 0) return NO_TABLES;
-  const nodes = tableNodesOf(parsed);
-  const priorByKey = new Map(previous.map((entry) => [entry.stateKey, entry.frame] as const));
   const revision = ++tablePaints;
   const hosts: PostTableEntry[] = [];
-  for (const frame of frames) {
-    const mark = frame.getAttribute(marks.node);
-    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
-    const node = nodes[ordinal];
-    if (node === undefined) continue;
-    const stateKey = `${tableKey}:${ordinal}`;
-    const prior = priorByKey.get(stateKey);
+  for (const { frame, node, ordinal, stateKey, prior } of matchingTables(
+    element,
+    parsed,
+    tableKey,
+    previous
+  )) {
     if (prior !== undefined) keepFrameControls(frame, prior, swapped);
-    hosts.push({
-      frame: postHost(
-        frame,
-        node,
-        ordinal,
-        prior?.key ?? nextKey++,
-        prior?.frame === frame ? prior.revision : revision,
-        stateKey,
-        views
-      ),
+    const host = postHost(
+      frame,
+      node,
+      ordinal,
+      prior?.key ?? nextKey++,
+      prior?.frame === frame ? prior.revision : revision,
       stateKey,
-    });
+      views
+    );
+    carryTableHints(host.table, node, prior);
+    releaseColumnHints(host.table);
+    hosts.push({ frame: host, stateKey });
   }
-  return hosts;
+  return hosts.length === 0 ? NO_TABLES : hosts;
 }

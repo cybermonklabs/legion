@@ -117,14 +117,24 @@ function StaleItem({
 function WaitingDecisionText({
   name,
   source,
+  tableKey,
   text,
 }: {
   readonly name: string | undefined;
   readonly source: TextSource | undefined;
+  readonly tableKey: string;
   readonly text: DecisionText;
 }): ReactNode {
   const body = useTextBelowHeading(text, name);
-  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+  return (
+    <RowText
+      markdown={body.markdown}
+      source={source}
+      tabStops
+      tableKey={tableKey}
+      tree={body.tree}
+    />
+  );
 }
 
 function DecisionItem({
@@ -149,7 +159,15 @@ function DecisionItem({
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
-    children: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
+    children: (
+      <RowText
+        markdown={card.heading}
+        source={source}
+        tabStops
+        tableKey={`decision:${decision.ref}:heading`}
+        tree={headingReading}
+      />
+    ),
     decision: shown,
     heading: name,
     marks: textMarks,
@@ -159,6 +177,7 @@ function DecisionItem({
       <WaitingDecisionText
         name={decision.question === null ? shown.heading : undefined}
         source={source}
+        tableKey={`decision:${decision.ref}:body`}
         text={text}
       />
     ),

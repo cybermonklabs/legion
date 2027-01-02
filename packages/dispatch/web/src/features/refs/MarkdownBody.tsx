@@ -33,7 +33,7 @@ import { buildDispatchReference, buildReferencePath } from "./routes";
 import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import { isSessionMessage, type TextSource } from "./text-references";
+import { isSessionPost, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
@@ -356,7 +356,7 @@ function PaintedBody({
   softBreaks = "space",
   source,
   standaloneParagraphs = false,
-  tableKey,
+  tableKey = source === undefined ? undefined : sourceTableKey(source),
   taskComments,
   tree,
   variant = "block",
@@ -368,7 +368,6 @@ function PaintedBody({
   const inline = variant === "inline";
   const asEditor = variant === "editor";
   const bodyId = useId();
-  const tables = tableKey ?? (source === undefined ? `body${bodyId}` : sourceTableKey(source));
   const classifier = useContext(StandaloneParagraphClassifier);
   const classifyParagraph =
     standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
@@ -433,7 +432,7 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
-  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionPost(source));
   const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
@@ -458,7 +457,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
-      tableKey: inline ? undefined : tables,
+      tableKey: inline ? undefined : (tableKey ?? `body${bodyId}`),
       tracksDrawnReferences: gathered,
       taskComments,
       transformReferences: drawChips ? takeIssueLinks : undefined,

@@ -66,7 +66,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { EDITED_MARKS } from "../RowLabel";
-import { RowText } from "../RowText";
+import { RowText, rowTableKey } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow } from "../useTreeKeymap";
 import {
@@ -788,9 +788,9 @@ function Statement({
         >
           <RowText
             markdown={node.text}
-            row={node.id}
             source={node.source}
             tabStops
+            tableKey={rowTableKey(node)}
             tree={node.tree}
           />
         </CutWords>
@@ -906,9 +906,9 @@ function Check({
           <div className="min-w-0 break-words" data-node-words="">
             <RowText
               markdown={node.text}
-              row={row}
               source={node.source}
               tabStops
+              tableKey={rowTableKey({ id: row, source: node.source })}
               tree={node.tree}
             />
           </div>
@@ -1056,7 +1056,12 @@ function LatestResult({
       </p>
       {result.text === "" ? null : (
         <div className={`mt-1 min-w-0 text-sm break-words ${pageWordsText}`} data-node-words="">
-          <RowText markdown={result.text} row={result.id} tabStops tree={result.tree} />
+          <RowText
+            markdown={result.text}
+            tabStops
+            tableKey={rowTableKey({ id: result.id })}
+            tree={result.tree}
+          />
         </div>
       )}
       {opened ? (
@@ -1155,9 +1160,9 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
         {deleted === null ? (
           <RowText
             markdown={node.text}
-            row={node.id}
             source={node.source}
             tabStops
+            tableKey={rowTableKey(node)}
             tree={node.tree}
           />
         ) : (
