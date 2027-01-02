@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getDocumentRead(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/me/marks/{kind}/{id}", "kind=document"),
+	Successor: core.SuccessorIs(http.MethodGet, "/me/marks?kind=artifact&ids={id}"),
 	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: model.DocumentRead{}},

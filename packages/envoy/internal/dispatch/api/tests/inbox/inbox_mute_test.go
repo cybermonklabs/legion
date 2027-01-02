@@ -351,21 +351,23 @@ func TestMutedIsAMemberOfAThreadMarkAloneAndARefusalWritesNothing(t *testing.T) 
 	agent := testserver.DismissItemsV2(t, database, "alice", apitest.MarkedV2{Kind: "message", ID: seed.Agent})[0]
 	agent["muted"] = true
 	for _, refused := range []struct {
-		name, path, code string
-		body             map[string]any
+		name, path string
+		status     int
+		code       string
+		body       map[string]any
 	}{
-		{"an Agent conversation's mark", "/api/v2/me/marks/message/" + seed.Agent, "INVALID_STATE",
+		{"an Agent conversation's mark", "/api/v2/me/marks/message/" + seed.Agent, http.StatusBadRequest, "INVALID_INPUT",
 			map[string]any{"dismissed": true, "muted": true, "newest_reply": agent["newest_reply"], "unread_replies": agent["unread_replies"]}},
-		{"a Reply thread beside an Agent conversation", "/api/v2/me/marks", "INVALID_STATE",
+		{"a Reply thread beside an Agent conversation", "/api/v2/me/marks", http.StatusBadRequest, "INVALID_INPUT",
 			map[string]any{"items": []map[string]any{{"kind": "thread", "id": seed.First, "muted": true, "version": version}, agent}}},
-		{"an issue's mark", "/api/v2/me/marks/issue/" + seed.FirstIssue, "INVALID_STATE", map[string]any{"muted": true}},
-		{"a mute without a version", "/api/v2/me/marks/thread/" + seed.First, "INVALID_STATE", map[string]any{"muted": true}},
-		{"a mute beside dismissed false", "/api/v2/me/marks/thread/" + seed.First, "INVALID_STATE",
+		{"an issue's mark", "/api/v2/me/marks/issue/" + seed.FirstIssue, http.StatusBadRequest, "INVALID_INPUT", map[string]any{"muted": true}},
+		{"a mute without a version", "/api/v2/me/marks/thread/" + seed.First, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", map[string]any{"muted": true}},
+		{"a mute beside dismissed false", "/api/v2/me/marks/thread/" + seed.First, http.StatusBadRequest, "INVALID_STATE",
 			map[string]any{"muted": true, "dismissed": false, "version": version}},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, refused.path, refused.body, "alice")
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code {
-			t.Errorf("%s: %d %s, want 400 %s", refused.name, response.Code, response.Body.String(), refused.code)
+		if code, _ := testserver.RefusalOf(t, response); response.Code != refused.status || code != refused.code {
+			t.Errorf("%s: %d %s, want %d %s", refused.name, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 	}
 	if at := apitest.ThreadDismissal(t, database, "alice", seed.First); at != nil {

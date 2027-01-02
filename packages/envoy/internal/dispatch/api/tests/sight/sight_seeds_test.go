@@ -248,9 +248,9 @@ func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {
 func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	const route = "GET /api/v2/me/marks/{kind}/{id}"
-	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "document", f.Hidden.Document
+	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "artifact", f.Hidden.Document
 	apitest.RequireTaken(t, "mark HIDDEN's document read as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
-		"/api/v2/me/marks/document/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
+		"/api/v2/me/marks/artifact/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
 }
 
 func seedHiddenNearCopyCheck(t *testing.T, f *routedrives.SightFixture) {

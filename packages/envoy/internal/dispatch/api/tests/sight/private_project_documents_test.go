@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -404,25 +405,39 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 	marks := func(documents ...string) map[string]any {
 		items := []map[string]any{}
 		for _, document := range documents {
-			items = append(items, map[string]any{"kind": "document", "id": document, "read_version": 1})
+			items = append(items, map[string]any{"kind": "artifact", "id": document, "read_version": 1})
 		}
 		return map[string]any{"items": items}
 	}
-	for _, order := range []struct {
-		name            string
-		hidden, missing map[string]any
-	}{
-		{"alone", marks(rig.Private.Document), marks(apitest.MissingDocument)},
-		{"after the public project's document", marks(rig.Public.Document, rig.Private.Document), marks(rig.Public.Document, apitest.MissingDocument)},
-		{"in upper case", marks(strings.ToUpper(rig.Private.Document)), marks(strings.ToUpper(apitest.MissingDocument))},
-		{"with a hyphen after every four digits", marks(apitest.HyphenatedEveryFour(rig.Private.Document)), marks(apitest.HyphenatedEveryFour(apitest.MissingDocument))},
-	} {
-		hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks", order.hidden, apitest.UnlistedPerson)
-		missing := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks", order.missing, apitest.UnlistedPerson)
-		for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
-			t.Errorf("PATCH /api/v2/me/marks naming the private project's document %s: %s", order.name, difference)
+	asSent := func(id string) string { return id }
+	requireSame := func(when string) {
+		t.Helper()
+		for _, order := range []struct {
+			name   string
+			before []string
+			sent   func(string) string
+		}{
+			{"alone", nil, asSent},
+			{"after the public project's document", []string{rig.Public.Document}, asSent},
+			{"in upper case", nil, strings.ToUpper},
+			{"with a hyphen after every four digits", nil, apitest.HyphenatedEveryFour},
+		} {
+			send := func(document string) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks", marks(append(slices.Clone(order.before), document)...), apitest.UnlistedPerson)
+			}
+			private, absent := order.sent(rig.Private.Document), order.sent(apitest.MissingDocument)
+			hidden, missing := send(private), send(absent)
+			what := "PATCH /api/v2/me/marks naming the private project's document " + order.name + when
+			t.Run(what, func(t *testing.T) {
+				apitest.RequireRefused(t, hidden, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "no artifact has the id "+private)
+			})
+			for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer(absent, private)) {
+				t.Errorf("%s: %s", what, difference)
+			}
 		}
 	}
+	requireSame("")
 	if written := apitest.CountRows(t, rig.Database, `select count(*) from user_document_reads where artifact_id = $1::uuid`, rig.Private.Document); written != 0 {
 		t.Errorf("the refused marks wrote %d read marks of the private project's document, want none", written)
 	}
@@ -430,6 +445,8 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 		marked := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/me/marks", marks(rig.Private.Document), login)
 		apitest.RequireTaken(t, login+" marks the private project's document", marked, http.StatusOK)
 	}
+	apitest.MarkDeleted(t, rig.Database, rig.Private.Document, 1)
+	requireSame(", once it is deleted")
 }
 
 // TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,

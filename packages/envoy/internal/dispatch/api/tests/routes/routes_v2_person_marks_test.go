@@ -82,3 +82,62 @@ func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 		}
 	}
 }
+
+func TestTheMarksListKeepsThePinnedAndTheUnreadOnes(t *testing.T) {
+	t.Parallel()
+	live := true
+	sent := []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issues := []string{
+		apitest.CreateInteractionIssue(t, handler, "MARK", "Pinned", "A spec").Key,
+		apitest.CreateInteractionIssue(t, handler, "READ", "Only read", "A spec").Key,
+	}
+	apitest.AgentThread(t, handler, "btw", "Which way?", "This way.")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for target, mark := range map[string]map[string]any{
+		"agent/session-pinned":  {"pinned": true},
+		"agent/session-read":    {"read_through": now},
+		"agent/session-cleared": {"cleared_before": now},
+		"issue/" + issues[0]:    {"pinned": true},
+		"issue/" + issues[1]:    {"last_read_seq": 1},
+	} {
+		apitest.RequireTaken(t, "mark "+target, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/"+target, mark, "alice"), http.StatusOK)
+	}
+	for query, want := range map[string]struct {
+		total int
+		ids   []string
+	}{
+		"kind=agent":                           {4, []string{"s1", "session-cleared", "session-pinned", "session-read"}},
+		"kind=agent&has=pinned,unread_replies": {2, []string{"s1", "session-pinned"}},
+		"kind=agent&has=pinned,unread_replies&limit=1&offset=1":    {2, []string{"session-pinned"}},
+		"kind=agent&has=pinned":                                    {1, []string{"session-pinned"}},
+		"kind=agent&has=unread_replies":                            {1, []string{"s1"}},
+		"kind=agent&has=pinned,unread_replies&ids=s1,session-read": {1, []string{"s1"}},
+		"kind=artifact&ids=no-artifact":                            {0, []string{}},
+		"kind=answer&ids=first":                                    {0, []string{}},
+		"kind=thread&ids=":                                         {0, []string{}},
+		"has=pinned":                                               {2, []string{issues[0], "session-pinned"}},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, "alice")
+		apitest.RequireTaken(t, "alice's marks under "+query, response, http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Items []struct{ ID string }
+			Total int
+		}](t, response)
+		ids := []string{}
+		for _, mark := range page.Items {
+			ids = append(ids, mark.ID)
+		}
+		if !slices.Equal(ids, want.ids) || page.Total != want.total {
+			t.Errorf("alice's marks under %s: %v of %d, want %v of %d", query, ids, page.Total, want.ids, want.total)
+		}
+	}
+	for _, query := range []string{"has=dismissed", "has=", "has=pinned,read_through"} {
+		t.Run("alice's marks under "+query, func(t *testing.T) {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?"+query, nil, "alice"), http.StatusBadRequest, "INVALID_QUERY", "has")
+		})
+	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks?kind=agent&id=s1", nil, "alice"), http.StatusBadRequest, "QUERY_KEY_UNKNOWN", `"id"`)
+}

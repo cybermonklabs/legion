@@ -469,6 +469,35 @@ func TestAWriteNarrowedByTypeTakesAThreadWithACheckInUnderCheckInAlone(t *testin
 	}
 }
 
+// TestAMarksWriteUnderCommentLeavesAThreadWithACheckIn: type=comment of PATCH /api/v2/me/marks marks
+// alice's comment thread with no check-in read and leaves the one with a check-in unread, and
+// type=check-in takes that one.
+func TestAMarksWriteUnderCommentLeavesAThreadWithACheckIn(t *testing.T) {
+	t.Parallel()
+	f := newCheckInInbox(t)
+	checked := f.thread(t, f.Issue, "alice", "Report on the migration here.")
+	f.turnOn(t, f.Issue, checked, apitest.AnswersSession, "alice")
+	f.post(t, f.Issue, checked, apitest.AnswersSession)
+	plain := f.thread(t, f.Issue, "alice", "Which index does the read use?")
+	f.post(t, f.Issue, plain, "bob")
+	f.clock.Set(time.Now())
+	unread := sortedOf(checked, plain)
+	for _, write := range []struct{ kind, takes string }{{"comment", plain}, {"check-in", checked}} {
+		if got := apitest.UnreadThreads(t, f.Handler, "alice"); !slices.Equal(got, unread) {
+			t.Fatalf("before the write under %s, alice's unread threads are %v, want %v", write.kind, got, unread)
+		}
+		response := patchMarksOfType(t, f.Handler, "?type="+write.kind,
+			map[string]any{"set": map[string]any{"read_through": f.clock.Now().UTC().Format(time.RFC3339Nano)}})
+		if response.Code != http.StatusOK || apitest.DecodeBody[struct{ Updated int }](t, response).Updated != 1 {
+			t.Fatalf("a write under %s: status=%d body=%s, want %s alone marked", write.kind, response.Code, response.Body.String(), write.takes)
+		}
+		unread = slices.DeleteFunc(unread, func(thread string) bool { return thread == write.takes })
+	}
+	if got := apitest.UnreadThreads(t, f.Handler, "alice"); len(got) != 0 {
+		t.Fatalf("after both writes, alice's unread threads are %v, want none", got)
+	}
+}
+
 // TestAThreadRowCarriesItsCheckInMarkInAll: the All list carries check_in on the row of a thread
 // with a check-in, judged by the check-in clock, and on no other row; a removed check-in leaves its
 // row without one.

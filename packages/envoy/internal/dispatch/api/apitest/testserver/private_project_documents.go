@@ -34,7 +34,7 @@ func (place DocumentPlace) Path(pattern string) string {
 	}
 	number := cmp.Or(place.Number, "1")
 	return strings.NewReplacer("{id}", place.Document, "{key}", key, "{slug}", slug, "{block_id}", "b1",
-		"{number}", number, "{session_id}", "s1", "{point}", "x", "{kind}", "document").Replace(pattern)
+		"{number}", number, "{session_id}", "s1", "{point}", "x", "{kind}", "artifact").Replace(pattern)
 }
 
 func (place DocumentPlace) As(private, base DocumentPlace, extra string) *strings.Replacer {

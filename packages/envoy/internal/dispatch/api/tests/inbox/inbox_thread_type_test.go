@@ -244,3 +244,93 @@ func TestAWriteByTypeRefusesWhatItCannotNarrow(t *testing.T) {
 		}
 	}
 }
+
+func patchMarksOfType(t *testing.T, handler http.Handler, query string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks"+query, body, "alice")
+}
+
+func TestAMarksWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
+	t.Parallel()
+	seed := seedThreadTypes(t)
+	all := []string{seed.question, seed.approval, seed.decision, seed.comment, seed.message, seed.agent}
+	write := func(types string, set map[string]any, filter map[string]any) int {
+		t.Helper()
+		body := map[string]any{"set": set}
+		if filter != nil {
+			body["filter"] = filter
+		}
+		response := patchMarksOfType(t, seed.Handler, "?type="+types, body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("PATCH /api/v2/me/marks?type=%s %v: status=%d body=%s", types, body, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[struct{ Updated int }](t, response).Updated
+	}
+	require := func(after string, got []string, left ...string) {
+		t.Helper()
+		want := slices.DeleteFunc(slices.Clone(all), func(thread string) bool { return slices.Contains(left, thread) })
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: threads %v, want %v", after, got, want)
+		}
+	}
+	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+	if updated := write("message", map[string]any{"read_through": now()}, nil); updated != 0 {
+		t.Fatalf("type=message marked %d threads read, want none: no thread is a message's", updated)
+	}
+	if updated := write("comment", map[string]any{"read_through": now()}, nil); updated != 2 {
+		t.Fatalf("type=comment marked %d threads read, want the comment and the message thread", updated)
+	}
+	require("unread after type=comment is read", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment, seed.message)
+	if updated := write("decision,agent", map[string]any{"read_through": now()}, map[string]any{"project": []string{"none"}}); updated != 1 {
+		t.Fatalf("type=decision,agent under project none marked %d threads read, want the agent thread", updated)
+	}
+	require("unread after the filter's project beside type", apitest.UnreadThreads(t, seed.Handler, "alice"), seed.comment, seed.message, seed.agent)
+
+	if updated := write("comment,message", map[string]any{"dismissed_through": now()}, nil); updated != 2 {
+		t.Fatalf("type=comment,message dismissed %d threads, want the comment and the message thread", updated)
+	}
+	require("the Inbox after the dismissal", apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest), seed.comment, seed.message)
+
+	if updated := write("message", map[string]any{"dismissed": false}, nil); updated != 0 {
+		t.Fatalf("type=message restored %d threads, want none: no thread is a message's", updated)
+	}
+	if updated := write("decision", map[string]any{"dismissed_through": now()}, nil); updated != 1 {
+		t.Fatalf("type=decision dismissed %d threads, want the decision's", updated)
+	}
+	if updated := write("comment", map[string]any{"dismissed": false}, nil); updated != 2 {
+		t.Fatalf("type=comment restored %d threads, want the comment and the message thread", updated)
+	}
+	require("the Inbox after the restore", apitest.ThreadsInState(t, seed.Handler, "alice", inbox.MyRepliesStateInboxForTest), seed.decision)
+}
+
+func TestAMarksWriteRefusesATypeItCannotNarrowBy(t *testing.T) {
+	t.Parallel()
+	seed := seedThreadTypes(t)
+	set := map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+	unread := apitest.UnreadThreads(t, seed.Handler, "alice")
+	for name, refused := range map[string]struct {
+		query string
+		body  map[string]any
+		code  string
+	}{
+		"beside items": {"?type=comment", map[string]any{"items": []map[string]any{
+			{"kind": "thread", "id": seed.comment, "read_through": set["read_through"]},
+		}}, "INVALID_INPUT"},
+		"beside filter.kind": {"?type=comment", map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": set}, "INVALID_INPUT"},
+		"without a set":      {"?type=comment", map[string]any{"filter": map[string]any{}}, "INVALID_INPUT"},
+		"empty list":         {"?type=", map[string]any{"set": set}, "INVALID_QUERY"},
+		"empty member":       {"?type=comment,", map[string]any{"set": set}, "INVALID_QUERY"},
+		"unknown value":      {"?type=comment,ask", map[string]any{"set": set}, "INVALID_QUERY"},
+		"a kind":             {"?type=reply", map[string]any{"set": set}, "INVALID_QUERY"},
+	} {
+		response := patchMarksOfType(t, seed.Handler, refused.query, refused.body)
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != refused.code {
+			t.Errorf("type %s: status=%d body=%s, want 400 %s", name, response.Code, response.Body.String(), refused.code)
+		}
+		if got := apitest.UnreadThreads(t, seed.Handler, "alice"); !slices.Equal(got, unread) {
+			t.Errorf("type %s was refused, and unread = %v, want %v as before", name, got, unread)
+		}
+	}
+}

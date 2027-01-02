@@ -40,6 +40,7 @@ var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPri
 
 type seenRig struct {
 	handler  http.Handler
+	broker   *testserver.BrokerTokenRig
 	database *store.Store
 	deps     core.Deps
 	agentOf  func(t *testing.T, person string, projects ...string) func(method, path string, body any) *httptest.ResponseRecorder
@@ -52,7 +53,7 @@ func newSeenRig(t *testing.T) seenRig {
 	sent := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL}, apitest.ServeDelegationForTest)
 	handler, database, deps := served.Handler, served.Database, served.Deps
 	apitest.CreateTestProject(t, handler, countsPublicProject, countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -60,7 +61,7 @@ func newSeenRig(t *testing.T) seenRig {
 	apitest.SeedExec(t, database, "the sessions' people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`,
 		seenSessions[countsPublicProject], seenSessions[countsPrivateProject])
 	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
-	return seenRig{handler: handler, database: database, deps: deps, agentOf: served.AgentOf}
+	return seenRig{handler: handler, database: database, deps: deps, broker: served, agentOf: served.AgentOf}
 }
 
 func (rig seenRig) makePrivate(t *testing.T) {
@@ -120,6 +121,13 @@ func (rig seenRig) issue(t *testing.T, project string) string {
 	t.Helper()
 	return apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "The " + seenWords[project] + " checklist", "force": true}, "alice")).Key
+}
+
+func (rig seenRig) answerIn(t *testing.T, project string) string {
+	t.Helper()
+	ask := apitest.CreateAnswerListAsk(t, rig.handler, rig.issue(t, project), "When do we light the "+seenWords[project]+"?")
+	apitest.AnswerPartAsk(t, rig.handler, ask, "alice", nil, "At noon.")
+	return strconv.FormatInt(apitest.AnswerEventIDsOf(t, rig.database, ask.ID)[0], 10)
 }
 
 func (rig seenRig) document(t *testing.T, project string) string {
@@ -383,17 +391,21 @@ func TestADismissedPositionTellsNoHiddenDismissal(t *testing.T) {
 }
 
 // TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead sends each write that PATCH /api/v2/me/marks takes with a
-// filter, twice. The two projects hold the same conversations, so off the list the caller changes as many as the second time,
-// back on it, when the private project's are all that is left.
+// filter or with type, twice. The two projects hold the same conversations, so off the list the caller changes as many as the
+// second time, back on it, when the private project's are all that is left.
 func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	var hidden []string
 	for project := range seenSessions {
-		open, dismissed := rig.direct(t, project), rig.direct(t, project)
-		rig.dismiss(t, "a direct message to an agent", dismissed)
+		open, dismissed := rig.threads(t, project), rig.threads(t, project)
+		for kind, thread := range dismissed {
+			rig.dismiss(t, kind, thread)
+		}
 		if project == countsPrivateProject {
-			hidden = []string{open, dismissed, rig.replyTo(t, open), rig.replyTo(t, dismissed)}
+			const direct = "a direct message to an agent"
+			hidden = slices.Concat(slices.Collect(maps.Values(open)), slices.Collect(maps.Values(dismissed)),
+				[]string{rig.replyTo(t, open[direct]), rig.replyTo(t, dismissed[direct])})
 		}
 	}
 	hiddenRows := func() string {
@@ -404,25 +416,35 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 				select d::text as mark from user_agent_comment_thread_dismissed d where d.login = $1 and d.comment_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
+				union all
+				select u::text from user_threads u where u.login = $1 and u.thread_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
 			t.Fatalf("read the marks on the private project's conversations: %v", err)
 		}
 		return rows
 	}
 	rig.makePrivate(t)
+	const byType = "?type=question,comment,message"
 	for _, write := range []struct {
-		name, through string
-		fields        map[string]any
+		name, query, through string
+		fields               map[string]any
 	}{
-		{"read", "read_through", nil},
-		{"dismiss", "dismissed_through", nil},
-		{"restore", "dismissed_through", map[string]any{"dismissed": false}},
+		{"read", "", "read_through", nil},
+		{"dismiss", "", "dismissed_through", nil},
+		{"restore", "", "dismissed_through", map[string]any{"dismissed": false}},
+		{"read by type", byType, "read_through", nil},
+		{"dismiss by type", byType, "dismissed_through", nil},
+		{"restore by type", byType, "dismissed_through", map[string]any{"dismissed": false}},
 	} {
 		send := func(who string) int {
 			t.Helper()
 			set := map[string]any{write.through: testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)}
 			maps.Copy(set, write.fields)
-			answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": set})
+			body := map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": set}
+			if write.query != "" {
+				delete(body, "filter")
+			}
+			answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks"+write.query, body)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("%s, %s: %d %s", who, write.name, answer.Code, answer.Body.String())
 			}
@@ -451,15 +473,31 @@ func seenMark(kind, id string, fields map[string]any) map[string]any {
 	return item
 }
 
-// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds GET /api/v2/me/marks to the
+// TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads holds GET /api/v2/me/marks to the
 // marks on what the caller reads now, in its items and its total: of each kind, of all kinds, and by id, at once and
 // in each page.
+func TestTheMarksListHoldsEveryKindOfMarkOnWhatItsCallerReads(t *testing.T) {
+	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
+}
+
+// TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead holds the same reads to the marks that are left
+// where the caller reads one project.
 // An agent mark names only the session the caller marked, so it stays for the person, and not for
 // their agent.
 func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
+	rig, require := newMarksListRig(t)
+	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
+	rig.revoke(t)
+	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
+}
+
+func newMarksListRig(t *testing.T) (seenRig, func(rig seenRig, when string, projects ...string)) {
+	t.Helper()
 	rig := newSeenRig(t)
-	marked := map[string]map[string]string{"issue": {}, "document": {}, "thread": {}, "message": {}, "ask": {}, "agent": {}}
+	marked := map[string]map[string]string{"issue": {}, "artifact": {}, "thread": {}, "message": {}, "ask": {}, "agent": {}}
 	for project, session := range seenSessions {
 		issue, document := rig.issue(t, project), rig.document(t, project)
 		thread := rig.comments(t, "/api/v1/issues/"+issue+"/comments", seenWords[project], map[string]any{})
@@ -468,7 +506,7 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 		rig.dismiss(t, "a direct message to an agent", message)
 		answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
 			seenMark("issue", issue, map[string]any{"pinned": true}),
-			seenMark("document", document, map[string]any{"read_version": 1}),
+			seenMark("artifact", document, map[string]any{"read_version": 1}),
 			seenMark("thread", thread, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}),
 			seenMark("ask", ask, map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}),
 			seenMark("agent", session, map[string]any{"pinned": true}),
@@ -476,12 +514,18 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 		if answer.Code != http.StatusOK {
 			t.Fatalf("mark %s's items: %d %s", project, answer.Code, answer.Body.String())
 		}
-		for kind, id := range map[string]string{"issue": issue, "document": document, "thread": thread, "message": message, "ask": ask, "agent": session} {
+		for kind, id := range map[string]string{"issue": issue, "artifact": document, "thread": thread, "message": message, "ask": ask, "agent": session} {
 			marked[kind][project] = id
 		}
 	}
+	marked["answer"] = map[string]string{}
+	for project := range seenSessions {
+		marked["answer"][project] = rig.answerIn(t, project)
+		apitest.RequireTaken(t, "agree with the answer of "+project, rig.send(t, http.MethodPatch, "/api/v2/me/marks",
+			map[string]any{"items": []map[string]any{seenMark("answer", marked["answer"][project], map[string]any{"agreed": true})}}), http.StatusOK)
+	}
 	rig.makePrivate(t)
-	require := func(rig seenRig, when string, projects ...string) {
+	return rig, func(rig seenRig, when string, projects ...string) {
 		t.Helper()
 		list := func(query string) ([]string, int) {
 			t.Helper()
@@ -519,7 +563,7 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 				t.Errorf("%s, GET /api/v2/me/marks?%s names %v, total %d, want %v", when, query, got, total, want)
 			}
 		}
-		var all, everyID []string
+		var all, everyID, pinned []string
 		for kind, ids := range marked {
 			var want, asked []string
 			for project, id := range ids {
@@ -529,16 +573,64 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 				}
 			}
 			read(url.Values{"kind": {kind}}.Encode(), want, 1)
-			read(url.Values{"kind": {kind}, "id": asked}.Encode(), want, 1)
+			read(url.Values{"kind": {kind}, "ids": {strings.Join(asked, ",")}}.Encode(), want, 1)
 			all, everyID = append(all, want...), append(everyID, asked...)
+			if kind != "issue" && kind != "agent" {
+				want = nil
+			}
+			read(url.Values{"kind": {kind}, "has": {"pinned"}}.Encode(), want, 1)
+			read(url.Values{"kind": {kind}, "ids": {strings.Join(asked, ",")}, "has": {"pinned"}}.Encode(), want, 1)
+			pinned = append(pinned, want...)
 		}
 		read("", all, 1, 2, 3, 5)
-		read(url.Values{"id": everyID}.Encode(), all, 1, 2, 3, 5)
+		read(url.Values{"ids": {strings.Join(everyID, ",")}}.Encode(), all, 1, 2, 3, 5)
+		read("has=pinned", pinned, 1, 2, 3, 5)
+		read(url.Values{"ids": {strings.Join(everyID, ",")}, "has": {"pinned"}}.Encode(), pinned, 1, 2, 3, 5)
 	}
-	require(rig, "while the reader reads both projects", countsPublicProject, countsPrivateProject)
-	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
+}
+
+func TestTheMarksListUnderHasLeavesOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issues := map[string]string{}
+	for project := range seenSessions {
+		issues[project] = rig.issue(t, project)
+		apitest.RequireTaken(t, "pin "+issues[project],
+			rig.send(t, http.MethodPatch, "/api/v2/me/marks/issue/"+issues[project], map[string]any{"pinned": true}), http.StatusOK)
+		rig.direct(t, project)
+	}
+	rig.makePrivate(t)
+	require := func(rig seenRig, when string, pinned, unread []string) {
+		t.Helper()
+		for has, want := range map[string][]string{"pinned": pinned, "unread_replies": unread, "pinned,unread_replies": slices.Concat(pinned, unread)} {
+			want = slices.Compact(slices.Sorted(slices.Values(want)))
+			for limit, rows := range map[int]int{200: len(want), 1: 1} {
+				target := fmt.Sprintf("/api/v2/me/marks?has=%s&limit=%d", has, limit)
+				response := rig.send(t, http.MethodGet, target, nil)
+				apitest.RequireTaken(t, when+", GET "+target, response, http.StatusOK)
+				page := apitest.DecodeBody[core.PageForTest[apiinbox.MarkV2ForTest]](t, response)
+				got := []string{}
+				for _, mark := range page.Items {
+					got = append(got, mark.ID)
+				}
+				slices.Sort(got)
+				if len(got) != rows || limit > 1 && !slices.Equal(got, want) {
+					t.Errorf("%s, GET %s names %v, want %d of %v", when, target, got, rows, want)
+				}
+				if page.Total != len(want) {
+					t.Errorf("%s, GET %s: total %d, want %d", when, target, page.Total, len(want))
+				}
+			}
+		}
+	}
+	publicIssue, publicSession := []string{issues[countsPublicProject]}, []string{seenSessions[countsPublicProject]}
+	require(rig, "while the reader reads both projects", slices.Collect(maps.Values(issues)), slices.Collect(maps.Values(seenSessions)))
+	require(rig.agent(t), "their agent for "+countsPublicProject, publicIssue, publicSession)
 	rig.revoke(t)
-	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
+	require(rig, "after the reader lost "+countsPrivateProject, publicIssue, publicSession)
+	private := seenSessions[countsPrivateProject]
+	apitest.RequireTaken(t, "pin "+private, rig.send(t, http.MethodPatch, "/api/v2/me/marks/agent/"+private, map[string]any{"pinned": true}), http.StatusOK)
+	require(rig, "with the reader's own pin of "+private, append(publicIssue, private), publicSession)
 }
 
 // TestAnAgentMarkCountsNoReplyItsCallerCannotRead: the replies of a session whose conversation the
@@ -609,7 +701,7 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 
 var seenMarkTables = []string{
 	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
-	"user_agent_read", "user_agent_reply_read", "user_agent_pin",
+	"user_agent_read", "user_agent_reply_read", "user_agent_pin", "agreements",
 }
 
 func (rig seenRig) storedMarks(t *testing.T) map[string]string {
@@ -648,8 +740,8 @@ func (rig seenRig) markTargets(t *testing.T) map[string]seenMarkTarget {
 	message := rig.issueMessage(t, private, word)
 	read := map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
 	return map[string]seenMarkTarget{
-		"document":              {"document", document, uuid.NewString(), map[string]any{"read_version": 1}},
-		"file of an agent":      {"document", file, uuid.NewString(), map[string]any{"read_version": 1}},
+		"document":              {"artifact", document, uuid.NewString(), map[string]any{"read_version": 1}},
+		"file of an agent":      {"artifact", file, uuid.NewString(), map[string]any{"read_version": 1}},
 		"issue":                 {"issue", private, countsPublicProject + "-9999", map[string]any{"pinned": true}},
 		"question":              {"ask", ask, uuid.NewString(), map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}},
 		"direct message":        {"message", direct, uuid.NewString(), map[string]any{"dismissed": true, "newest_reply": reply, "unread_replies": []string{reply}}},
@@ -669,6 +761,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	public, targets := rig.issue(t, countsPublicProject), rig.markTargets(t)
+	answer := rig.answerIn(t, countsPrivateProject)
 	rig.makePrivate(t)
 	reader, agent := rig, rig.agent(t)
 	readable := seenMark("issue", public, map[string]any{"pinned": true})
@@ -695,6 +788,12 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	requests = append(requests, request{"issue", "PUT /api/v1/me/issues/{key}/state", func(id string) *httptest.ResponseRecorder {
 		return rig.send(t, http.MethodPut, "/api/v1/me/issues/"+id+"/state", map[string]any{"pinned": true})
 	}})
+	targets["answer"] = seenMarkTarget{"answer", answer, "999999999", map[string]any{"agreed": true}}
+	for name, before := range map[string][]map[string]any{"PATCH many": nil, "PATCH many after a readable one": {readable}} {
+		requests = append(requests, request{"answer", name, func(id string) *httptest.ResponseRecorder {
+			return rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": append(slices.Clone(before), seenMark("answer", id, targets["answer"].mark))})
+		}})
+	}
 	for _, asked := range requests {
 		if answer := asked.send(targets[asked.target].hidden); answer.Code != http.StatusOK {
 			t.Errorf("%s of the %s as a member of its project: %d %s, want 200", asked.name, asked.target, answer.Code, answer.Body.String())
@@ -781,6 +880,7 @@ func newRepeatedMarks(t *testing.T) *repeatedMarks {
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
+	answer := seenMarkTarget{"answer", rig.answerIn(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
 	deleted := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID
 	apitest.MarkDeleted(t, rig.database, deleted, 1)
 	version, sequence := map[string]any{"read_version": 1}, map[string]any{"pinned": true, "seq": 1}
@@ -812,12 +912,13 @@ func newRepeatedMarks(t *testing.T) *repeatedMarks {
 			&repeatedMark{name: "their token's mark of an agent", target: session, send: marks.asToken, many: many, status: http.StatusOK, missing: http.StatusForbidden},
 			&repeatedMark{name: "the person's mark of an agent's reply", target: seenMarkTarget{kind: "agent", hidden: reply, missing: uuid.NewString()},
 				send: marks.asPerson, many: many, reply: true, status: http.StatusOK, missing: http.StatusBadRequest},
-			&repeatedMark{name: "the person's mark of a deleted document", target: seenMarkTarget{"document", deleted, uuid.NewString(), version},
+			&repeatedMark{name: "the person's mark of a deleted document", target: seenMarkTarget{"artifact", deleted, uuid.NewString(), version},
 				send: marks.asPerson, many: many, status: http.StatusGone, missing: http.StatusNotFound},
 			&repeatedMark{name: "the person's mark that is behind the stored one", target: seenMarkTarget{"issue", stale, countsPublicProject + "-9999", sequence},
 				send: marks.asPerson, many: many, status: http.StatusConflict, missing: http.StatusNotFound})
 		marks.own = append(marks.own, &repeatedMark{name: "the person's mark of an agent", target: session, send: marks.asPerson, many: many, status: http.StatusOK, missing: http.StatusOK})
 	}
+	marks.writes = append(marks.writes, &repeatedMark{name: "the person's agreement with an answer", target: answer, send: marks.asPerson, many: true, status: http.StatusOK, missing: http.StatusNotFound})
 	for name, target := range targets {
 		marks.writes = append(marks.writes,
 			&repeatedMark{name: "the person's mark of a " + name + " beside a missing issue", target: target, send: marks.asPerson, many: true,
@@ -930,7 +1031,7 @@ func TestARepeatedMarkAsksWhoActsBeforeItsTarget(t *testing.T) {
 		[]string{countsPrivateProject}, seenReader)
 	mark := func(document, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/me/marks/document/"+document+"?session="+session, map[string]any{"read_version": 1}, "")
+		request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/me/marks/artifact/"+document+"?session="+session, map[string]any{"read_version": 1}, "")
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		answer := httptest.NewRecorder()

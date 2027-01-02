@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "kept": {
+      "items": {
+        "$ref": "#/components/schemas/KeptAgreementV2"
+      },
+      "type": "array"
+    },
     "updated": {
       "type": "integer"
     },

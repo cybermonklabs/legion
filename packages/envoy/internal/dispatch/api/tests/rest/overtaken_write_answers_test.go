@@ -62,7 +62,7 @@ func anIssueMarkBeforeALaterOne(t *testing.T, one, _ *turnProcess) overtakenScen
 		write:      mark("the mark of the first tab", map[string]any{"pinned": true, "seq": 1}),
 		overtaking: []turnRequest{mark("the mark of the second tab", map[string]any{"last_read_seq": 7, "seq": 2})},
 		answered: func(t *testing.T, write *turnCall) {
-			apitest.RequireRefused(t, write.response, http.StatusConflict, "STATE_STALE")
+			apitest.RequireRefused(t, write.response, http.StatusConflict, "PRECONDITION_FAILED")
 			if stored := apitest.CountRows(t, one.seen, `
 				select count(*) from user_issue_state where issue_key = $1 and seq = 2 and last_read_seq = 7 and not pinned
 			`, issue); stored != 1 {

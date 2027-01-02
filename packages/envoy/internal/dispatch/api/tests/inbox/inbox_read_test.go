@@ -222,11 +222,15 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 			t.Fatalf("still unread = %#v, want the other project's thread and the Agent thread", left)
 		}
 	})
-	t.Run("urgency", func(t *testing.T) {
+	t.Run("urgency, and items that name no mark", func(t *testing.T) {
 		t.Parallel()
 		seed := testserver.SeedInboxRead(t)
 		if marked := apitest.ReadThroughV2(t, seed.Handler, "alice", seed.Cutoff, map[string]any{"urgency": []string{"high"}}); marked != 0 {
 			t.Fatalf("marked = %d, want none: no thread of either kind carries an urgency", marked)
+		}
+		for _, none := range []any{[]any{}, nil} {
+			response := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": none, "set": map[string]any{"read_through": seed.Cutoff}})
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_INPUT", "items names no mark")
 		}
 		if left := apitest.UnreadThreadsV2(t, seed.Handler, "alice"); len(left) != 5 {
 			t.Fatalf("still unread = %#v, want all five threads", left)
@@ -250,15 +254,15 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"no mark":          {map[string]any{"set": map[string]any{}}, "INVALID_STATE"},
+		"no mark":          {map[string]any{"set": map[string]any{}}, "INVALID_INPUT"},
 		"unreadable mark":  {through("yesterday", nil), "INVALID_STATE"},
 		"mark ahead":       {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
-		"both owners":      {through(now, map[string]any{"issue": issue.Key, "artifact": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}), "INVALID_QUERY"},
-		"unknown kind":     {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
-		"empty kind":       {through(now, map[string]any{"kind": []string{""}}), "INVALID_QUERY"},
-		"unknown priority": {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
-		"unknown urgency":  {through(now, map[string]any{"urgency": []string{"urgent"}}), "INVALID_QUERY"},
-		"unreadable owner": {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
+		"both owners":      {through(now, map[string]any{"issue": issue.Key, "artifact": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}), "INVALID_INPUT"},
+		"unknown kind":     {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_INPUT"},
+		"empty kind":       {through(now, map[string]any{"kind": []string{""}}), "INVALID_INPUT"},
+		"unknown priority": {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_INPUT"},
+		"unknown urgency":  {through(now, map[string]any{"urgency": []string{"urgent"}}), "INVALID_INPUT"},
+		"unreadable owner": {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_INPUT"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := apitest.PatchMarksV2(t, handler, "alice", refusal.body)
@@ -629,14 +633,48 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, project, "Unread in "+project, "A spec")
 		apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Read me in "+project+"?")
 	}
+	requireMarkAllLocksInKeyOrder(t, handler, database, store.ProjectOwner(named), store.ProjectOwner(sorted))
+}
 
+// TestAMarkAllOverADocumentAndAnIssueTakesTheirLocksInLockKeyOrder holds the lock of an issue, whose key is below the one of a
+// document: while the press waits for it, the press holds no lock of the document.
+func TestAMarkAllOverADocumentAndAnIssueTakesTheirLocksInLockKeyOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	issue := apitest.CreateInteractionIssue(t, handler, "PA", "Unread on an issue", "A spec").Key
+	document := documentSortedBeside(t, handler, database, "PA", issue, "above")
+	apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue+"/comments", "Read me on the issue?")
+	apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document+"/comments", "Read me on the document?")
+	requireMarkAllLocksInKeyOrder(t, handler, database, store.ArtifactOwner(document), store.IssueOwner(issue))
+}
+
+func documentSortedBeside(t *testing.T, handler http.Handler, database *store.Store, project, issue, side string) string {
+	t.Helper()
+	for number := range 64 {
+		document := testserver.CreateProjectDocument(t, handler, project, fmt.Sprintf("Notes %d", number), "# Notes\n\nStep one.\n").ID
+		var found string
+		if err := database.Pool.QueryRow(t.Context(), `select case when hashtext($1) > hashtext($2) then 'above' else 'below' end`,
+			store.ArtifactOwner(document).LockKey(), store.IssueOwner(issue).LockKey()).Scan(&found); err != nil {
+			t.Fatalf("order the lock keys: %v", err)
+		}
+		if found == side {
+			return document
+		}
+	}
+	t.Fatalf("none of 64 documents has a lock key %s the one of %s", side, issue)
+	return ""
+}
+
+func requireMarkAllLocksInKeyOrder(t *testing.T, handler http.Handler, database *store.Store, higher, lower store.Owner) {
+	t.Helper()
+	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other writer: %v", err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner(sorted)); err != nil {
-		t.Fatalf("hold %s's owner lock: %v", sorted, err)
+	if err := store.LockOwner(ctx, holder, lower); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", lower.Key, err)
 	}
 	through := testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -644,11 +682,11 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 		answered <- apitest.PatchMarksV2(t, handler, "alice", map[string]any{"set": map[string]any{"read_through": through}})
 	}()
 	if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
-		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), sorted)
+		t.Fatalf("the press answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), lower.Key)
 	}
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner(named)); err != nil {
+	if err := store.LockOwner(ctx, holder, higher); err != nil {
 		t.Fatalf("the other writer could not take %s's owner lock behind %s's: %v; the press held %s's lock while "+
-			"it waited for %s's, against the lock-key order", named, sorted, err, named, sorted)
+			"it waited for %s's, against the lock-key order", higher.Key, lower.Key, err, higher.Key, lower.Key)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the other writer: %v", err)

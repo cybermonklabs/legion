@@ -12,19 +12,19 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/me/marks/{kind}/{id}":   answer410,
 	"PATCH /api/v2/me/marks/{kind}/{id}": answer410,
 	"GET /api/v2/me/marks":               answerListed,
-	"PATCH /api/v2/me/marks":             answer410,
+	"PATCH /api/v2/me/marks":             answer410OfItem,
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/me/marks/{kind}/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/me/marks/document/" + s.artifact.ID
+		return "/api/v2/me/marks/artifact/" + s.artifact.ID
 	}, nil),
 	"PATCH /api/v2/me/marks/{kind}/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/me/marks/document/" + s.artifact.ID
+		return "/api/v2/me/marks/artifact/" + s.artifact.ID
 	}, fixed(map[string]any{"read_version": 1})),
-	"GET /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks?kind=document"), nil),
+	"GET /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks?kind=artifact"), nil),
 	"PATCH /api/v2/me/marks": sentAt(bothDocuments, fixedTarget("/api/v2/me/marks"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"items": []map[string]any{{"kind": "document", "id": s.artifact.ID, "read_version": 1}}}
+		return map[string]any{"items": []map[string]any{{"kind": "artifact", "id": s.artifact.ID, "read_version": 1}}}
 	}),
 })
 

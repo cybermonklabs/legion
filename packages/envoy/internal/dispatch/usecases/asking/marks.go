@@ -52,11 +52,14 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	return &event, nil
 }
 
-// Agreement is what a person's mark on an answer came to.
+// Agreement is what a person's mark on an answer came to. Changed is false where the mark was so
+// already, and where Kept says that an agent would take off or replace the mark that the person made.
 type Agreement struct {
-	Agreed bool
-	At     *time.Time
-	Token  *model.MyAgreementToken
+	Agreed  bool
+	Changed bool
+	Kept    bool
+	At      *time.Time
+	Token   *model.MyAgreementToken
 }
 
 // Agree puts a person's mark on the answer that an ask holds, or takes it off. answerEvent is the
@@ -78,19 +81,42 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		return Agreement{}, err
 	}
 	defer tx.Rollback(ctx)
-	switch {
-	case marked.Answer == nil:
+	if marked.Answer == nil {
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", answerEvent, askID)
-	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
+	}
+	if !asks.AnswerStands(marked.Ask, marked.Answer.At) {
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)
 	}
+	agreement, err := agree(ctx, tx, agreements.Answer{AskID: askID, EventID: answerEvent, At: marked.At}, agreed, who)
+	if err != nil {
+		return Agreement{}, err
+	}
+	return agreement, tx.Commit(ctx)
+}
+
+// AgreeIn is Agree in the transaction of the caller, which holds the owner of the ask. It fails with
+// asks.ErrNone where the ask or its answer is gone, and its refusal names the answer as the caller did.
+func (a *Asks) AgreeIn(ctx context.Context, tx store.Tx, answer asks.NamedAnswer, agreed bool, who model.Actor) (Agreement, error) {
+	marked, err := asks.ReadMarked(ctx, tx, answer.AskID, answer.Event)
+	switch {
+	case err != nil:
+		return Agreement{}, err
+	case marked.Answer == nil:
+		return Agreement{}, asks.ErrNone
+	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
+		return Agreement{}, apicode.Refuse(apicode.AskAnswerChanged,
+			"%d is no longer the answer that its ask holds: agree with the answer that the ask holds now", answer.Named)
+	}
+	return agree(ctx, tx, agreements.Answer{AskID: answer.AskID, EventID: answer.Event, At: marked.At}, agreed, who)
+}
+
+func agree(ctx context.Context, tx store.Tx, answer agreements.Answer, agreed bool, who model.Actor) (Agreement, error) {
 	login, maker := model.CanonicalLogin(who.ID), agreements.MakerOf(who)
-	answer := agreements.Answer{AskID: askID, EventID: answerEvent, At: marked.At}
 	agreement := Agreement{Agreed: agreed}
 	if agreed {
-		stored, _, err := agreements.Agree(ctx, tx, login, answer, maker)
+		stored, changed, err := agreements.Agree(ctx, tx, login, answer, maker)
 		if err != nil {
 			return Agreement{}, err
 		}
@@ -98,12 +124,16 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		if stored.TokenID != nil {
 			tokenName = who.Act.TokenName
 		}
-		agreement.At, agreement.Token = &stored.At, asks.ThroughToken(agreements.Maker{TokenID: stored.TokenID, Session: stored.Session}, tokenName)
-	} else {
-		if _, agreement.At, err = agreements.TakeBack(ctx, tx, login, answer, maker); err != nil {
-			return Agreement{}, err
-		}
-		agreement.Agreed = agreement.At != nil
+		agreement.At, agreement.Changed = &stored.At, changed
+		agreement.Token = asks.ThroughToken(agreements.Maker{TokenID: stored.TokenID, Session: stored.Session}, tokenName)
+		agreement.Kept = !changed && agreement.Token == nil && (maker.TokenID != nil || maker.Session != nil)
+		return agreement, nil
 	}
-	return agreement, tx.Commit(ctx)
+	removed, kept, err := agreements.TakeBack(ctx, tx, login, answer, maker)
+	if err != nil {
+		return Agreement{}, err
+	}
+	agreement.At, agreement.Changed = kept, len(removed) > 0
+	agreement.Agreed, agreement.Kept = kept != nil, kept != nil
+	return agreement, nil
 }
