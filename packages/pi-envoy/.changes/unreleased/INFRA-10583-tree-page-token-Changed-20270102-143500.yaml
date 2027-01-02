@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch read --issue <KEY> --view conversation` also starts again from the first page when Dispatch
+  refuses its place in the tree with `PAGE_TOKEN_INVALID`, as it does for `INVALID_QUERY`. The code
+  changes on 6 January. An older `dispatch` then ends with that refusal when the tree changes while the
+  command reads it.
+time: 2027-01-02T14:35:00Z
+custom:
+  Issue: INFRA-10583

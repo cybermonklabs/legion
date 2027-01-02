@@ -32,8 +32,15 @@ export function treeReadError(error: Error | undefined): Error | undefined {
   return error instanceof StalePlaceError ? undefined : error;
 }
 
+function refusesTheQuery(error: unknown): error is ApiError {
+  return (
+    isInvalidQuery(error) ||
+    (error instanceof ApiError && error.status === 400 && error.code === "PAGE_TOKEN_INVALID")
+  );
+}
+
 export function treeRetry(failureCount: number, error: Error): boolean {
-  return !isInvalidQuery(error) && queryRetry(failureCount, error);
+  return !refusesTheQuery(error) && queryRetry(failureCount, error);
 }
 
 export async function readWholeTree(
@@ -55,7 +62,7 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !isInvalidQuery(error)) throw error;
+      if (cursor === null || !refusesTheQuery(error)) throw error;
       if (restarts >= CURSOR_RESTARTS) throw new StalePlaceError(error.status, error.body);
     }
   }
