@@ -302,7 +302,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	if lateFrame {
 		holdFrame.Store(true)
 		before := len(listener.Output.String())
-		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
+		if err := deleteStoredConsumer(t, publisher.Conn, fixedConsumerName(t, s2.id)); err != nil {
 			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
 		}
 		missingLine := []string{`"msg":"` + relayFoundNoConsumer + `"`, `"session_id":"` + s2.id + `"`}
