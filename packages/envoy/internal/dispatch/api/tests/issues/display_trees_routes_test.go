@@ -601,6 +601,11 @@ var storedTextReads = map[string]storedTextRead{
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
+	"GET /api/v2/artifacts": {
+		target:   "/api/v2/artifacts?source=artifact:$spec&source=artifact:$notes&source=artifact:$guide&include=text,blocks",
+		atTheCut: []string{"/api/v2/artifacts?ids=$spec,$notes,$guide&include=blocks"},
+		why:      "the drive names its documents by ids=, which takes no include=questions, and source= is not read at a past time",
+	},
 	"GET /api/v1/agents/{session_id}/answers": {
 		also: []string{"/api/v1/agents/$session/answers?after=$answersCursor"},
 		why:  "an after read answers what changed since an earlier read's cursor, which the walk takes before one answer it writes",
