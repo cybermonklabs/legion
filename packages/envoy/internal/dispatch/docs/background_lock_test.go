@@ -279,6 +279,55 @@ func TestALastBatchThatAnEarlyOneCanShortenIsStoppedAndThenSplit(t *testing.T) {
 	}
 }
 
+func TestAPassEndsBesideEditsAfterABatchThatWasStopped(t *testing.T) {
+	t.Parallel()
+	for _, last := range []struct {
+		name                string
+		slowFrom            int // the writes from which a last batch takes too long
+		tries, ended, lifts int
+	}{
+		{"a last batch that then fits in the limit", 10, 2, 1, 0},
+		{"a last batch that never fits", 0, 3, 2, 1},
+	} {
+		t.Run(last.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			d, _, counts := limitedPassOf(t, "edited-after-a-stop", strings.Repeat("A paragraph.\n\n", 12)+requirements(2))
+			d.passing.blockBatchSize = 40
+			d.passing.afterBlockIndexWrite = func(_ string, writes int, isLast bool) error {
+				if isLast && writes >= last.slowFrom {
+					pastTheLimit(t)
+				}
+				return nil
+			}
+			d.requireStopped(ctx, t, "a pass that is one slow last batch")
+			for range overtakenReadsBeforeLock {
+				d.passing.noteOvertaken(d.id)
+			}
+			for try := 1; ; try++ {
+				d.edit(t, reworded(t, 0, fmt.Sprintf("The edit before try %d.", try)))
+				d.passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+				indexed, err := d.run(ctx, 0)
+				if indexed {
+					break
+				}
+				if !errors.Is(err, errPassUnfinished) || try == last.tries {
+					t.Fatalf("try %d, each after an edit of one block, answered indexed=%t (%v) after %d batches, want the index complete by then", try, indexed, err, d.batches)
+				}
+			}
+			d.requireIndexed(t, "after the edits")
+			if d.batches != 2 {
+				t.Fatalf("the index was complete after %d batches, want an early one with the blocks that no edit touches, and the last one", d.batches)
+			}
+			requireHoldEnds(t, counts, "block-index", last.ended, 0)
+			const passed = "envoy_dispatch_background_holds_passed_total"
+			if served, want := string(counts.Text(passed)), fmt.Sprintf("%s{step=\"block-index\"} %d\n", passed, last.lifts); !strings.Contains(served, want) {
+				t.Fatalf("the metrics lack %q:\n%s", want, linesHolding(served, "block-index"))
+			}
+		})
+	}
+}
+
 func TestAPassNamesADocumentOfManyListedBlocks(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

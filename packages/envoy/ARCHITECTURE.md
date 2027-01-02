@@ -3406,8 +3406,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
   The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
-  A step that states no limit has 5 s, and its loop tries again: the block index and the marking of stale excerpts then do half as much at a time.
+  A step that states no limit has 5 s, and its loop tries again: the block index, the marking of stale excerpts and the record of the copied posts' texts then do half as much at a time.
   One step lifts the limit at its end (`store.LiftHold`): the last batch of a document's block index, once it has only what no earlier batch may write, such as the blocks that the issue tree lists, since no later try has less to write.
+  Where edits keep overtaking a pass that was stopped, its last batch also takes up to a tenth of a full one, since the edits add that much again before each later try: the limit holds for its first try, and is lifted for the next one.
   The close of an open document that has begun goes on past the limit without that, because the ygo library ends a close although its context has ended.
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.

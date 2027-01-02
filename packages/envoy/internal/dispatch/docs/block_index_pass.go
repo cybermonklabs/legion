@@ -143,10 +143,11 @@ type blockPassState struct {
 	timesOvertaken int
 	// size is that of a batch, where one ended at the limit of its lock or one under the lock was short.
 	size int
-	// stopped says that a batch ended at the limit of its lock.
-	stopped bool
-	ages    refs.TextAges
-	used    time.Time
+	// stopped says that a batch ended at the limit of its lock, and lastTried that since then a last
+	// batch had a try within it.
+	stopped, lastTried bool
+	ages               refs.TextAges
+	used               time.Time
 }
 
 func (p *blockPasses) update(artifactID string, change func(*blockPassState)) {
@@ -524,8 +525,11 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	if err != nil {
 		return batchResult{}, err
 	}
+	state := s.blockPasses.of(artifactID)
 	indexing, next, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{
-		Size: size, Most: most, Newest: newest, Alone: s.blockPasses.of(artifactID).stopped,
+		// A stop halves the batches, and not what edits add between two of them.
+		Size: max(size, s.blockBatchSize), Most: most, Newest: newest,
+		Alone: state.stopped, Edited: state.timesOvertaken >= overtakenReadsBeforeLock,
 	})
 	switch {
 	case errors.Is(err, refs.ErrTextAgesMoved):
@@ -546,10 +550,12 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		result.owedSince = since
 	}
 	rendered.planned = &planned
-	if next == refs.LastBatchAlone {
+	if next == refs.LastBatchAlone || state.lastTried {
 		if err := store.LiftHold(tx); err != nil {
 			return batchResult{}, err
 		}
+	} else if state.stopped {
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.lastTried = true })
 	}
 	result.outcome = batchLast
 	for _, block := range pass.blocks {

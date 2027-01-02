@@ -30,8 +30,9 @@ type BlockBatch struct {
 	Size   int // the full size, from which the tenth that lets a pass end is counted
 	Most   int // the most that this batch may write, at most Size
 	Newest int // the document's newest version, read under the owner's lock
-	// Alone keeps the last batch back until nothing that an early one may write is left.
-	Alone bool
+	// Alone keeps the last batch back until nothing that an early one may write is left. Where the pass
+	// is Edited, a tenth of Size may be left: edits add as much again before each later try.
+	Alone, Edited bool
 }
 
 // NextBatch is the batch that a pass writes next.
@@ -255,10 +256,11 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 			room--
 		}
 	}
+	few := early <= batch.Size/10
 	switch {
 	case early == 0:
 		return choice, LastBatchAlone
-	case batch.Alone || all > batch.Most && early > batch.Size/10:
+	case batch.Alone && !(batch.Edited && few) || all > batch.Most && !few:
 		return choice, EarlyBatch
 	}
 	return choice, LastBatch
