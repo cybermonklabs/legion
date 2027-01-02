@@ -2,10 +2,14 @@ package answerloop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"mime"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -499,4 +503,145 @@ func (l *Loop) move(ctx context.Context, q *store.AnswerQuestion, to store.Quest
 	*q = next
 	l.logState(next, Reason(next.PassReason))
 	return nil
+}
+
+type TerminalReadIdentity struct {
+	Issuer, Subject, Audience string
+}
+
+type terminalReadAccess struct {
+	Reader TerminalReadIdentity
+	Sealer TerminalReadIdentity
+}
+
+// withTerminalAssignment must hold the current assignment or its revision fence while use runs.
+// The authority provides the verified original broker principal and a distinct identity for each operation.
+type withTerminalAssignment func(context.Context, string, func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error
+
+type terminalEvidenceStore interface {
+	SealAnswerWithoutCallback(context.Context, string, string, func(store.AnswerQuestion) error) error
+	CheckAnswerTerminalSeal(context.Context, string, string) error
+}
+
+var (
+	errTerminalReader          = errors.New("the verified service identity cannot perform this terminal evidence operation")
+	errStaleTerminalAssignment = errors.New("the requested answer assignment is no longer current")
+)
+
+// terminalReadHandler is left unmounted until the deployment supplies a verifier and a
+// revision-fenced assignment authority for this specific operation.
+func terminalReadHandler(evidence terminalEvidenceStore, verify func(*http.Request) (TerminalReadIdentity, error), withCurrent withTerminalAssignment) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if evidence == nil || verify == nil || withCurrent == nil {
+			http.Error(w, "the terminal evidence authority is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
+		reader, err := verify(r)
+		if err != nil || reader.Issuer == "" || reader.Subject == "" || reader.Audience == "" {
+			http.Error(w, "a verified terminal evidence identity is required", http.StatusUnauthorized)
+			return
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" {
+			http.Error(w, "an application/json request is required", http.StatusUnsupportedMediaType)
+			return
+		}
+		var request listenerwire.AnswerTerminalRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, listenerwire.AnswerTerminalWireLimit))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&request); err != nil || dec.Decode(new(any)) != io.EOF || !request.Valid() {
+			http.Error(w, "the terminal evidence request is invalid", http.StatusBadRequest)
+			return
+		}
+		encoded, err := json.Marshal(request.Subject)
+		if err != nil {
+			http.Error(w, "the terminal evidence request is invalid", http.StatusBadRequest)
+			return
+		}
+		sealed := false
+		err = withCurrent(ctx, request.Subject.Assignment, func(access terminalReadAccess, current listenerwire.AnswerTerminalSubject) error {
+			allowed := access.Reader
+			if request.Operation == listenerwire.AnswerTerminalSeal {
+				allowed = access.Sealer
+			}
+			if access.Reader == access.Sealer || reader != allowed {
+				return errTerminalReader
+			}
+			if sealed || current != request.Subject {
+				return errStaleTerminalAssignment
+			}
+			var err error
+			if request.Operation == listenerwire.AnswerTerminalRead {
+				err = evidence.CheckAnswerTerminalSeal(ctx, current.Question, string(encoded))
+			} else {
+				err = evidence.SealAnswerWithoutCallback(ctx, current.Question, string(encoded), func(question store.AnswerQuestion) error {
+					return matchTerminalQuestion(question, current)
+				})
+			}
+			sealed = err == nil
+			return err
+		})
+		switch {
+		case errors.Is(err, errTerminalReader):
+			http.Error(w, "this identity cannot perform the requested terminal evidence operation", http.StatusForbidden)
+		case errors.Is(err, errStaleTerminalAssignment), errors.Is(err, store.ErrAnswerTerminalUnavailable):
+			http.Error(w, "terminal evidence for the exact assignment is unavailable", http.StatusConflict)
+		case err != nil || !sealed || ctx.Err() != nil:
+			http.Error(w, "the terminal evidence authority is unavailable", http.StatusServiceUnavailable)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(listenerwire.AnswerTerminalResponse{Request: request, ExitedWithoutRequest: true})
+		}
+	})
+}
+
+func matchTerminalQuestion(q store.AnswerQuestion, subject listenerwire.AnswerTerminalSubject) error {
+	if q.ID != subject.Question || q.Session != subject.Session || string(q.Token) != subject.Claim {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	handoff, err := intake.DecodeHandoff(q.Handoff)
+	if err != nil || handoff.Envelope.Source != "dispatch" || handoff.TargetSession != q.Session ||
+		handoff.RoleToken != string(q.Token) || handoff.Project != q.Project {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	origin, err := ReadOrigin(handoff)
+	if err != nil || origin.Attempt != subject.Attempt || !matchesRecordedTerminalOrigin(handoff, origin, subject) || origin.Identity != q.Identity ||
+		QuestionID(q.Project, q.Identity, string(q.Token)) != q.ID {
+		return store.ErrAnswerTerminalUnavailable
+	}
+	return nil
+}
+
+func matchesRecordedTerminalOrigin(handoff intake.Handoff, origin Origin, subject listenerwire.AnswerTerminalSubject) bool {
+	if origin.AnswerOrigin != nil {
+		return *origin.AnswerOrigin == subject.Origin
+	}
+	// The old Dispatch publisher kept the same identity in the authenticated Envoy envelope.
+	rolePublish := handoff.OriginalTopic == "notifications.role."+subject.Claim &&
+		handoff.Envelope.DedupeKey == "publish."+subject.Origin.Delivery
+	sessionSend := handoff.OriginalTopic == "notifications.agent."+subject.Session &&
+		handoff.Envelope.DedupeKey == "agent."+subject.Session+"."+subject.Origin.Delivery
+	if !rolePublish && !sessionSend {
+		return false
+	}
+	switch origin.Kind {
+	case KindMessage:
+		event, err := intake.DispatchOf(handoff.Envelope)
+		return err == nil && event.Payload.Target != nil && *event.Payload.Target == subject.Origin.Recipient &&
+			subject.Origin.Route == listenerwire.AnswerMessageReply && origin.MessageID == subject.Origin.Origin
+	case KindMention:
+		return !origin.Direct && origin.Target == subject.Origin.Recipient &&
+			subject.Origin.Route == listenerwire.AnswerCommentReply && origin.CommentID == subject.Origin.Origin
+	default:
+		return false
+	}
 }

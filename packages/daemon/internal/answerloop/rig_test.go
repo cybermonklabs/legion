@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -651,8 +654,8 @@ func TestAnswerWriterEvidenceSeparatesAnExitFromAnAdmittedCallback(t *testing.T)
 				t.Fatalf("the runner's proof was not persisted for its invocation: %+v (%v)", evidence, err)
 			}
 			if replyKind == answer.None {
-				if !evidence.ExitedWithoutRequest || evidence.CallbackAdmissions != 0 || question.State != store.QuestionDropped {
-					t.Fatalf("reaped reply-none runner did not settle without a callback: %+v", evidence)
+				if evidence.ExitedWithoutRequest || evidence.CallbackAdmissions != 0 || question.State != store.QuestionDropped {
+					t.Fatalf("an unsealed runner observation was treated as terminal evidence: %+v", evidence)
 				}
 				return
 			}
@@ -689,5 +692,368 @@ func TestAnswerWriterEvidenceKeepsAdmissionWhenTheCallbackLosesItsResponse(t *te
 	if err != nil || question.State != store.QuestionAppended || evidence.CallbackAdmissions != 1 ||
 		evidence.CallbackAcknowledgements != 0 || evidence.ExitedWithoutRequest || len(endpoint.posts()) != 1 {
 		t.Fatalf("a lost response erased callback admission: state=%s evidence=%+v err=%v", question.State, evidence, err)
+	}
+}
+
+func terminalReadFixture(t *testing.T, keyless ...bool) (*rig, listenerwire.AnswerTerminalRequest) {
+	t.Helper()
+	r := newRig(t)
+	const session = "ses_terminal_original"
+	r.conversation(session, testerToken, 0)
+	r.answer = func(answer.Request) (answer.Reply, error) {
+		return answer.Reply{Kind: answer.None,
+			RunnerExit: &store.AnswerRunnerExit{PID: 123, StartTicks: 456, Invocation: "fixture-terminal-exit", Status: 0}}, nil
+	}
+	origin := listenerwire.AnswerOrigin{Recipient: "role:" + string(testerToken), Delivery: "m-terminal-original:btw",
+		Route: listenerwire.AnswerMessageReply, Origin: "m-terminal-original"}
+	h := dispatchHandoff(session, frame("message.created", person, new("LEGION-9"),
+		map[string]any{"id": origin.Origin, "issue_key": "LEGION-9", "body": "Is an answer needed?", "target": origin.Recipient},
+		map[string]any{"attempt": 1, "mode": "btw"}))
+	if len(keyless) != 0 && keyless[0] {
+		h.OriginalTopic = "notifications.role." + string(testerToken)
+		h.Envelope.Topic = h.OriginalTopic
+		h.Envelope.DedupeKey = "publish." + origin.Delivery
+	} else {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(h.Envelope.Payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload["answer_origin"] = encoded
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Envelope.Payload = string(data)
+	}
+	r.receive(h)
+	r.drain()
+	q := r.only()
+	if q.State != store.QuestionDropped {
+		t.Fatalf("terminal fixture question state = %s", q.State)
+	}
+	return r, listenerwire.AnswerTerminalRequest{
+		Subject: listenerwire.AnswerTerminalSubject{
+			Assignment: "transfer-fixture", Revision: "fixture-revision-1",
+			Question: q.ID, Claim: string(testerToken), Session: session, Principal: "named:LEGION:original",
+			Attempt: 1, Origin: origin,
+		},
+		Challenge: "fixture-challenge-123456789",
+		Operation: listenerwire.AnswerTerminalSeal,
+	}
+}
+
+var terminalFixtureAccess = terminalReadAccess{
+	Reader: TerminalReadIdentity{Issuer: "fixture-issuer", Subject: "fixture-dispatch", Audience: "fixture-terminal-read"},
+	Sealer: TerminalReadIdentity{Issuer: "fixture-issuer", Subject: "fixture-dispatch", Audience: "fixture-terminal-seal"},
+}
+
+func terminalFixtureIdentity(req *http.Request) (TerminalReadIdentity, error) {
+	switch strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ") {
+	case "fixture-allowed":
+		return terminalFixtureAccess.Sealer, nil
+	case "fixture-reader":
+		return terminalFixtureAccess.Reader, nil
+	case "fixture-generic":
+		wrong := terminalFixtureAccess.Sealer
+		wrong.Audience = "fixture-general-state"
+		return wrong, nil
+	case "fixture-wrong-issuer":
+		wrong := terminalFixtureAccess.Sealer
+		wrong.Issuer = "fixture-unapproved-issuer"
+		return wrong, nil
+	default:
+		return TerminalReadIdentity{}, errors.New("missing verified reader")
+	}
+}
+
+func terminalReadRequest(t *testing.T, h http.Handler, request listenerwire.AnswerTerminalRequest, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/fixture-answer-terminal", strings.NewReader(string(data)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	out := httptest.NewRecorder()
+	h.ServeHTTP(out, req)
+	return out
+}
+
+func TestAnswerTerminalReadRefusesWrongIdentityAndStaleAssignment(t *testing.T) {
+	r, request := terminalReadFixture(t)
+	current := request.Subject
+	handler := terminalReadHandler(r.st, terminalFixtureIdentity,
+		func(_ context.Context, assignment string, use func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error {
+			if assignment != current.Assignment {
+				return errStaleTerminalAssignment
+			}
+			return use(terminalFixtureAccess, current)
+		})
+	for _, tc := range []struct {
+		name   string
+		token  string
+		change func(*listenerwire.AnswerTerminalRequest)
+		want   int
+	}{
+		{"missing identity", "", nil, http.StatusUnauthorized},
+		{"different issuer", "fixture-wrong-issuer", nil, http.StatusForbidden},
+		{"generic bearer", "fixture-generic", nil, http.StatusForbidden},
+		{"read authority cannot seal", "fixture-reader", nil, http.StatusForbidden},
+		{"authorized read cannot implicitly seal", "fixture-reader", func(q *listenerwire.AnswerTerminalRequest) { q.Operation = listenerwire.AnswerTerminalRead }, http.StatusConflict},
+		{"another assignment", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Assignment += "-old" }, http.StatusConflict},
+		{"stale revision", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Revision += "-old" }, http.StatusConflict},
+		{"other question", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Question += "-other" }, http.StatusConflict},
+		{"other grant", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Origin.Delivery += "-other" }, http.StatusConflict},
+		{"other session", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Session += "-other" }, http.StatusConflict},
+		{"other attempt", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Attempt++ }, http.StatusConflict},
+		{"other original login", "fixture-allowed", func(q *listenerwire.AnswerTerminalRequest) { q.Subject.Principal += "-other" }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := request
+			if tc.change != nil {
+				tc.change(&input)
+			}
+			if response := terminalReadRequest(t, handler, input, tc.token); response.Code != tc.want {
+				t.Fatalf("HTTP %d %s, want %d", response.Code, response.Body, tc.want)
+			}
+		})
+	}
+	evidence, err := r.st.ReadAnswerWriterEvidence(r.ctx, request.Subject.Question)
+	if err != nil || evidence.ExitedWithoutRequest {
+		t.Fatalf("refused requests sealed question: %+v (%v)", evidence, err)
+	}
+	unbound := request
+	unbound.Subject.Origin.Delivery += "-authority-does-not-match-storage"
+	current = unbound.Subject
+	if response := terminalReadRequest(t, handler, unbound, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("authority tuple did not match the recorded delivery: HTTP %d %s", response.Code, response.Body)
+	}
+	current = request.Subject
+	response := terminalReadRequest(t, handler, request, "fixture-allowed")
+	var result listenerwire.AnswerTerminalResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK ||
+		result.Request != request || !result.ExitedWithoutRequest {
+		t.Fatalf("HTTP %d %s (%v)", response.Code, response.Body, err)
+	}
+	r.restart()
+	read := request
+	read.Operation = listenerwire.AnswerTerminalRead
+	if response := terminalReadRequest(t, handler, read, "fixture-reader"); response.Code != http.StatusOK {
+		t.Fatalf("the persisted seal was not readable after restart: HTTP %d %s", response.Code, response.Body)
+	}
+	for _, token := range []string{"fixture-generic", "fixture-allowed"} {
+		if response := terminalReadRequest(t, handler, read, token); response.Code != http.StatusForbidden {
+			t.Fatalf("%s read a persisted seal: HTTP %d %s", token, response.Code, response.Body)
+		}
+	}
+	q := r.only()
+	q.State = store.QuestionAppended
+	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionDropped); !errors.Is(err, store.ErrQuestionMoved) {
+		t.Fatalf("a proved terminal question reopened: %v", err)
+	}
+	if _, err := r.st.AdmitAnswerCallback(r.ctx, q.ID, 1, true); err == nil {
+		t.Fatal("a proved terminal question admitted a new callback")
+	}
+	q.State = store.QuestionGenerating
+	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionDropped); !errors.Is(err, store.ErrQuestionMoved) {
+		t.Fatalf("a proved terminal question returned to generation: %v", err)
+	}
+	if _, err := r.st.BeginAnswerInvocation(r.ctx, q.ID); err == nil {
+		t.Fatal("a proved terminal question admitted a new runner")
+	}
+	evidence, err = r.st.ReadAnswerWriterEvidence(r.ctx, q.ID)
+	if err != nil || !evidence.ExitedWithoutRequest || evidence.CallbackAdmissions != 0 {
+		t.Fatalf("terminal evidence changed after reopen attempt: %+v (%v)", evidence, err)
+	}
+	current.Revision = "fixture-revision-2"
+	if response := terminalReadRequest(t, handler, request, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("the old assignment replayed after replacement: HTTP %d %s", response.Code, response.Body)
+	}
+	if response := terminalReadRequest(t, handler, read, "fixture-reader"); response.Code != http.StatusConflict {
+		t.Fatalf("an old read returned a stale positive after replacement: HTTP %d %s", response.Code, response.Body)
+	}
+	read.Subject = current
+	if response := terminalReadRequest(t, handler, read, "fixture-reader"); response.Code != http.StatusConflict {
+		t.Fatalf("the replacement read inherited an old seal: HTTP %d %s", response.Code, response.Body)
+	}
+	request.Subject = current
+	if response := terminalReadRequest(t, handler, request, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("the replacement assignment reused the old seal: HTTP %d %s", response.Code, response.Body)
+	}
+}
+
+func TestAnswerTerminalReadRefusesConcurrentAdmission(t *testing.T) {
+	for _, phase := range []store.QuestionState{store.QuestionAppended, store.QuestionGenerating} {
+		t.Run(string(phase), func(t *testing.T) {
+			r, request := terminalReadFixture(t)
+			q := r.only()
+			handler := terminalReadHandler(r.st, terminalFixtureIdentity, terminalAssignmentFor(request.Subject))
+			out := make(chan *httptest.ResponseRecorder, 1)
+			outside, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			err := store.Transact(outside, r.st.Pool(), func(ctx context.Context, _ pgx.Tx) error {
+				q.State = phase
+				if err := r.st.UpdateQuestion(ctx, q, store.QuestionDropped); err != nil {
+					return err
+				}
+				if err := admitTerminalFixture(ctx, r.st, q.ID, phase); err != nil {
+					return err
+				}
+				q.State = store.QuestionDropped
+				if err := r.st.UpdateQuestion(ctx, q, phase); err != nil {
+					return err
+				}
+				go func() { out <- terminalReadRequest(t, handler, request, "fixture-allowed") }()
+				return waitForTerminalLock(outside, r.st, "select project,identity,session,token,handoff,state,writer_evidence_enrolled,writer_terminal_subject%")
+			})
+			if err != nil {
+				t.Fatalf("admission did not commit with the seal waiting on its row: %v", err)
+			}
+			if response := <-out; response.Code != http.StatusConflict {
+				t.Fatalf("the seal overlooked admission committed while it waited: HTTP %d %s", response.Code, response.Body)
+			}
+			r.restart()
+			handler = terminalReadHandler(r.st, terminalFixtureIdentity, terminalAssignmentFor(request.Subject))
+			if response := terminalReadRequest(t, handler, request, "fixture-allowed"); response.Code != http.StatusConflict {
+				t.Fatalf("restart lost the recorded admission: HTTP %d %s", response.Code, response.Body)
+			}
+			evidence, err := r.st.ReadAnswerWriterEvidence(r.ctx, q.ID)
+			preserved := evidence.CallbackAdmissions == 1
+			if phase == store.QuestionGenerating {
+				preserved = evidence.Invocations == 2 && evidence.ConfirmedExits == 1
+			}
+			if err != nil || evidence.ExitedWithoutRequest || !preserved {
+				t.Fatalf("the concurrent admission was not preserved: %+v (%v)", evidence, err)
+			}
+		})
+	}
+}
+
+func TestAnswerTerminalReadSealWinsConcurrentAdmission(t *testing.T) {
+	for _, phase := range []store.QuestionState{store.QuestionAppended, store.QuestionGenerating} {
+		t.Run(string(phase), func(t *testing.T) {
+			r, request := terminalReadFixture(t)
+			q := r.only()
+			q.State = phase
+			encoded, err := json.Marshal(request.Subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			admission := make(chan error, 1)
+			err = r.st.SealAnswerWithoutCallback(ctx, q.ID, string(encoded), func(saved store.AnswerQuestion) error {
+				if err := matchTerminalQuestion(saved, request.Subject); err != nil {
+					return err
+				}
+				go func() {
+					if err := r.st.UpdateQuestion(ctx, q, store.QuestionDropped); err != nil {
+						admission <- err
+						return
+					}
+					admission <- admitTerminalFixture(ctx, r.st, q.ID, phase)
+				}()
+				return waitForTerminalLock(ctx, r.st, "update answer_questions set state = %")
+			})
+			if err != nil {
+				t.Fatalf("seal did not commit with admission waiting on its row: %v", err)
+			}
+			if err := <-admission; !errors.Is(err, store.ErrQuestionMoved) {
+				t.Fatalf("the sealed question reopened for %s: %v", phase, err)
+			}
+			r.restart()
+			request.Operation = listenerwire.AnswerTerminalRead
+			handler := terminalReadHandler(r.st, terminalFixtureIdentity, terminalAssignmentFor(request.Subject))
+			if response := terminalReadRequest(t, handler, request, "fixture-reader"); response.Code != http.StatusOK {
+				t.Fatalf("restart lost the winning seal: HTTP %d %s", response.Code, response.Body)
+			}
+			if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionDropped); !errors.Is(err, store.ErrQuestionMoved) {
+				t.Fatalf("restart let %s reopen the question: %v", phase, err)
+			}
+			if err := admitTerminalFixture(r.ctx, r.st, q.ID, phase); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("restart let %s admit work to the sealed question: %v", phase, err)
+			}
+		})
+	}
+}
+
+func terminalAssignmentFor(subject listenerwire.AnswerTerminalSubject) withTerminalAssignment {
+	return func(_ context.Context, _ string, use func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error {
+		return use(terminalFixtureAccess, subject)
+	}
+}
+
+func admitTerminalFixture(ctx context.Context, st *store.Store, question string, phase store.QuestionState) error {
+	if phase == store.QuestionAppended {
+		_, err := st.AdmitAnswerCallback(ctx, question, 1, true)
+		return err
+	}
+	_, err := st.BeginAnswerInvocation(ctx, question)
+	return err
+}
+
+func waitForTerminalLock(ctx context.Context, st *store.Store, statement string) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	// Use another connection to observe the competing operation blocked in PostgreSQL.
+	for {
+		var blocked bool
+		err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname=current_database() and query like $1 and cardinality(pg_blocking_pids(pid)) > 0)`, statement).Scan(&blocked)
+		if err != nil || blocked {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func TestAnswerTerminalReadRefusesIncompleteHistory(t *testing.T) {
+	r, request := terminalReadFixture(t)
+	if _, err := r.st.Pool().Exec(r.ctx, `update answer_questions
+		set writer_evidence_enrolled=false where id=$1`, request.Subject.Question); err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := r.st.ReceiveQuestion(r.ctx, r.only()); err != nil || inserted {
+		t.Fatalf("redelivered historical fixture was not the same recorded question: %v %v", inserted, err)
+	}
+	handler := terminalReadHandler(r.st, terminalFixtureIdentity,
+		func(_ context.Context, _ string, use func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error {
+			return use(terminalFixtureAccess, request.Subject)
+		})
+	if response := terminalReadRequest(t, handler, request, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("a later invocation was mistaken for complete pre-enrollment history: HTTP %d %s", response.Code, response.Body)
+	}
+}
+
+func TestAnswerTerminalReadUsesExactEnrolledKeylessDelivery(t *testing.T) {
+	r, request := terminalReadFixture(t, true)
+	current := request.Subject
+	handler := terminalReadHandler(r.st, terminalFixtureIdentity,
+		func(_ context.Context, _ string, use func(terminalReadAccess, listenerwire.AnswerTerminalSubject) error) error {
+			return use(terminalFixtureAccess, current)
+		})
+	wrongPrincipal := request
+	wrongPrincipal.Subject.Principal = "named:LEGION:replacement"
+	if response := terminalReadRequest(t, handler, wrongPrincipal, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("the retained keyless delivery was used in place of the independent original broker binding: HTTP %d %s", response.Code, response.Body)
+	}
+	wrong := request
+	wrong.Subject.Origin.Delivery += "-other"
+	current = wrong.Subject
+	if response := terminalReadRequest(t, handler, wrong, "fixture-allowed"); response.Code != http.StatusConflict {
+		t.Fatalf("the wrong keyless delivery matched the retained envelope: HTTP %d %s", response.Code, response.Body)
+	}
+	current = request.Subject
+	if response := terminalReadRequest(t, handler, request, "fixture-allowed"); response.Code != http.StatusOK {
+		t.Fatalf("the enrolled keyless delivery did not match: HTTP %d %s", response.Code, response.Body)
 	}
 }
