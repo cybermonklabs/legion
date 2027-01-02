@@ -1,12 +1,14 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +77,28 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	return attributed.complete && !attributed.keptForID && attributed.issueKey != nil && *attributed.issueKey == issue, nil
 }
 
+// LockTaskPullItemSources takes the locks on the keys and the addresses by which the save of a plan settles storing, the pull
+// requests that it stores as GitHub answered, before its first write of one of them. Two pull requests can share a commit, so
+// it first ends the holds of their commits, as every write of a head does before these locks. A pull request that it only
+// binds leaves a mark, which takes none.
+func LockTaskPullItemSources(ctx context.Context, tx pgx.Tx, storing []PullRequestHead) error {
+	repos, numbers, sources := make([]string, len(storing)), make([]int, len(storing)), make([]itemSources, len(storing))
+	for index, head := range storing {
+		repos[index], numbers[index], sources[index] = head.Repo, head.Number, head.itemSources()
+	}
+	byCommit := slices.SortedFunc(slices.Values(storing), func(a, b PullRequestHead) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo)), strings.Compare(a.HeadSHA, b.HeadSHA))
+	})
+	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		for _, head := range byCommit {
+			if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+				return err
+			}
+		}
+		return lockUnfoundItemSources(ctx, tx, repos, numbers, sources...)
+	})
+}
+
 // RecordObservedTaskPullHead stores provider facts within the plan selection transaction. Where they
 // show another pull request than the one that the row credits to an issue, the row loses that issue
 // and broker appends the loss, so the transaction holds the owner of the row's issue. The caller
@@ -86,8 +110,11 @@ func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, broker *events.B
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
-	if err != nil {
+	var written headWritten
+	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+		written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	// The import names this pull request and reads it by its number, so a result's commit read no
@@ -179,7 +206,23 @@ var ErrIssueNotLocked = errors.New("the write would tell an issue that its trans
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
 // It preserves the head's checked read and captured read inputs. The caller publishes the returned events after its commit.
 // locked are the issues whose locks the transaction took: an event for another one ends the write with ErrIssueNotLocked.
-func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) ([]model.Event, error) {
+func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) (appended []model.Event, err error) {
+	owners := make([]store.Owner, len(locked))
+	for index, key := range locked {
+		owners[index] = store.IssueOwner(key)
+	}
+	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+		appended, err = recordTaskPullAttribution(ctx, tx, broker, repo, number, issue, owners)
+		return err
+	})
+	var changed *finalizationOwnersChanged
+	if errors.As(err, &changed) {
+		return nil, ErrIssueNotLocked
+	}
+	return appended, err
+}
+
+func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, held []store.Owner) ([]model.Event, error) {
 	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
@@ -195,7 +238,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return nil, err
 	}
-	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked)
+	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, held)
 	if err != nil {
 		return nil, err
 	}
