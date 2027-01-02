@@ -99,7 +99,7 @@ func TestAMarkOfTheHolderIsTheFenceOfTheListener(t *testing.T) {
 func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 	r := start(t)
 	r.empty(t, bus.Stream)
-	storage := testnats.Connect(t, r.cluster.URL(), testnats.SeedOption(t, r.storage), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+	storage := storageLogin(t, r)
 	listener := bustest.Client(t, r.cluster.URL())
 	const role, other = "legion-acme-reviewer", "legion-acme-architect"
 	mark, outside := bus.HolderFenceSubject(role), "notifications.agent.ses_a"
@@ -185,7 +185,7 @@ func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 func TestReadsBeyondTheReadersEachGiveTheLastMark(t *testing.T) {
 	r := start(t)
 	r.empty(t, bus.Stream)
-	storage := testnats.Connect(t, r.cluster.URL(), testnats.SeedOption(t, r.storage), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+	storage := storageLogin(t, r)
 	listener := bustest.Client(t, r.cluster.URL())
 	const role = "legion-acme-reviewer"
 	at := time.UnixMilli(time.Now().UnixMilli())
@@ -214,6 +214,16 @@ func TestReadsBeyondTheReadersEachGiveTheLastMark(t *testing.T) {
 			t.Error(err)
 		}
 	}
+}
+
+func storageLogin(t *testing.T, r *rig) *nats.Conn {
+	t.Helper()
+	conn, err := testnats.AwaitConnectSeed(t, r.cluster.URL(), r.storage, nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+	if err != nil {
+		t.Fatalf("the storage login could not connect: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
 }
 
 func markReaders(t *testing.T, r *rig) []string {
