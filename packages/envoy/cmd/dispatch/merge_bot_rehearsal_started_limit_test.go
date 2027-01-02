@@ -24,6 +24,7 @@ import (
 )
 
 const startedLimitControl = "started-limit-blame-any-error"
+const startedTargetsError = "started-limit rehearsal failed-target artifacts unavailable"
 
 func init() {
 	runtimeControls[startedLimitControl] = runtimeControl{"started-limit", "jobs", "server", []runtimeMutation{
@@ -55,7 +56,8 @@ func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, 
 	replica, _ := r.Context().Value(startedReplicaKey{}).(int)
 	list := r.URL.Path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs" && r.URL.Query().Get("event") == "push"
 	target := list && sha != "" && r.URL.Query().Get("head_sha") == sha
-	jobs := run != 0 && strings.HasPrefix(r.URL.Path, fmt.Sprintf("%s/actions/runs/%d/", runtimeRepoPath, run)) && strings.HasSuffix(r.URL.Path, "/jobs")
+	runPath := fmt.Sprintf("%s/actions/runs/%d/", runtimeRepoPath, run)
+	jobs := run != 0 && strings.HasPrefix(r.URL.Path, runPath) && strings.HasSuffix(r.URL.Path, "/jobs")
 	if jobs && mode == "jobs" {
 		f.jobsRefused++
 		f.mu.Unlock()
@@ -74,6 +76,14 @@ func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, 
 		return githubMessage(http.StatusServiceUnavailable, "started-limit rehearsal bound run read unavailable")
 	}
 	f.mu.Unlock()
+	if run != 0 && mode == "targets" {
+		switch {
+		case jobs:
+			return http.StatusOK, fmt.Appendf(nil, `{"total_count":1,"jobs":[{"id":501,"name":"ci","head_sha":%q,"check_run_url":"https://api.github.com%s/check-runs/501","status":"completed","conclusion":"failure","steps":[{"name":"Set up job","number":1,"status":"completed","conclusion":"failure"}]}]}`, sha, runtimeRepoPath)
+		case r.URL.Path == runPath+"artifacts":
+			return githubMessage(http.StatusServiceUnavailable, startedTargetsError)
+		}
+	}
 	if target && mode == "race" {
 		select {
 		case <-f.entered:
@@ -230,6 +240,28 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	if *mergeBotRuntimeControl == startedLimitControl {
 		return
 	}
+
+	started = time.Now()
+	faults.phase("targets")
+	waitStartedLog(h, primary, startedTargetsError)
+	if got := stillOnlyStartedPush(h, s.ID, "failed-target read after a good run read"); !got.Pushes[0].BuildReadAt.Equal(aged) {
+		t.Fatalf("the failed-target pass updated the deliberately refused stamp: %v instead of %v", got.Pushes[0].BuildReadAt, aged)
+	}
+	t.Logf("run %d survived a failed read of setup-failure artifacts after a good run read and a refused stamp (%s)", first.Run, time.Since(started))
+
+	started = time.Now()
+	startedSQL(t, h, `alter table merge_bot_groups rename to started_limit_unavailable_groups`)
+	testwait.Until(t, "the staging step to report that the queue group read failed", func() (withOutput[string], bool) {
+		for line := range strings.SplitSeq(primary.Output.String(), "\n") {
+			if strings.Contains(line, "dispatch: merge bot: staging step") && strings.Contains(line, "relation") && strings.Contains(line, "merge_bot_groups") {
+				return readWith(line, primary.Output), true
+			}
+		}
+		return readWith("queue read failure", primary.Output), false
+	})
+	stillOnlyStartedPush(h, s.ID, "queue group read error before the run read")
+	startedSQL(t, h, `alter table started_limit_unavailable_groups rename to merge_bot_groups`)
+	t.Logf("run %d survived a PostgreSQL queue group read failure after aging (%s)", first.Run, time.Since(started))
 	startedSQL(t, h, `drop trigger refuse_started_limit_stamp on merge_bot_staging_pushes`)
 	faults.phase("")
 

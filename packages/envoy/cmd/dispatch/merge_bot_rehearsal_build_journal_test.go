@@ -109,7 +109,7 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 	want(journalReason.ID, "lost", "manager could not see the Job")
 	want(noneReason.ID, "lost", "the build had no result within its test limit")
 	appendEvent(noneReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobLost, Job: "plan", Reason: "worker stopped reporting"})
-	want(noneReason.ID, "lost", "the build had no result within its test limit")
+	want(noneReason.ID, "lost", "worker stopped reporting")
 	appendEvent(noneReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "plan", Digest: strings.Repeat("a", 64), GroupExit: "0"})
 	want(noneReason.ID, "complete", "")
 }
