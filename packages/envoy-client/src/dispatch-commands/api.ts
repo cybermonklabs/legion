@@ -139,8 +139,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
-  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
+  { method: "POST", pattern: "/api/v2/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v2/projects/{key}/architecture-syncs",
@@ -188,6 +188,8 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",
