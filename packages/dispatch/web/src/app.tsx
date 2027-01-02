@@ -56,7 +56,7 @@ import { HISTORY_PATH } from "./features/going/history/history-route";
 import { openGoingRun } from "./features/going/open-ask";
 import { resetFiling } from "./features/going/page/filing-store";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
-import { usePanelCovers } from "./features/going/panel/panel-covers";
+import { SHELL_BESIDE_PANEL, usePanelCovers } from "./features/going/panel/panel-covers";
 import { resetPanel } from "./features/going/panel/panel-store";
 import {
   LazySidePanel,
@@ -753,6 +753,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   }, [user.login, writePin]);
   const panelOpen = usePanelOpen();
   const panelCovers = usePanelCovers();
+  const panelBeside = panelOpen && !panelCovers;
   const panelInset =
     iconRailShown || (!isCompactViewport && sidebarHidden)
       ? "3.5rem"
@@ -1008,7 +1009,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       openHelp={openHelp}
     >
       <div
-        className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
+        className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${panelBeside ? SHELL_BESIDE_PANEL : ""} ${canvasText}`}
         data-testid="app-shell"
       >
         <ShellReads />
@@ -1219,6 +1220,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               collapsed={marginFolded}
               onCollapsedChange={foldMargin}
               railRight={panelDocks ? PANEL_DOCKED_WIDTH : undefined}
+              sheetRight={panelBeside && isCompactViewport ? PANEL_DOCKED_WIDTH : undefined}
               onWidthChange={setMarginWidth}
               width={marginWidth}
             />
@@ -1232,7 +1234,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-(--layer-floating-bar) flex flex-col items-center gap-2 px-4">
+        <div
+          className="pointer-events-none fixed inset-x-0 bottom-3 z-(--layer-floating-bar) flex flex-col items-center gap-2 px-4"
+          style={panelBeside ? { right: PANEL_DOCKED_WIDTH } : undefined}
+        >
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
             <GoingOnPage
               barOpen={barOpen}

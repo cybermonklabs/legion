@@ -24,7 +24,7 @@ import { QueuedWords } from "../plan-card/QueuedWords";
 import { keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { type BarHint, usePlanBar } from "../plan-card/usePlanBar";
-import { usePanelCovers } from "./panel-covers";
+import { PANEL_AT_SIDE, usePanelCovers } from "./panel-covers";
 import {
   askInPanel,
   closePanel,
@@ -52,7 +52,7 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
-const SIDE = `fixed inset-0 ${PANEL} xl:sticky xl:top-0 xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
+const SIDE = `${PANEL} ${PANEL_AT_SIDE}`;
 
 const WIDE = `fixed inset-0 ${PANEL} xl:left-[var(--panel-left,0px)]`;
 
@@ -209,7 +209,7 @@ function PanelBody({
         className={`flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-2 ${borderDefault}`}
       >
         <h2
-          className={`line-clamp-2 min-w-0 flex-1 break-words text-sm font-semibold ${textPrimaryOnSurface}`}
+          className={`min-w-0 flex-1 truncate text-sm font-semibold ${textPrimaryOnSurface}`}
           title={title}
         >
           {title}

@@ -153,6 +153,49 @@ test("Open in panel on the answer card closes the bar and runs the question at t
   }
 });
 
+function pageField(): HTMLInputElement {
+  const found = screen.getByRole("textbox", { name: "A field on the page" });
+  if (!(found instanceof HTMLInputElement)) throw new Error("the page's field is not an input");
+  return found;
+}
+
+async function openBarFromThePageField(shell: Shell): Promise<void> {
+  await shell.user.click(pageField());
+  act(() => screen.getByRole("button", { name: "Open the bar" }).click());
+  await flush();
+}
+
+test("the words a person types right after Enter on Ask go to the panel's box, not to the page's field the bar opened from", async () => {
+  const shell = openShell({ bar: false });
+  try {
+    await openBarFromThePageField(shell);
+    await typeInBar(shell, QUESTION);
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    await shell.user.keyboard("and who holds it");
+    expect(panelBox().value).toBe("and who holds it");
+    expect(pageField().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the words a person types right after Open in panel go to the panel's box, not to the page's field the bar opened from", async () => {
+  const shell = openShell({ bar: false });
+  try {
+    await openBarFromThePageField(shell);
+    await typeInBar(shell, QUESTION);
+    await tick(800, 50);
+    await shell.user.click(await screen.findByRole("button", { name: "Open in panel" }));
+    await flush();
+    await shell.user.keyboard("and who holds it");
+    expect(panelBox().value).toBe("and who holds it");
+    expect(pageField().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Keep at the side moves the bar's open conversation to the panel and stops no run", async () => {
   const shell = openShell();
   try {

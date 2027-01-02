@@ -703,7 +703,17 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login).slice(0, RECENTS_SHOWN));
   const { actions } = openedAt;
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
+  const toSide = useRef(false);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: inputRef,
+    onClose,
+    open: true,
+    restoreFocusTo: () => (toSide.current ? null : undefined),
+  });
+  const closeToSide = () => {
+    toSide.current = true;
+    onClose();
+  };
   const runView = useRunView();
   useEffect(() => {
     void loadRunView().catch(() => undefined);
@@ -796,7 +806,7 @@ function PaletteDialog({
     onPlan: (id) => {
       if (login === undefined) return;
       keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
-      onClose();
+      closeToSide();
     },
     place: scope.place,
     project: scope.targets.project,
@@ -1055,13 +1065,13 @@ function PaletteDialog({
       place: scope.place,
       words,
     });
-    onClose();
+    closeToSide();
   };
   const keepAtTheSide = () => {
     const given = changeBar.handOff?.();
     if (given === undefined) return false;
     keepAtSide(given);
-    onClose();
+    closeToSide();
     return true;
   };
   const reportOpened = (row: PaletteRow) => {

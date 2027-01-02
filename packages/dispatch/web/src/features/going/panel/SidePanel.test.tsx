@@ -25,6 +25,7 @@ import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
 import { keptRun } from "../plan-card/run-store";
 import type { RunLevel } from "../run-states";
+import { PANEL_AT_SIDE, PANEL_COVERS_QUERY, SHELL_BESIDE_PANEL } from "./panel-covers";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
@@ -1332,8 +1333,6 @@ test("while the panel follows a reply, the browser's scroll anchoring cannot mov
     await answered(shell, "run-1", "Two are open.");
     await followUp(shell, "which waits longest");
     const view = within(panel()).getByTestId("plan-run");
-    // Chrome moves a view with anchoring on when text above its anchor grows, and the panel read
-    // that move as the person's scroll: following stopped and New reply showed at the end.
     expect(view.style.overflowAnchor).toBe("none");
     view.scrollTop = 200;
     await act(async () => {
@@ -1373,7 +1372,6 @@ test("a person who scrolls back to the end after the view changed size while the
       resizes.grow();
     });
     expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
-    // The window widens, or the box grows with the person's words: the view changes size.
     shape.wide = 700;
     shape.high = 900;
     shape.reach = 1700;
@@ -1773,6 +1771,20 @@ test("the panel's title is the conversation's first question, also after a follo
   }
 });
 
+test("the panel's title stands on one line, cut at its end, and shows the whole question on hover", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    const title = within(panel()).getAllByRole("heading", { level: 2 })[0];
+    expect(title?.className.split(" ")).toContain("truncate");
+    expect(title?.className).not.toContain("line-clamp");
+    expect(title?.getAttribute("title")).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
   const shell = openShell({ signedIn: false });
   try {
@@ -1846,26 +1858,30 @@ test("the panel's head draws History with the same border as New", async () => {
   }
 });
 
-function onScreenNarrowerThan80rem(narrow: boolean): () => void {
-  const before = window.matchMedia;
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: narrow && query === "(width < 80rem)",
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  return () => {
-    window.matchMedia = before;
+test("the panel covers the page below the same width its classes set it beside the page from", () => {
+  const limit = /^\(width < ([\d.]+rem)\)$/u.exec(PANEL_COVERS_QUERY)?.[1];
+  expect(limit).toBe("56rem");
+  for (const classes of [PANEL_AT_SIDE, SHELL_BESIDE_PANEL]) {
+    const variants = classes.split(" ").filter((one) => one.includes(":"));
+    expect(variants.some((one) => one.startsWith(`min-[${limit}]:`))).toBe(true);
+    for (const one of variants) {
+      expect(one.startsWith(`min-[${limit}]:`) || one.startsWith("xl:")).toBe(true);
+    }
+  }
+});
+
+function onScreenOf(width: number): () => void {
+  const view = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
   };
+  const before = view.innerWidth;
+  view.happyDOM.setViewport({ width });
+  return () => view.happyDOM.setViewport({ width: before });
 }
 
-async function chipBesideAnEmptyPanel(narrow: boolean): Promise<HTMLElement | null> {
-  const screenAt = onScreenNarrowerThan80rem(narrow);
+async function chipBesideAnEmptyPanel(width: number): Promise<HTMLElement | null> {
+  const screenAt = onScreenOf(width);
   const shell = openShell();
   try {
     await shell.user.click(searchBox());
@@ -1883,15 +1899,19 @@ async function chipBesideAnEmptyPanel(narrow: boolean): Promise<HTMLElement | nu
 }
 
 test("beside the docked panel the page keeps the chip of a run the panel does not show", async () => {
-  expect(await chipBesideAnEmptyPanel(false)).not.toBeNull();
+  expect(await chipBesideAnEmptyPanel(1440)).not.toBeNull();
+});
+
+test("at 1024 px the panel stands beside the page, which keeps the chip of a run the panel does not show", async () => {
+  expect(await chipBesideAnEmptyPanel(1024)).not.toBeNull();
 });
 
 test("on a screen the panel covers, no chip of another run floats over the panel's box", async () => {
-  expect(await chipBesideAnEmptyPanel(true)).toBeNull();
+  expect(await chipBesideAnEmptyPanel(800)).toBeNull();
 });
 
-async function historyFromThePanel(narrow: boolean): Promise<{ panel: boolean; page: string }> {
-  const screenAt = onScreenNarrowerThan80rem(narrow);
+async function historyFromThePanel(width: number): Promise<{ panel: boolean; page: string }> {
+  const screenAt = onScreenOf(width);
   const shell = openShell();
   try {
     await shell.user.click(searchBox());
@@ -1912,11 +1932,12 @@ async function historyFromThePanel(narrow: boolean): Promise<{ panel: boolean; p
 }
 
 test("History opened from a panel that covers the page closes the panel, so History shows", async () => {
-  expect(await historyFromThePanel(true)).toEqual({ page: "/command-bar", panel: false });
+  expect(await historyFromThePanel(800)).toEqual({ page: "/command-bar", panel: false });
 });
 
-test("History opened from the docked panel keeps the panel beside it", async () => {
-  expect(await historyFromThePanel(false)).toEqual({ page: "/command-bar", panel: true });
+test("History opened from the docked panel keeps the panel beside it, at 1024 px too", async () => {
+  expect(await historyFromThePanel(1440)).toEqual({ page: "/command-bar", panel: true });
+  expect(await historyFromThePanel(1024)).toEqual({ page: "/command-bar", panel: true });
 });
 
 test("Esc in the panel's box after the answer moves the focus to the page, and the panel stays", async () => {

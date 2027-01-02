@@ -394,7 +394,7 @@ test("a plan that moved under the approval says so on the screen, not only to a 
     await flush();
     const moved = runView().querySelector("[data-plan-moved]");
     expect(moved?.textContent).toBe(
-      "The plan changed before your approval, and nothing was approved."
+      "The plan changed before your approval, and nothing was approved. Read each row marked \u201cChanged since the plan\u201d, then approve again."
     );
   } finally {
     bar.restore();
@@ -1840,6 +1840,28 @@ test("Esc while the run works and the box holds words not sent closes the bar, a
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state"), "no stop").toEqual([]);
     expect(bar.onClose, "the bar closes").toHaveBeenCalled();
   } finally {
+    bar.restore();
+  }
+});
+
+test("the item chip of a plan row shows the issue's status, as the card's design draws it", async () => {
+  const bar = openBar();
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-15",
+    project: "DEMO",
+    status: "todo",
+    title: "Export the board as CSV",
+  });
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan([planRow(0)]));
+    await flush();
+    const chip = within(planRowElement(0)).getByTestId("item-chip");
+    expect(within(chip).getByTestId("item-chip-status")).toBeTruthy();
+    expect(chip.textContent).toContain("Export the board as CSV");
+  } finally {
+    summary.mockRestore();
     bar.restore();
   }
 });

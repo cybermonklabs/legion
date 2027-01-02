@@ -126,6 +126,23 @@ export interface StandIn {
   readonly stopStandIn: () => void;
 }
 
+const STAND_IN_TITLES: Readonly<Record<string, string>> = {
+  "DEMO-1": "Footnotes in documents",
+  "DEMO-15": "Export the board as CSV",
+};
+
+export function answerIssueSummaries(): { readonly mockRestore: () => void } {
+  return spyOn(api, "getIssueSummary").mockImplementation((key: string) =>
+    Promise.resolve({
+      documents: [],
+      key,
+      project: key.split("-")[0] ?? "",
+      status: "todo",
+      title: STAND_IN_TITLES[key] ?? `The issue ${key}`,
+    } as Awaited<ReturnType<typeof api.getIssueSummary>>)
+  );
+}
+
 export function standInServer({
   approvalMode,
   asks = false,
@@ -213,6 +230,7 @@ export function standInServer({
         : capabilityAfter.then(() => capability)
     ),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    answerIssueSummaries(),
     spyOn(api, "getApprovalMode").mockImplementation(
       approvalMode ?? (() => Promise.resolve({ mode: savedMode }))
     ),

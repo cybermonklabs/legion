@@ -30,6 +30,7 @@ import type { RunLevel } from "../run-states";
 import {
   type EndAction,
   errorWords,
+  PLAN_MOVED_NEXT,
   PLAN_MOVED_WORDS,
   reasonCode,
   signInEnded,
@@ -392,7 +393,11 @@ function statusOf(
     case "working":
       return "Working";
     case "review":
-      return [moved ? PLAN_MOVED_WORDS : "", `Plan: ${planCount(plan?.rows ?? [])}`, notKept]
+      return [
+        moved ? `${PLAN_MOVED_WORDS}. ${PLAN_MOVED_NEXT}` : "",
+        `Plan: ${planCount(plan?.rows ?? [])}`,
+        notKept,
+      ]
         .filter(Boolean)
         .join(". ");
     case "landing":
@@ -466,10 +471,6 @@ function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
 }
 
-// While the view follows new output it places itself. The browser's scroll anchoring would move
-// it as well when text above its anchor grows, and onViewScroll reads any move the view did not
-// make as the person's own scroll: following stopped and New reply showed with the person at the
-// end. Anchoring comes back while the person reads higher up, where it holds their place.
 function browserAnchors(view: HTMLElement, anchors: boolean): void {
   view.style.overflowAnchor = anchors ? "" : "none";
 }
@@ -1116,8 +1117,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         followNewest();
         return;
       }
-      // The view changed size while the person reads higher up: take the new size, so this
-      // scroll and the next are still read as the person's, and the end still loses New reply.
       placedSize.current = viewSize(view);
     }
     const now = newestOffset(view);
