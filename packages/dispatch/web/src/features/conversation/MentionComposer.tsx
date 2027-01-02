@@ -6,7 +6,6 @@ import {
   type Ref,
   type SubmitEvent,
   useEffect,
-  useEffectEvent,
   useId,
   useImperativeHandle,
   useMemo,
@@ -94,7 +93,6 @@ import {
   type ComposerAnchor,
   type ComposerKind,
   type ComposerOwner,
-  commentListKey,
   type DraftIntake,
   isIssueDocumentCommentKey,
   type ListedReplies,
@@ -104,7 +102,6 @@ import {
 } from "./composer-model";
 import { composeRequest, sentRequestOf } from "./composer-request";
 import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
-import { CONFLICT_READ_FAILED, EDIT_READ_FAILED } from "./composer-words";
 import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { type HeldSend, heldText } from "./held-sends";
@@ -113,13 +110,11 @@ import { KeptDraftOffers } from "./KeptDraftOffers";
 import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
-  KeptEditNotHeldError,
   offeredBesideComment,
   type SaveCommentEdit,
   type SentDraft,
   type SentRequest,
   unedited,
-  waitsBesideComment,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerDraft } from "./useComposerDraft";
@@ -128,7 +123,7 @@ import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
 import { type PreparedSend, useComposerSend } from "./useComposerSend";
 import { useDraftHomes } from "./useDraftHomes";
-import { useEditBlocks } from "./useEditBlocks";
+import { useEditedComment, useOpenedEdit } from "./useEditedComment";
 import { type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { useReplyPrefill } from "./useReplyPrefill";
 
@@ -249,20 +244,7 @@ export function MentionComposer({
 }: MentionComposerProps): ReactNode {
   const queryClient = useQueryClient();
   const hosted = hostDraft !== undefined;
-  const [readComment, setReadComment] = useState<{
-    readonly against: string;
-    readonly body: string;
-    readonly id: string;
-  }>();
-  const edit = useMemo(
-    () =>
-      hostEdit === undefined ||
-      readComment?.id !== hostEdit.id ||
-      readComment.against !== hostEdit.body
-        ? hostEdit
-        : { ...hostEdit, body: readComment.body },
-    [hostEdit, readComment]
-  );
+  const { edit, takeRead } = useOpenedEdit(hostEdit);
   const composeAddress = useMemo<Address | undefined>(
     () => (hosted ? { anchor, edit, kind, owner, replyTo } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo]
@@ -359,54 +341,23 @@ export function MentionComposer({
   const pills = useDraftPills(compact ? "" : body, draftSource(owner, replyTo, anchor));
   const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
-  const changedSave =
-    edit !== undefined &&
-    outgoing.held?.status === "refused" &&
-    waitsBesideComment(outgoing.held.refusal)
-      ? outgoing.held.id
-      : undefined;
-  const rereadCommentList = useEffectEvent(() => {
-    if (owner.kind === "session") return;
-    void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
-  });
-  useEffect(() => {
-    if (changedSave !== undefined) rereadCommentList();
-  }, [changedSave]);
-  const editRead = useEditBlocks({
+  const {
     changedSave,
-    editBody: edit?.body,
-    editId: edit?.id,
+    keptEdit,
+    newerRead,
+    readFailure,
+    reading,
+    retry: rereadComment,
+    saveSnapshot,
+    unread,
+  } = useEditedComment({
+    edit,
     followedBlocks,
-    newer: (id, body) => {
-      if (hostEdit?.id === id) setReadComment({ against: hostEdit.body, body, id });
-    },
+    held: outgoing.held,
+    owner,
     previousBody,
+    takeRead,
   });
-  const newerRead = editRead.newerRead;
-  const heldEdit = outgoing.held?.request.edit;
-  const saveSnapshot =
-    editRead.snapshot ??
-    (edit === undefined || heldEdit?.ifMatch === undefined || heldEdit.id !== edit.id
-      ? undefined
-      : { body: heldEdit.base ?? edit.body, etag: heldEdit.ifMatch, id: heldEdit.id });
-  const unread = edit !== undefined && saveSnapshot === undefined;
-  const legacyEdit =
-    edit !== undefined && outgoing.held?.request.edit?.olderBuild === true
-      ? outgoing.held
-      : undefined;
-  const keptEdit =
-    legacyEdit === undefined
-      ? undefined
-      : legacyEdit.status === "refused" && legacyEdit.refusal instanceof KeptEditNotHeldError
-        ? "notHeld"
-        : "unchecked";
-  const readFailure =
-    editRead.failed === undefined
-      ? undefined
-      : {
-          error: editRead.failed.error,
-          words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
-        };
   useComposerFocus(
     autoFocus,
     takeAutoFocus,
@@ -628,11 +579,7 @@ export function MentionComposer({
     awaitingSeed: reader === undefined && seedPending(),
   });
   const footId = useId();
-  const canSubmit = canSubmitComposer(
-    submitReason,
-    sending || (unread && editRead.reading),
-    upload.pending
-  );
+  const canSubmit = canSubmitComposer(submitReason, sending || reading, upload.pending);
   const { heldFieldset, landed } = createHeldSend({
     client: queryClient,
     clearDraft: () => {
@@ -658,7 +605,7 @@ export function MentionComposer({
   const submitPress = usePressCapture(commentAction !== undefined);
   const send = (press: Event | undefined) => {
     if (unread) {
-      editRead.retry();
+      rereadComment();
       return;
     }
     const visible = { body: readBody(), replacement: readReplacement() };
@@ -878,7 +825,7 @@ export function MentionComposer({
       quietTone={quietTone}
       refusal={refusal}
       refusedKind={refusedKind}
-      rereadComment={editRead.retry}
+      rereadComment={rereadComment}
       send={() => {
         finishingRetry.current = finishing ? pressOfWrite() : null;
         send(undefined);
@@ -901,7 +848,7 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, unread && editRead.reading);
+  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, reading);
   if (dormant) return null;
   const formPresentation = composerFormPresentation(
     compact,
