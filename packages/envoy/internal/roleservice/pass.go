@@ -197,11 +197,21 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 
 func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
 	now := e.now()
-	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
-		return l.Holder == nil || !rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, GapTold: e.signals.told.last(l.Role), Now: now}.HasNewGap()
-	})
-	return e.each(ctx, len(held), func(i int) error {
-		role := held[i].Role
+	var fresh, old []rolelease.Lease
+	for _, l := range held {
+		f := rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, GapTold: e.signals.gapTold(l.Role), Now: now}
+		switch {
+		case l.Holder == nil || !f.HasNewGap():
+		case f.HasFreshGap():
+			fresh = append(fresh, l)
+		default:
+			old = append(old, l)
+		}
+	}
+	old, err := e.present(ctx, old)
+	tell := append(fresh, old...)
+	return errors.Join(err, e.each(ctx, len(tell), func(i int) error {
+		role := tell[i].Role
 		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
 			f, _, err := e.read(ctx, group, role)
 			if err != nil {
@@ -209,7 +219,18 @@ func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.L
 			}
 			return e.nudge(ctx, f, nil)
 		})
-	})
+	}))
+}
+
+func (e *Engine) present(ctx context.Context, held []rolelease.Lease) ([]rolelease.Lease, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
+	known, err := e.stores.Presence.Known(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the holders that are there: %w", err)
+	}
+	return slices.DeleteFunc(held, func(l rolelease.Lease) bool { return !known[Process{l.Holder.Session, l.Holder.Process}] }), nil
 }
 
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {

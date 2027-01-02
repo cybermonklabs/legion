@@ -46,9 +46,11 @@ const roleWakePrefix = "legion.wake.role."
 // that has told nobody of it, since the one that noted it can have stopped.
 func (f Facts) HasNewGap() bool {
 	gap := f.Lease.Gap(f.RestoredAt, f.Now)
-	age := f.Now.Sub(gap)
-	return age < gapPush || age < CopyAge && gap.After(f.GapTold)
+	return f.HasFreshGap() || f.Now.Sub(gap) < CopyAge && gap.After(f.GapTold)
 }
+
+// HasFreshGap says that a gap is new by its time alone, whoever has told the holder of it.
+func (f Facts) HasFreshGap() bool { return f.Now.Sub(f.Lease.Gap(f.RestoredAt, f.Now)) < gapPush }
 
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
 // stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a

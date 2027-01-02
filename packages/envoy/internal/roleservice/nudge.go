@@ -85,7 +85,7 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 		if err := e.push(ctx, *n); err != nil {
 			return err
 		}
-		e.signals.told.note(n.Role, f.Lease.Gap(f.RestoredAt, f.Now), f.Now)
+		e.signals.tellsGap(n.Role, f.Lease.Gap(f.RestoredAt, f.Now), f.Now)
 		return nil
 	case err != nil:
 		return err
