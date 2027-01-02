@@ -1816,7 +1816,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
+// Begin opens a transaction of the store that the request's statements use (StoreOf). Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -1824,10 +1824,11 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
+	tx, err := held.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}

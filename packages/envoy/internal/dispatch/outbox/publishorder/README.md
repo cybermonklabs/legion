@@ -40,7 +40,7 @@ The faults of a run are a rollback, a kill, a hold that runs out under a live ho
 - **Recorded at the commit** (`commit`). Every pass takes the same recipients, whatever a lookup finds.
 
 - **Looked up** (`commitUnrecorded`). Each pass looks the recipients up again, and the answer can change between two passes (`changeLookup`).
-  This is every event while `DISPATCH_RECIPIENTS_AT_COMMIT` is off, which is the default.
+  This is every event while `DISPATCH_RECIPIENTS_AT_COMMIT` is off.
 
 - **A wake** (`changeWakes`). Each pass reads which issues wait, for recorded events too.
   An issue that no longer waits when the marking pass reads gets no wake, and the model does not count that as a loss.
