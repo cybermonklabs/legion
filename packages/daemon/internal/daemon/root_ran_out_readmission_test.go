@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// hourInSlotRelease passes the hour of the failed launches on the daemon's clock inside the admission pass that
-// releases the root's slot, once armed: the pass reads the clock as it begins and again as it ends, so the hour
-// falls inside it. It forces the interleaving in which the park's release and the test's hour meet.
+// hourInSlotRelease passes the hour of the failed launches on the daemon's clock at the query with which an admission
+// pass deletes the root's slot, once armed, so the hour passes while that pass runs. A pass that read the daemon's
+// clock as it began and again as it ended would count that hour as its work (newRanOutRoot).
 type hourInSlotRelease struct {
 	clock  *hourClock
 	armed  atomic.Pointer[slotReleaseArm]

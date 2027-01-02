@@ -56,6 +56,11 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 	}
 	opts := fakeRuntime(rt, &built{})
 	opts.clock = o.clock
+	// The hour of the failed launches passes on the daemon's clock, and the workflow keeps the real clock. Admission
+	// times each of its passes on the workflow's clock, and the owed-pass timer rests twice the work of a cycle of
+	// passes before the next owed pass: an hour that passed inside a pass would count as an hour of work and hold the
+	// next owed pass back about two hours.
+	opts.workflowClock = time.Now
 	opts.outboxSweep = 100 * time.Millisecond
 	opts.workflowTokens = &workflowTokenRecorder{}
 	opts.githubAPI = admissionIssuesGitHub(t)
@@ -105,7 +110,8 @@ func (o *ranOutRoot) queue(t *testing.T, build func(issue record.Issue) record.S
 }
 
 // passTheHour keeps each supervise row of the root due, which passes every outbox backoff and every wait of a row,
-// and passes the hour of the failed launches on the daemon's clock, which fires a launch held for them.
+// and passes the hour of the failed launches on the daemon's clock, which fires a launch held for them. The workflow
+// does not read that clock (newRanOutRoot).
 func (o *ranOutRoot) passTheHour(t *testing.T, span time.Duration) {
 	t.Helper()
 	hourAfter := o.firstRefusal.Add(launchFailureHour)
