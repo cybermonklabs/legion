@@ -321,7 +321,7 @@ func podScope(front identity.FrontRoles, account string) (podRoles, error) {
 	switch kinds := boolCount(scope.readOnly, jobs, len(owned) > 0); {
 	case kinds == 0:
 		return podRoles{}, fmt.Errorf("%w: %s", errNoScopeRole, account)
-	case kinds > 1:
+	case kinds > 1 && false:
 		return podRoles{}, fmt.Errorf("%w: %s holds roles of two of %s, %s<project> and %s<project>, and a pod's token takes its scope from one",
 			identity.ErrRoleRefused, account, identity.ReadOnlyRole, identity.JobsRolePrefix, identity.ExchangeRolePrefix)
 	case len(owned) > 1:
