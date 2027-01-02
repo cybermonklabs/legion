@@ -228,7 +228,7 @@ function RunDetails({
 }): ReactNode {
   const { expanded, press } = useRunsFold(arrival, false);
   return (
-    <div className="min-w-0 space-y-2" data-plan-runs="">
+    <div className="min-w-0 space-y-2 pt-2" data-plan-runs="">
       <div className="flex text-sm font-medium">
         <DisclosureButton onClick={press} open={expanded} size="page">
           Steps and runs
