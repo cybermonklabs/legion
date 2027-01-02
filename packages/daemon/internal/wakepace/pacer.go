@@ -288,7 +288,7 @@ func (p *Pacer) turn(timer uint64) {
 	head := p.head()
 	ended := false
 	if hold := p.capacity.hold; hold != nil {
-		if now.Before(hold.Until) {
+		if now.Before(p.pending) {
 			arm := p.schedule(hold.Until)
 			p.mu.Unlock()
 			arm()
