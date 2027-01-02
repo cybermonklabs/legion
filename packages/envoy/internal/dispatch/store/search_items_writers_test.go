@@ -296,7 +296,11 @@ func TestSeveralWritersAndAWalkCountOneProjectExactly(t *testing.T) {
 				select 'SRCH-1', $1, format('shared round%s number%s', $2::int, n) from generate_series(1, 8) n`, searchItemsAlice, round)
 			seedSearchItemsExec(t, database, "changed comments", `update comments set body = body || ' changed' || $1::int, edited_at = now()
 				where id in (select id from comments order by md5(id::text || $1::int) limit 4)`, round)
-			seedSearchItemsExec(t, database, "deleted comments", `delete from comments where id in (select id from comments order by md5($1::int || id::text) limit 3)`, round)
+			// A batch holds a key-share lock on each comment it writes until it commits, in an order of its
+			// own. A statement that deletes several comments can deadlock with it; one that deletes one cannot.
+			for range 3 {
+				seedSearchItemsExec(t, database, "a deleted comment", `delete from comments where id = (select id from comments order by md5($1::int || id::text) limit 1)`, round)
+			}
 		}
 		testwait.Until(t, "the writers to empty the queue", func() (bool, bool) {
 			queued, err := database.SearchItemsQueued(ctx)
