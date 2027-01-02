@@ -20,7 +20,7 @@ import { WINDOW_OVERSCAN } from "../../components/list/overscan";
 import type { RowWindow as ListRowWindow } from "../../components/list-pane/list-types";
 import { READER_ACTS } from "../../components/reader-acts";
 import { whereTheReaderIs } from "../../lib/readers-place";
-import { whichWayTheKeyScrolls } from "../../lib/readers-scroll";
+import { movesTheReader, whichWayTheKeyScrolls } from "../../lib/readers-scroll";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
@@ -225,6 +225,7 @@ function DismissedRows({
       const scroller = box?.current ?? null;
       keyedScroll.current =
         event instanceof KeyboardEvent &&
+        movesTheReader(event) &&
         scroller !== null &&
         event.target instanceof Node &&
         list.current?.contains(event.target) === true &&

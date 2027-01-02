@@ -186,15 +186,20 @@ describe("the Dismissed window", () => {
   );
 
   test.each([
-    { key: "Home", pressed: "Home at the top of the list", selected: dismissedId(1) },
+    { keys: "{Home}", pressed: "Home at the top of the list", selected: dismissedId(1) },
     {
-      key: "ArrowDown",
+      keys: "{ArrowDown}",
       pressed: "an ArrowDown the Inbox takes to step the selection",
       selected: dismissedId(2),
     },
+    {
+      keys: "[Space>]",
+      pressed: "a Space held on the row's checkbox",
+      selected: dismissedId(1),
+    },
   ] as const)(
     "beside the reading pane, after $pressed, a write from another tab that takes the focused row out of the window moves the focus nowhere, and nothing scrolls",
-    async ({ key, selected }) => {
+    async ({ keys, selected }) => {
       const loaded = dismissedThreads(60);
       let held = loaded;
       const view = openDismissed(() => [held]);
@@ -204,7 +209,7 @@ describe("the Dismissed window", () => {
         const box = view.box();
         const mark = markOf(focused);
         act(() => mark.focus());
-        await userEvent.setup().keyboard(`{${key}}`);
+        await userEvent.setup().keyboard(keys);
         expect(selectedIds()).toEqual([selected]);
         expect(mark).toHaveFocus();
         const moved = loaded[4];
