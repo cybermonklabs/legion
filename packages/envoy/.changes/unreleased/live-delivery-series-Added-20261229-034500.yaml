@@ -2,6 +2,8 @@ kind: Added
 body: |-
   `/metrics` gains the time from an event's commit to its live delivery on a socket or on Envoy's
   bus, and the wait for a connection of each Postgres pool.
+  At a stop, the close of the connection pools ends at the exit deadline, or 1 s after its start if
+  it starts past that deadline. The deletion of the server's registry entry has 5 s in that case.
 time: 2026-12-29T03:45:00Z
 custom:
   Issue: INFRA-7159

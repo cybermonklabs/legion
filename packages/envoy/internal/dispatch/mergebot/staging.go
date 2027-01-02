@@ -30,6 +30,13 @@ type StagingRun struct {
 	GroupRun
 	Branch string
 }
+
+type stagingPushListing struct {
+	staging uuid.UUID
+	n       int
+	runs    []StagingRun
+}
+
 type RunJob struct {
 	CheckRunID                        int64
 	Name, HeadSHA, Status, Conclusion string
@@ -111,6 +118,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		}
 		var moved bool
 		if !ok {
+			b.buildPassFailed.Delete(repo)
 			moved, err = b.startStaging(ctx, repo, &budget)
 		} else {
 			moved, err = b.advanceStaging(ctx, s, dbNow, &cache)
@@ -351,6 +359,8 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if errors.Is(err, errPeerReadPending) {
 		return false, nil
 	}
+	sentBuild := s.Tester == TesterBuild && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].SentAt.IsZero()
+	b.buildPassFailed.Store(s.Repo, sentBuild && err != nil)
 	if moved {
 		return moved, err
 	}
@@ -362,7 +372,37 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
+	if err == nil {
+		return false, nil
+	}
+	if reason := buildStallReason(s, dbNow); reason != "" {
+		ended, endErr := b.endStalledBuild(ctx, s, reason, err)
+		if ended {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
+		}
+		if endErr != nil {
+			err = endErr
+		}
+	}
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
+		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
+			return lost, lossErr
+		}
+	}
 	return false, err
+}
+
+func (b *Bot) endStalledBuild(ctx context.Context, s Staging, reason string, passErr error) (bool, error) {
+	ended, err := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
+	b.retireBuild(s, ended, err)
+	if err != nil {
+		return false, errors.Join(passErr, err)
+	}
+	if ended {
+		b.log().Warn("dispatch: merge bot: build staging ended stalled", "repo", s.Repo, "staging", s.ID, "reason", reason, "error", passErr)
+	}
+	return ended, nil
 }
 
 func endsStagingEarly(reason LeftOutReason) bool {
@@ -448,9 +488,15 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	var runs []StagingRun
 	var completionErr error
-	if push.Run == 0 {
-		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
-	} else {
+	switch listed := cache.pushRuns; {
+	case push.Run == 0:
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent, push.Ref)
+		if completionErr == nil {
+			cache.pushRuns = &stagingPushListing{staging: s.ID, n: push.N, runs: runs}
+		}
+	case listed != nil && listed.staging == s.ID && listed.n == push.N:
+		runs = listed.runs
+	default:
 		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
 	}
 	var pushRun StagingRun
@@ -730,6 +776,10 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	if !ok {
 		return true, nil
 	}
+	return b.runAgainAfterLoss(ctx, s, push, works, named, reason)
+}
+
+func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
@@ -803,12 +853,10 @@ func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluat
 	}
 	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
 	if err == nil && main != base {
-		var now, then Commit
-		if now, err = reads.Commit(ctx, repo, main); err == nil {
-			if then, err = reads.Commit(ctx, repo, base); err == nil && now.Tree != then.Tree {
-				b.noticeStaleBase(repo, base, main)
-				return true
-			}
+		var same bool
+		if same, err = commitsShareTree(ctx, reads, repo, main, base); err == nil && !same {
+			b.noticeStaleBase(repo, base, main)
+			return true
 		}
 	}
 	if err != nil {

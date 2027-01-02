@@ -188,14 +188,19 @@ func startingLine(t *testing.T, w *workflowRuntime) []string {
 }
 
 func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, project string, keys []string) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+project+"/rank-order" {
-		return false
-	}
 	if keys == nil {
 		keys = []string{}
 	}
+	return serveRankOrder(t, w, r, dispatch.RankOrder{Project: project, Revision: 1, Keys: keys})
+}
+
+func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order dispatch.RankOrder) bool {
+	t.Helper()
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+order.Project+"/rank-order" {
+		return false
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(dispatch.RankOrder{Project: project, Revision: 1, Keys: keys}); err != nil && !clientGone(r, err) {
+	if err := json.NewEncoder(w).Encode(order); err != nil && !clientGone(r, err) {
 		t.Errorf("write the committed order: %v", err)
 	}
 	return true

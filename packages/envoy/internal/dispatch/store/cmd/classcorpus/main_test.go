@@ -94,7 +94,7 @@ func TestLabelWritesNoCorpusWhereTheReadersDisagree(t *testing.T) {
 	if !errors.As(err, &disagreements) || disagreements != 1 {
 		t.Errorf("label error = %v, want one disagreement", err)
 	}
-	if want := `store.ClassOf=Write libpg_query=Read (<nil>): "select U&\"id\" from things"` + "\n"; stdout.String() != want {
+	if want := `sqlclass=Write libpg_query=Read (<nil>): "select U&\"id\" from things"` + "\n"; stdout.String() != want {
 		t.Errorf("label stdout = %q, want %q", stdout.String(), want)
 	}
 	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {

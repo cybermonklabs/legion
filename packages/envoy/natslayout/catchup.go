@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	intakestores "github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -46,7 +47,8 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 func catchupResponseType(call string) (ResponseType, error) {
 	operation := strings.TrimPrefix(call, jsAPI)
 	switch {
-	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."):
+	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."),
+		strings.HasPrefix(operation, "CONSUMER.CREATE."+bus.Stream+"."), strings.HasPrefix(operation, "CONSUMER.DELETE."+bus.Stream+"."):
 		return ResponseSingleton, nil
 	case !strings.HasPrefix(call, jsSubjects):
 		return ResponseSingleton, nil
@@ -78,7 +80,7 @@ func capturingStream(captures map[string][]string, subject string) (string, erro
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
-		native.MailboxStream, bus.Stream,
+		native.MailboxStream, bus.Stream, cievidence.CopiesStream,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
 		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,

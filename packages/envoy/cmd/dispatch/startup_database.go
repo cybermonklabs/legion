@@ -137,7 +137,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: open the request pool; refusing to start", "error", err)
 		startup.exitBoot()
 	}
-	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		startup.exitBoot()
 	}

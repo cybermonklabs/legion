@@ -15,6 +15,66 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// BesideRequests is register for a server that has a request pool beside its store, which open opens: storetest.Request with
+// row security on, storetest.RequestAsReleased with it off. Each transaction that one of its routes runs there reports its
+// database role to the RequestRoles that roles answers when the request comes.
+func BesideRequests(t *testing.T, roles func() *storetest.RequestRoles, open func(testing.TB, *store.Store) *store.Store, register RegisterServer) RegisterServer {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		t.Helper()
+		deps.Requests = open(t, deps.Store)
+		return register(watchedRoutes{mux, roles}, lifetime, deps)
+	}
+}
+
+// RowSecurityState is a state of row security, in which a route on the request pool answers as in every other. Policies says
+// whether the row policies hold a request in it.
+type RowSecurityState struct {
+	Name     string
+	Policies bool
+	role     string
+	roles    *atomic.Pointer[storetest.RequestRoles]
+}
+
+// InEachRowSecurityState runs check while row security is off and nobody is limited, while it is off and limit has made
+// somebody a limited member, and while it is on. Without limit, the second state is left out. roles is the one that the
+// server's BesideRequests watches.
+func InEachRowSecurityState(t *testing.T, database *store.Store, roles *atomic.Pointer[storetest.RequestRoles], limit func(), check func(RowSecurityState)) {
+	t.Helper()
+	check(RowSecurityState{Name: "row security is off and nobody is limited", role: store.OpenRole, roles: roles})
+	if limit != nil {
+		limit()
+		check(RowSecurityState{Name: "row security is off and a member is limited", Policies: true, role: store.RequestRole, roles: roles})
+	}
+	storetest.TurnRowSecurityOn(t, database)
+	check(RowSecurityState{Name: "row security is on", Policies: true, role: store.RequestRole, roles: roles})
+}
+
+// RequireRole runs send, and what its requests run on the request pool has to have the database role of the state. A route
+// that never asks that pool fails, so send is for one route alone. What a route still runs as the tables' owner beside it
+// stays unseen here: storetest.HideFromRequests shows that.
+func (state RowSecurityState) RequireRole(t *testing.T, route string, send func()) {
+	t.Helper()
+	roles := &storetest.RequestRoles{}
+	state.roles.Store(roles)
+	send()
+	roles.Require(t, route+" while "+state.Name, state.role)
+}
+
+type watchedRoutes struct {
+	api.RouteMux
+	roles func() *storetest.RequestRoles
+}
+
+func (routes watchedRoutes) Handle(pattern string, handler http.Handler) {
+	routes.RouteMux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(routes.roles().Watch(r.Context(), pattern)))
+	}))
+}
+
+func (routes watchedRoutes) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	routes.Handle(pattern, http.HandlerFunc(handler))
+}
+
 // RoutesOnRequests mounts the named routes of served with handlers that work on a request store of database. The layers in
 // front of them, which decide who calls, stay on the store of served.
 func RoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) http.Handler {
@@ -28,6 +88,7 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	t.Helper()
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})
@@ -72,18 +133,32 @@ func routesUnderViewer(t *testing.T, served, answering *api.ServerForTest, rest 
 			}
 			return r.WithContext(ctx)
 		}
-		route.Handler = func(w http.ResponseWriter, r *http.Request) { answer.Handler(w, seeing(r)) }
-		if authorize := answer.AuthorizeRequestKey; authorize != nil {
-			route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
-				return authorize(w, seeing(r))
-			}
-		}
-		if authorize := answer.AuthorizeStoredSuccess; authorize != nil {
-			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-				return authorize(w, seeing(r), stored)
-			}
-		}
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, AnsweredBy(route, answer, seeing)))
 	}
 	return mux
+}
+
+// AnsweredBy is route with the handler of answer, the same row on another server, and with its two checks of a kept
+// answer, each on what seeing makes of the request. A route with cases takes them for the entry of each case.
+func AnsweredBy(route, answer core.ApiRoute, seeing func(*http.Request) *http.Request) core.ApiRoute {
+	if route.HasCases() {
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			entry := &route.Entries[index]
+			entry.Route = AnsweredBy(entry.Route, answer.Entries[index].Route, seeing)
+		}
+		return route
+	}
+	route.Handler = func(w http.ResponseWriter, r *http.Request) { answer.Handler(w, seeing(r)) }
+	if authorize := answer.AuthorizeRequestKey; authorize != nil {
+		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+			return authorize(w, seeing(r))
+		}
+	}
+	if authorize := answer.AuthorizeStoredSuccess; authorize != nil {
+		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+			return authorize(w, seeing(r), stored)
+		}
+	}
+	return route
 }

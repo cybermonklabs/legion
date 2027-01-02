@@ -755,7 +755,7 @@ test('by touch, the "raw", the "result", the "more subagents" and the line of ea
       const calls = frontLiveView(page).getByTestId("agent-tool-call");
       const failed = calls.filter({ hasText: "Run the parser tests" });
       const running = calls.filter({ hasText: STILL_RUNS });
-      for (const call of [failed, running]) await call.getByTestId("agent-tool-header").tap();
+      for (const call of [running, failed]) await call.getByTestId("agent-tool-header").tap();
       await expect(running.getByTestId("agent-tool-body")).toHaveText("raw");
       const one = calls.filter({ hasText: "general-purpose" });
       const several = calls.filter({ hasText: "started 12 subagents" });

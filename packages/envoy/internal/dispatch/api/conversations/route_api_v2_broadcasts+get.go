@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/broadcasts", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/broadcasts"),
+		Read:  core.ReadNoHistory,
 		Description: "The broadcasts, which need the person scope, newest first, each " +
 			"with recipients, how many sessions it reached, and replies, how many of them answered. Both count only the " +
 			"recipients whose copy the caller may read, and a broadcast with none is left out. limit 1 " +

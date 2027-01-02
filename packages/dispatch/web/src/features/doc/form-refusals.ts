@@ -1,8 +1,7 @@
+import type { Artifact, ArtifactApproval } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-
 import { type ApiError, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, ArtifactApproval } from "../../api/types";
 import {
   focusOnHeldControlLanding,
   pressOfWrite,
@@ -11,7 +10,7 @@ import {
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
-import { useWriteSelection, writesOf } from "../writes/write-store";
+import { useWriteSelection, writesOf } from "../writes/useWrites";
 
 interface FormRefusal {
   readonly error: ApiError;

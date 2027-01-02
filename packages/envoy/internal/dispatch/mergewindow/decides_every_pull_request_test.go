@@ -210,7 +210,148 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 				requireHeldCheck(t, r, "the member #1's required ci-ok "+ci.name, 2, higher, 1, "s.txt")
 			})
 		}
+		t.Run("member_last_read_as_draft", testStagedDraftState)
 	})
+}
+
+func testStagedDraftState(t *testing.T) {
+	t.Parallel()
+	r, labels := missingFactRig(t)
+	r.issue("ACME-1", "ACME", 2, "M")
+	r.issue("ACME-2", "ACME", 1, "A")
+	member := r.open(1, "ACME-1", true, "s.txt")
+	higher := r.open(2, "ACME-2", true, "s.txt")
+	r.startStaging(t, mergebot.Member{Number: 1, Head: member})
+	observe := func(step string) mergewindowtest.PostedCheckRun {
+		t.Helper()
+		run, ok := r.h.GitHub.LatestCheckRun(higher)
+		if !ok {
+			t.Fatalf("%s: GitHub accepted no check run at #2's head", step)
+		}
+		t.Logf("%s: %s %s title=%q summary=%q", step, run.Name, run.Conclusion, run.Title, run.Summary)
+		return run
+	}
+	requireSubjectLabelWrites := func(step string, want ...string) {
+		t.Helper()
+		writes := slices.DeleteFunc(labels.taken(), func(write string) bool { return !strings.HasSuffix(write, " #2") })
+		t.Logf("%s: held label writes to #2=%q", step, writes)
+		if !slices.Equal(writes, want) {
+			t.Errorf("%s: held label writes to #2 = %q, want %q", step, writes, want)
+		}
+	}
+	requireMemberState := func(draft, unread bool) {
+		t.Helper()
+		_, snapshot := r.last(t)
+		index := slices.IndexFunc(snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 && p.Head == member })
+		if index < 0 {
+			t.Fatal("#1's exact staged head is missing from the stored snapshot")
+		}
+		p := snapshot.PullRequests[index]
+		t.Logf("reconciled #1 with draft=%t unread=%q", p.Draft, p.Unread)
+		if p.Draft != draft || slices.Contains(p.Unread, mergewindow.UnreadState) != unread {
+			t.Fatalf("the read left #1 draft=%t unread=%q, want draft=%t state unread=%t", p.Draft, p.Unread, draft, unread)
+		}
+	}
+	const fact = "the GitHub facts of #1 at its current head and base"
+	failRead := func() {
+		t.Helper()
+		r.h.GitHub.RefusePullState(1, true)
+		if err := r.h.TryReconcile(); err == nil || !strings.Contains(err.Error(), "FORBIDDEN: Resource not accessible by integration") {
+			t.Fatalf("the partial GraphQL read returned %v, want GitHub's refusal", err)
+		}
+		r.pass(false)
+		requireMemberState(true, true)
+	}
+	recoverRead := func(draft bool) {
+		t.Helper()
+		stamp := func() time.Time {
+			var at time.Time
+			err := r.h.Store.Pool.QueryRow(t.Context(), `select updated_at from pull_request_window_facts where repo=$1 and number=1 and head_sha=$2`,
+				mergewindowtest.Repo, member).Scan(&at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		before := stamp()
+		r.h.GitHub.RefusePullState(1, false)
+		r.h.Reconcile()
+		if after := stamp(); !after.After(before) {
+			t.Fatalf("reconcile left the state row last written at %s, want a write after %s", after, before)
+		}
+		r.later(0)
+		requireMemberState(draft, false)
+	}
+	requireUnreadRun := func(step, fact string) {
+		t.Helper()
+		observe(step)
+		run := r.requireRun(t, step, higher, "action_required", "Not judged: #2 waits for whether #1 holds it; "+fact)
+		if !strings.Contains(run.Summary, fact) {
+			t.Fatalf("%s: GitHub's summary does not name %q: %s", step, fact, run.Summary)
+		}
+	}
+
+	r.pass(true)
+	observe("a. read as ready")
+	requireHeldCheck(t, r, "read as ready", 2, higher, 1, "s.txt")
+	requireSubjectLabelWrites("read as ready", "add "+mergewindowtest.Repo+" #2")
+
+	r.h.Draft(1, true)
+	r.pass(false)
+	free := observe("b. converted to draft")
+	requireFreeCheck(t, r, "converted to draft", 2, higher)
+	requireSubjectLabelWrites("converted to draft", "remove "+mergewindowtest.Repo+" #2")
+
+	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Draft = false })
+	failRead()
+	kept := observe("c. first refused read after GitHub changed to ready")
+	r.requireNotJudged(t, "c. first refused read", 2, fact)
+	if kept != free {
+		t.Fatalf("the read changed the check before the bound: before=%+v after=%+v", free, kept)
+	}
+	requireSubjectLabelWrites("first refused read")
+	r.later(mergewindow.GitHubReadBound)
+	requireUnreadRun("c. refusal at the bound", fact)
+	requireSubjectLabelWrites("refusal at the bound")
+
+	recoverRead(false)
+	held := observe("d. recovered read shows ready")
+	requireHeldCheck(t, r, "recovered read shows ready", 2, higher, 1, "s.txt")
+	requireSubjectLabelWrites("recovered read shows ready", "add "+mergewindowtest.Repo+" #2")
+
+	r.h.Draft(1, true)
+	failRead()
+	requireHeldUnchanged := func(step string) {
+		t.Helper()
+		r.requireNotJudged(t, step, 2, fact)
+		if kept := observe(step); kept != held {
+			t.Fatalf("%s: the read changed the held check before the bound: before=%+v after=%+v", step, held, kept)
+		}
+		requireSubjectLabelWrites(step)
+	}
+	requireHeldUnchanged("d. prior held check and label at first refusal")
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	requireHeldUnchanged("d. prior held check and label one second before the bound")
+	r.later(time.Second)
+	requireUnreadRun("d. prior held check gives way at the bound", fact)
+	requireSubjectLabelWrites("held label leaves at the bound", "remove "+mergewindowtest.Repo+" #2")
+
+	recoverRead(true)
+	observe("d. recovered read still shows draft")
+	requireFreeCheck(t, r, "recovered read still shows draft", 2, higher)
+	requireSubjectLabelWrites("recovered read still shows draft")
+
+	owed := r.h.Clock.Now()
+	r.h.Exec(`insert into merge_window_repairs (repo, number, reason, owed_at, read_owed)
+		values ($1, 1, 'marker', $2, true)`, mergewindowtest.Repo, owed)
+	r.later(mergewindow.GitHubReadBound - time.Second)
+	observe("e. state read owed one second before the bound")
+	requireFreeCheck(t, r, "state read owed one second before the bound", 2, higher)
+	r.later(2 * time.Second)
+	timedFact := "the GitHub facts of #1, not read since " + owed.UTC().Format(time.RFC3339)
+	observe("e. state read owed past the bound")
+	r.requireNotJudged(t, "e. state read owed past the bound", 2, timedFact)
+	requireUnreadRun("e. state read owed past the bound", timedFact)
 }
 
 func requireFreeCheck(t *testing.T, r *verdictRig, step string, n int, head string) {

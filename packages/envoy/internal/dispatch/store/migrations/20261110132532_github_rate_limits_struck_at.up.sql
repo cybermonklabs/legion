@@ -1,4 +1,0 @@
--- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:3d285f8dd0b209e28a54c23af3e11446f8196b74cdcf268829f27e72fea44c92
--- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:634d642a8de8175f437e7249c45dad06e3e3ae71e8777b42cc1f2a1db8c84dbf
--- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:c0280ad526adcc87de7bfbbef831c2bcc3cb1bc82def6c86ec9682f162c89ef1
-alter table github_rate_limits add column struck_at timestamptz;

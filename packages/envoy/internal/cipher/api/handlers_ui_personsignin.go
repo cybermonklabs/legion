@@ -89,12 +89,9 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
 }
 
-// revokePersonSignInBody is POST /v1/person-signins/{id}/revoke's body.
-type revokePersonSignInBody struct {
-	// The login of the person whose sign-in it is. A sign-in of anyone else is answered as an
-	// unknown id.
-	Person string `json:"person"`
-}
+// revokePersonSignInBody is POST /v1/person-signins/{id}/revoke's body:
+// wire.RevokePersonSignInRequest itself, named here for the same reason recordResponse is.
+type revokePersonSignInBody = wire.RevokePersonSignInRequest
 
 // requirePerson refuses a request naming no person, as requireApprover does for the routes whose
 // subject is a decision's approver. It is a word of its own because the routes that call it name

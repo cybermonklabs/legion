@@ -79,6 +79,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "every launch sets it (the role catalog the agent runs)"
 	case name == RoleTypeVariable:
 		return "the launch of a custom plan role sets it (the type of its step, which picks its skills)"
+	case name == GeneratedRetroVariable:
+		return "the daemon sets it only when it generates the retrospective"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

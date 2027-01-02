@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -238,6 +239,46 @@ func TestASlowCallLeavesARecordThatIsNewerThanItsCopy(t *testing.T) {
 			return at
 		}), ErrChanged)
 	})
+}
+
+func TestAListThatSomebodyElseFinishesNamesTheGapOfItsLoss(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	base := mailrules.LogPosition{LogID: r.logID(), LogSeq: r.last() + 1}
+	marked, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: &base, BaseWrite: hex32("ff")})
+	require.NoError(t, err)
+	require.NotNil(t, marked.Mark)
+	r.confirms("ses_a")
+	r.others(1)
+	before, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+
+	network := testnats.StartProxy(t, r.cluster.URLs()[0])
+	slow, ctx := r.replica(network.URL()), r.ctx()
+	last := network.Withhold(recordsSubject+"session.ses_a", "")
+	type answer struct {
+		at  State
+		err error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		at, err := slow.Write(ctx, slow.store, before, Next{List: list("one", "two"), Kind: "list", Why: Change, Base: &base})
+		answered <- answer{at, err}
+	}()
+	testwait.Receive(t, "the call to come to its last step", last.Held())
+	r.clock.Advance(WriterHas)
+	_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	_, _, gaps := r.recordOf("ses_a")
+	require.Len(t, gaps, 1)
+	last.Release()
+
+	got := testwait.Receive(t, "the call", answered)
+	require.NoError(t, got.err)
+	require.Nil(t, got.at.Mark)
+	require.NotNil(t, got.at.Gap, "the list ends the mark, and its answer tells no loss")
+	require.Equal(t, gaps[0].ID, got.at.Gap.ID)
 }
 
 func TestAListThatLandsWhileASessionIsReadIsNoLoss(t *testing.T) {

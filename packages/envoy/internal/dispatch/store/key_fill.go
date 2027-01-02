@@ -96,7 +96,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, step)
 		}
 	}
-	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
+	for _, name := range []string{"artifact_versions", "artifacts", "asks", "ask_followers", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -492,10 +492,10 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 	if len(table.ownMarkers()) != 0 {
 		counted = append(counted, table.keepsOwnMarker())
 	}
-	if missing := l.missingSource(table.Parents, nil); missing != "" && !table.TargetOnly {
+	if missing := l.missingSource(table.Parents, inPlace{}); missing != "" && !table.TargetOnly {
 		counted = append(counted, "(t."+table.KeyColumn()+" = '"+NobodyTarget+"') and ("+missing+")")
 	}
-	if missing := l.missingTarget(name, nil); missing != "" && table.HasTargets() {
+	if missing := l.missingTarget(name, inPlace{}); missing != "" && table.HasTargets() {
 		counted = append(counted, "("+table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})+") and ("+missing+")")
 	}
 	return strings.Join(counted, " or ")

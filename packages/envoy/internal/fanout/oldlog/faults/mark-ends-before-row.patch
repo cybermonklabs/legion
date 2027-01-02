@@ -11,5 +11,5 @@ diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/inte
 +			}
 +		}
  		p.hand(m, verdict, entry)
- 		next = m.Seq + 1
- 	}
+ 		if entry != nil && entry.Kind == route.EntryHandover {
+ 			p.follow(ctx, routes, m, *entry)
