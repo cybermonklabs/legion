@@ -44,6 +44,10 @@ func AffectedProjects(ctx context.Context, q store.Queryer, seeds []Seed) (Proje
 		issues[index], gates[index], links[index] = seed.Issue, seed.Gate, seed.Links
 		enters[index], moves[index] = seed.Enters, seed.Moves
 	}
+	var scratch int
+	if err := q.QueryRow(ctx, `select count(title) from issues`).Scan(&scratch); err != nil {
+		return Projects{}, err
+	}
 	var projects Projects
 	err := store.AsOwnerIn(ctx, q, store.OwnerFindsMovedRankOrders, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
