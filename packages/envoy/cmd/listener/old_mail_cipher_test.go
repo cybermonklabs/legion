@@ -1213,6 +1213,7 @@ func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNam
 			if row.refused {
 				r.removeMember()
 				r.at(t, r.clock.Now().Add(10*time.Minute))
+				requireStatus(t, r.claimAs(t, token, id, "legion-infra-infra-3-tester"), http.StatusOK, id+"'s claim of a public role after Dispatch's no")
 			}
 			r.stopWithToken(t, id, token)
 			r.requirePrivateTopicAndRole(t, id, "its stop")
