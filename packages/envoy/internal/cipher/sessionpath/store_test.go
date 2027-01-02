@@ -785,57 +785,6 @@ func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
 	}
 }
 
-func TestTheOperatorsStepToNativeStoresOnlyWhereNothingIsKnown(t *testing.T) {
-	s := fixture(t)
-	connect(t, s, "example-legacy", Legacy)
-	connect(t, s, "example-native", Native)
-	connect(t, s, "example-lapsed", Legacy)
-	away(t, s, "example-lapsed", "34 days")
-	connect(t, s, "example-moved", Legacy)
-	move(t, s, offered, change("example-moved", 1, Legacy, Native))
-	exec(t, s, `delete from session_paths where session = 'example-moved'`)
-	connect(t, s, "example-moved-back", Legacy)
-	move(t, s, offered, change("example-moved-back", 2, Legacy, Native))
-	move(t, s, offered, change("example-moved-back", 2, Native, Legacy))
-	exec(t, s, `delete from session_paths where session = 'example-moved-back'`)
-	rows := func(session string) (found []string) {
-		scan(t, s, &found, `select coalesce(array_agg(path || ' ' || link), '{}') from session_paths where session = $1`, session)
-		return found
-	}
-	for session, want := range map[string]struct {
-		path   string
-		stores bool
-	}{
-		"example-unknown": {"native", true}, "example-lapsed": {"native", true},
-		"example-legacy": {"legacy", false}, "example-native": {"native", false},
-		"example-moved": {"native", false}, "example-moved-back": {StoredNone, false},
-	} {
-		t.Run(session, func(t *testing.T) {
-			changes, before := read(t, s, session).Changes, rows(session)
-			for turn := range 2 {
-				got := move(t, s, Rules{}, ChangeRequest{Session: session, From: FromNone, To: string(Native), By: "example-operator", Operator: true})
-				if !reflect.DeepEqual(got, Changed{Path: want.path}) {
-					t.Fatalf("step %d = %+v, want %s and no change", turn+1, got, want.path)
-				}
-				after := rows(session)
-				if turn == 0 && want.stores {
-					if len(after) != 1 || !strings.HasPrefix(after[0], "native ") || reflect.DeepEqual(after, before) {
-						t.Fatalf("the step left the rows %q in place of %q, want native under a link of its own", after, before)
-					}
-					checkLink(t, strings.TrimPrefix(after[0], "native "))
-					before = after
-				}
-				if !reflect.DeepEqual(after, before) {
-					t.Fatalf("step %d changed the rows from %q to %q", turn+1, before, after)
-				}
-			}
-			if got := read(t, s, session).Changes; !reflect.DeepEqual(got, changes) {
-				t.Fatalf("the step changed the record from %+v to %+v", changes, got)
-			}
-		})
-	}
-}
-
 func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
 	s := fixture(t)
 	const other, service = "person:example-other", "service:example-fleet"

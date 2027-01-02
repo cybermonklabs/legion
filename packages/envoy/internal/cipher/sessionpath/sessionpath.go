@@ -218,8 +218,6 @@ const (
 // ChangeRequest is one request to change a session's path. After is the id of the stored path as the
 // caller read it (State.Link), and a request that names another one than the stored is late. A request
 // from a Path must name it. With FromAny it asks for a new id of the path To and for nothing else.
-// FromNone stores To where the session has no path: Legacy unless its newest change is to Native, and
-// Native only where it has no change at all.
 // Place counts only with FromAny. Empty is a request that names its transfer, its place or its after
 // and gives it no value, which no ChangeRequest without it can say. By is the caller's account, and
 // Operator is false for the move tool's own kind.
@@ -291,7 +289,7 @@ type ChangeRefused struct {
 
 // The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
 // RefusedTryAgain comes before each one after RefusedInvalid, and it also answers the move tool's
-// FromAny and its FromNone to Native, which are RefusedNotOperator at every other time.
+// FromAny, which is RefusedNotOperator at every other time.
 const (
 	RefusedNotOperator   = "not_operator"
 	RefusedInvalid       = "invalid"

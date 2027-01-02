@@ -329,7 +329,7 @@ func TestASenselessChangeIsInvalid(t *testing.T) {
 		{"a-new-link-with-a-transfer-and-a-place", renewed, func(r *ChangeRequest) { r.Transfer, r.Place = transfer(1), 1 }},
 		{"a-new-link-to-none", renewed, func(r *ChangeRequest) { r.To = StoredNone }},
 		{"the-step-with-an-after", step, func(r *ChangeRequest) { r.After = there.After }},
-		{"the-step-to-native-for-an-id-that-native-cannot-name", step, func(r *ChangeRequest) { r.Session, r.To = "example.session", "native" }},
+		{"the-step-to-native", step, func(r *ChangeRequest) { r.To = "native" }},
 		{"the-step-with-a-transfer", step, func(r *ChangeRequest) { r.Transfer = transfer(1) }},
 		{"the-step-with-a-place", step, func(r *ChangeRequest) { r.Place = 1 }},
 	} {
@@ -492,7 +492,6 @@ func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
 		"the-newest-change-again":            {Native, restore(session, 1, 5, Native), Native, 5},
 		"the-operators-step":                 {Native, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}, Native, 0},
 		"the-operators-step-and-no-change":   {"", ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}, Legacy, 0},
-		"the-step-to-native-and-no-change":   {"", ChangeRequest{Session: session, From: FromNone, To: string(Native), By: "example-operator", Operator: true}, Native, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)
@@ -742,7 +741,6 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 	move(t, s, offered, change("example-moved", 2, Legacy, Native))
 	tool := restore("example-session", 3, 1, Native)
 	tool.Operator = false
-	step := ChangeRequest{Session: "example-none", From: FromNone, To: string(Native), By: "example-mover"}
 	for _, row := range []struct {
 		name    string
 		rules   Rules
@@ -753,8 +751,6 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 		{"not-offered", Rules{}, restore("example-session", 3, 1, Native), RefusedInvalid},
 		{"the-tool-outside-a-restore", offered, tool, RefusedNotOperator},
 		{"the-tool", restoring, tool, RefusedTryAgain},
-		{"the-tools-step-to-native-outside-a-restore", offered, step, RefusedNotOperator},
-		{"the-tools-step-to-native", restoring, step, RefusedTryAgain},
 		{"a-transfer-without-a-place", restoring, restore("example-session", 3, 0, Native), RefusedInvalid},
 		{"a-place-without-a-transfer", restoring, restore("example-session", 0, 1, Native), RefusedInvalid},
 		{"a-place-below-one", restoring, restore("example-session", 3, -1, Native), RefusedInvalid},

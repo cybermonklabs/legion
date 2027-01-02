@@ -3,13 +3,13 @@
 # must fail: TestTheMoveToolMovesNoSessionFromAnyPath
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -224,6 +224,9 @@
+@@ -196,6 +196,9 @@
  
  func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
  	restoring := rules.Offer == Restoring
 +	if r.Empty {
 +		return invalid(r.fault())
 +	}
- 	if r.By == "" || r.operatorsAlone() && !r.Operator && !restoring {
+ 	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
  		return &ChangeRefused{Code: RefusedNotOperator}
  	}

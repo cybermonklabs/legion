@@ -96,8 +96,8 @@ type pathChange struct {
 
 // pathAnswer is PUT /v1/nats/sessions/{session}/path's answer.
 type pathAnswer struct {
-	// The session's path now: legacy, native, or none if it has none or its stored path has lapsed.
-	// Where it is not the change's to, the change no longer counts.
+	// The session's path now: legacy, native, or none if its stored path has lapsed. Where it is not
+	// the change's to, the change no longer counts.
 	Path string `json:"path"`
 	// The path's new link, 64 lower-case hex characters, where the request asked for one; absent for
 	// every other request. A repeated request is answered with its change's own link alone, since a
@@ -247,8 +247,8 @@ type sessionPathBody struct {
 	// path where there is none; or any, for the operator's new link of the path and, without an after,
 	// for its request after a restore of the sessions' paths.
 	From string `json:"from"`
-	// The path that the caller wants: legacy or native, and the present path for a new link. With from
-	// none, native is the operator's alone.
+	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
+	// path for a new link.
 	To string `json:"to"`
 	// With from any and a transfer, the place that the change gets, from 1 to 9007199254740991; absent
 	// otherwise.
@@ -323,7 +323,7 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedInvalid:
 		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, refused.Why, refused.Changed)
 	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any", and "from": "none" with "to": "native", are the operator's alone`, refused.Changed)
+		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" is the operator's alone`, refused.Changed)
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:

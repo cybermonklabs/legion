@@ -32,8 +32,7 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 //
 // While a restore of the database is not finished, only the operator's two steps of it are judged,
 // FromAny and FromNone. Over a stored word that this release does not know, such a step first stores
-// the path of the session's newest change. FromAny, and FromNone to Native, are the operator's alone at
-// every time.
+// the path of the session's newest change. FromAny is the operator's alone at every time.
 //
 // A change takes its time only when it holds the session's row and has its lock on the table of
 // changes. So each login that read the path before is older than that time, each login after it
@@ -94,7 +93,7 @@ func (s Store) decide(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 		return verdict{refused: invalid(`"from": "any" without an "after" is taken only while the stack's setting says that a restore is not finished`)}, nil
 	}
 	if r.From == FromNone {
-		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session, Path(r.To))
+		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session)
 		return verdict{changed: changed, stores: stored}, err
 	}
 	if r.From != FromAny {
@@ -218,13 +217,9 @@ func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*Rec
 
 func (r ChangeRequest) restores() bool { return r.From == FromAny && r.After == "" }
 
-func (r ChangeRequest) operatorsAlone() bool {
-	return r.From == FromAny || r.From == FromNone && r.To == string(Native)
-}
-
 func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
 	restoring := rules.Offer == Restoring
-	if r.By == "" || r.operatorsAlone() && !r.Operator && !restoring {
+	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
 		return &ChangeRefused{Code: RefusedNotOperator}
 	}
 	if why := r.fault(); why != "" {
@@ -254,8 +249,6 @@ func (r ChangeRequest) fault() string {
 		return `"transfer" is 32 lower-case hex characters`
 	case linked && !native.ValidLink(r.After):
 		return `"after" is 64 lower-case hex characters`
-	case (r.From == FromNone || r.From == FromAny) && r.To == string(Native) && !native.ValidNativeSessionID(r.Session):
-		return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
 	}
 	switch r.From {
 	case string(Legacy), string(Native):
@@ -263,10 +256,13 @@ func (r ChangeRequest) fault() string {
 			return `"from": "legacy" or "native" takes a "transfer", the other path in "to" and the present link in "after", and no "place"`
 		}
 	case FromNone:
-		if move || placed || linked {
-			return `"from": "none" takes no "transfer", no "place" and no "after"`
+		if move || placed || linked || r.To != string(Legacy) {
+			return `"from": "none" takes "to": "legacy", and no "transfer", no "place" and no "after"`
 		}
 	case FromAny:
+		if Path(r.To) == Native && !native.ValidNativeSessionID(r.Session) {
+			return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
+		}
 		if linked && (move || placed) {
 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
 		}
@@ -423,7 +419,7 @@ func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest
 	case made != nil:
 		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
 	case r.From == FromNone:
-		return true, s.setPath(ctx, tx, r.Session, Path(r.To), logindb.NewID(), now)
+		return true, s.setPath(ctx, tx, r.Session, Legacy, logindb.NewID(), now)
 	}
 	return false, nil
 }
@@ -456,18 +452,15 @@ func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change)
 	return answer(c.To, &made), nil
 }
 
-func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string, path Path) (Changed, bool, error) {
-	newest := `(select c.to_path from ` + s.table("session_path_changes") + ` c where c.session = $1 order by c.place desc limit 1)`
-	free := newest + ` is null`
-	if path == Legacy {
-		free = `coalesce(` + newest + `, 'legacy') = 'legacy'`
-	}
+func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
-		select $1, $2, $3, clock_timestamp(), clock_timestamp() where `+free+overARowThatCountsAsNone, session, path, logindb.NewID())
+		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
+		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
+		overARowThatCountsAsNone, session, logindb.NewID())
 	if err != nil {
 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
 	}
-	path, err = s.pathNow(ctx, tx, session)
+	path, err := s.pathNow(ctx, tx, session)
 	return Changed{Path: word(path)}, tag.RowsAffected() == 1, err
 }
 

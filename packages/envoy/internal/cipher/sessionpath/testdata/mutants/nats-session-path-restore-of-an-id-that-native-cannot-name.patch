@@ -3,12 +3,13 @@
 # must fail: TestASessionThatNativeCannotNameStaysOnLegacy/a-restore
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -254,7 +254,7 @@
- 		return `"transfer" is 32 lower-case hex characters`
- 	case linked && !native.ValidLink(r.After):
- 		return `"after" is 64 lower-case hex characters`
--	case (r.From == FromNone || r.From == FromAny) && r.To == string(Native) && !native.ValidNativeSessionID(r.Session):
-+	case r.From == FromNone && r.To == string(Native) && !native.ValidNativeSessionID(r.Session):
- 		return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
- 	}
- 	switch r.From {
+@@ -260,9 +260,6 @@
+ 			return `"from": "none" takes "to": "legacy", and no "transfer", no "place" and no "after"`
+ 		}
+ 	case FromAny:
+-		if Path(r.To) == Native && !native.ValidNativeSessionID(r.Session) {
+-			return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
+-		}
+ 		if linked && (move || placed) {
+ 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
+ 		}

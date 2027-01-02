@@ -293,7 +293,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 	}{
 		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, `{"error":"invalid","message":"an example reason"}`},
 		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"\"from\": \"any\", and \"from\": \"none\" with \"to\": \"native\", are the operator's alone"}`},
+			`{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`},
 		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
@@ -345,7 +345,7 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 		after    = `"after":"` + pathAfter + `"`
 		link     = `\"after\" is 64 lower-case hex characters`
 		move     = `\"from\": \"legacy\" or \"native\" takes a \"transfer\", the other path in \"to\" and the present link in \"after\", and no \"place\"`
-		step     = `\"from\": \"none\" takes no \"transfer\", no \"place\" and no \"after\"`
+		step     = `\"from\": \"none\" takes \"to\": \"legacy\", and no \"transfer\", no \"place\" and no \"after\"`
 		restore  = `\"from\": \"any\" takes a \"transfer\" with a \"place\" from 1 to 9007199254740991, or neither`
 		newLink  = `\"from\": \"any\" with an \"after\" takes no \"transfer\" and no \"place\"`
 		restored = `\"from\": \"any\" takes no \"after\" while the stack's setting says that a restore is not finished`
@@ -381,6 +381,7 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 		{"a short transfer", `{"transfer":"` + pathTransfer[1:] + `","from":"legacy","to":"native"}`, hex},
 		{"a transfer in capitals", `{"transfer":"` + strings.ToUpper(pathTransfer) + `","from":"legacy","to":"native"}`, hex},
 		{"a number as transfer", `{"transfer":1,"from":"legacy","to":"native"}`, object + `the field \"transfer\" does not decode to Go string`},
+		{"none to native", `{"from":"none","to":"native"}`, step},
 		{"none with a transfer", `{` + transfer + `,"from":"none","to":"legacy"}`, step},
 		{"none with a place", `{"from":"none","to":"legacy","place":1}`, step},
 		{"any with a transfer alone", `{` + transfer + `,"from":"any","to":"native"}`, restore},
@@ -431,10 +432,9 @@ func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 		"request with no transfer": `{"transfer":"","from":"any","to":"native"}`,
 		"request for a new link":   pathNewLink,
 		"request with no after":    `{"from":"any","to":"native","after":""}`,
-		"step to native":           `{"from":"none","to":"native"}`,
 	} {
 		answeredExactly(t, "the move tool's "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
-			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\", and \"from\": \"none\" with \"to\": \"native\", are the operator's alone"}`)
+			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
 	}
 }
 
