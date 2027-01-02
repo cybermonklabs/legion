@@ -246,8 +246,9 @@ func outside(entries, known []string) []string {
 //   - everyone: an object with follow, the topics that each program may follow.
 //   - programs: a list of objects, each with the issuer and the account of a program's token, and any of
 //     follow, publish and consumers. A part that is there replaces everyone's, also where it is empty.
-//   - dispatch: the content of dispatch-grant.json. It can leave entries out, and add topics under
-//     native.ProgramTopicPrefix and calls on consumers of the notification stream whose names begin dispatch-.
+//   - dispatch: the content of dispatch-grant.json. It can leave entries out, and add the allows of
+//     DispatchStaged (dispatch-grant-staged.json), topics under native.ProgramTopicPrefix and calls on
+//     consumers of the notification stream whose names begin dispatch-.
 //     A deny that it adds takes the same away on every stack: it meets no entry that holds the machine id, or
 //     takes the whole entry away under each id.
 //

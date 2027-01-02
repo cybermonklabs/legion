@@ -5,12 +5,12 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -462,7 +462,7 @@
- 		switch subject {
+@@ -523,7 +523,7 @@
  		case bus.PrivateLegionWakeSubjects():
  		case bus.KeptTopicPrefix + ">":
--			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
-+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject, bus.KeptTopicPrefix+"zz.>")
+ 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
+-				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
++				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject, bus.KeptTopicPrefix+"zz.>")
  		case contracts.LegionNoticeTopicPrefix + ">":
  			families = append(families,
  				bus.LegionWakeTopic,

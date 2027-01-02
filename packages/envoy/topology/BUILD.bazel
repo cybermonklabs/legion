@@ -8,9 +8,11 @@ go_library(
     srcs = [
         "catchup_names.go",
         "catchup_old_mail.go",
+        "controller_feed_receipts.go",
         "fanout_names.go",
         "fanout_stores.go",
         "intake.go",
+        "kept_notices.go",
         "lacking_servers.go",
         "leftovers.go",
         "mailboxes.go",
@@ -26,6 +28,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -55,6 +58,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

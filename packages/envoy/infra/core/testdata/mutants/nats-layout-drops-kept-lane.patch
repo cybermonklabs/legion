@@ -3,12 +3,12 @@
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/kept-lane
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -387,7 +387,7 @@
+@@ -522,7 +522,7 @@
  		switch subject {
  		case bus.PrivateLegionWakeSubjects():
  		case bus.KeptTopicPrefix + ">":
--			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
-+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.UnseenSessionSubject)
+-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
++			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">",
+ 				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
  		case contracts.LegionNoticeTopicPrefix + ">":
  			families = append(families,
- 				bus.LegionWakeTopic,

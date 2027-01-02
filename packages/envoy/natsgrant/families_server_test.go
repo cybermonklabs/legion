@@ -102,6 +102,20 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.mailbox.role.*.cutoff.>":          {"notifications.envoy.mailbox.role.2.cutoff.small-0"},
 		"$KV.envoy_roles.cutoff.>":                             {"$KV.envoy_roles.cutoff.small-0"},
 		"$KV.envoy_role_leases.cutoff.>":                       {"$KV.envoy_role_leases.cutoff.small-0"},
+		"envoy.dispatch.marked-expiry.v1":                      {"envoy.dispatch.marked-expiry.v1"},
+		"envoy.controller-feed.receipt.>":                      {"envoy.controller-feed.receipt.fixture-controller.1.2.digest"},
+		"notifications.envoy.kept.delivery-permit.>":           {"notifications.envoy.kept.delivery-permit.p", "notifications.envoy.kept.delivery-permit.a.b"},
+		"notifications.envoy.kept.delivery-duplicate.>":        {"notifications.envoy.kept.delivery-duplicate.p", "notifications.envoy.kept.delivery-duplicate.a.b"},
+		"envoy.dispatch.controller-delivery.*":                 {"envoy.dispatch.controller-delivery.reserve"},
+		"envoy.dispatch.controller-delivery-reply.*":           {"envoy.dispatch.controller-delivery-reply.answer"},
+		"envoy.dispatch.edge-controller-claim.*.*":             {"envoy.dispatch.edge-controller-claim.FIXTURE.fixture"},
+		"envoy.dispatch.edge-controller-claim-reply.>":         {"envoy.dispatch.edge-controller-claim-reply.fixture.answer"},
+		"envoy.controller-feed.intake.*.*":                     {"envoy.controller-feed.intake.FIXTURE.fixture"},
+		"envoy.controller-feed.intake-answers.>":               {"envoy.controller-feed.intake-answers.fixture.answer"},
+		"envoy.dispatch.controller-projection.*":               {"envoy.dispatch.controller-projection.install-projection-w1"},
+		"envoy.dispatch.controller-projection-reply.*":         {"envoy.dispatch.controller-projection-reply.w1"},
+		"envoy.dispatch.historical-mail-floor.v1":              {"envoy.dispatch.historical-mail-floor.v1"},
+		"envoy.dispatch.historical-mail-floor-reply.*":         {"envoy.dispatch.historical-mail-floor-reply.x"},
 	}
 	for _, store := range barrierStores() {
 		subjects["$KV."+store+".hold.barrier"] = []string{"$KV." + store + ".hold.barrier"}
@@ -226,6 +240,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
 		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"ControllerCutoverOperator": strings.TrimSuffix(bus.ControllerProjectionReplyPrefix, "."),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -245,7 +260,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>", "envoy.dispatch.>", "envoy.controller-feed.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
