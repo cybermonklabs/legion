@@ -135,6 +135,11 @@ func (k AskKit) MayNotBeAsked(ctx context.Context, named *string, person string)
 }
 
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
+	if _, limited := core.RestrictedPersonViewer(ctx); limited {
+		if canonical := model.CanonicalLogin(login); canonical != "" {
+			return canonical, nil
+		}
+	}
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
