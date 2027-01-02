@@ -88,10 +88,10 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "a text typed into the agent's waits for it", order: behind, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
 		{name: "a text typed into the agent's waits for it", order: measuredBefore, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
 		{name: "a text typed into the agent's waits for it", order: waitingFirst, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true, named: true},
-		{name: "the page sets a heading's id and list labels by itself", order: behind, agentReplaces: "Second.", pageRetypes: derived, changed: true},
-		{name: "the page sets a heading's id and list labels by itself", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, changed: true},
-		{name: "the page sets a heading's id and list labels by itself", order: settled, agentReplaces: "Second.", pageRetypes: derived, changed: true},
-		{name: "the page sets a heading's id and list labels by itself", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets only a heading's id and list labels", order: behind, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets only a heading's id and list labels", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets only a heading's id and list labels", order: settled, agentReplaces: "Second.", pageRetypes: derived, changed: true},
+		{name: "the page sets only a heading's id and list labels", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: derived, changed: true},
 		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
@@ -102,7 +102,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the text that another page replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
 		{name: "the text that another page replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
 		{name: "a text beside another page's is typed again", order: measuredAfter, agentReplaces: "First.", pageRetypes: retyped, relayed: true},
-		{name: "the page sets a heading's id and list labels by itself beside another page's edit", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, relayed: true, changed: true},
+		{name: "the page sets only a heading's id and list labels beside another page's edit", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, relayed: true, changed: true},
 	} {
 		arrives := ""
 		if c.relayed {

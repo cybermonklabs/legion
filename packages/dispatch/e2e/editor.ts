@@ -314,7 +314,8 @@ export function tableCell(editor: Locator, text: string): Locator {
 export async function dragAcrossCells(page: Page, from: Locator, to: Locator): Promise<void> {
   const middle = async (cell: Locator) => {
     await expect(cell).toBeVisible();
-    const box = await cell.boundingBox();
+    const words = cell.locator("[data-markdown-table-header-text]");
+    const box = await ((await words.count()) === 0 ? cell : words).boundingBox();
     if (box === null) throw new Error(`the cell ${cell} has no layout`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
