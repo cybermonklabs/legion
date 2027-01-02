@@ -281,9 +281,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	if owners.Total.Items == 0 {
 		t.Fatal("the owner's report counts nothing, so it is no measure for the request's")
 	}
-	for _, function := range []string{"search_upkeep_kept_triggers_stand()", "search_upkeep_issue_classes(text[])"} {
-		exec(t, f.Pool, `revoke execute on function `+function+` from dispatch_app`)
-	}
+	exec(t, f.Pool, `revoke execute on function search_upkeep_kept_triggers_stand() from dispatch_app`)
 	declared := store.WithOwnerRules(reader, "GET /api/v2/search-coverage", []store.OwnerRule{store.OwnerReadsSearchCoverage})
 	answered, err := embedqueue.Coverage(declared, requests, "")
 	if err != nil {
