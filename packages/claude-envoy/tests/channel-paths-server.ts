@@ -26,6 +26,7 @@ export interface PathsServer {
   readonly native: FakeNatsServer
   readonly modules: () => readonly string[]
   readonly told: () => readonly string[]
+  readonly stderr: () => string
   readonly untilServed: (what: string, probe: () => boolean | Promise<boolean>) => Promise<void>
   readonly untilOnRelay: () => Promise<void>
 }
@@ -36,6 +37,7 @@ export async function withPathsServer(
     readonly answer: object
     readonly hasNativeServer?: boolean
     readonly isLinkedLate?: boolean
+    readonly through?: (path: "relay" | "native", url: string) => Promise<string>
   },
   run: (paths: PathsServer) => Promise<void>,
 ): Promise<void> {
@@ -68,6 +70,8 @@ export async function withPathsServer(
   const relay = new FakeNatsServer({ nonce: "fake-nonce" })
   const native = new FakeNatsServer({ nonce: "fake-nonce" })
   const directory = await modSocketScratch("claude-envoy-paths-")
+  const relayUrl = (await server.through?.("relay", relay.url)) ?? relay.url
+  const nativeUrl = (await server.through?.("native", native.url)) ?? native.url
   const tokenFile = join(directory, "projected-token")
   await writeFile(tokenFile, `${fixtureSecret("proj")}\n`)
   const client = new Client({ name: "test", version: "0" })
@@ -78,8 +82,8 @@ export async function withPathsServer(
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: directory,
-      ENVOY_NATS_URL: relay.url,
-      ...(server.hasNativeServer === true ? { ENVOY_NATIVE_NATS_URL: native.url } : {}),
+      ENVOY_NATS_URL: relayUrl,
+      ...(server.hasNativeServer === true ? { ENVOY_NATIVE_NATS_URL: nativeUrl } : {}),
       ...(server.isLinkedLate === true ? { [MOD_POLL_HOLD_VARIABLE]: "250" } : {}),
       ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: SESSION,
@@ -139,6 +143,7 @@ export async function withPathsServer(
         native,
         modules: () => [...stderr.matchAll(LOADED)].map(([, module = ""]) => module),
         told: () => mod.madeOf("session.message").map(({ message }) => message.text),
+        stderr: () => stderr,
         untilServed,
         untilOnRelay: () =>
           untilServed("the session's relay to open", () =>
