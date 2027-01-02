@@ -102,8 +102,8 @@ func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
 	for _, table := range oldQueueTables {
 		changeRow(t, db, `alter table `+table+`_gone rename to `+table)
 	}
-	want := map[string]string{"comments": "SEEDB", "messages": "SEEDA", "comment_mentions": "SEEDB", "comment_deliveries": "SEEDB",
-		"delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA"}
+	want := map[string]string{"comments where id = '" + waitingPost + "'": "SEEDB", "messages": "SEEDA", "comment_mentions": "SEEDB",
+		"comment_deliveries": "SEEDB", "delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA"}
 	if held := projects(slices.Collect(maps.Keys(want))...); !maps.Equal(held, want) {
 		t.Errorf("after the move and the key fill the rows hold the projects %v, want %v", held, want)
 	}

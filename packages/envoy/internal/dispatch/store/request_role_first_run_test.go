@@ -58,7 +58,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // its open policy by then. The release before stands on no file from openRoleMigration
 // to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
 // that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do and
-// those of the columns send_* of comment_deliveries.
+// those of the columns send_* of comment_deliveries, or that ends a step of the key fill, because one of them begins it again.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -72,7 +72,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies", "comment_deliveries_send_"}, func(made string) bool {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies", "comment_deliveries_send_", "insert into public.key_fills as fill"}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
 			})
 			if migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") {
