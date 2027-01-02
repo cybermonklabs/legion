@@ -645,9 +645,9 @@ func (rig unsubscribeRig) requireRequests(t *testing.T, place unsubscribePlace, 
 	return stored
 }
 
-func (rig unsubscribeRig) requireUnsubscribeTaken(t *testing.T, what string, place unsubscribePlace, session string, response *httptest.ResponseRecorder) {
+func (rig unsubscribeRig) requireUnsubscribeTaken(t *testing.T, what string, place unsubscribePlace, session string, response *httptest.ResponseRecorder, extraMembers ...string) {
 	t.Helper()
-	named := apitest.RequestNamedBy(t, what, response)
+	named := apitest.RequestNamedBy(t, what, response, extraMembers...)
 	rig.contract.Hold(t, place.removal, response)
 	stored := rig.Stored(t, place, session)
 	if len(stored) == 0 || stored[len(stored)-1].ID != named {
@@ -729,7 +729,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 		t.Errorf("accepted topics = %v, want %v", answer.Topics, removed)
 	}
 	place.removal = testserver.TableRoute(t, "POST /api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe")
-	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken)
+	rig.requireUnsubscribeTaken(t, "remove named PR follows", place, session, taken, "topics")
 	stored := rig.Stored(t, place, session)
 	if len(stored) != 1 {
 		t.Fatalf("stored %d unsubscribe events, want one", len(stored))
@@ -752,7 +752,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	}
 
 	repeated := remove(personToken, body)
-	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated) != request.ID || rig.attempts() != 2 {
+	if repeated.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", repeated, "topics") != request.ID || rig.attempts() != 2 {
 		t.Fatalf("replayed request = %d %s with %d listener writes, want 202 and two listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
 	}
 	if topics := apitest.DecodeBody[struct {
@@ -805,7 +805,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	if got := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, after); after.Code != http.StatusOK || len(got.Items) != 0 {
 		t.Fatalf("open requests after reporting: %d %s", after.Code, after.Body.String())
 	}
-	if repeated := remove(personToken, body); apitest.RequestNamedBy(t, "replay after report", repeated) != request.ID || rig.attempts() != 2 {
+	if repeated := remove(personToken, body); apitest.RequestNamedBy(t, "replay after report", repeated, "topics") != request.ID || rig.attempts() != 2 {
 		t.Fatalf("replay after report = %d %s with %d listener writes, want the original request and no additional listener writes", repeated.Code, repeated.Body.String(), rig.attempts())
 	}
 
@@ -1107,7 +1107,7 @@ func TestGitHubUnsubscribeReplayRetriesTheListener(t *testing.T) {
 		return apitest.TokenRequest(t, rig.handler, http.MethodPost, place.removePath+"/"+session+"/github-unsubscribe",
 			map[string]any{"topics": []string{topic}}, token, "retry-github-listener")
 	}
-	id := apitest.RequestNamedBy(t, "first request", remove())
+	id := apitest.RequestNamedBy(t, "first request", remove(), "topics")
 	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) {
 		t.Fatalf("topics after refusal = %v, want both topics", left)
 	}
@@ -1115,7 +1115,7 @@ func TestGitHubUnsubscribeReplayRetriesTheListener(t *testing.T) {
 	rig.listener.FailUnsubscribe = false
 	rig.listener.Mu.Unlock()
 	replay := remove()
-	if replay.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", replay) != id {
+	if replay.Code != http.StatusAccepted || apitest.RequestNamedBy(t, "replay", replay, "topics") != id {
 		t.Fatalf("replay = %d %s, want 202 for event %d", replay.Code, replay.Body.String(), id)
 	}
 	if left := rig.follows(session); !slices.Equal(left, []string{place.topic}) {
@@ -1129,7 +1129,7 @@ func TestGitHubUnsubscribeReplayRetriesTheListener(t *testing.T) {
 		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
 	apitest.WantStatus(t, "report the unsubscribe", report, http.StatusNoContent)
 	rig.Follow(session, topic, place.topic)
-	if replayed := apitest.RequestNamedBy(t, "replay after report", remove()); replayed != id {
+	if replayed := apitest.RequestNamedBy(t, "replay after report", remove(), "topics"); replayed != id {
 		t.Fatalf("replay after report names event %d, want %d", replayed, id)
 	}
 	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) || rig.attempts() != 2 {

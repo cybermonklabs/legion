@@ -99,7 +99,7 @@ func (f *FakeListener) UnsubscribeCalls() []UnsubscribeCall {
 	return append([]UnsubscribeCall(nil), f.Calls...)
 }
 
-func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
+func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder, extraMembers ...string) int64 {
 	t.Helper()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
@@ -109,8 +109,10 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 		conversationkit.UnsubscribeAnswer
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}](t, response).Recipients.EventIDs
-	if len(members) != 1 || len(named) != 1 {
-		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, response.Body.String())
+	expected := append([]string{"write_recipients"}, extraMembers...)
+	if len(members) != len(expected) || len(named) != 1 ||
+		slices.ContainsFunc(expected, func(member string) bool { return members[member] == nil }) {
+		t.Fatalf("%s: body=%s, want fields %v with the id of one event", what, response.Body.String(), expected)
 	}
 	return named[0]
 }
