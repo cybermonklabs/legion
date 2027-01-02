@@ -383,6 +383,7 @@ go_test(
         "repository_branches_test.go",
         "resolved_candidates_test.go",
         "retry_held_loss_test.go",
+        "review_23016_test.go",
         "row831_body_window_subject_test.go",
         "row831_legacy_opening_pull_proof_test.go",
         "row831_signed_exact_window_identity_test.go",
