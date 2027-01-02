@@ -104,10 +104,15 @@ func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery s
 
 func deliverUntilTaken(t *testing.T, listener *listenerProcess, delivery string, body []byte) {
 	t.Helper()
+	var status int
+	var answer string
 	testwait.Until(t, "the listener to take the delivery "+delivery, func() (string, bool) {
-		status, answer := postSignedDelivery(t, listener, "workflow_job", delivery, body)
-		return strconv.Itoa(status) + " " + answer, status >= 200 && status <= 299
+		status, answer = postSignedDelivery(t, listener, "workflow_job", delivery, body)
+		return strconv.Itoa(status) + " " + answer, status != http.StatusServiceUnavailable
 	})
+	if status < 200 || status > 299 {
+		t.Fatalf("the workflow_job delivery %s: status %d %q, want 2xx\n%s", delivery, status, answer, listener.Output.String())
+	}
 }
 
 func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
