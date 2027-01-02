@@ -1,30 +1,43 @@
 import type { Artifact, IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
+
+import { LoadingLine } from "../../../components/LoadingLine";
 import { useKeymap } from "../../../hooks/keymap";
+import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
-import { ApprovalChip, ApprovalText, approvalRequested } from "../../doc/ApprovalChip";
-import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
+import { ApprovalSteps } from "../../issue/ApprovalSteps";
 import { gatedStepEntries, primaryStepEntry } from "../../issue/gated-steps";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
 
 const REVIEW_FOCUS_FALLBACKS = [chipOfLostAction];
+
+export function hasReview(documentArtifact: Artifact | undefined, issue: IssueDetails): boolean {
+  return documentArtifact !== undefined || gatedStepEntries(issue).length > 0;
+}
 
 export function ReviewGroup({
   documentArtifact,
   fold,
   issue,
   reading,
+  settled,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
   reading: boolean;
+  settled: boolean;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
+  const [drawnFor, setDrawnFor] = useState<string | null>(null);
+  const shown = settled || drawnFor === issue.key;
+  if (reading && shown && drawnFor !== issue.key) setDrawnFor(issue.key);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
   useKeymap("issue", [
     {
@@ -51,8 +64,21 @@ export function ReviewGroup({
         labelShown={false}
         marks={rowMarks(PROPERTY_LABELS.approval)}
       >
-        <div className="contents" ref={review}>
-          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance} ${pressClearanceAround}`}
+          data-node-words=""
+          data-testid="issue-review"
+          ref={review}
+        >
+          {!reading ? null : shown ? (
+            <div className="w-full min-w-0">
+              <ReviewRows documentArtifact={documentArtifact} issue={issue} />
+            </div>
+          ) : (
+            <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
+              {ANSWER_LINES.loading_review}
+            </LoadingLine>
+          )}
         </div>
       </Property>
     </PropertyGroup>
@@ -70,47 +96,25 @@ function ReviewRows({
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
-  const entries = gatedStepEntries(issue);
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
+  const gated = gatedStepEntries(issue);
+  const entries =
+    documentArtifact === undefined ||
+    gated.some((entry) => entry.step === "spec" || entry.document?.id === issue.primary_artifact_id)
+      ? gated
+      : [primaryStepEntry(documentArtifact), ...gated];
+  const drawn = new Set(entries.flatMap((entry) => entry.document?.id ?? []));
+  const actionsOn = [...new Set([...requested, issue.primary_artifact_id])].filter((id) =>
+    drawn.has(id)
   );
-  return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-6"
-      data-node-words=""
-      data-testid="issue-review"
-    >
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approvalRequested(
-          documentArtifact.approval
-        ) ? (
-        <>
-          <ApprovalChip
-            artifact={documentArtifact}
-            keepActionsTogether
-            layout="contents"
-            quietActions
-            showActions={requested.includes(documentArtifact.id)}
-            size="compact"
-            variant="header"
-          />
-          <StepReason entry={primaryStepEntry(documentArtifact)} />
-        </>
-      ) : (
-        <ApprovalText size="page" wrap />
-      )}
-      {entries.length === 0 ? null : (
-        <ApprovalSteps
-          actionsOn={requested}
-          entries={entries}
-          layout="contents"
-          primaryArtifactId={issue.primary_artifact_id}
-          quietActions
-          reasons
-          size="compact"
-          testId="issue-details-approval-steps"
-          versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
-        />
-      )}
-    </div>
+  return entries.length === 0 ? null : (
+    <ApprovalSteps
+      actionsOn={actionsOn}
+      entries={entries}
+      primaryArtifactId={issue.primary_artifact_id}
+      reasons
+      size="compact"
+      testId="issue-details-approval-steps"
+      versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
+    />
   );
 }

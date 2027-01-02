@@ -1,15 +1,22 @@
 import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { ErrorText, PaletteScope, TextButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-import { CappedGroup } from "../../../components/CappedGroup";
+
+import { referenceTargetsQuery } from "../../../api/queries";
+import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
-import { pageFailedText } from "../../../theme/classes";
-import { pressClearance } from "../../../theme/shell-classes";
+import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
+import { useFailedReadLine } from "../../conversation/failed-read-line";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
+import { RowFailureReport } from "../../issue/HeaderDetails";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
+import { buildDispatchReference } from "../../refs/routes";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
-import { DetailsErrorLine } from "../details-error";
+import { DetailsErrorLine, useTitlesRetry } from "../details-error";
+import { NoValue, useGroupListPages } from "../details-leaves";
+import { blockedByControlName } from "../details-names";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { neededIssues } from "../needed-issues";
@@ -20,17 +27,9 @@ import { firstUsable } from "../usable-control";
 import { useIssueBlockedBy } from "../useIssueBlockedBy";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";
 import { ChildrenRows } from "./children-progress";
-import {
-  closedStoppedNote,
-  GROUP_TITLES,
-  groupHeading,
-  groupId,
-  NoneValue,
-  rowMarks,
-  useGroupMax,
-} from "./group-parts";
+import { closedStoppedNote, GROUP_TITLES, groupHeading, groupId, rowMarks } from "./group-parts";
 import { OpensDetailsAt } from "./refusal-opens";
-import { useRelationTitles } from "./relation-titles";
+import { relationKeys, useRelationTitles } from "./relation-titles";
 
 export const PARENT_ERROR_ID = "issue-parent-error";
 
@@ -39,6 +38,28 @@ const HEADING: RefObject<HTMLElement | null> = {
     return groupHeading("where");
   },
 };
+
+type HandOff = (left: HTMLElement) => HTMLElement | null | undefined;
+
+function whereLinks(): HTMLElement[] {
+  return [
+    ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+  ];
+}
+
+function TitlesFailedLine({ issue, to }: { issue: IssueDetails; to: HandOff }): ReactNode {
+  const read = referenceTargetsQuery(
+    [...new Set(relationKeys(issue))].map((key) => buildDispatchReference({ key, kind: "issue" }))
+  );
+  const titles = useQuery({ ...read, enabled: false });
+  const retry = useTitlesRetry(titles, read.queryKey, to);
+  const failed = useFailedReadLine("titles of these issues", read.queryKey, {
+    data: titles.data,
+    isFetching: titles.isFetching,
+    refetch: retry.onRetry,
+  });
+  return failed === null ? null : <div ref={retry.retryRef}>{failed}</div>;
+}
 
 export function WhereItSitsGroup({
   editingParent,
@@ -61,24 +82,41 @@ export function WhereItSitsGroup({
   reading: boolean;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const max = useGroupMax();
+  const blockPages = useGroupListPages<HTMLDivElement>();
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
-  const blockers = neededIssues(issue);
+  const blockedByFailed =
+    blockedByWrite.error !== undefined || blockedByWrite.unansweredLine !== undefined;
+  const [advancesFailure, setAdvancesFailure] = useState<string | null>(null);
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
-  const titles = useRelationTitles(
-    [...(issue.parent === null ? [] : [issue.parent]), ...blockers, ...blocks],
-    reading,
-    () =>
-      firstUsable(
-        ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
-        ...(document.getElementById(groupId("where"))?.querySelectorAll<HTMLElement>("a[href]") ??
-          []),
-        HEADING.current
-      )
-  );
+  const parentRow = useRef<HTMLDivElement>(null);
+  const blockedByRow = useRef<HTMLDivElement>(null);
+  const blockers = neededIssues(issue);
+  const toBlocks: HandOff = () =>
+    firstUsable(
+      ...(blocksRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...whereLinks(),
+      HEADING.current
+    );
+  const toParent: HandOff = () =>
+    firstUsable(
+      parentControl.current,
+      ...(parentRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...whereLinks(),
+      HEADING.current
+    );
+  const toBlockedBy: HandOff = () =>
+    firstUsable(
+      blockedByRow.current?.querySelector<HTMLElement>(
+        `button[aria-label="${CSS.escape(blockedByControlName(issue.key, blockers.length))}"]`
+      ),
+      ...(blockedByRow.current?.querySelectorAll<HTMLElement>("a[href]") ?? []),
+      ...whereLinks(),
+      HEADING.current
+    );
+  const titles = useRelationTitles(relationKeys(issue), reading);
   const dueDateValue = useRef<HTMLDivElement>(null);
   const dueDateRetry = useRetryHandOff(() =>
     firstUsable(
@@ -108,15 +146,24 @@ export function WhereItSitsGroup({
   const tasks = issue.progress?.tasks;
   return (
     <PropertyGroup fold={fold} id={groupId("where")} title={GROUP_TITLES.where}>
-      <Property label={PROPERTY_LABELS.advances} marks={rowMarks(PROPERTY_LABELS.advances)}>
+      <Property
+        label={PROPERTY_LABELS.advances}
+        marks={rowMarks(PROPERTY_LABELS.advances, "advances")}
+      >
         <div className="contents" data-testid="issue-advances">
-          <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          <RowFailureReport onFailure={setAdvancesFailure}>
+            <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          </RowFailureReport>
         </div>
+        {advancesFailure === null ? null : <OpensDetailsAt row="advances" />}
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>
-        <div className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance}`}>
+        <div
+          className={`flex min-w-0 flex-col items-start gap-1 ${pressClearance} ${pressClearanceAround}`}
+          ref={parentRow}
+        >
           {issue.parent === null ? (
-            <NoneValue />
+            <NoValue />
           ) : (
             <IssueLine
               issueKey={issue.parent}
@@ -150,14 +197,19 @@ export function WhereItSitsGroup({
           ) : null}
           {writes.parentSaveFailed ? <OpensDetailsAt row="parent" /> : null}
           {writes.parentSaveFailed ? (
-            <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
-              {closedStoppedNote(
-                { error: writes.fieldWrites.parent.error, isClosed },
-                "the new parent",
-                "parent"
-              ) ?? writes.parentError}
-            </p>
+            <PaletteScope name="page">
+              <p className="w-full" role="alert">
+                <ErrorText id={PARENT_ERROR_ID}>
+                  {closedStoppedNote(
+                    { error: writes.fieldWrites.parent.error, isClosed },
+                    "the new parent",
+                    "parent"
+                  ) ?? writes.parentError}
+                </ErrorText>
+              </p>
+            </PaletteScope>
           ) : null}
+          {issue.parent === null ? null : <TitlesFailedLine issue={issue} to={toParent} />}
         </div>
       </Property>
       <ChildrenRows childIssues={issue.children ?? []} />
@@ -173,7 +225,7 @@ export function WhereItSitsGroup({
       </Property>
       <Property label={PROPERTY_LABELS.tasks} marks={rowMarks(PROPERTY_LABELS.tasks)}>
         {tasks === null || tasks === undefined ? (
-          <NoneValue />
+          <NoValue />
         ) : (
           <span data-testid="issue-progress-tasks" {...pageChrome}>
             <span {...authorText}>
@@ -187,7 +239,7 @@ export function WhereItSitsGroup({
         label={PROPERTY_LABELS.blocked_by}
         marks={rowMarks(PROPERTY_LABELS.blocked_by, "blocked-by")}
       >
-        <div className="flex min-w-0 flex-col items-start gap-1">
+        <div className="flex min-w-0 flex-col items-start gap-1" ref={blockedByRow}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
@@ -199,20 +251,17 @@ export function WhereItSitsGroup({
             titleOf={titles.titleOf}
             write={blockedByWrite}
           />
+          {blockedByFailed ? <OpensDetailsAt row="blocked-by" /> : null}
+          {blockers.length === 0 ? null : <TitlesFailedLine issue={issue} to={toBlockedBy} />}
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.blocks} marks={rowMarks(PROPERTY_LABELS.blocks)}>
         <div className="contents" ref={blocksRow}>
           {blocks.length === 0 ? (
-            <NoneValue />
+            <NoValue />
           ) : (
-            <CappedGroup
-              className="flex w-full min-w-0 flex-col items-start gap-1"
-              label={PROPERTY_LABELS.blocks.toLowerCase()}
-              max={max}
-              name="blocks"
-            >
-              {blocks.map((key) => (
+            <div className="flex w-full min-w-0 flex-col items-start gap-1" ref={blockPages.list}>
+              {blocks.slice(0, blockPages.drawn).map((key) => (
                 <IssueLine
                   issueKey={key}
                   key={key}
@@ -220,9 +269,10 @@ export function WhereItSitsGroup({
                   title={titles.titleOf(key)}
                 />
               ))}
-            </CappedGroup>
+              <ListMoreControl more={blockPages.more(blocks.length)} />
+            </div>
           )}
-          {titles.failedLine}
+          {blocks.length === 0 ? null : <TitlesFailedLine issue={issue} to={toBlocks} />}
         </div>
       </Property>
     </PropertyGroup>

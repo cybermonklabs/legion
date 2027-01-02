@@ -274,8 +274,8 @@ function Tasks({
   addressed,
   addressPosition,
   artifact,
+  documentSettled,
   issueKey,
-  documentPending = false,
   legacy,
   markEmpty,
   steps,
@@ -284,8 +284,8 @@ function Tasks({
   addressed: string | undefined;
   addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
+  documentSettled: boolean;
   issueKey: string;
-  documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
   steps: PlanSteps;
@@ -347,11 +347,7 @@ function Tasks({
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
   const placement = (addressed: boolean) =>
-    loadingRuns
-      ? "loading"
-      : addressed && (documentPending || steps.pending)
-        ? "before-text"
-        : "ready";
+    loadingRuns ? "loading" : addressed && steps.pending ? "before-text" : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
@@ -432,6 +428,7 @@ function Tasks({
     );
   }
 
+  if (!documentSettled) return null;
   return (
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
@@ -448,6 +445,7 @@ export function PlanTab({
   artifact,
   children,
   documentHasWords,
+  documentSettled,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
   const { key, pathname, search } = useLocation();
@@ -481,6 +479,7 @@ export function PlanTab({
           addressed={addressed}
           addressPosition={addressPosition}
           artifact={artifact}
+          documentSettled
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
@@ -501,7 +500,7 @@ export function PlanTab({
         addressed={addressed}
         addressPosition={addressPosition}
         artifact={artifact}
-        documentPending={documentHasWords === undefined}
+        documentSettled={documentSettled}
         issueKey={issueKey}
         legacy={legacy}
         markEmpty={documentHasWords === false}

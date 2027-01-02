@@ -14,7 +14,8 @@ import { DESKTOP_WIDTH, issue, OVERLAY_WIDTH, stubViewport } from "../margin/mar
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { type MarginDrawer, useMarginDrawer, useMarginDrawerState } from "./margin-slot";
+import { useMarginDrawerState } from "./margin-drawer-state";
+import { type MarginDrawer, useMarginDrawer } from "./margin-slot";
 import { useFollowing } from "./slots/following";
 
 function Controls(): ReactNode {
@@ -97,6 +98,38 @@ test("the Details control leaves the focus where it is as Details opens, and ask
     restoreMatchMedia();
   }
 });
+
+test.each([
+  ["overlay", OVERLAY_WIDTH],
+  ["docked", DESKTOP_WIDTH],
+] as const)(
+  "with nothing focused, a press on the Details control (%s) keeps the focus on the control across its open and close",
+  async (_, width) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(width);
+    const view = renderBesideDetails();
+    try {
+      const details = await screen.findByTestId("desktop-margin-shell");
+      const control = screen.getByTestId("issue-details-control");
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      if (!details.hasAttribute("hidden")) await user.click(control);
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      await user.click(control);
+      expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+      expect(document.activeElement, "the press left the focus off the Details control").toBe(
+        control
+      );
+      await user.click(control);
+      expect(details.hasAttribute("hidden"), "the Details control left Details open").toBe(true);
+      expect(document.activeElement, "closing Details left the focus off its control").toBe(
+        control
+      );
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
 
 const DRAWER_CHOICE = "dispatch.issue.drawer:alice";
 
