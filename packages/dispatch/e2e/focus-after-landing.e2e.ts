@@ -1228,7 +1228,9 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   const pane = inboxPane(page);
   const field = pane.getByRole("textbox", { name: "Reply" });
   await field.fill(CHANGED_WORDS);
-  await pane.getByRole("button", { exact: true, name: "Send" }).press("Enter");
+  const send = pane.getByRole("button", { exact: true, name: "Send" });
+  await expect(send, "the pane has read the thread").not.toHaveAttribute("aria-disabled", "true");
+  await send.press("Enter");
   const stop = pane.getByRole("button", { exact: true, name: "Stop trying" });
   await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
   await stop.press("Enter");
