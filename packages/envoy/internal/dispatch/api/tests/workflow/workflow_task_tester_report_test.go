@@ -959,7 +959,7 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": report.Placement{Workspace: "issue", PlaceKey: "default/test", Repository: apitest.SettlementRepo, Revision: apitest.TaskWorkflowHead}}}}},
 	}
-	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 2)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1}))
 	requireImportedTaskReportReplay(t, f.TaskWorkflowRig, binding, worker, old)
 	current := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
@@ -1014,8 +1014,8 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
 	defer end()
-	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.CommentCreated.Type(): 1}
-	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 3)
+	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.CommentCreated.Type(): 1, model.StepRecorded.Type(): 2}
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 5)
 	tally.Require(t, "after the import", want)
 	after := f.Workflow(t)
 	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {

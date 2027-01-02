@@ -189,7 +189,7 @@ func TestTaskDependencyKeepsAcceptedLegacyPassUntilBlockersChange(t *testing.T) 
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
 	check := func(pass, newWorkReady bool) {
 		t.Helper()
 		current := testserver.ReadDependencyWorkflow(t, rig)

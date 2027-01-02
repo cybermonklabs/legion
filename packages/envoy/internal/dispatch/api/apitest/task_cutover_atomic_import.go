@@ -21,3 +21,15 @@ func CheckImportReceipt(t *testing.T, response *httptest.ResponseRecorder, id, p
 		t.Fatalf("receipt = %+v, want import %s, plan %s and %d newly appended events", receipt, id, plan, events)
 	}
 }
+
+// LaunchedRuns answers how many of the attempts of an import an agent took up: the import appends
+// one step.recorded for each of them.
+func LaunchedRuns(attempts []map[string]any) int {
+	launched := 0
+	for _, attempt := range attempts {
+		if attempt["launches"] != nil {
+			launched++
+		}
+	}
+	return launched
+}

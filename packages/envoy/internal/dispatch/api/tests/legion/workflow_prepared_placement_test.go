@@ -144,7 +144,7 @@ func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, h
 func TestPreparedPlacementImportRoundTrip(t *testing.T) {
 	t.Parallel()
 	f := newPreparedPlacementFixture(t)
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	f.launchCount(t, 0)
 	contents := f.savedImport(t)
 	var saved struct {
@@ -180,7 +180,7 @@ func TestPreparedPlacementArchivedImportOmitsField(t *testing.T) {
 	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	delete(f.queued, "prepared_placement")
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	before := f.savedImport(t)
 	f.importWorkflow(t, 0)
 	if _, exists := f.readAttempt(t)["prepared_placement"]; exists || strings.Contains(before, `"prepared_placement"`) || before != f.savedImport(t) {
@@ -242,7 +242,7 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 				"handoff_id": handoff, "handoff_version": 1,
 			}
 			f.observePull(t, f.want.Repository, f.want.Revision, "open", &f.Issue.Key, true)
-			f.importWorkflow(t, 1)
+			f.importWorkflow(t, 2)
 			frozen := f.savedImport(t)
 			f.importWorkflow(t, 0)
 			got := f.readAttempt(t)
@@ -315,7 +315,7 @@ func TestImportedReportOfASupersededAttemptStaysHistory(t *testing.T) {
 		"report": map[string]any{"id": oldReport, "issue": f.Issue.Key, "run": superseded, "launch": 1,
 			"session": old.Token, "status": report.Applied, "summary": "Implemented an earlier version", "commit": apitest.PreparedFixtureI},
 	}}, f.body["attempts"].([]map[string]any)...)
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	f.importWorkflow(t, 0)
 	receipt := func(run, id string) (string, string) {
 		t.Helper()
@@ -390,7 +390,7 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newPreparedPlacementFixture(t)
-			f.importWorkflow(t, 1)
+			f.importWorkflow(t, 2)
 			f.launchCount(t, 0)
 			binding := f.binding(t)
 			issue := f.Issue.Key
@@ -496,7 +496,7 @@ func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
 			prepared := f.want
 			prepared.RepositoryID, prepared.PullID = apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
 			f.queued["prepared_placement"] = prepared
-			f.importWorkflow(t, 1)
+			f.importWorkflow(t, 2)
 			frozen := f.savedImport(t)
 			binding := f.binding(t)
 			path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
@@ -580,7 +580,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			prepared.RepositoryID, prepared.PullID = tc.imported.repository, tc.imported.pull
 			want.RepositoryID, want.PullID = tc.want.repository, tc.want.pull
 			f.queued["prepared_placement"] = prepared
-			f.importWorkflow(t, 1)
+			f.importWorkflow(t, 2)
 			binding := f.binding(t)
 			observedRepo := apitest.PreparedFixtureRepo
 			store := func(id identity) {
@@ -790,7 +790,7 @@ func TestAnImportedTesterCanReportWithOnlyItsLaunchPullID(t *testing.T) {
 	prepared := f.want
 	prepared.PullID = pullID
 	f.queued["prepared_placement"] = prepared
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	binding := f.binding(t)
 	worker := f.Worker(t, "session-prepared-tester")
 	binding.Session = worker.Token
@@ -833,7 +833,7 @@ func TestAnImportedTesterCanReportWithOnlyItsLaunchPullID(t *testing.T) {
 func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 	t.Parallel()
 	f := newPreparedPlacementFixture(t)
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	binding := f.binding(t)
 	path := "/runs/" + f.attempt + "/launches/1"
 	apitest.WantStatus(t, "confirm before observing the pull or starting the session", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
@@ -905,7 +905,7 @@ func TestPreparedPlacementReplaysItsPreMigrationConfirmation(t *testing.T) {
 	want := f.want
 	want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
 	f.queued["prepared_placement"] = want
-	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 2)
 	f.observePullWithIDs(t, want.Repository, want.Revision, "open", &f.Issue.Key, true, want.RepositoryID, want.PullID)
 	binding := f.binding(t)
 	binding.Session = f.Worker(t, "session-pre-migration-launch").Token

@@ -170,7 +170,7 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 							"pull_request": map[string]any{"repository": repo, "number": pull}}},
 					{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
 						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-next-attempt-merger").Token,
-							"binding_id": binding, "agent_key": "legion-next-attempt-merger", "placement": place(apitest.HeadCommit)}}}}}), importID, planID, 1)
+							"binding_id": binding, "agent_key": "legion-next-attempt-merger", "placement": place(apitest.HeadCommit)}}}}}), importID, planID, 3)
 			p := pullLaunches{rig: rig, repo: repo, pull: pull}
 			launch := func(number, head string, prepared bool) int {
 				t.Helper()
@@ -520,7 +520,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team, "attempts": attempts,
 				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
-			}), importID, planID, 1)
+			}), importID, planID, 2)
 			run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
 			step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))), map[string]any{
 				"role": "merger", "type": "", "agent": "legion-leg-leg-1-merger"})
@@ -535,7 +535,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 					"role": "merger", "legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart,
 					"launches": []map[string]any{{"number": 1, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
 						"agent_key": step["agent"], "session": rig.Worker(t, "session-continued-merger").Token, "placement": place}}},
-			}), importID, planID, 1)
+			}), importID, planID, 2)
 			apitest.WantStatus(t, "the daemon ends the continued launch 1 at a handoff",
 				rig.Call(t, http.MethodDelete, "/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
 			second, binding := p.launch(t, attempt, team, "2", "", apitest.HeadCommit)
@@ -756,7 +756,7 @@ func importConvertedPlan(t *testing.T, rig testserver.TaskWorkflowRig, team stri
 		"import_id": importID, "team_run": team,
 		"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
 		"attempts": attempts,
-	}), importID, planID, 1)
+	}), importID, planID, 1+apitest.LaunchedRuns(attempts))
 }
 
 type pullLaunches struct {

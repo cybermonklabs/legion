@@ -108,8 +108,8 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	rows, err := f.Database.Pool.Query(ctx, `
 		select id, issue_key, type from events
 		where issue_key = $1 and seq > $2 and actor->>'kind' = 'system'
-			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'comment.created'))
-		order by seq`, f.Issue.Key, before, model.CheckStatesActor.ID)
+			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'comment.created') or type = $4)
+		order by seq`, f.Issue.Key, before, model.CheckStatesActor.ID, model.StepRecorded.Type())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	if len(events) != delivery.CheckStatesSettledEventsForTest(&settled) {
 		t.Fatalf("task settlement published %d events but stored %d after sequence %d: %+v", delivery.CheckStatesSettledEventsForTest(&settled), len(events), before, events)
 	}
-	return events
+	return slices.DeleteFunc(events, func(event model.Event) bool { return event.Type == model.StepRecorded.Type() })
 }
 
 // TakeLegacyCIFix reads and takes failed work using the request shape of an older daemon.

@@ -792,7 +792,7 @@ func nameOtherFacts(t *testing.T, rig testserver.TaskWorkflowRig, id string) {
 func continueTheImport(t *testing.T, rig testserver.TaskWorkflowRig, continued testserver.TaskContinuation) {
 	t.Helper()
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
-		continued.Import, continued.Plan, 1)
+		continued.Import, continued.Plan, 2)
 }
 
 func TestAContinuedRunWhoseNewestLaunchHasNoSessionStopsInEveryRead(t *testing.T) {

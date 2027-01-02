@@ -177,7 +177,7 @@ func TestTaskReviewerReportReplaysImportedReceiptWithoutCommit(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": report.Placement{Workspace: "issue", PlaceKey: "default/review", Revision: apitest.TaskWorkflowHead}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
 	requireImportedTaskReportReplay(t, rig, binding, worker, old)
 	workflow := rig.Snapshot(t)
 	if len(workflow.Attempts) != 1 || workflow.Attempts[0].Decision != "pass" || workflow.Attempts[0].Report == nil ||
@@ -231,7 +231,7 @@ func TestImportedSideReviewFinishesWithoutDecidingEitherPull(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": sideWorker.Token, "binding_id": uuid.NewString(), "placement": placement("side", 77, sideHead)}}},
 		},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 3)
 	facts := report.Facts{Summary: "Reviewed the assigned pull.", Verdict: "pass", Commit: sideHead,
 		Body:        `{"head":"2222222222222222222222222222222222222222","review":"Reviewed #77."}`,
 		PullRequest: &report.ResultPullRequest{Repository: repo, Number: 77}}

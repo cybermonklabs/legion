@@ -62,7 +62,7 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 				{"id": "test", "role": "tester", "attests": []string{"work"}, "merges": false},
 			}},
 			"attempts": []map[string]any{work, test},
-		}), importID, planID, 1)
+		}), importID, planID, 3)
 		return f, work["id"].(string)
 	}
 	refuseTake := func(t *testing.T, f testserver.TaskSettlementFixture, what, team string, revision int64) {
@@ -164,7 +164,7 @@ func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
 			{"id": "next", "role": "planner", "needs": []string{"check"}},
 		}},
 		"attempts": []map[string]any{work, check},
-	}), importID, planID, 1)
+	}), importID, planID, 3)
 	w, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, issue)
 	if err != nil {
 		t.Fatal(err)

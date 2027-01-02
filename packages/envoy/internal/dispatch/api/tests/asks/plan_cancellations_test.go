@@ -719,7 +719,7 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "agent_key": worker.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": rig.Issue.Key,
 					"repository": apitest.DispositionRepo, "revision": head}}}}},
-	}), importID, plan, 1)
+	}), importID, plan, 2)
 	testserver.ActivateTaskTeamRun(t, rig, team)
 	read := func(label string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()

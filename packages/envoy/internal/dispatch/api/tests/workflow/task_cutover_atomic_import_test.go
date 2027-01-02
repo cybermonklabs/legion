@@ -118,7 +118,7 @@ func TestTaskCutoverReplaysAnImportWithARetiredPlanRole(t *testing.T) {
 			t.Fatalf("import created an automatic tester: %t, %v", automatic, err)
 		}
 	}
-	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 1)
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 3)
 	var savedRole *string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
 		select contents #>> '{plan,production_check_role}' from workflow_task_imports where issue_key = $1
@@ -206,7 +206,7 @@ func TestTaskCutoverImportRollsBackOnALateMismatchedReport(t *testing.T) {
 		t.Fatalf("failed import has %d launch and %d report rows, query error %v", launches, reports, err)
 	}
 	first := rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body(attemptID))
-	apitest.CheckImportReceipt(t, first, importID, planID, 1)
+	apitest.CheckImportReceipt(t, first, importID, planID, 2)
 	written := rig.Snapshot(t)
 	replay := rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body(attemptID))
 	apitest.CheckImportReceipt(t, replay, importID, planID, 0)
@@ -282,7 +282,7 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
 	current := rig.Snapshot(t).Attempts
 	if len(current) != 1 || current[0].ID != attempt || current[0].Report == nil ||
@@ -327,7 +327,7 @@ func TestAnImportedReportKeepsItsTextOnce(t *testing.T) {
 						"placement": map[string]any{"workspace": "issue", "place_key": "default/check"}}},
 					"report": converted}},
 			}
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
 			var stored string
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(historical_body, '') from workflow_run_reports
@@ -383,7 +383,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding, "retired": true,
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 2)
 	readCurrent := func(t *testing.T) {
 		t.Helper()
 		current := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the current exact report",
@@ -478,7 +478,7 @@ func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
 
 	forwardedKey := key
 	send := func() *httptest.ResponseRecorder {
@@ -620,7 +620,7 @@ func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/default"}}}}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 2)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 0)
 	type slot struct {
 		Key       string `json:"key"`
@@ -707,7 +707,7 @@ func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
 			"legacy_task": "default", "legacy_place": 2,
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/" + reviewTask}}}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	after, afterV2 := steps("read the steps after the import")
 	if !reflect.DeepEqual(after, before) || !reflect.DeepEqual(afterV2, beforeV2) {
 		t.Fatalf("the import changed the earlier step records:\nbefore %+v\nafter  %+v\nv2 before %+v\nv2 after  %+v", before, after, beforeV2, afterV2)
@@ -764,7 +764,7 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 			}},
 		}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, imported), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, imported), importID, planID, 2)
 	updated, err := rig.Database.Pool.Exec(t.Context(), `update workflow_task_slots set cancelled = true, cancel_reason = 'already cancelled'
 		where issue_key = $1 and task_key = $2`, issue, "default/"+testID)
 	if err != nil || updated.RowsAffected() != 1 {
@@ -938,7 +938,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 		"attempts": []map[string]any{{"id": attemptID, "task": "build", "team_run": team, "current": true,
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	const oldSession, newSession = "session-architect", "session-architect-replacement"
 	key := uuid.NewString()
 	put := func(session, requestKey, invocation string) *httptest.ResponseRecorder {
@@ -1061,7 +1061,7 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 				apitest.WantStatus(t, "a different team cannot continue", put(apitest.WithFields(body, map[string]any{
 					"attempt": apitest.WithFields(attempt, map[string]any{"team_run": uuid.NewString()}),
 				})), http.StatusConflict)
-				apitest.CheckImportReceipt(t, put(body), imported, plan, 1)
+				apitest.CheckImportReceipt(t, put(body), imported, plan, 2)
 				apitest.CheckImportReceipt(t, put(body), imported, plan, 0)
 				changed := apitest.WithFields(attempt, map[string]any{"launches": []map[string]any{apitest.WithFields(launch, map[string]any{"session": "another-session"})}})
 				apitest.WantStatus(t, "another session cannot replay the continuation", put(apitest.WithFields(body, map[string]any{"attempt": changed})), http.StatusConflict)
@@ -1116,7 +1116,7 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 				unborn := apitest.NextIssueKey(t, rig.Database, core.LegionProjectOfForTest(issue))
 				apitest.WantStatus(t, "another issue's report", put(apitest.WithFields(attempt, map[string]any{"report": apitest.WithFields(report, map[string]any{"issue": unborn})})), http.StatusConflict)
 			}
-			apitest.CheckImportReceipt(t, put(attempt), continuation.Import, continuation.Plan, 1)
+			apitest.CheckImportReceipt(t, put(attempt), continuation.Import, continuation.Plan, 2)
 			apitest.CheckImportReceipt(t, put(attempt), continuation.Import, continuation.Plan, 0)
 			if continuation.Handoff != "" {
 				var saved, session string

@@ -37,7 +37,7 @@ func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t
 		"attempts": []map[string]any{{"id": running, "task": "build", "team_run": team, "current": true,
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	testserver.ActivateTaskTeamRun(t, rig, team)
 	type workflow struct {
 		Plan     model.PlanRecord  `json:"plan"`
@@ -185,7 +185,7 @@ func TestTaskCutoverUnattestedImportsGainNoCheckerAndAnAddedReviewerHoldsDeliver
 		"attempts": []map[string]any{{"id": reviewing, "task": reviewID, "legacy_task": "build", "legacy_place": 2,
 			"team_run": uuid.NewString(), "current": true, "launches": []map[string]any{{"number": 1, "session": reviewer.Token,
 				"binding_id": uuid.NewString(), "placement": map[string]any{"workspace": "issue", "place_key": "default/" + reviewID}}}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	requireNoChecker(t, positional, "build", reviewID)
 
 	f := testserver.NewTaskSettlementFixture(t)
@@ -201,7 +201,7 @@ func TestTaskCutoverUnattestedImportsGainNoCheckerAndAnAddedReviewerHoldsDeliver
 			"launches": []map[string]any{{"number": 1, "session": implementer.Token, "agent_key": implementer.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": f.Issue.Key, "repository": apitest.SettlementRepo,
 					"pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead}}}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	requireNoChecker(t, f.TaskWorkflowRig, "work")
 
 	if uploaded := testserver.UploadIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", work+"\n:::plan_task{#review}\nReview the change.\n:::\n"); uploaded.ID != doc.ID {

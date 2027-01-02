@@ -86,7 +86,7 @@ func PrepareTaskContinuationOf(t *testing.T, rig TaskWorkflowRig, session string
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 		"import_id": continuation.Import, "team_run": team, "attempts": attempts,
 		"plan": map[string]any{"id": continuation.Plan, "source": "default", "generation": 1, "tasks": tasks},
-	}), continuation.Import, continuation.Plan, 1)
+	}), continuation.Import, continuation.Plan, 1+apitest.LaunchedRuns(attempts))
 	var ended, commits map[string]any
 	if tester == TesterPassed {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `insert into handoffs (issue_key, phase, version, body, author, step_session)

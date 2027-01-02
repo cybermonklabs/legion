@@ -92,7 +92,7 @@ func TestTaskCutoverImportContinuesReturnedWorkAtTheImplementer(t *testing.T) {
 					"previous_attempt": f.attempt, "role": "reviewer", "legacy_task": "i", "legacy_place": 2,
 				})
 			}
-			f.importWorkflow(t, 1)
+			f.importWorkflow(t, 2)
 			read := func() workflowstore.TaskWorkflow {
 				t.Helper()
 				return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the imported workflow",

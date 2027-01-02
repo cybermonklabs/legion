@@ -1919,7 +1919,7 @@ func checkImportedWorktreeLaunch(t *testing.T, role, kind string) {
 				"retired": true, "binding_id": uuid.NewString(), "placement": want}},
 		}},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, importBody), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, importBody), importID, planID, 2)
 	run := "/runs/" + attempt + "/launches/"
 	requirePlacement := func(number string, body report.Binding) {
 		t.Helper()
@@ -1990,7 +1990,7 @@ func TestContinuedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t 
 			"role": "implementer", "type": "implementation", "legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart,
 			"launches": []map[string]any{{"number": 1, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
 				"agent_key": step["agent"], "session": worker.Token, "placement": want}}},
-	}), importID, planID, 1)
+	}), importID, planID, 2)
 	path := "/runs/" + run.String() + "/launches/"
 	apitest.WantStatus(t, "retire the continued worker", rig.Call(t, http.MethodDelete, path+"1", rig.Daemon, nil), http.StatusOK)
 	body := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, run.String())}
@@ -2055,7 +2055,7 @@ func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
 				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 					"import_id": importID, "team_run": team, "attempts": attempts,
 					"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{definition}},
-				}), importID, planID, 1)
+				}), importID, planID, 2)
 				if source == "continuation" {
 					step := apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)))
 					rig.WriteStep(t, rig.Issue, attempt, step)
@@ -2063,7 +2063,7 @@ func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
 					imported["role"], imported["type"], imported["started_at"] = "implementer", "implementation", apitest.StepStart
 					apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
 						"import_id": importID, "plan_id": planID, "generation": 1, "start": 1, "attempt": imported,
-					}), importID, planID, 1)
+					}), importID, planID, 2)
 					apitest.WantStatus(t, "retire the continued worker", rig.Call(t, http.MethodDelete,
 						"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
 				}

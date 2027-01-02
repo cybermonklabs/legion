@@ -68,7 +68,7 @@ func importTimelineDefault(t *testing.T, rig testserver.TaskWorkflowRig, documen
 			}},
 		"attempts": attempts,
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 1+apitest.LaunchedRuns(attempts))
 	workflow := apitest.DecodeBody[report.TaskWorkflow](t, apitest.WantStatus(t, "read the imported workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if len(workflow.Tasks) != 1 || workflow.Tasks[0].Key != "default/default" || workflow.Tasks[0].Attempt != attemptID {

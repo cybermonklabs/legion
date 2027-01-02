@@ -198,7 +198,7 @@ func TestIssueTimelineEndsARunThatAnImportCarriedOn(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "start the issue", `update issues set status = 'in_progress' where key = $1`, rig.Issue.Key)
 	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, session).Token, testserver.TesterWithEmptyPlan)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
-		continued.Import, continued.Plan, 1)
+		continued.Import, continued.Plan, 2)
 	run := continued.Attempt["id"].(string)
 	type end struct {
 		Role    string     `json:"role"`

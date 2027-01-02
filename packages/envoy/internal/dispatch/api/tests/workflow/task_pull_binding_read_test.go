@@ -417,7 +417,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 				{"id": "unassigned", "role": "implementer", "merges": false},
 			}},
 		"attempts": attempts,
-	}), importID, planID, 1)
+	}), importID, planID, 1+apitest.LaunchedRuns(attempts))
 	if oldReport != "" {
 		if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports
 			where id = $1 and state = 'applied' and result_pull_request->>'pull_id' = $2::bigint::text`, oldReport,
