@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -1492,7 +1493,9 @@ func sendSightTaskRunAs(t *testing.T, rig *testserver.PrivateProjectRig, project
 	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: issue, TaskKey: task, Role: "implementer", Type: "implementation", Team: project,
 		Started: apitest.StepStart, Starts: []apitest.TaskRunStart{{Session: apitest.DaemonSessionOf(project)["id"].(string), Agent: "implementer"}}})
 	before := len(apitest.StepEventsOf(t, rig.Database, issue))
-	if err := usecases.SendRunRecords(t.Context(), rig.Deps); err != nil {
+	deps := rig.Deps
+	deps.Clock = clock.Real()
+	if err := usecases.SendRunRecords(t.Context(), deps); err != nil {
 		t.Fatal(err)
 	}
 	recorded := apitest.StepEventsOf(t, rig.Database, issue)
