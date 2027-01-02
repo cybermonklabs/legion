@@ -136,9 +136,6 @@ func checkCatchupStorage(in Inputs) error {
 			if subject == "" {
 				return fmt.Errorf("natslayout: catch-up's input gives %s an empty subject", stream)
 			}
-			if natsgrant.SubjectsOverlap(subject, bus.CatchupCensusSubject) {
-				return fmt.Errorf("natslayout: catch-up's input gives %s the subject %s, which reaches %s", stream, subject, bus.CatchupCensusSubject)
-			}
 			for _, other := range slices.Sorted(maps.Keys(captures)) {
 				if other == stream {
 					continue

@@ -36,12 +36,12 @@ It builds `packages/envoy/infra/scripts/early-provider-fixture`, the fixture dri
 
 - `pulumi plugin install`, as `packages/envoy/infra/docs/install.md` runs it, installs the archive's own plugin binary, and the command's `--version` prints the release's version.
 
-- The plugin's schema names `envoy-infra:index:declaredGraphDigest` and the custom resource `envoy-infra:index:CensusGate`, and no `envoy-infra:index:readLayoutStep`.
+- The plugin's schema names `envoy-infra:index:declaredGraphDigest` and the custom resource `envoy-infra:index:AccountGate`, and no `envoy-infra:index:readLayoutStep`.
 
 - `declaredGraphDigest` answers the reviewed digest of `accounts { A {} }`, and the reviewed other digest of `accounts { A {}, B {} }`.
   The driver states both digests as literals, computed apart from the code.
 
-- A preview of a live-mode `CensusGate` plans the gate's create and makes no Job, no credential mint, no hold read and no fixture request.
+- A preview of the `AccountGate` of a hub with accounts plans the gate's create and makes no Job, no delete and no fixture request.
   The fixture supplies its kubeconfig through encrypted Pulumi secret configuration; the program source holds only its configuration reference.
 
 - `envoy-infra census read`, against a broker route that refuses the hold read, exits 0 and prints one envelope of its run, attempt and commit, with no reading and the reason `hold_unreadable`.

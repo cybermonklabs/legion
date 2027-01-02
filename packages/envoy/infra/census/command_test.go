@@ -120,6 +120,43 @@ func TestCensusCommandReadsInputsAfterAWholeCommitID(t *testing.T) {
 	}
 }
 
+func TestProvenanceRefusalNamesTheFieldThatBreaksTheRule(t *testing.T) {
+	run := Provenance{RunID: "9007199254740993", Attempt: "2", Commit: strings.Repeat("a", 40)}
+	sha256Run := run
+	sha256Run.Commit = strings.Repeat("a", 64)
+	require.Nil(t, ProvenanceRefusal(run))
+	require.Nil(t, ProvenanceRefusal(sha256Run))
+	for _, row := range []struct {
+		field, value string
+	}{
+		{"runId", ""},
+		{"runId", "1x"},
+		{"runId", "-1"},
+		{"attempt", ""},
+		{"attempt", "0"},
+		{"attempt", "-1"},
+		{"attempt", "2.0"},
+		{"commit", ""},
+		{"commit", "ABC123"},
+		{"commit", strings.Repeat("A", 40)},
+		{"commit", strings.Repeat("g", 40)},
+		{"commit", strings.Repeat("a", 41)},
+		{"commit", strings.Repeat("a", 63)},
+		{"commit", strings.Repeat("a", 65)},
+		{"commit", strings.Repeat("A", 64)},
+		{"commit", strings.Repeat("g", 64)},
+	} {
+		t.Run(row.field+" "+row.value, func(t *testing.T) {
+			provenance := run
+			*map[string]*string{"runId": &provenance.RunID, "attempt": &provenance.Attempt, "commit": &provenance.Commit}[row.field] = row.value
+			refusal := ProvenanceRefusal(provenance)
+			require.NotNil(t, refusal)
+			require.Equal(t, row.field, refusal.Field)
+			require.Contains(t, refusal.Message, row.field)
+		})
+	}
+}
+
 type censusBrokenWriter struct{ short bool }
 
 func (writer censusBrokenWriter) Write(data []byte) (int, error) {

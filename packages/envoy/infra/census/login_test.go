@@ -17,7 +17,7 @@ func loginSample(t *testing.T) Reading {
 	reading, _, err := parseLog(string(log))
 	require.NoError(t, err)
 	reading.GuardLookbackNanos = "0"
-	require.Nil(t, evaluate(reading, nil, nil, nil))
+	require.Nil(t, evaluate(reading, nil))
 	require.Len(t, reading.Servers, 3)
 	return reading
 }

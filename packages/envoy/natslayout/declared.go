@@ -159,8 +159,8 @@ var whys = map[string]string{
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, " +
 		"since any requester beside it could aim an answer at one of those subjects.",
-	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
-		"and from CLIENTS, and serve catch-up's session calls from CLIENTS.",
+	ServingAccount: "Catch-up's answering identity alone, which writes no protected family: it stands apart from catch-up's storage " +
+		"and from CLIENTS, and serves catch-up's session calls from CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
@@ -570,7 +570,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 	p = append(p,
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
-		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),

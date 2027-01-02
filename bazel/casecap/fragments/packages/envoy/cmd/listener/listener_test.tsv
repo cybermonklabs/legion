@@ -120,8 +120,6 @@
 ["TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce"]	270
 ["TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim"]	270
 ["TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead"]	270
-["TestAHostListenerReadsNoSelectionMarker"]	270
-["TestAHostsListenerReadsTheStreamAndMakesNone"]	270
 ["TestAHubRoleClaimSendsNoRelayResume"]	270
 ["TestAHundredPublishesSendNoJetStreamAPIRequest"]	270
 ["TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest"]	270

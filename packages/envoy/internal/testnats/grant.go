@@ -33,17 +33,12 @@ func (g Grant) Config() string {
 
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
-	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
-}
-
-func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {
-	t.Helper()
 	var grant Grant
-	if err := json.Unmarshal(data, &grant); err != nil {
-		t.Fatalf("decode the grant fixture %s: %v", name, err)
+	if err := json.Unmarshal(listenerGrantFixture, &grant); err != nil {
+		t.Fatalf("decode the grant fixture %s: %v", ListenerGrantFixture, err)
 	}
 	if len(grant.Publish.Allow) == 0 || len(grant.Subscribe.Allow) == 0 {
-		t.Fatalf("the grant fixture %s allows no publish or no subscribe: a server reads an empty allow as everything", name)
+		t.Fatalf("the grant fixture %s allows no publish or no subscribe: a server reads an empty allow as everything", ListenerGrantFixture)
 	}
 	for _, rules := range []*GrantRules{&grant.Publish, &grant.Subscribe} {
 		for _, subjects := range [][]string{rules.Allow, rules.Deny} {

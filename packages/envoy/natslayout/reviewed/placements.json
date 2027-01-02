@@ -14,7 +14,6 @@
     "user": "catchup-store",
     "account": "CATCHUP_STORE"
   },
-  { "step": "first-hold", "kind": "catchup-census", "user": "service", "account": "SERVING" },
   {
     "step": "first-hold",
     "kind": "catchup-answer",
@@ -105,7 +104,6 @@
     "user": "catchup-store",
     "account": "CATCHUP_STORE"
   },
-  { "step": "containment", "kind": "catchup-census", "user": "service", "account": "SERVING" },
   {
     "step": "containment",
     "kind": "catchup-answer",

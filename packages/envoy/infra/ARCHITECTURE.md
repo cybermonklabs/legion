@@ -182,9 +182,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.
 
-- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
-  Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
-  Both modes use the same connection and guarded-window evaluator.
+- `envoy-infra census read`, `barrier-read` and `step-read` share one UID-fenced Job starter, and one evaluator of the connections and the guarded window.
 
 - `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
   It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.

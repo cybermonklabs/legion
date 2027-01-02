@@ -309,7 +309,7 @@ func TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount(t *testing
 			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
 		}
 	}
-	_, err = ParseNATSServices("catchup-census/-/*="+account, noIssuers)
+	_, err = ParseNATSServices("catchup/-/*="+account, noIssuers)
 	require.ErrorContains(t, err, "the kind one of")
 }
 

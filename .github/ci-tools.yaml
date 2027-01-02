@@ -629,8 +629,8 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
     mirror_member: gh_2.98.0_linux_arm64/bin/gh
 
-  # The docker provider plugin that //packages/envoy/infra/provider:provider_automation_test and
-  # its parts install. Its version is
+  # The docker provider plugin that //packages/envoy/infra/provider:provider_automation_test
+  # installs. Its version is
   # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`.
   # get.pulumi.com serves this tarball byte for byte, so the second source is that address and no
   # copy.

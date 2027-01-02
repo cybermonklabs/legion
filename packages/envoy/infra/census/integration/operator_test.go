@@ -31,7 +31,6 @@ func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 	operatorCensus := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
 	readerCLI := integrationCLI(t)
 	r := newRig(t)
-	gate := gateServer(t)
 	_, stranger, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -72,7 +71,7 @@ func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 			requireRouteAnswer(t, answers, tc.wantReads, tc.wantStatus, tc.wantRefusal)
 			reason := requireCensusReason(t, stdout, tc.wantReason, tc.wantMessage)
 			if tc.reader {
-				requireCLIOutputConsumers(t, gate, tc.name, stdout, reason)
+				requireCLIOutputDecodes(t, tc.name, stdout, reason)
 			}
 
 			require.Len(t, answers, tc.wantReads)

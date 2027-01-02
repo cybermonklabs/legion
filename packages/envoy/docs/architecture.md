@@ -2350,7 +2350,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
 Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside the existing copy GET.
-`natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
+`natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base that Dispatch shares.
 The [capability and deployment rules](../deploy/README.md#rolling-out-the-exact-copy-absence-proof) cover static rendering, callout renewal and account imports.
 Only a proven absence ends the tries: where the receipt stands, the frame is then acknowledged as `ci_copy_absent`, and any other session gets the message without its body.
 The leader's final state proves it in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.

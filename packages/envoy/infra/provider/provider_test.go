@@ -18,14 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func schemaJSON(t *testing.T) string {
+func providerServer(t *testing.T) integration.Server {
 	t.Helper()
 	prov, err := provider.New()
 	require.NoError(t, err)
 	server, err := integration.NewServer(t.Context(), "envoy-infra", semver.MustParse("0.0.1"),
 		integration.WithProvider(prov))
 	require.NoError(t, err)
-	resp, err := server.GetSchema(p.GetSchemaRequest{})
+	return server
+}
+
+func schemaJSON(t *testing.T) string {
+	t.Helper()
+	resp, err := providerServer(t).GetSchema(p.GetSchemaRequest{})
 	require.NoError(t, err)
 	return resp.Schema
 }
@@ -124,7 +129,6 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:NatsHub",
 		"envoy-infra:gcp:WebhookIntake",
 		"envoy-infra:host:Listener",
-		"envoy-infra:index:CensusGate",
 	})
 	require.Subset(t, slices.Collect(maps.Keys(s.Types)), []string{
 		"envoy-infra:aws:Authorization",
@@ -165,7 +169,6 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:host:Adopt",
 		"envoy-infra:host:Watchdog",
-		"envoy-infra:index:CensusLive",
 		"envoy-infra:nats:AuthCallout",
 		"envoy-infra:nats:Rules",
 	})
