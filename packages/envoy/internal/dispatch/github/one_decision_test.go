@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -269,7 +270,7 @@ func TestTheOlderFormsChangeOfARepositoryTakesItsLocksInOrder(t *testing.T) {
 		}
 		changed <- err
 	}()
-	if err := lockSnippetCachePublication(ctx, other); err != nil {
+	if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, other); err != nil {
 		t.Errorf("a publisher that cleaned up a proof takes the lock of the files: %v", err)
 	}
 	if err := other.Commit(ctx); err != nil {
