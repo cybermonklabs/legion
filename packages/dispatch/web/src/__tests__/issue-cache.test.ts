@@ -1,10 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { api } from "../api/client";
 import { mergeIssue } from "../api/issue-cache";
 import { issueQuery } from "../api/queries";
-import type { IssueDetails } from "../api/types";
 import { issue as fixture } from "../features/margin/margin-fixture";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 

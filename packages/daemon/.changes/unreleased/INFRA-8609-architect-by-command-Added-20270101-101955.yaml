@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `acp_roles` takes the architect. Its agent registers a plan, takes a task of another team and asks for the
+  verified close with the `dispatch` command. `dispatch read --issue` shows why an issue does not start. The daemon knows the agent by the
+  key that the launcher made for its process, and checks each request as before. On
+  Kubernetes the setting needs `runtime.kubernetes.agent_secrets`.
+time: 2027-01-01T10:19:55Z
+custom:
+  Issue: INFRA-8609

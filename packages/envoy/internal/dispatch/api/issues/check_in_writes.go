@@ -33,9 +33,12 @@ var (
 func issuePartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
+		core.JSONBodyInvalidRefusal,
 		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
 		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
 		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
+		core.AskMissingRefusal,
 		legionkit.RunReportForbiddenRefusal,
 		legionkit.RunReportConflictRefusal,
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -26,7 +27,7 @@ type priorityReaders struct {
 	caller *testserver.BrokerCaller
 }
 
-func newPriorityReaders(t *testing.T, f *testserver.SightFixture) priorityReaders {
+func newPriorityReaders(t *testing.T, f *routedrives.SightFixture) priorityReaders {
 	t.Helper()
 	readers := priorityReaders{rig: f.Rig, caller: testserver.NewBrokerCaller(t)}
 	listing := apitest.PersonScopedTokenAnswer(readers.caller.Jkt)
@@ -58,7 +59,7 @@ func seedPriorityWork(t *testing.T, handler http.Handler, project string) (advan
 	return advancing
 }
 
-func seedHiddenPriorities(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenPriorities(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	apitest.CreateTestPriority(t, tour.Handler, map[string]any{"id": outsiderPriority, "title": "Ship the reader"}, "alice")
 	seedPriorityWork(t, tour.Handler, apitest.SightHidden)
@@ -72,7 +73,7 @@ func seedHiddenPriorities(t *testing.T, tour *testserver.RouteTour, f *testserve
 // member reads of the other projects alone. Once no project is private all read the same.
 func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	handler := f.Rig.Handler
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": outsiderPriority, "title": "Ship the reader"}, "alice")
 	seen, hidden := seedPriorityWork(t, handler, apitest.SightSeen), seedPriorityWork(t, handler, apitest.SightHidden)
@@ -179,7 +180,7 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 // same issues, priority and acts without any of those. Once no project is private they read them too.
 func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSeeThroughItsAgent(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	apitest.CreateTestPriority(t, f.Rig.Handler, map[string]any{"id": outsiderPriority, "title": "Ship the reader"}, "alice")
 	claimed := apitest.SeedPriorityIssue(t, f.Rig.Handler, apitest.SightSeen, "Plum harvest", "in_progress", "", nil)
 	parked := apitest.SeedPriorityIssue(t, f.Rig.Handler, apitest.SightSeen, "Fig repair", "", "", nil)
