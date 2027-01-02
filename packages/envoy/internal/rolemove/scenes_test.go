@@ -464,7 +464,7 @@ func TestTheSecondLookTakesUnreadMessagesAlone(t *testing.T) {
 		if from == rolelease.SideService {
 			s.put(from, builder, "ended")
 			here.Change(isID("ended"), func(e *rolemove.Message, _ uint64) {
-				e.Outcome = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: e.Mailbox, Ended: rolelease.EndExpired}
+				e.Outcome = outcome(*e, rolelease.EndExpired, s.now)
 			})
 		}
 		for ended := false; !ended; {
@@ -754,6 +754,59 @@ func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
 	}
 }
 
+// TestWhatTheListenersLearnOfAHolderGoesOver has a holder that keeps its claim while the group moves. What the listeners do
+// not know of it takes nothing from the service.
+func TestWhatTheListenersLearnOfAHolderGoesOver(t *testing.T) {
+	t.Parallel()
+	sees := func(projects ...string) rolelease.Visibility {
+		return rolelease.Visibility{Known: true, Projects: projects}
+	}
+	limited := sees("ACME")
+	limited.Limited = true
+	for name, c := range map[string]struct {
+		person     string
+		sees       rolelease.Visibility
+		handsBack  bool
+		wantPerson string
+		want       rolelease.Visibility
+	}{
+		"another project":               {"digest", sees("BETA"), false, "digest", sees("BETA")},
+		"no project":                    {"digest", sees(), false, "digest", sees()},
+		"limited":                       {"digest", limited, false, "digest", limited},
+		"no view known":                 {"digest", rolelease.Visibility{}, false, "digest", sees("ACME")},
+		"another view and no person":    {"", sees("BETA"), false, "digest", sees("BETA")},
+		"another person and no view":    {"another", rolelease.Visibility{}, false, "another", sees("ACME")},
+		"handed back and nothing known": {"", rolelease.Visibility{}, true, "digest", sees("ACME")},
+	} {
+		s := served(t, rolelease.SideListener, 1)
+		has := func(change func(*rolelease.Holder)) {
+			h, revision := s.w.Listener.Holder(builder)
+			holder := *h.Lease.Holder
+			change(&holder)
+			h.Lease.Holder = &holder
+			s.w.Listener.SetHolder(h, revision)
+		}
+		has(func(h *rolelease.Holder) { h.Principal, h.Sees = "digest", sees("ACME") })
+		r := s.start(rolelease.SideService)
+		s.until(r, record(roles.GroupMoving))
+		if got, _ := s.w.Service.Holder(builder); got.Lease.Holder == nil || !slices.Equal(got.Lease.Holder.Sees.Projects, []string{"ACME"}) {
+			s.fail("%s: before the stop there stands %+v", name, got.Lease.Holder)
+		}
+		has(func(h *rolelease.Holder) {
+			h.Principal, h.Sees = c.person, c.sees
+			if c.handsBack {
+				h.HandedBackAt = start.Add(time.Minute)
+			}
+		})
+		s.ends(r, rolemove.EndDone)
+		h, _ := s.w.Service.Holder(builder)
+		got := h.Lease.Holder
+		if got == nil || got.Principal != c.wantPerson || got.Sees.Known != c.want.Known || got.Sees.Limited != c.want.Limited || !slices.Equal(got.Sees.Projects, c.want.Projects) || got.HandedBackAt.IsZero() == c.handsBack {
+			s.fail("%s: there stands %+v", name, got)
+		}
+	}
+}
+
 func TestASenderHearsOfAnEndInOneMoveAlone(t *testing.T) {
 	t.Parallel()
 	for name, fate := range fates {
@@ -781,6 +834,62 @@ func TestASenderHearsOfAnEndInOneMoveAlone(t *testing.T) {
 				s.fail("at the service wait %v", got)
 			}
 		})
+	}
+}
+
+// TestASenderHearsNoMoreThanTheServiceStillHasToTell has a way back, with a copy in the mailbox of which the role service
+// has noted an end and that it has not deleted yet.
+func TestASenderHearsNoMoreThanTheServiceStillHasToTell(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		ended string
+		copy  int
+		lost  bool
+		tells string
+	}{
+		"its age":                       {ended: rolelease.EndExpired, tells: rolelease.EndExpired},
+		"a refusal":                     {ended: rolelease.EndRefused, tells: rolelease.EndRefused},
+		"a receipt":                     {ended: rolelease.EndConfirmed},
+		"the age of an earlier copy":    {ended: rolelease.EndExpired, copy: -1},
+		"a refusal of an earlier copy":  {ended: rolelease.EndRefused, copy: -1},
+		"a receipt for an earlier copy": {ended: rolelease.EndConfirmed, copy: -1},
+		"the age of a later copy":       {ended: rolelease.EndExpired, copy: 1},
+		"a receipt in a lost mailbox":   {ended: rolelease.EndConfirmed, lost: true},
+	} {
+		for _, inTheStop := range []bool{false, true} {
+			s := served(t, rolelease.SideService, 2)
+			r := s.start(rolelease.SideListener)
+			if inTheStop {
+				s.until(r, record(roles.GroupMoving))
+			}
+			s.w.Service.Change(isID("m3"), func(e *rolemove.Message, _ uint64) {
+				e.Outcome = outcome(*e, c.ended, s.now)
+				e.Outcome.Sequence += uint64(c.copy)
+				if c.lost {
+					e.Outcome.Mailbox = "a mailbox before this one"
+				}
+			})
+			s.letterOf("m3").read = c.tells == "" && !c.lost
+			var told []string
+			for !s.step(r) {
+				for _, a := range r.last.Actions {
+					if r.waits && a.Kind == rolemove.ActionNotice {
+						told = append(told, a.Notice.Notice.Reason)
+					}
+				}
+			}
+			s.check()
+			tells, waits := []string{c.tells}, []string{"m2"}
+			if c.tells == "" {
+				tells = nil
+			}
+			if c.lost {
+				waits = append(waits, "m3")
+			}
+			if got := s.waiting(rolelease.SideListener); r.last.End != rolemove.EndDone || !slices.Equal(told, tells) || !slices.Equal(got, waits) {
+				s.fail("%s, in the stop: %v: the end is %q, the sender hears %q, and there wait %v", name, inTheStop, r.last.End, told, got)
+			}
+		}
 	}
 }
 

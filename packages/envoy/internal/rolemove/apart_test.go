@@ -340,21 +340,36 @@ func TestWhatASideTookBeforeTheFirstStoreWasLostStays(t *testing.T) {
 	}
 }
 
-// TestThePersonOfANewerHolderStaysAtTheService has the newer holder at the service. Its record goes to the listener first,
-// which does not learn the person from it.
-func TestThePersonOfANewerHolderStaysAtTheService(t *testing.T) {
+// TestWhatTheServiceKnowsOfANewerHolderStays has the newer holder at the service. Its record goes to the listener first,
+// which learns neither the person from it nor the context, and can learn by itself what the holder sees.
+func TestWhatTheServiceKnowsOfANewerHolderStays(t *testing.T) {
 	t.Parallel()
-	s := apart(t, 4, 5)
-	h, revision := s.w.Service.Holder(builder)
-	holder := *h.Lease.Holder
-	holder.Principal = "digest"
-	h.Lease.Holder = &holder
-	s.w.Service.SetHolder(h, revision)
-	if d := s.runs(s.start(rolelease.SideService)); d.End != rolemove.EndDone {
-		s.fail("%q: %s", d.End, d.Cause)
-	}
-	if got, _ := s.w.Service.Holder(builder); holderOf(got) != sessionB || got.Lease.Holder.Principal != "digest" {
-		s.fail("there stands %+v", got.Lease.Holder)
+	for _, learns := range []bool{false, true} {
+		s, project, context := apart(t, 4, 5), "ACME", strings.Repeat("ab", 32)
+		sees := func(side rolelease.Side, context string) {
+			h, revision := s.w.Side(side).Holder(builder)
+			holder := *h.Lease.Holder
+			holder.Context, holder.Sees = context, rolelease.Visibility{Known: true, Projects: []string{project}}
+			if side == rolelease.SideService {
+				holder.Principal = "digest"
+			}
+			h.Lease.Holder = &holder
+			s.w.Side(side).SetHolder(h, revision)
+		}
+		sees(rolelease.SideService, context)
+		r := s.start(rolelease.SideService)
+		s.until(r, atStep(rolemove.StepCutReceiving))
+		if learns {
+			project = "BETA"
+			sees(rolelease.SideListener, "")
+		}
+		if d := s.runs(r); d.End != rolemove.EndDone {
+			s.fail("%q: %s", d.End, d.Cause)
+		}
+		got, _ := s.w.Service.Holder(builder)
+		if h := got.Lease.Holder; holderOf(got) != sessionB || h.Principal != "digest" || h.Context != context || !slices.Equal(h.Sees.Projects, []string{project}) {
+			s.fail("there stands %+v", h)
+		}
 	}
 }
 
