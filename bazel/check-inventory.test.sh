@@ -141,6 +141,14 @@ with_head_checker_kept() {
   git -C "$1" checkout -q -- bazel/only_head.py
 }
 
+with_tracked_loop() {
+  local loop=$'bazel/loop ##[warning]from a file name\n::warning::from a file name'
+  with_base_checkers "$1"
+  ln -s . "$1/$loop"
+  git_fixture -C "$1" add -- "$loop"
+  git_fixture -C "$1" commit -q -m loop
+}
+
 checks=()
 start_check() {
   local name=$1 setup=$2
@@ -169,6 +177,7 @@ start_check mismatch with_base_checkers QUERY_NEEDS_MATCHING_CHECKER=1
 start_check changed-by-query with_base_checkers QUERY_CHANGES_CHECKER="$work/changed-by-query.query"
 start_check added-by-query with_base_checkers QUERY_ADDS_CHECKERS="$work/added-by-query.query"
 start_check head-added-by-query head_checkout QUERY_ADDS_CHECKERS="$work/head-added-by-query.query"
+start_check tracked-loop with_tracked_loop
 start_check leaves with_base_checkers INVENTORY_LEAVES=left.txt
 start_check leaves-early with_base_checkers INVENTORY_LEAVES="$work/leaves-early/left.txt"
 wait
@@ -311,6 +320,14 @@ refused_added_checkers "a head tree whose query adds checker files to the base's
 load head-added-by-query
 refused_added_checkers "the head whose query adds checker files" head-added-by-query
 
+load tracked-loop
+check "a head with a symlink loop under bazel/ fails the check (exit $status)" "$(is "$status" 1)"
+check "a head with a symlink loop under bazel/: the candidate tree is not checked" "$(is "$candidate_runs" 0)"
+check "a head with a symlink loop under bazel/: no workflow command from its name reaches the output" \
+  "$(is "$(has_match "$output" '##\[|::warning::')" false)"
+check "a head with a symlink loop under bazel/: the comparison is UNKNOWN" \
+  "$(has_line "$output" '::error::The checker of the change base: could not list the files under bazel/ in the candidate tree; comparison UNKNOWN.')"
+
 load leaves
 check "a candidate that changes during its run fails the check (exit $status)" "$(is "$status" 1)"
 check "a candidate that changes during its run is named" \
@@ -323,7 +340,10 @@ if ((FAIL > 0)); then
   for name in "${checks[@]}"; do
     printf '\n--- %s\n' "$name"
     load "$name"
-    printf 'exit %s\n%s\n' "$status" "$output"
+    while IFS= read -r line; do
+      line=${line//"##["/"##%5B"}
+      printf '| %s\n' "$line"
+    done <<< "exit $status"$'\n'"$output"
   done
 fi
 summary "check-inventory.sh's reuse of the captured rule graphs"

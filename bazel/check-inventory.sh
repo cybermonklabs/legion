@@ -256,7 +256,7 @@ holds_checker_files() {
     files+=("$file")
     expected+=("${blobs[$path]}")
   done < "$scratch/checkers"
-  (cd "$tree" && find -L bazel ! -type d -print0) | checker_paths | LC_ALL=C sort -z > "$scratch/tree-checkers" || return 1
+  (cd "$tree" && find -L bazel ! -type d -print0 2> /dev/null) | checker_paths | LC_ALL=C sort -z > "$scratch/tree-checkers" || return 2
   while IFS= read -r -d '' path; do
     if [[ -z ${replayed[$path]:-} ]]; then
       printf -v quoted ' %q' "$path"
@@ -367,8 +367,10 @@ SH
   if [[ $graph_rule != candidate_matches_head_tree ]]; then
     replace_checkers "$head_tree"
   fi
-  holds_checker_files "$head_tree" ||
-    unknown "the query of the candidate tree changed its checker files${added_checker_files:+ (it added$added_checker_files)}"
+  holds_checker_files "$head_tree" || case $? in
+    2) unknown 'could not list the files under bazel/ in the candidate tree' ;;
+    *) unknown "the query of the candidate tree changed its checker files${added_checker_files:+ (it added$added_checker_files)}" ;;
+  esac
   if [[ $checker != "$base" ]]; then
     replace_checkers "$base_tree"
   fi
