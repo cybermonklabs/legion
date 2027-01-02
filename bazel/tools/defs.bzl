@@ -12,7 +12,8 @@ the Debian-format tool repositories also record their resolved host library dige
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
 with-tools.sh, for a harness that runs tools. A checkout harness that runs Bun or Playwright over
-the workspace names bun_checkout, which publishes the declared install into that checkout first.
+the workspace names bun_checkout, which publishes the declared install into that checkout first,
+or, with source_tree, bun_checkout_store (below).
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -28,10 +29,14 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
 - env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE);
-- requires: tools a target must name beside this one, which tool_attributes enforces.
+- requires: tools a target must name beside this one, which tool_attributes enforces; a tuple
+  names tools of which the target names one.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
+from a workflow step. bun_checkout_store, for a target with source_tree, links the install store
+that a build action unpacked (@bun_checkout//:store) into the source tree's copy with
+bazel/bun/link-store.sh, which bazel/bun/runner.sh runs for a Bun test, so the run unpacks no
+archive. The go tool also holds //:go_work, the workspace and module files its go
 reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
@@ -67,6 +72,14 @@ TOOLS = {
             "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
         },
         data = ["//:bun_install_inputs"],
+    ),
+    "bun_checkout_store": struct(
+        files = {
+            "LEGION_BUN_CHECKOUT_STORE": "@bun_checkout//:members.txt",
+            "LEGION_BUN_LINK_STORE": "//bazel/bun:link-store.sh",
+        },
+        data = ["@bun_checkout//:store", "//:bun_install_inputs"],
+        requires = [("source_tree", "source_tree_git")],
     ),
     "carry_typescript": struct(
         files = {"LEGION_MOVES_TYPESCRIPT_KEY": "@carry_typescript//:install/key"},
@@ -322,8 +335,9 @@ def tools_refusal(tools):
     """Why a target may not name these tools together, or "" if all required tools are present."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
-            if needed not in tools:
-                return "tool %s needs %s beside it: name %s too" % (name, needed, needed)
+            choices = needed if type(needed) == "tuple" else (needed,)
+            if not [choice for choice in choices if choice in tools]:
+                return "tool %s needs %s beside it: name %s too" % (name, " or ".join(choices), choices[0])
     return ""
 
 def tool_attributes(tools):

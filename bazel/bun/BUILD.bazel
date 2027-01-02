@@ -13,6 +13,7 @@ exports_files(
         "check-optional-packages.mjs",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
+        "link-store.sh",
         "npm-archives.ts",
         "output.sh",
         "proof-sdk-offline.sh",

@@ -40,7 +40,8 @@ bun_output: the same build action for a command that writes a directory outside 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's declared store (or its archive for `store_in_copy`), and
+install reads), the install's declared store with bazel/bun/link-store.sh, which links it into
+the copy (or the store's archive for `store_in_copy`), and
 their package's own package.json, not every workspace's manifest: an edit to a field no install
 reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
 those of its package and those that read it by path, which name it. A deadline bounds
@@ -84,6 +85,7 @@ _PINS = [
 _INSTALL_STORE = "@bun_checkout//:store"
 _INSTALL_MEMBERS = "@bun_checkout//:members.txt"
 _INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
+_LINK_STORE = "//bazel/bun:link-store.sh"
 
 _MANIFESTS = {
     ".": "//:package.json",
@@ -268,7 +270,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if install:
         install_data = [install_file, "//:bun_install_key"] + manifest
         if not store_in_copy:
-            install_data.append(_INSTALL_STORE)
+            install_data += [_INSTALL_STORE, _LINK_STORE]
 
     named = {}
     case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []

@@ -130,6 +130,15 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
+# bun_checkout_store: link the declared install store, which a build action unpacked, into the
+# source tree's copy with bazel/bun/link-store.sh, as bazel/bun/runner.sh does for a Bun test, so
+# the run unpacks no archive.
+if [ -n "${LEGION_BUN_CHECKOUT_STORE:-}" ]; then
+  bash "${LEGION_BUN_LINK_STORE:?bun_checkout_store names bazel/bun/link-store.sh in LEGION_BUN_LINK_STORE}" \
+    "$LEGION_BUN_CHECKOUT_STORE" \
+    "${LEGION_TEST_CHECKOUT:?bun_checkout_store links the install into the source tree copy; the target names source_tree or source_tree_git}"
+fi
+
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
     export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST

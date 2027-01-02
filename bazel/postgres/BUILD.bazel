@@ -179,6 +179,17 @@ postgres_snapshot(
     client = True,
 )
 
+_DISPATCH_BUILDER = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate"
+
+# Dispatch's template, as dispatch_snapshot holds it, and the daemon's
+# (packages/daemon/internal/testpg/daemontemplate), for a test that runs both on one server.
+postgres_snapshot(
+    name = "dispatch_daemon_snapshot",
+    builder = "//packages/daemon/internal/testpg/cmd/buildtemplate",
+    builder_args = ["$(location %s)" % _DISPATCH_BUILDER],
+    builder_inputs = [_DISPATCH_BUILDER],
+)
+
 sh_binary(
     name = "build_cold_start_templates",
     srcs = ["build-cold-start-templates.sh"],
@@ -257,6 +268,13 @@ postgres_server(
     name = "server_dispatch",
     medium_shm_mib = 2048,
     snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_daemon",
+    medium_shm_mib = 2048,
+    snapshot = ":dispatch_daemon_snapshot",
     visibility = ["//visibility:public"],
 )
 

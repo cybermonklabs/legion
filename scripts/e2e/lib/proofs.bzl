@@ -10,7 +10,10 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 - nats-server 2.15.4, the release packages/envoy pins and the lib builds, in LEGION_E2E_NATS_BIN;
 - loopbackhost, which claims the broker's loopback address, in LEGION_E2E_LOOPBACKHOST;
 - the Envoy commands the proof declares, built by Bazel and named in its LEGION_TEST_BUILD_* runfiles;
-- a PostgreSQL server of the target's own (the postgres service, which sets LEGION_TEST_PG_DSN);
+- a PostgreSQL server of the target's own, which sets LEGION_TEST_PG_DSN: the postgres service, or
+  postgres_dispatch_daemon, which also holds Dispatch's migrated template and the daemon's, so a
+  scratch Dispatch of this build starts on a copy of the one and the driver clones the other, and
+  the run migrates neither;
 - the pinned jj, which the daemon's boot requires, and libpq for the loopback guard.
 
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
@@ -53,7 +56,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], services = ["postgres"], **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -65,10 +68,13 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       tools: tools beyond jj and loopback_libpq (bazel/tools/defs.bzl's TOOLS).
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
-      cli: run the checkout's Dispatch CLI with the declared Bun install.
+      cli: run the checkout's Dispatch CLI with the declared Bun install, which the run links from
+        the install store a build action unpacked (bun_checkout_store) and does not unpack itself.
       part: one part of the script, handed to it as its first argument. A proof without cli runs
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
+      services: the PostgreSQL service the run gets (bazel/go/services.bzl): postgres, or
+        postgres_dispatch_daemon for a driver whose scratch Dispatch runs this build's Dispatch.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -105,8 +111,10 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
                 "//packages/envoy-client:srcs",
             ] + declared,
             env = given,
-            services = ["postgres"],
-            tools = ["bun", "bun_checkout", "source_tree"] + tools,
+            services = services,
+            # tar: the scripts unpack archives (owner-steps-client.sh's older client) and had it
+            # on PATH from bun_checkout, which bun_checkout_store replaces.
+            tools = ["bun", "bun_checkout_store", "source_tree"] + ([] if "tar" in tools else ["tar"]) + tools,
             **kwargs
         )
         return
@@ -120,7 +128,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         deadline = deadline,
         data = declared,
         env = given,
-        services = ["postgres"],
+        services = services,
         tools = tools,
         **kwargs
     )
@@ -143,10 +151,12 @@ PARENT_WAITS_PARTS = [
     "listing-orders",
 ]
 
+# Each host (omp, claude) has a part of its own, so each part fits its 60 s on a loaded machine.
 OWNER_STEPS_CLIENT_PARTS = [
     "planned",
     "cancelled",
-    "hosts",
+    "hosts-omp",
+    "hosts-claude",
     "older",
 ]
 
@@ -265,6 +275,12 @@ def live_proofs():
             env = env,
             part = part,
             cli = True,
+            # Each part's scratch Dispatch runs this build's Dispatch (LEGION_TEST_BUILD_DISPATCH),
+            # so it can start on a copy of the service's migrated Dispatch template, and the driver
+            # clones the service's migrated daemon template. Under postgres, each run booted
+            # Dispatch to make the one (6 s idle, 13 s in a loaded CI job) and migrated the other
+            # (1.6 s idle, 7.3 s under load), of the 60 s deadline.
+            services = ["postgres_dispatch_daemon"],
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",

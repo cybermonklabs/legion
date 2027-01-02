@@ -3,6 +3,7 @@ package testpg
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/daemontemplate"
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -31,20 +33,10 @@ func PreparedName(t testing.TB) string {
 	return shared.PreparedName(t)
 }
 
-// ClonePrepared clones a prepared daemon database and loads this process's SQL checks from it.
+// ClonePrepared clones a prepared daemon database.
 func ClonePrepared(t testing.TB, prefix, name string) string {
 	t.Helper()
-	dsn := shared.ClonePrepared(t, prefix, name)
-	ctx := t.Context()
-	st, err := store.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the cloned template: %v", err)
-	}
-	defer st.Close()
-	if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
-		t.Fatal(err)
-	}
-	return dsn
+	return shared.ClonePrepared(t, prefix, name)
 }
 
 func CloneStore(t testing.TB, prefix string) *store.Store {
@@ -124,19 +116,44 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 	return ctx
 }
 
+// Main runs run with the daemon's template: where testdb.BazelTemplateEnv is 1, the template of the
+// Bazel snapshot that the test's server came from (daemontemplate.SnapshotName); else one that the
+// process makes with daemontemplate.Migrate.
 func Main(prefix string, run func() int) int {
-	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
-		st, err := store.Open(ctx, dsn)
+	steps := testdb.Steps{Migrate: daemontemplate.Migrate, Load: loadChecks}
+	if os.Getenv(testdb.BazelTemplateEnv) == "1" {
+		name, err := daemontemplate.SnapshotName()
 		if err != nil {
-			return fmt.Errorf("open the template database: %w", err)
+			fmt.Fprintf(os.Stderr, "testpg: name the template of the Bazel snapshot: %v\n", err)
+			return 1
 		}
-		defer st.Close()
-		if _, err := st.Migrate(ctx); err != nil {
-			return err
-		}
-		if err := st.BuildClaimIndexes(ctx); err != nil {
-			return err
-		}
-		return sqlcheck.Load(ctx, st.Pool())
-	}, func() int { return sqlcheck.Check(run) })
+		steps.Snapshot, snapshot = name, name
+	}
+	return shared.MainWith(prefix, steps, func() int { return sqlcheck.Check(run) })
+}
+
+// snapshot is the template of the Bazel snapshot that Main's process clones, or empty.
+var snapshot string
+
+// RequireBazelSnapshot fails t unless this process clones the template of the Bazel snapshot that
+// its server came from, so a test that needs the time the snapshot saves cannot quietly go back to
+// making a template of its own.
+func RequireBazelSnapshot(t testing.TB) {
+	t.Helper()
+	if snapshot == "" {
+		t.Fatalf("testpg: %s is not 1, so this process would make a template of its own, not clone the template of a Bazel snapshot: run it on the postgres_dispatch_daemon service (bazel/go/services.bzl)",
+			testdb.BazelTemplateEnv)
+	}
+	if name := PreparedName(t); name != snapshot {
+		t.Fatalf("testpg: this process clones %s, not %s, the template of the Bazel snapshot", name, snapshot)
+	}
+}
+
+func loadChecks(ctx context.Context, dsn string) error {
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("open a database of the template's form: %w", err)
+	}
+	defer st.Close()
+	return sqlcheck.Load(ctx, st.Pool())
 }
