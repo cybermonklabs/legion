@@ -16,7 +16,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE end-pod|lose-pod|suspend-pod|lose-saved
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -1385,7 +1385,7 @@ function withRoles(text: string, roles: string[]): string {
       `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
     );
   const line = `acp_roles: [${roles.join(", ")}]`;
-  const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
+  const [there] = /^acp_roles:.*\n(?: *- .*\n)*/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
   const own = roles.length > 0 ? `${line}${ownLine}\n` : "";
   const next =
@@ -2471,7 +2471,9 @@ async function selfTest() {
   same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
-  refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
+  const byLine = `acp_roles:\n  - implementer\n  - tester\n${programs}`;
+  same("a list with a role on each line", withRoles(byLine, []), `acp_roles: []\n${programs}`);
+  refused("a list cut over lines", () => withRoles(byLine.replace(/:\n.*\n/, ": [\n"), []));
 
   const field = (manager: string, operation: string, key = configKey) => ({
     manager,
