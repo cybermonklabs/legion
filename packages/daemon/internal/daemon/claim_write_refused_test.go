@@ -78,7 +78,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		name                 string
 		issue                string
 		role                 claim.Role
-		store                string
 		sqlstate, constraint string
 		err                  error
 		architect            string
@@ -88,11 +87,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 		{name: "the tree root's architect's own claim", issue: "LEGION-1", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint},
 		{name: "a child's own architect's claim", issue: "LEGION-2", role: claim.RoleArchitect, sqlstate: "23514", constraint: checkConstraint, architect: "LEGION-1"},
 		{name: "a phase worker's claim the store refused in Go", issue: "LEGION-2", role: claim.RoleTester, constraint: supervise.RuleInt4Fit, architect: "LEGION-2"},
-		{name: "a phase worker's retirement the store refused over another delivery", issue: "LEGION-2", role: claim.RoleReviewer,
-			store: "RetireDelivery", constraint: supervise.RuleOtherDelivery, architect: "LEGION-2",
-			err:     fmt.Errorf("retire delivery delivery-1: the row holds delivery delivery-2: %w", supervise.ErrOtherDelivery),
-			says:    []string{"The store call was RetireDelivery.", "the claim's row holds another delivery than the one the daemon retired"},
-			saysNot: []string{"before it sent a statement"}},
 		{name: "a phase worker's claim older than its row", issue: "LEGION-2", role: claim.RoleImplementer, constraint: supervise.RuleStaleWriter, architect: "LEGION-2",
 			err:     &supervise.RowRefusedError{Rule: supervise.RuleStaleWriter, Err: fmt.Errorf("put claim at generation 1: %w", store.ErrStaleWriter)},
 			says:    []string{"the claim's row is of a later launch generation, or that the claim's issue is in another tree than the write says"},
@@ -142,14 +136,10 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			case tc.sqlstate == "":
 				err = &supervise.RowRefusedError{Rule: tc.constraint, Err: errors.New("launch_failures 2147483648 does not fit an integer column")}
 			}
-			call := tc.store
-			if call == "" {
-				call = "PutClaim"
-			}
 			refusal := supervise.WriteRefusal{
 				Claim: supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
 					Role: tc.role, Generation: 3, State: supervise.StateQueued},
-				Store: call, Stored: supervise.StateIdle,
+				Store: "PutClaim", Stored: supervise.StateIdle,
 				SQLState: tc.sqlstate, Constraint: tc.constraint, Err: err,
 			}
 

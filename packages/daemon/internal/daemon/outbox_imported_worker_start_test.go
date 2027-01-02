@@ -198,5 +198,5 @@ func (c *archivedStartAuthority) ConfirmTaskLaunch(_ context.Context, issue, att
 	if issue != reconcileRoot || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != c.team || binding.BindingID == "" || binding.ReadinessRevision != 6 {
 		return report.Confirmation{}, errors.New("confirmation did not identify the original tester's task")
 	}
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}, TaskText: boundTaskText(binding)}, nil
 }

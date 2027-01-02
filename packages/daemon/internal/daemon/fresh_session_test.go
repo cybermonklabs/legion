@@ -39,7 +39,6 @@ type freshSessionRig struct {
 	operatorAPI http.Handler
 	implementer claim.Token
 	machine     *supervise.Machine
-	conn        *fake.Conn
 }
 
 const (
@@ -54,8 +53,7 @@ const (
 func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig {
 	t.Helper()
 	rig := newQueuedSessionRig(t, claimWrites, nil)
-	rig.conn = fake.NewConn()
-	rig.sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
+	rig.sup.deps.Conns.(*fake.Conns).Register(rig.implementer, fake.NewConn())
 	rig.must(supervise.RequestSpawn{Claim: rig.implementer})
 	rig.register(oldSession, oldSessionFile)
 	return rig
@@ -151,17 +149,11 @@ func (r *freshSessionRig) operator(method, target string, body any) *httptest.Re
 
 const refusal400 = "400 invalid_request_error: messages: unexpected role"
 
-func (r *freshSessionRig) refuseTurns(turns int) {
+func (r *freshSessionRig) refuseTurn() {
 	r.t.Helper()
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
-	for turn := 1; turn <= turns; turn++ {
-		_ = r.machine.Claim().Generation
-		r.must(supervise.StreamTurnStart{Claim: r.implementer})
-		r.must(supervise.StreamTurnEnd{Claim: r.implementer})
-		if got := r.machine.Claim(); got.State == supervise.StateFailed {
-			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns fails none", turn, got.Failure)
-		}
-	}
+	r.must(supervise.StreamTurnStart{Claim: r.implementer})
+	r.must(supervise.NewTriesSpent{Claim: r.implementer, Generation: r.machine.Claim().Generation, Turn: "turn-1", Detail: refusal400, CannotClear: true})
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
@@ -225,8 +217,8 @@ func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 	var kinds []string
 	for _, notice := range r.notices() {
 		kinds = append(kinds, notice.kind)
-		if !strings.Contains(notice.detail, "HTTP 400") {
-			r.t.Errorf("the %s notice's failure detail says %q, want the status the provider answered in it", notice.kind, notice.detail)
+		if !strings.Contains(notice.detail, refusal400) {
+			r.t.Errorf("the %s notice's failure detail says %q, want the provider's refusal %q in it", notice.kind, notice.detail, refusal400)
 		}
 	}
 	if want := []string{"worker-died"}; !slices.Equal(kinds, want) {
@@ -238,59 +230,32 @@ func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)
 
-	rig.refuseTurns(1)
+	rig.refuseTurn()
 
 	got := rig.machine.Claim()
 	if got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError ||
-		!strings.Contains(got.Failure, "cannot clear") || !strings.Contains(got.Failure, "HTTP 400") {
-		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming HTTP 400",
-			got.State, got.FailureCause, got.Failure)
-	}
-	if got.Session != oldSession {
-		t.Fatalf("the failed implementer records session %q holding, want its session and the task it owes kept", got.Session)
-	}
-	rig.wantsTheWorkerDiedAlone()
-	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the implementer was prompted %d times, want once: a provider error that cannot clear sends nothing again", len(prompts))
-	}
-}
-
-func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
-	t.Parallel()
-	rig := newFreshSessionRig(t, nil)
-	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
-	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
-	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-	if got := rig.machine.Claim(); got.State != supervise.StateIdle {
-		t.Fatalf("after its task's turn the implementer is %s holding, want it idle owing nothing", got.State)
-	}
-
-	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
-
-	got := rig.machine.Claim()
-	if got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError ||
-		!strings.Contains(got.Failure, "cannot clear") || !strings.Contains(got.Failure, "HTTP 400") {
-		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming HTTP 400",
-			got.State, got.FailureCause, got.Failure)
+		!strings.Contains(got.Failure, "cannot clear") || !strings.Contains(got.Failure, refusal400) {
+		t.Fatalf("the implementer is %s (%q, %q), want it failed by a provider error that cannot clear, naming %q",
+			got.State, got.FailureCause, got.Failure, refusal400)
 	}
 	if got.Session != oldSession {
 		t.Fatalf("the failed implementer records session %q, want %q kept for a retry", got.Session, oldSession)
 	}
 	rig.wantsTheWorkerDiedAlone()
+	if launches := launchesOf(rig.rt, rig.implementer); len(launches) != 1 {
+		t.Fatalf("the implementer was launched %d times, want once: a provider error that cannot clear starts nothing again", len(launches))
+	}
 }
 
 func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t, nil)
 	ctx := context.Background()
-	limit := rig.sup.deps.Limits.LaunchFailures
-
-	rig.refuseTurns(limit)
+	rig.refuseTurn()
 
 	if got := rig.machine.Claim(); got.State != supervise.StateFailed || got.Session != oldSession {
-		t.Fatalf("after its refused turns the implementer is %s on session %q with a refused run of, want failed with the refused session still recorded and a run of %d",
-			got.State, got.Session, limit)
+		t.Fatalf("after its refused turn the implementer is %s on session %q, want it failed with the refused session %q still recorded",
+			got.State, got.Session, oldSession)
 	}
 	rig.wantsTheWorkerDiedAlone()
 	spawned := len(rig.rt.CallsOf("Spawn"))
@@ -299,6 +264,7 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil {
 		t.Fatalf("the operator's retry: %v", err)
 	}
+	start := theOneStartRow(t, rig.pool, rig.issue.Key).row.ID
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
@@ -317,9 +283,8 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 		t.Fatalf("the retry spawned %+v, want no new agent", spawns[spawned:])
 	}
 	rig.register(oldSession, oldSessionFile)
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {
-		t.Fatalf("the resumed session was prompted %+v, want it to end with the phase task the claim owes and name no abandoned session", prompts)
+	if said, _ := wordsOfStart(t, rig.runner, start); !strings.Contains(said, phaseTask) || strings.Contains(said, "abandoned") {
+		t.Fatalf("the resumed session was told %q, want the phase task %q and no abandoned session", said, phaseTask)
 	}
 }
 
@@ -381,6 +346,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("retry --fresh-session of the stopped implementer = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
+	start := theOneStartRow(t, rig.pool, rig.issue.Key).row.ID
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
@@ -402,21 +368,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if got := rig.machine.Claim(); got.Session != newSession || got.Session == oldSession {
 		t.Fatalf("the retried implementer registered session %q, want the new %q", got.Session, newSession)
 	}
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
-		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
-	}
-	wantsAbandonment(t, prompts[1].Message, "retried it in a new session")
-}
-
-func wantsAbandonment(t *testing.T, prompt, why string) {
-	t.Helper()
-	for _, want := range []string{
-		oldSession, "abandoned", why,
-		"legion/" + "LEGION-208", "dispatch handoff-read --issue LEGION-208 --phase", "(plan, implement, test, review)",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the fresh session's first prompt does not name %q:\n%s", want, prompt)
-		}
+	if said, _ := wordsOfStart(t, rig.runner, start); !strings.Contains(said, phaseTask) {
+		t.Fatalf("the new session was told %q, want its phase's task %q", said, phaseTask)
 	}
 }

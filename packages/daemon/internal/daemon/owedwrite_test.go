@@ -310,6 +310,11 @@ func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 	return supervise.StreamTurnStart{Claim: r.token(role)}
 }
 
+func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
+	r.t.Helper()
+	return supervise.StreamTurnStart{Claim: r.token(role), Generation: 1 << 20}
+}
+
 func (r *owedWriteRig) held(role claim.Role) supervise.ClaimState {
 	r.t.Helper()
 	return r.machine(role).Claim().State
@@ -365,8 +370,12 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 	rig.block(claim.RoleArchitect)
 	rig.logs.Reset()
 	began := time.Now()
+	err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect))
 	elapsed := time.Since(began)
 
+	if err != nil {
+		t.Fatalf("the decision under the blocked store = %v, want the dropped event's own nil: a repair that fails must not drop the event behind it", err)
+	}
 	if elapsed < claimWrite {
 		t.Fatalf("the decision returned after %s, sooner than the %s bound: its write was never put to the store", elapsed, claimWrite)
 	}
@@ -382,6 +391,9 @@ func TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering(t
 
 	rig.answers()
 	rig.logs.Reset()
+	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
+		t.Fatalf("the decision after the database answered again = %v, want none", err)
+	}
 	if got := rig.stored(claim.RoleArchitect); got != supervise.StateWorking {
 		t.Fatalf("the row reads %s after the repair, want the working claim the machine holds", got)
 	}
@@ -401,9 +413,10 @@ func TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken(t *testing.T)
 	rig.owedTurnStart(claim.RoleArchitect)
 	rig.block(claim.RoleArchitect)
 
-	_ = rig.token(claim.RoleArchitect)
+	architect := rig.token(claim.RoleArchitect)
 	const decisions = 20
 	for range decisions {
+		rig.sup.post(architect, rig.nudge(claim.RoleArchitect))
 	}
 	testwait.Eventually(t, "the architect's machine to be deciding under the outage", func() bool {
 		return rig.machine(claim.RoleArchitect).Deciding() != nil
@@ -537,6 +550,9 @@ func TestTheOwedReportsReachTheDaemonOnceTheRepairLands(t *testing.T) {
 	}
 
 	rig.answers()
+	if err := rig.handle(claim.RoleArchitect, rig.nudge(claim.RoleArchitect)); err != nil {
+		t.Fatalf("the decision after the database answered again = %v, want none", err)
+	}
 	if got := rig.stored(claim.RoleArchitect); got != supervise.StateReady {
 		t.Fatalf("the architect's row reads %s after the repair, want ready", got)
 	}

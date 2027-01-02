@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -265,98 +264,7 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	})
 }
 
-func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	idle := ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)}
-	ready := func(r *acceptanceRig, id string, launch uint64) {
-		t.Helper()
-		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", id, intake.ClaimReady{Issue: r.issue.Key, Role: claim.RoleArchitect, Launch: launch},
-			ownerEngine(t, r.st, r.records, base)); err != nil {
-			t.Fatalf("apply the owner's ready %s: %v", id, err)
-		}
-	}
-	put := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) error {
-		t.Helper()
-		_, found, err := r.st.ReadClaim(r.ctx, r.token)
-		if err != nil || !found {
-			t.Fatalf("read the owner's claim: found %t, %v", found, err)
-		}
-		if confirmed {
-		}
-		return err
-	}
-	write := func(t *testing.T, r *acceptanceRig, confirmed bool, kept []byte) {
-		t.Helper()
-		if err := put(t, r, confirmed, kept); err != nil {
-			t.Fatalf("write the owner's claim with its owner-step task: %v", err)
-		}
-	}
-	t.Run("a relaunch that resumed the session", func(t *testing.T) {
-		t.Parallel()
-		r := newOwnerRig(t, idle)
-		write(t, r, true, nil)
-		ready(r, "ready-2", 2)
-		if told := r.told(); told != 0 {
-			t.Fatalf("the ready of the session that took the owner-step task queued %d owner-steps, want none", told)
-		}
-	})
-	t.Run("a fresh session", func(t *testing.T) {
-		t.Parallel()
-		r := newOwnerRig(t, idle)
-		write(t, r, true, nil)
-		r.exec(`update claims set session = 'ses-fresh' where token = $1`, string(r.token))
-		ready(r, "ready-2", 2)
-		if told := r.told(); told != 1 {
-			t.Fatalf("the ready of a fresh session queued %d owner-steps, want one", told)
-		}
-	})
-	t.Run("a task no turn confirmed records nothing", func(t *testing.T) {
-		t.Parallel()
-		r := newOwnerRig(t, idle)
-		write(t, r, false, nil)
-		var session string
-		if err := r.pool.QueryRow(r.ctx, `select owner_told_session from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
-			r.issue.Key).Scan(&session); err != nil {
-			t.Fatalf("read whom the owner step reached: %v", err)
-		}
-		if session != "" {
-			t.Fatalf("the write of an unconfirmed owner-step task recorded the step reached session %q, want nobody", session)
-		}
-	})
-	for held, pass := range longPasses {
-		t.Run("a task that holds a person's answer too, during a pass "+held, func(t *testing.T) {
-			t.Parallel()
-			r := newOwnerRig(t, idle)
-			answer := record.DecisionMark{Issue: r.issue.Key, Ref: "dispatch://" + r.issue.Key + "/ask/1", At: base,
-				Decision: record.DecisionAskAnswered, Actor: "user:alice"}
-			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.AddParkedDecision(ctx, tx, answer.Parked())
-			}); err != nil {
-				t.Fatalf("keep the person's answer: %v", err)
-			}
-			kept, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{answer}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, r, false, kept)
-			if err := duringAPass(t, r.st.Pool(), pass, func() error { return put(t, r, true, kept) }); err != nil {
-				t.Fatalf("confirm the owner's task: %v", err)
-			}
-			var owed int
-			var session string
-			if err := r.pool.QueryRow(r.ctx, `select (select count(*) from parked_decisions), owner_told_session from retained_runs
-				where issue = $1 and kind = 'step' and place = 5 and starts = 1`, r.issue.Key).Scan(&owed, &session); err != nil {
-				t.Fatalf("read what the task told: %v", err)
-			}
-			if owed != 0 || session == "" {
-				t.Fatalf("the confirmed task leaves %d answers owed and records the step reached session %q, want none owed and the owner's session", owed, session)
-			}
-		})
-	}
-}
-
-func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
+func TestALatePauseStopReplayKeepsTheNewerClaimAndWhomTheOwnerStepReached(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
 	r := newOwnerRig(t, ownerAt{state: supervise.StateQueued, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)})
@@ -365,6 +273,11 @@ func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
 		t.Fatalf("read the stopped owner's claim: found %t, %v", found, err)
 	}
 	stopped.BootRelaunchCancelled = true
+
+	newer := stopped
+	newer.Generation, newer.State = 2, supervise.StateIdle
+	newer.Session, newer.SessionFile = "ses-fresh", "/tmp/ses-fresh.jsonl"
+	newer.BootRelaunchCancelled = false
 
 	checkOwnerTold := func(when string) {
 		t.Helper()
@@ -379,15 +292,30 @@ func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
 			t.Fatalf("%s, the open owner step records launch %d and session %q, want launch 2 and session %q", when, launch, session, "ses-fresh")
 		}
 	}
+	if _, err := r.st.PutClaim(r.ctx, newer); err != nil {
+		t.Fatalf("write the newer owner's claim: %v", err)
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return markOwnerStepTold(ctx, tx, r.records, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1},
+			ownerToldMarkOf(newer.Generation, newer.Session))
+	}); err != nil {
+		t.Fatalf("mark the newer owner told of its step: %v", err)
+	}
 	checkOwnerTold("before replay")
 
+	if err := store.ReplayPauseStopWrite(r.ctx, pauseStopClaimOf(stopped), func(ctx context.Context) error {
+		_, err := r.st.PutClaim(ctx, stopped)
+		return err
+	}); err != nil {
+		t.Fatalf("replay the late pause stop: %v", err)
+	}
 	got, found, err := r.st.ReadClaim(r.ctx, r.token)
 	if err != nil || !found {
 		t.Fatalf("after replay, read the owner's claim: found %t, %v", found, err)
 	}
-	if got.Generation != 2 {
-		t.Fatalf("after replay, claim generation %d holds delivery, want generation 2 with confirmed delivery outbox:10 for issue generation 1",
-			got.Generation)
+	if got.Generation != newer.Generation || got.Session != newer.Session || got.State != newer.State || got.BootRelaunchCancelled {
+		t.Fatalf("after replay the claim is %s at generation %d in session %q, want the newer one: %s at generation %d in session %q",
+			got.State, got.Generation, got.Session, newer.State, newer.Generation, newer.Session)
 	}
 	checkOwnerTold("after replay")
 }

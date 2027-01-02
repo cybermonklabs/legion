@@ -309,13 +309,13 @@ func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, str
 func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name               string
-		bootBefore, queued bool
+		name             string
+		bootBefore, left bool
 	}{
 		{name: "imported between the boot's release and its relaunch"},
-		{name: "imported between the boot's release and its relaunch, with a queued task", queued: true},
+		{name: "imported between the boot's release and its relaunch, with a message of an earlier release", left: true},
 		{name: "imported by the boot before", bootBefore: true},
-		{name: "imported by the boot before, with a queued task", bootBefore: true, queued: true},
+		{name: "imported by the boot before, with a message of an earlier release", bootBefore: true, left: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -335,10 +335,10 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			}
 			launch := claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: generation}
 			proof := claim.TaskLaunchProof{TeamRun: p.dispatch.snapshot.Attempts[0].TeamRun, BindingID: "295aa217-de4a-4dcc-b399-bbfec8774b3b"}
-			told, imported := proof.BindingID, store.ImportedTaskProcess{TaskLaunch: launch, TaskLaunchProof: proof,
+			imported := store.ImportedTaskProcess{TaskLaunch: launch, TaskLaunchProof: proof,
 				Claim: string(worker), Session: session, Generation: generation}
-			if tc.queued {
-				told, _ = bootStoreQueuedDelivery, bootStoreQueuedDelivery
+			if tc.left {
+				leaveEarlierMessage(t, p.st, worker)
 			}
 			completeImport := func() {
 				t.Helper()
@@ -400,29 +400,54 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 
 			p.deliverSettled()
 			requireStarts("after the task pass", 1)
-			conn := fake.NewConn()
-			p.conns.Register(worker, conn)
+			p.conns.Register(worker, fake.NewConn())
 			p.sayReady(worker, m)
 			m.Wait()
 			p.deliverSettled()
 			m.Wait()
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != told {
-				t.Fatalf("the resumed agent was sent %+v, want delivery %s once", prompts, told)
-			}
+			p.wantTaskGiven(session, p.launch())
+			wantNoEarlierMessage(t, p.st, worker)
 			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
 			m.Wait()
 			requireStarts("after a pass over the running task", 1)
-			if again := conn.Prompts(); len(again) != 1 {
-				t.Fatalf("a pass over the running task sent %d prompts in all, want the one", len(again))
-			}
+			p.wantTaskGiven(session, p.launch())
 			if row := p.launch(); row.TaskLaunch != launch || row.Session != session || row.ProcessGeneration != generation+1 ||
 				row.ProcessLocator == nil || row.EndedAt != nil {
 				t.Fatalf("the served launch is %+v, want launch %d in session %s bound to generation %d", row, generation, session, generation+1)
 			}
 		})
+	}
+}
+
+func leaveEarlierMessage(t *testing.T, st *store.Store, worker claim.Token) {
+	t.Helper()
+	if _, err := st.Pool().Exec(t.Context(), `insert into pending_task_deliveries
+		(claim_token, delivery_id, task, queued_at, generation, phase, role, entry, plan_task)
+		values ($1, $2, 'Build it as the earlier release asked.', now() - interval '1 minute', 1, 'implementing', 'implementer', 1, 'build')`,
+		string(worker), bootStoreQueuedDelivery); err != nil {
+		t.Fatalf("leave %s the message of an earlier release: %v", worker, err)
+	}
+}
+
+func wantNoEarlierMessage(t *testing.T, st *store.Store, worker claim.Token) {
+	t.Helper()
+	var left int
+	if err := st.Pool().QueryRow(t.Context(), `select count(*) from pending_task_deliveries where claim_token = $1`, string(worker)).Scan(&left); err != nil {
+		t.Fatalf("read what an earlier release left %s: %v", worker, err)
+	}
+	if left != 0 {
+		t.Fatalf("%d messages of an earlier release stay with %s, want none: its start brings the work again", left, worker)
+	}
+}
+
+func (p *pacedLaunchRig) wantTaskGiven(session string, launches ...store.SavedTaskLaunch) {
+	p.t.Helper()
+	if held, text := sessionLaunches(p.t, p.st, session), p.dispatch.savedText(); !slices.Equal(held, bindingsOf(launches...)) || text == "" {
+		p.t.Fatalf("the session %q holds the launches %q and Dispatch saved the task text %q, want the launches %q and a text",
+			session, held, text, bindingsOf(launches...))
 	}
 }
 
@@ -482,13 +507,22 @@ func (d importingLaunchDispatch) ConfirmTaskLaunch(ctx context.Context, issue, a
 	for _, l := range held {
 		if !l.Retired && l.Number == number && l.BindingID == sent.BindingID && (sent.Session == "" || l.Session == sent.Session) &&
 			l.Placement.Repository == sent.Repository {
-			return report.Confirmation{ReportWriteRoute: l.ReportWriteRoute, Placement: l.Placement}, nil
+			return report.Confirmation{ReportWriteRoute: l.ReportWriteRoute, Placement: l.Placement, TaskText: d.saves(sent)}, nil
 		}
 	}
 	if stale {
 		return report.Confirmation{}, staleLaunch
 	}
 	return d.pacedLaunchDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, sent)
+}
+
+func (d importingLaunchDispatch) saves(sent report.Binding) *report.SavedTaskText {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if sent.TaskText != nil {
+		d.text = boundTaskText(sent)
+	}
+	return d.text
 }
 
 func (d importingLaunchDispatch) retire(end endSent, binding string) (report.Retirement, error) {
@@ -596,7 +630,7 @@ type importedBehindRelaunch struct {
 	importer *workflowRuntime
 }
 
-func newImportedBehindRelaunch(t *testing.T, tree, session string, generation uint64, change ...func(*supervise.Claim)) *importedBehindRelaunch {
+func newImportedBehindRelaunch(t *testing.T, tree, session string, generation uint64, left bool, change ...func(*supervise.Claim)) *importedBehindRelaunch {
 	t.Helper()
 	attempt := workflow.StepID(custodyTestIssue, 1, record.StepPlace{Task: "build", Kind: "step", Place: 1}, 0)
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo},
@@ -618,7 +652,7 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 	p.rt.ScriptPodRepository(worker, pacedLaunchRepo)
 	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, Issue: custodyTestIssue,
-		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation, ServingGeneration: 1,
+		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation,
 		Session: session, SessionFile: "/sessions/implementer.jsonl"}
 	left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
 	for _, edit := range change {
@@ -626,6 +660,9 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	}
 	if _, err := p.st.PutClaim(p.ctx, left); err != nil {
 		t.Fatal(err)
+	}
+	if left {
+		leaveEarlierMessage(t, p.st, worker)
 	}
 	if _, err := p.st.Pool().Exec(p.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 		select $1::text, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb || jsonb_build_object('claims', jsonb_agg(jsonb_build_object(
@@ -697,7 +734,7 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const session, generation = "ses-implementer", 3
-			p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation)
+			p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, false)
 			worker, launched := p.worker, p.launched
 			if tc.inFlight {
 				p.sup.deps.RetireBoundReports = func(context.Context, supervise.Claim) (supervise.ReportRetirement, error) {
@@ -719,23 +756,18 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 				t.Fatalf("the boot's relaunch left %+v, want session %s running at generation %d", c, session, generation+1)
 			}
 
-			conn := fake.NewConn()
-			p.conns.Register(worker, conn)
+			p.conns.Register(worker, fake.NewConn())
 			p.sayReady(worker, m)
 			m.Wait()
 			p.deliverSettled()
 			m.Wait()
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != imported.BindingID {
-				t.Fatalf("the resumed agent was sent %+v, want delivery %s once", prompts, imported.BindingID)
-			}
+			p.wantTaskGiven(session, imported)
 			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
 			m.Wait()
-			if again := conn.Prompts(); len(again) != 1 {
-				t.Fatalf("a pass over the running task sent %d prompts in all, want the one", len(again))
-			}
+			p.wantTaskGiven(session, imported)
 			if resumes, spawns := len(p.rt.CallsOf("Resume")), len(p.rt.CallsOf("Spawn")); resumes != 1 || spawns != 0 {
 				t.Fatalf("the runtime made %d resumes and %d spawns, want the boot's one resume alone", resumes, spawns)
 			}
@@ -750,27 +782,21 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgentThatRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, tree                                        string
-		starting, cleared, queued, turns, acked, reported bool
-		resultFirst                                       bool
+		name, tree                               string
+		starting, cleared, left, turns, reported bool
 	}{
 		{name: "in an issue that is its own tree", tree: custodyTestIssue},
 		{name: "in an issue of another issue's tree", tree: "LEGION-208"},
 		{name: "with a pass while the agent starts", tree: "LEGION-208", starting: true},
 		{name: "with the launch's generation cleared during the relaunch", tree: "LEGION-208", cleared: true},
-		{name: "with a queued task and a pass while the agent starts", tree: custodyTestIssue, starting: true, queued: true},
-		{name: "with a queued task whose turn the pass finds running", tree: custodyTestIssue, queued: true, turns: true},
-		{name: "with a queued task whose turn the pass finds running and whose result comes first", tree: custodyTestIssue, queued: true, turns: true, resultFirst: true},
-		{name: "with a queued task that the pass finds before its turn", tree: custodyTestIssue, queued: true, turns: true, acked: true},
-		{name: "with a queued task that is reported in its turn", tree: custodyTestIssue, queued: true, turns: true, reported: true},
+		{name: "with a message of an earlier release and a pass while the agent starts", tree: custodyTestIssue, starting: true, left: true},
+		{name: "with a turn that the pass finds running", tree: custodyTestIssue, left: true, turns: true},
+		{name: "with a report in the turn that the pass finds running", tree: custodyTestIssue, left: true, turns: true, reported: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const lost, session, generation = "ses-earlier", "ses-implementer", 3
-			p := newImportedBehindRelaunch(t, tc.tree, lost, generation, func(c *supervise.Claim) {
-				if tc.queued {
-				}
-			})
+			p := newImportedBehindRelaunch(t, tc.tree, lost, generation, tc.left)
 			p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 			if tc.cleared {
 				p.rt.OnResume = func(context.Context) error {
@@ -801,18 +827,13 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 			}
 			stops := len(p.rt.CallsOf("Stop"))
 
-			conn := fake.NewConn()
-			p.conns.Register(p.worker, conn)
+			p.conns.Register(p.worker, fake.NewConn())
 			if tc.starting {
 				p.deliverSettled()
 				m.Wait()
 			}
 			p.sayReady(p.worker, m)
 			m.Wait()
-			if tc.acked {
-				p.deliverSettled()
-				m.Wait()
-			}
 			if tc.turns {
 				if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 					t.Fatal(err)
@@ -820,49 +841,38 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				p.deliverSettled()
 				m.Wait()
 				if c := m.Claim(); c.State != supervise.StateWorking {
-					t.Fatalf("the pass left the agent in its turn %+v, want it working on delivery %s", c, bootStoreQueuedDelivery)
+					t.Fatalf("the pass left the agent in its turn %+v, want it working", c)
 				}
 				if bound := p.launched(); bound.Launch != generation+1 || bound.ProcessGeneration != running.Generation {
 					t.Fatalf("the launch of the agent in its turn is %+v, want launch %d bound to its process %d", bound, generation+1, running.Generation)
 				}
-				asked := conn
-				conn = fake.NewConn()
-				p.conns.Register(p.worker, conn)
+				p.wantTaskGiven(session, p.launched())
 				var idles *atomic.Int64
 				if !tc.reported {
 					p.w.life = p.ctx
 					idles = countIdleReports(p.sup, p.w)
 				}
-				ends := []supervise.Event{
-					supervise.StreamTurnEnd{Claim: p.worker},
-				}
-				if tc.resultFirst {
-					slices.Reverse(ends)
-				}
-				for _, ended := range ends {
-					if err := m.Handle(p.ctx, ended); err != nil {
-						t.Fatal(err)
-					}
+				if err := m.Handle(p.ctx, supervise.StreamTurnEnd{Claim: p.worker}); err != nil {
+					t.Fatal(err)
 				}
 				if !tc.reported {
-					testwait.Receive(t, "the pass that the end of the queued task wakes", p.applied)
+					testwait.Receive(t, "the pass that the end of the turn wakes", p.applied)
 					if n := idles.Load(); n != 1 {
-						t.Fatalf("the end of the queued task reported the claim idle %d times, want once", n)
+						t.Fatalf("the end of the turn reported the claim idle %d times, want once", n)
 					}
 					p.sup.OnDurableState(nil)
 				}
 				m.Wait()
-				if prompts := asked.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != bootStoreQueuedDelivery {
-					t.Fatalf("the agent in its turn was sent %+v, want delivery %s alone", prompts, bootStoreQueuedDelivery)
-				}
 			}
 			if tc.reported {
+				before := p.launched()
 				p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{ID: "report"} })
 				p.deliverSettled()
 				m.Wait()
-				if prompts := conn.Prompts(); len(prompts) != 0 {
-					t.Fatalf("the agent whose task is reported was sent %+v, want nothing", prompts)
+				if after := p.launched(); after.TaskLaunch != before.TaskLaunch {
+					t.Fatalf("the agent whose task is reported holds launch %+v, want no launch after %+v", after, before)
 				}
+				p.wantTaskGiven(session, before)
 				return
 			}
 			if !tc.turns {
@@ -870,17 +880,16 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				m.Wait()
 			}
 			served := p.launched()
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != served.BindingID || served.BindingID == imported.BindingID {
-				t.Fatalf("the agent that runs was sent %+v, want delivery %s of a launch after %s once", prompts, served.BindingID, imported.BindingID)
+			p.wantTaskGiven(session, served)
+			if served.BindingID == imported.BindingID {
+				t.Fatalf("the agent that runs holds the launch %s of the lost session, want one after it", served.BindingID)
 			}
 			if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 				t.Fatal(err)
 			}
 			p.deliverSettled()
 			m.Wait()
-			if again := conn.Prompts(); len(again) != 1 {
-				t.Fatalf("a pass over the running task sent %d prompts in all, want the one", len(again))
-			}
+			p.wantTaskGiven(session, served)
 			if ended, err := p.st.ReadTaskLaunch(p.ctx, imported.TaskLaunch, imported.TeamRun); err != nil || ended.EndedAt == nil || ended.Session != lost {
 				t.Fatalf("the launch of the lost session is %+v, %v; want it ended in session %s", ended, err, lost)
 			}
@@ -905,8 +914,7 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 func newLaunchThatDispatchNeverGot(t *testing.T) (*importedBehindRelaunch, *supervise.Machine, store.SavedTaskLaunch) {
 	t.Helper()
 	const imported = 3
-	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", imported, func(c *supervise.Claim) {
-	})
+	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", imported, true)
 	p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	m := p.relaunch()
 	if err := p.importWorkflow(); err != nil {
@@ -936,6 +944,10 @@ func newLaunchThatDispatchNeverGot(t *testing.T) (*importedBehindRelaunch, *supe
 	if unknown.Launch != imported+1 || unknown.ProcessGeneration != running.Generation || unknown.EndedAt != nil {
 		t.Fatalf("the launch of the process that ended in its turn is %+v, want launch %d bound to generation %d", unknown, imported+1, running.Generation)
 	}
+	p.dispatch.change(func() {
+		attempt := &p.dispatch.snapshot.Attempts[0]
+		attempt.Launches = slices.DeleteFunc(slices.Clone(attempt.Launches), func(l dispatch.WorkflowLaunch) bool { return l.Number == unknown.Launch })
+	})
 	if launches := p.held(); len(launches) != 1 || launches[0].Number != imported || !launches[0].Retired {
 		t.Fatalf("Dispatch holds launches %+v, want launch %d alone, retired", launches, imported)
 	}
@@ -1029,24 +1041,8 @@ func TestATaskStartsAgainAfterLaunchesThatDispatchNeverGotOrGotLate(t *testing.T
 					}
 				}
 			})
-			conn := fake.NewConn()
-			p.conns.Register(p.worker, conn)
+			p.conns.Register(p.worker, fake.NewConn())
 			p.sayReady(p.worker, m)
-			m.Wait()
-			p.deliverSettled()
-			m.Wait()
-			told := conn.Prompts()
-			if len(told) != 1 {
-				t.Fatalf("the agent of the new process was first sent %+v, want the notice of its relaunch", told)
-			}
-			for _, ev := range []supervise.Event{
-				supervise.StreamTurnStart{Claim: p.worker},
-				supervise.StreamTurnEnd{Claim: p.worker},
-			} {
-				if err := m.Handle(p.ctx, ev); err != nil {
-					t.Fatal(err)
-				}
-			}
 			m.Wait()
 			p.deliverSettled()
 			m.Wait()
@@ -1054,8 +1050,8 @@ func TestATaskStartsAgainAfterLaunchesThatDispatchNeverGotOrGotLate(t *testing.T
 			if served.Launch != tc.want || served.ProcessGeneration != m.Claim().Generation || served.EndedAt != nil {
 				t.Fatalf("the served launch is %+v, want launch %d bound to generation %d", served, tc.want, m.Claim().Generation)
 			}
-			if prompts := conn.Prompts(); len(prompts) != 2 || prompts[1].DeliveryID != served.BindingID {
-				t.Fatalf("the agent was sent %+v, want delivery %s once after the notice", prompts, served.BindingID)
+			if session := m.Claim().Session; served.Session != session || p.dispatch.savedText() == "" {
+				t.Fatalf("the served launch is in session %q with the saved text %q, want the running session %q and a text", served.Session, p.dispatch.savedText(), session)
 			}
 			launches := p.held()
 			last := launches[len(launches)-1]
@@ -1232,7 +1228,7 @@ func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const session, generation = "ses-implementer", 3
-			p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, func(c *supervise.Claim) {
+			p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, false, func(c *supervise.Claim) {
 				c.State = supervise.StateQueued
 				if tc.stopped {
 					c.StoppedStartRow = -1
@@ -1287,15 +1283,12 @@ func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(
 				}
 				return
 			}
-			conn := fake.NewConn()
-			p.conns.Register(p.worker, conn)
+			p.conns.Register(p.worker, fake.NewConn())
 			p.sayReady(p.worker, m)
 			m.Wait()
 			p.deliverSettled()
 			m.Wait()
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != imported.BindingID {
-				t.Fatalf("the resumed agent was sent %+v, want delivery %s once", prompts, imported.BindingID)
-			}
+			p.wantTaskGiven(session, imported)
 			if resumes, spawns := len(p.rt.CallsOf("Resume")), len(p.rt.CallsOf("Spawn")); resumes != 1 || spawns != 0 {
 				t.Fatalf("the runtime made %d resumes and %d spawns, want one resume alone", resumes, spawns)
 			}
@@ -1309,7 +1302,7 @@ func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(
 func TestAnImportedTaskWithARefusedResumeRestartsInItsSavedSession(t *testing.T) {
 	t.Parallel()
 	const session, generation = "ses-implementer", 3
-	p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, func(c *supervise.Claim) {
+	p := newImportedBehindRelaunch(t, custodyTestIssue, session, generation, false, func(c *supervise.Claim) {
 		c.State = supervise.StateQueued
 	})
 	search := &launchSearches{Runtime: p.rt}
@@ -1413,8 +1406,7 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	if err != nil || ended.EndedAt == nil {
 		t.Fatalf("once the runtime said its process ended the launch is %+v, %v, want it ended", ended, err)
 	}
-	conn := fake.NewConn()
-	p.conns.Register(first.Claim, conn)
+	p.conns.Register(first.Claim, fake.NewConn())
 	if m.Claim().Session != session {
 		p.sayReady(first.Claim, m)
 		m.Wait()
@@ -1425,9 +1417,7 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	if served.Launch != first.Launch+1 || served.Session != session || served.EndedAt != nil {
 		t.Fatalf("the served launch is %+v, want launch %d in session %s", served, first.Launch+1, session)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != served.BindingID {
-		t.Fatalf("the agent in the fresh session was sent %+v, want delivery %s once", prompts, served.BindingID)
-	}
+	p.wantTaskGiven(session, served)
 }
 
 // TestTheLaunchAfterALostSessionKeepsItsTasksBranch: an agent's session is lost and its process runs on,
@@ -1448,7 +1438,7 @@ func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", 3)
+			p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", 3, false)
 			p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 			m := p.relaunch()
 			if err := p.importWorkflow(); err != nil {
@@ -1464,8 +1454,7 @@ func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
 				place.PlaceKey = custodyTestIssue
 				launch.Placement = &place
 			})
-			conn := fake.NewConn()
-			p.conns.Register(p.worker, conn)
+			p.conns.Register(p.worker, fake.NewConn())
 			p.sayReady(p.worker, m)
 			m.Wait()
 			p.deliverSettled()
@@ -1481,11 +1470,7 @@ func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
 			if !reflect.DeepEqual(stored, tc.named) {
 				t.Errorf("the launch after the lost session is stored with branch %s, want %s", branchText(stored), branchText(tc.named))
 			}
-			prompts := conn.Prompts()
-			if len(prompts) != 1 {
-				t.Fatalf("the agent was sent %d tasks, want one: %+v", len(prompts), prompts)
-			}
-			_, raw, marked := strings.Cut(prompts[0].Message, "\n\nTask report identity: ")
+			_, raw, marked := strings.Cut(p.dispatch.savedText(), "\n\nTask report identity: ")
 			var identity reportTaskIdentity
 			if err := json.Unmarshal([]byte(raw), &identity); !marked || err != nil || identity.Branch != tc.want {
 				t.Errorf("the brief after the lost session has the task identity %s (%v), want branch %q", raw, err, tc.want)
@@ -1504,7 +1489,7 @@ func branchText(branch *string) string {
 func TestALaunchIsNotReservedForAProcessItsClaimNoLongerRuns(t *testing.T) {
 	t.Parallel()
 	const generation = 3
-	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", generation)
+	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", generation, false)
 	p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	running := p.relaunch().Claim()
 	if err := p.importWorkflow(); err != nil {

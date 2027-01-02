@@ -175,7 +175,7 @@ func (r *builderRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
 }
 
-func (r *builderRig) run() {
+func (r *builderRig) run() []int64 {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
 		where kind = 'supervise' and payload->>'op' = 'start' and id > $1 order by id`, r.ran)
@@ -192,19 +192,13 @@ func (r *builderRig) run() {
 	if len(queued) == 0 {
 		r.t.Fatalf("no start row past row %d: the builder wrote none", r.ran)
 	}
+	ran := make([]int64, 0, len(queued))
 	for _, row := range queued {
-		row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-		if err := r.runner.execute(r.ctx, row); err != nil {
-			r.t.Fatalf("run the start row %d of %s: %v", row.ID, row.Issue, err)
-		}
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
-		}); err != nil {
-			r.t.Fatalf("finish the start row %d: %v", row.ID, err)
-		}
-		r.ran = row.ID
+		runLeased(r.t, r.runner, row.ID)
+		ran, r.ran = append(ran, row.ID), row.ID
 	}
 	r.settle()
+	return ran
 }
 
 func (r *builderRig) settle() {
@@ -253,34 +247,14 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 		r.handle(issue, role, ev)
 	}
 	if got := r.claimOf(issue, role).State; !supervise.SaidReady(got) {
-		r.t.Fatalf("%s's %s after its ready is %s, want a claim that can be prompted", issue, role, got)
+		r.t.Fatalf("%s's %s after its ready is %s, want a claim that takes a message", issue, role, got)
 	}
 }
 
-func (r *builderRig) delivered(issue string, role claim.Role) []string {
+func (r *builderRig) wantNothingWaits(issue string) {
 	r.t.Helper()
-	conn, ok := r.workers[r.token(issue, role)]
-	if !ok {
-		return nil
-	}
-	var ids []string
-	for _, prompt := range conn.Prompts() {
-		ids = append(ids, prompt.DeliveryID)
-	}
-	return ids
-}
-
-func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
-	r.t.Helper()
-	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
-		r.t.Errorf("%s's %s was prompted with %v, want its task %s once", issue, role, got, id)
-	}
-}
-
-func (r *builderRig) wantNothingSent(issue string, role claim.Role) {
-	r.t.Helper()
-	if got := r.delivered(issue, role); len(got) != 0 {
-		r.t.Errorf("%s's %s was prompted with %v, want nothing sent", issue, role, got)
+	if waits := outboxRowsOfKind(r.t, r.pool, issue, record.OutboxKindAgentMessage); waits != 0 {
+		r.t.Errorf("%d messages wait for the agents of %s, want none", waits, issue)
 	}
 }
 
@@ -307,9 +281,16 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 	r.apply("ask-answered", intake.DispatchAskClosed{Key: builderWaitingRoot, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: alice, Mark: record.EventMark{Seq: 11}})
 	r.apply("tick", intake.ControllerTick{})
-	r.run()
+	start := theOneStartRow(r.t, r.pool, builderWaitingRoot)
+	if start.role != claim.RoleArchitect || start.stands != "" {
+		r.t.Fatalf("admission wrote the start %+v, want the architect's, naming no phase", start)
+	}
+	ran := r.run()
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
-
+	said, _ := wordsOfStart(r.t, r.runner, ran[0])
+	if ref := fmt.Sprintf("dispatch://%s/ask/%s", builderWaitingRoot, ask); len(ran) != 1 || said == "" || strings.Contains(said, ref) {
+		r.t.Fatalf("the starts %v told the architect %q, want one start's words, which leave the answer of %s to the catch-up", ran, said, ref)
+	}
 }
 
 type phaseTaskBoard struct {
@@ -320,6 +301,7 @@ type phaseTaskBoard struct {
 	attempt        string
 	team           string
 	confirmed      map[uint64]report.Binding
+	texts          map[uint64]*report.SavedTaskText
 	retiredThrough uint64
 }
 
@@ -334,7 +316,10 @@ func (b *phaseTaskBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt s
 			key, binding, b.retiredThrough, err)
 	}
 	b.confirmed[number] = binding
-	return report.Confirmation{Placement: &b.placement}, nil
+	if binding.TaskText != nil {
+		b.texts[number] = boundTaskText(binding)
+	}
+	return report.Confirmation{Placement: &b.placement, TaskText: b.texts[number]}, nil
 }
 
 func (b *phaseTaskBoard) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
@@ -393,7 +378,7 @@ func setPhaseTaskDeps(st *store.Store, sup *supervisor) {
 func newPhaseTaskFixture(t *testing.T, st *store.Store, runner *outbox, issue string, definition dispatch.WorkflowTask) *phaseTaskFixture {
 	t.Helper()
 	board := &phaseTaskBoard{readmitTaskBoard: newReadmitTaskBoard("LEGION"), store: st, issue: issue, task: definition.ID,
-		confirmed: make(map[uint64]report.Binding)}
+		confirmed: make(map[uint64]report.Binding), texts: make(map[uint64]*report.SavedTaskText)}
 	board.placement = report.Placement{Workspace: "issue", PlaceKey: issue, Repository: definition.Repository}
 	r := &phaseTaskFixture{t: t, board: board,
 		work: &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, dispatch: board,
@@ -463,7 +448,9 @@ func (r *phaseTaskFixture) give(number uint64, session string) store.SavedTaskLa
 	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.board.placement})
 	r.reconcile()
 	l := r.latest(number)
-	_ = r.machine.Claim()
+	if c := r.machine.Claim(); l.Session != session || c.Session != session || c.Generation != l.ProcessGeneration {
+		r.t.Fatalf("claim %s is in session %q at generation %d, want it in session %q under launch %+v", c.Token, c.Session, c.Generation, session, l)
+	}
 	binding, found := r.board.confirmation(number)
 	if !found || binding.Session != session || binding.BindingID != l.BindingID {
 		r.t.Fatalf("Dispatch confirmed %+v (found=%t), want session %q on launch %+v", binding, found, session, l)
@@ -485,42 +472,29 @@ func (r *phaseTaskFixture) relaunch(first store.SavedTaskLaunch) {
 	r.snapshot.Attempts[0].Launches[0].Retired = true
 }
 
-func wantPhaseTaskPrompts(t *testing.T, conn *fake.Conn, text, notice string, launches ...store.SavedTaskLaunch) {
-	t.Helper()
-	var want, given []string
-	byID := make(map[string]store.SavedTaskLaunch, len(launches))
-	for _, launch := range launches {
-		want = append(want, launch.BindingID)
-		byID[launch.BindingID] = launch
+func (r *phaseTaskFixture) wantTaskGiven(session, text string, launches ...store.SavedTaskLaunch) {
+	r.t.Helper()
+	if held := sessionLaunches(r.t, r.work.bootStore, session); !slices.Equal(held, bindingsOf(launches...)) {
+		r.t.Errorf("the session %q holds the launches %q, want %q", session, held, bindingsOf(launches...))
 	}
-	notices := 0
-	for _, prompt := range conn.Prompts() {
-		if notice != "" && prompt.DeliveryID == notice {
-			notices++
+	r.board.mu.Lock()
+	defer r.board.mu.Unlock()
+	for _, launch := range launches {
+		saved := r.board.texts[launch.Launch]
+		if saved == nil {
+			r.t.Errorf("Dispatch saved no task text of launch %d", launch.Launch)
 			continue
 		}
-		body, raw, marked := strings.Cut(prompt.Message, "\n\nTask report identity: ")
-		if !marked {
-			t.Errorf("unexpected prompt %s: %s", prompt.DeliveryID, prompt.Message)
-			continue
-		}
-		given = append(given, prompt.DeliveryID)
-		launch := byID[prompt.DeliveryID]
+		body, raw, marked := strings.Cut(saved.Text, "\n\nTask report identity: ")
 		var identity reportTaskIdentity
-		if err := json.Unmarshal([]byte(raw), &identity); err != nil || identity.Run != launch.Attempt ||
+		if err := json.Unmarshal([]byte(raw), &identity); !marked || err != nil || identity.Run != launch.Attempt ||
 			identity.Launch != launch.Launch || identity.BindingID != launch.BindingID {
-			t.Errorf("prompt %s has task identity %s, want %s launch %d binding %s", prompt.DeliveryID, raw,
+			r.t.Errorf("the saved text of launch %d has task identity %s (%v), want %s launch %d binding %s", launch.Launch, raw, err,
 				launch.Attempt, launch.Launch, launch.BindingID)
 		}
 		if !strings.Contains(body, text) {
-			t.Errorf("prompt %s did not carry %q: %s", prompt.DeliveryID, text, body)
+			r.t.Errorf("the saved text of launch %d does not carry %q: %s", launch.Launch, text, body)
 		}
-	}
-	if notice != "" && notices != 1 {
-		t.Errorf("prompted with recovery notice %s %d times, want once", notice, notices)
-	}
-	if !slices.Equal(given, want) {
-		t.Errorf("task prompts = %v, want %v in order", given, want)
 	}
 }
 
@@ -574,7 +548,7 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 	session, _ := builderSession(builderMember, claim.RoleImplementer)
 	first := task.give(1, session)
 	task.reconcile()
-	wantPhaseTaskPrompts(r.t, r.worker(task.token), text, "", first)
+	task.wantTaskGiven(session, text, first)
 	if rows := startRowsOf(r.t, r.pool, builderMember); len(rows) != 0 {
 		r.t.Errorf("re-admission left legacy starts for the child: %v", rows)
 	}
@@ -585,8 +559,8 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 		if got := launchesSince(r.rt, r.token(builderMember, role), 0); len(got) != 0 {
 			r.t.Errorf("re-admission launched the child's %s: %+v", role, got)
 		}
-		r.wantNothingSent(builderMember, role)
 	}
+	r.wantNothingWaits(builderMember)
 }
 
 func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
@@ -609,16 +583,17 @@ func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {
 		Locator: *tester.Locator, Kind: runtime.Gone, At: time.Now()}})
 	task.relaunch(first)
 	r.boot(issue.Key, claim.RoleTester)
-	_ = task.give(2, session)
+	second := task.give(2, session)
 	task.reconcile()
 	if resumes := launchesSince(r.rt, tester.Token, calls); len(resumes) != 1 || resumes[0].Method != "Resume" ||
 		resumes[0].Spec.ResumeSessionID != session || resumes[0].Spec.ResumeSessionFile != tester.SessionFile {
 		r.t.Fatalf("the tester's death resumed %+v, want one resume of %s", resumes, tester.SessionFile)
 	}
+	task.wantTaskGiven(session, text, first, second)
 	if rows := startRowsOf(r.t, r.pool, issue.Key); len(rows) != 0 {
 		r.t.Errorf("the returning tester's issue has legacy starts: %v", rows)
 	}
-	r.wantNothingSent(issue.Key, claim.RoleImplementer)
+	r.wantNothingWaits(issue.Key)
 }
 
 func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
@@ -641,13 +616,13 @@ func aPhaseStartGoesAtOnceBesideATurn(r *builderRig) {
 	if start.role != claim.RoleImplementer || start.stands != phase.Implementing || start.task == "" {
 		r.t.Fatalf("the planner's completion wrote the start %+v, want the implementer's, carrying its implementing task", start)
 	}
-	r.run()
+	ran := r.run()
 	r.boot(issue.Key, claim.RoleImplementer)
-
+	if said, _ := wordsOfStart(r.t, r.runner, start.row.ID); len(ran) != 1 || ran[0] != start.row.ID || said != claim.CommandWords(start.task) {
+		r.t.Fatalf("the starts %v told the implementer %q, want start %d alone with its task %q", ran, said, start.row.ID, start.task)
+	}
 	if c := r.claimOf(issue.Key, claim.RolePlanner); c.State != supervise.StateWorking {
 		r.t.Errorf("the planner is %s once the implementer's task went, want its turn still open", c.State)
 	}
-	if got := r.delivered(issue.Key, claim.RolePlanner); len(got) != 0 {
-		r.t.Errorf("the planner was prompted with %v, want nothing: it was sent no task", got)
-	}
+	r.wantNothingWaits(issue.Key)
 }

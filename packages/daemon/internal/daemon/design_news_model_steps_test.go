@@ -431,10 +431,10 @@ type newsModelBoard struct {
 	placement report.Placement
 }
 
-func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
+func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
 	b.confirmed.Add(1)
 	placement := b.placement
-	return report.Confirmation{Placement: &placement}, nil
+	return report.Confirmation{Placement: &placement, TaskText: boundTaskText(binding)}, nil
 }
 
 // taskRuntime is the daemon's task workflow over the model's records, claims and outbox, with board standing

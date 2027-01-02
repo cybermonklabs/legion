@@ -360,7 +360,8 @@ func (b *nativeTaskBoard) ConfirmTaskLaunch(_ context.Context, issue, attempt st
 	if binding.BindingID == "" || binding.TeamRun == "" {
 		return report.Confirmation{}, fmt.Errorf("a confirmation of %s attempt %s launch %d names no binding or team: %+v", issue, attempt, number, binding)
 	}
-	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue},
+		TaskText: boundTaskText(binding)}, nil
 }
 
 func (b *nativeTaskBoard) taken() []dispatch.TaskGrant {
