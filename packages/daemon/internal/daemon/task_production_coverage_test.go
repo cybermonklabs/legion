@@ -220,6 +220,7 @@ func newProdCovStory(t *testing.T, issues int) *prodCovStory {
 		t.Fatalf("activate named merges on the scratch Dispatch: %t, %v", activated, err)
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
+	r.tune = func(o *overrides) { o.outboxSweep = 100 * time.Millisecond }
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	client := typedPlanDispatchClient(t, r.cfg)
