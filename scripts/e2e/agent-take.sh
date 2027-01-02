@@ -54,6 +54,13 @@ events_tool="$root/scripts/e2e/lib/tree-stop-events.ts"
 [ -f "$events_tool" ] || unknown "$events_tool is missing"
 dispatch_log=$(jq -r --arg fallback "$(dirname "$AGENT_SYSTEM")/logs/dispatch.log" '.dispatch.log // $fallback' "$AGENT_SYSTEM")
 [ -r "$dispatch_log" ] || unknown "Dispatch's log $dispatch_log cannot be read"
+[ -n "${AGENT_STAGING_NAMESPACE:-}" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace of the copy"
+# in_pod POD SCRIPT ARGS...: runs the bash script SCRIPT in the roles container of POD, in the copy's cluster and namespace.
+in_pod() {
+  local pod=$1 script=$2 reach=(--kubeconfig /dev/null)
+  [ -z "${AGENT_STAGING_CONTEXT:-}" ] || reach=(--context "$AGENT_STAGING_CONTEXT")
+  kubectl "${reach[@]}" --namespace "$AGENT_STAGING_NAMESPACE" exec -i "$pod" --container roles -- bash -s -- "${@:3}" <"$script"
+}
 told_text='The daemon gave the task back'
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir/$2" "${@:3}"; }
@@ -257,8 +264,7 @@ before_id=$(sql "$dispatch_db" "select coalesce(max(id), 0) from events where is
 team_before_id=$(sql "$dispatch_db" "select coalesce(max(id), 0) from events where issue_key = '$team'")
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 set +e
-kubectl exec -i "$pod" --container roles -- bash -s -- "$source" "$task" "${pids[@]}" \
-  <"$dir/take-in-pod.sh" >"$dir/take.out" 2>"$dir/take.err"
+in_pod "$pod" "$dir/take-in-pod.sh" "$source" "$task" "${pids[@]}" >"$dir/take.out" 2>"$dir/take.err"
 took=$?
 set -e
 say "the architect's take ended with $took: $(head -c 600 "$dir/take.out" | tr '\n' ' ')"
@@ -333,7 +339,7 @@ count() {
   slot=${claim##*"-${team,,}-"}
   [ -n "$slot" ] || slot=implementer
   pod=$(st team read "$team" pod | jq -er .name) || unknown "the team's pod cannot be read ($name)"
-  kubectl exec -i "$pod" --container roles -- bash -s -- "$slot" architect <"$dir/count-in-pod.sh" >"$dir/$name-processes.txt" ||
+  in_pod "$pod" "$dir/count-in-pod.sh" "$slot" architect >"$dir/$name-processes.txt" ||
     unknown "the processes of the team's pod cannot be read ($name)"
   jq -n --arg attempt "$attempt" --arg task "$task" --arg claim "$claim" --arg slot "$slot" --arg said "$told_text" \
     --slurpfile daemon "$dir/$name-daemon.json" --slurpfile work "$dir/$name-source.json" --slurpfile agents "$dir/$name-agents.json" \
