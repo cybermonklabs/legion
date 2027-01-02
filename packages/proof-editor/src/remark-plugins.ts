@@ -2,15 +2,20 @@ import type { Schema } from "@milkdown/prose/model";
 import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
-import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkLinkedImages } from "./editor/schema/linked-image.js";
-import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
+import {
+  remarkHtmlBlockParagraphs,
+  remarkInlineHtmlLines,
+  remarkStrictHtmlFlow,
+} from "./html-blocks.js";
+import { remarkLabelEnd } from "./label-end.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import { remarkLinkDefinitions } from "./link-definitions.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
@@ -167,12 +172,14 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
+  { plugin: remarkLabelEnd },
   { plugin: remarkStrictHtmlFlow },
+  { plugin: remarkInlineHtmlLines },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
   { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },
   { plugin: remarkHtmlBlockParagraphs },
-  { plugin: remarkInlineLinks },
+  { plugin: remarkLinkDefinitions },
   { plugin: remarkLinkedImages, writesSyntax: true },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
