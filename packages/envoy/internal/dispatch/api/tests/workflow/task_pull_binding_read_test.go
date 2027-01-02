@@ -1327,11 +1327,11 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 					importID := uuid.NewString()
 					attempt, binding = uuid.NewString(), uuid.NewString()
 					checked := facts(first)
-					checked.Body = ""
+					checked.Body, checked.PullRequest = "", &report.ResultPullRequest{Repository: repo, Number: number}
 					receipt = report.Receipt{ID: uuid.NewString(), Issue: rig.Issue.Key, Run: attempt, Launch: 1,
 						Session: checker.Token, Status: report.Applied, Facts: checked}
-					placement := &report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Revision: first,
-						Repository: repo, RepositoryID: repositoryID, PullRequest: number, PullID: pullID}
+					placement := &report.Placement{Workspace: "issue", PlaceKey: "legion/" + rig.Issue.Key, Revision: first,
+						Repository: repo, PullRequest: number}
 					apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 						"import_id": importID,
 						"plan":      map[string]any{"id": importedPlanID, "source": "default", "generation": 1, "tasks": tasks},
