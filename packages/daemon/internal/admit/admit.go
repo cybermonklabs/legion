@@ -2085,7 +2085,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	for _, issue := range own {
 		_, running := live[issue.Tree]
 		root := byKey[issue.Tree]
-		if facts.NeedsSlot(issue, root, running) {
+		if facts.NeedsSlot(issue, root, running) || issue.Status == "backlog" {
 			continue
 		}
 		if store.InAdmission(ctx) {
