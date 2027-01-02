@@ -1059,6 +1059,14 @@ func (b *reopenMatrixBoard) ListChildren(_ context.Context, parent string) ([]di
 	return children, nil
 }
 
+func (b *reopenMatrixBoard) RankOrder(_ context.Context, project string) (dispatch.RankOrder, error) {
+	keys := make([]string, 0, len(b.listed))
+	for _, row := range b.listed {
+		keys = append(keys, row.Key)
+	}
+	return dispatch.RankOrder{Project: project, Revision: 1, Keys: keys}, nil
+}
+
 type reopenMatrixWorkflows struct {
 	dispatch.TaskIssueClient
 	read func(context.Context, string) (dispatch.WorkflowSnapshot, error)
@@ -1640,10 +1648,11 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			// a task binding and can take a slot if the daemon incorrectly queues it as its own root.
 			view.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "spec"}}}
 		}
-		if row.Parent != nil && key != independentRoot && (tc.root != "linkedroot" || key != rootKey) {
+		parentIsPlainLink := key == rootKey && (tc.root == "linkedroot" || tc.root == "R2b" || tc.root == "R3b")
+		if row.Parent != nil && key != independentRoot && !parentIsPlainLink {
 			view.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
 		}
-		if key == childKey && wire.fault != "" {
+		if key == childKey && (wire.fault != "" || tc.joinHold == "clearable-stop") {
 			view.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "todo", IssueRevision: seq,
 				Changed: &dispatch.WorkflowPeopleSource{EventID: 1000 + seq, Sequence: seq, At: todoStamp.CreatedAt,
 					Actor: dispatch.Actor{Kind: "user", ID: "a-person"}}}}
@@ -1677,6 +1686,13 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return fmt.Errorf("keyed listing %v deferred work: %+v", keys, left)
 		}
 		return nil
+	}
+	waitForChildReplay := func() {
+		testwait.Eventually(t, "the listed child event to finish", func() bool {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			return q.issues[childKey] == nil
+		})
 	}
 	pass := func(id string) error {
 		for attempt := range 8 {
@@ -1811,6 +1827,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if err := apply(); err != nil {
 			t.Fatalf("END: the child's decision could not commit its deferral: %v\n%s", err, logs.String())
 		}
+		if tc.order == "CF-L" && tc.joinHold == "clearable-stop" {
+			waitForChildReplay()
+		}
 		if err := pass("matrix-join-deferred"); err != nil {
 			t.Fatalf("END: %v", err)
 		}
@@ -1844,7 +1863,13 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 				t.Fatalf("END: the retry deadline %v does not match the old tree's linger %v", deadline, local.LingerUntil)
 			}
 			q.retry(ctx)
-			if w.owesIssueReconcile() {
+			q.mu.Lock()
+			pending, stillWaiting := q.retryAdmissions[childKey]
+			q.mu.Unlock()
+			w.issueReconcileMu.Lock()
+			readQueued := w.issueReconcileOwed.issues[childKey]
+			w.issueReconcileMu.Unlock()
+			if !stillWaiting || !pending.Equal(deadline) || readQueued {
 				t.Fatal("WINDOW: admission retried before the former tree's linger expired")
 			}
 			advanceClock(deadline.Add(time.Second))
@@ -1863,6 +1888,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		if canRetry {
 			q.retry(ctx)
 			w.reconcileOwed(ctx)
+			waitForChildReplay()
 			if err := pass("matrix-join-after-release"); err != nil {
 				t.Fatalf("END: settle the fresh read after the old work ended: %v", err)
 			}
@@ -2134,6 +2160,9 @@ deciding:
 				t.Fatalf("END: descendant stop %s did not settle: %v\n%s", id, err, logs.String())
 			}
 		}
+		if err := pass("matrix-late-edit"); err != nil {
+			t.Fatalf("END: admission pass after the late root edit: %v", err)
+		}
 		outcome = read()
 		if tc.root == "R3a" && (outcome.Root.HandedOver || outcome.Root.StoppedBy != rootKey || outcome.Child.StoppedBy != rootKey) {
 			t.Errorf("END: late label removal did not stop the readmitted tree: %+v\n%s", outcome, logs.String())
@@ -2189,6 +2218,11 @@ deciding:
 		if err := list(rootKey); err != nil {
 			t.Fatalf("END: root's own listing after the child: %v", err)
 		}
+		if err := pass("matrix-before-replay"); err != nil {
+			t.Fatalf("END: admission pass before the replay: %v", err)
+		}
+		outcome = read()
+		beforeReplaySlots := slotHolders(t, w.pool)
 		for attempt := range 2 {
 			if err := deliverTodo(); err != nil {
 				t.Fatalf("END: re-delivering the child's todo (%d): %v", attempt+1, err)
@@ -2198,7 +2232,7 @@ deciding:
 			}
 			next := read()
 			if next.Root.Generation != checkpoint.Root.Generation || next.Root.ReopenSeq != checkpoint.Root.ReopenSeq ||
-				next.Root.Slotted != checkpoint.Root.Slotted || attempt == 1 && next.Child != outcome.Child {
+				!slices.Equal(slotHolders(t, w.pool), beforeReplaySlots) || attempt == 1 && next.Child != outcome.Child {
 				t.Errorf("END: replay duplicated a readmission or reservation: checkpoint=%+v previous=%+v replay=%+v",
 					checkpoint, outcome, next)
 			}
@@ -2224,6 +2258,9 @@ deciding:
 		}
 		if _, err := q.applyLifecycle(ctx, view, release, wire.IssueEvent); err != nil {
 			t.Fatalf("END: stop the busy tree through the daemon: %v\n%s", err, logs.String())
+		}
+		if err := w.readRankOrder(ctx); err != nil {
+			t.Fatalf("END: read the committed order after the busy tree stopped: %v", err)
 		}
 		if err := pass("matrix-capacity-returned"); err != nil {
 			t.Fatalf("END: slot release left admission work unpaid: %v", err)
