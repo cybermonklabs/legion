@@ -123,9 +123,7 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 		if completed != nil {
 			push.CompletedAt = *completed
 		}
-		if read != nil {
-			push.BuildReadAt = *read
-		}
+		_ = read
 		if limit, started := mergebot.StartedTestLimit(push, 0); decided || !started || now.Before(limit) {
 			return false, nil
 		}
