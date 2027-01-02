@@ -1,13 +1,19 @@
 package dispatchcli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit"
@@ -164,5 +170,128 @@ func TestExecutorUnknownWriteExit(t *testing.T) {
 	problem, ok := commandFailure(failure, nil).(*clikit.CommandError)
 	if !ok || problem.Exit != 75 || problem.Problem.Applied != clikit.AppliedUnknown {
 		t.Fatalf("Unknown write outcome: %#v", problem)
+	}
+}
+
+func TestExecutorMultipart(t *testing.T) {
+	type exchange struct {
+		contentType string
+		body        []byte
+		digest      string
+	}
+	received := make(chan exchange, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/openapi" {
+			_, _ = io.WriteString(w, `{
+				"openapi":"3.1.0","x-dispatch-invocations":true,
+				"paths":{
+					"/upload":{"post":{"requestBody":{"content":{
+						"multipart/form-data":{"schema":{"properties":{"label":{},"caption":{},"upload":{}}}}
+					}}}},
+					"/finish":{"post":{}}
+				}
+			}`)
+			return
+		}
+		if r.URL.Path != "/upload" || r.Method != http.MethodPost {
+			t.Errorf("Unexpected operation: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		received <- exchange{r.Header.Get("Content-Type"), body, r.Header.Get("Dispatch-Invocation-Digest")}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	decl := tools.Declaration{Steps: []tools.Step{
+		{Name: "upload", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/upload", Document: tools.Public}},
+		{Name: "finish", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/finish", Document: tools.Public}},
+	}}
+	run := func(body any) error {
+		cmd := &cobra.Command{Use: "sample"}
+		cmd.Flags().String("invocation-id", "0183e845-86cc-7faa-83b9-e504d7fc995c", "")
+		opts := dispatchclient.Options{BaseURL: server.URL, Doer: server.Client()}
+		opts.Index = dispatchclient.NewIndex(opts)
+		x := &commandExec{cmd: cmd, client: dispatchclient.New(opts), index: opts.Index, declaration: decl}
+		_, err := x.Step(t.Context(), "upload", StepInput{Body: body}, nil)
+		return err
+	}
+	form := Multipart{
+		Fields: []FormField{{Name: "label", Value: "one"}, {Name: "caption", Value: "two"}},
+		Files:  []FormFile{{Field: "upload", Name: "test.txt", ContentType: "text/plain", Body: []byte("payload\r\n")}},
+	}
+	var observations []exchange
+	for _, input := range []any{form, &form, Multipart{Fields: form.Fields, Files: []FormFile{{Field: "upload", Name: "test.txt", ContentType: "text/plain", Body: []byte("changed")}}}} {
+		if err := run(input); err != nil {
+			t.Fatalf("Send declared multipart: %v", err)
+		}
+		observations = append(observations, <-received)
+	}
+	first, repeated, changed := observations[0], observations[1], observations[2]
+	if first.contentType != repeated.contentType || !bytes.Equal(first.body, repeated.body) || first.digest == "" || first.digest != repeated.digest || first.digest == changed.digest {
+		t.Fatalf("Equal multipart input changed its wire encoding or digest, or changed file data kept the same digest: %q %q %q", first.digest, repeated.digest, changed.digest)
+	}
+	media, params, err := mime.ParseMediaType(first.contentType)
+	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
+		t.Fatalf("Content-Type = %q (%v)", first.contentType, err)
+	}
+	reader := multipart.NewReader(bytes.NewReader(first.body), params["boundary"])
+	for _, want := range []struct{ field, filename, content, media string }{
+		{"label", "", "one", ""},
+		{"caption", "", "two", ""},
+		{"upload", "test.txt", "payload\r\n", "text/plain"},
+	} {
+		part, err := reader.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(part)
+		if err != nil || part.FormName() != want.field || part.FileName() != want.filename || part.Header.Get("Content-Type") != want.media || string(data) != want.content {
+			t.Fatalf("Part = %v %q (%v), want %+v", part.Header, data, err, want)
+		}
+	}
+	if _, err := reader.NextPart(); err != io.EOF {
+		t.Fatalf("Trailing multipart part: %v", err)
+	}
+	err = run(Multipart{Files: []FormFile{{Field: "unknown", Name: "test.txt", Body: []byte("payload")}}})
+	var refusal *dispatchclient.Error
+	if !errors.As(err, &refusal) || refusal.Problem.Code != "SERVER_REFUSED_FLAG" || !strings.Contains(refusal.Problem.Detail, `"unknown"`) || len(received) != 0 {
+		t.Fatalf("Undeclared multipart body member: error %v, operations %d", err, len(received))
+	}
+}
+
+func TestExecutorKeylessWriteSendsOnce(t *testing.T) {
+	for _, key := range []string{"", "caller-key"} {
+		t.Run("key="+key, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v2/openapi" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if _, present := r.Header[http.CanonicalHeaderKey("Idempotency-Key")]; present {
+					t.Errorf("Keyless route received an Idempotency-Key header")
+				}
+				if attempts.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			cmd := &cobra.Command{Use: "sample"}
+			cmd.Flags().String("idempotency-key", key, "")
+			client := dispatchclient.New(dispatchclient.Options{BaseURL: server.URL, Doer: server.Client()})
+			x := &commandExec{cmd: cmd, client: client, declaration: tools.Declaration{Steps: []tools.Step{{
+				Name: "write", Writes: true, Keyless: true, Route: tools.Route{Method: http.MethodPost, Path: "/write", Document: tools.Unlisted},
+			}}}}
+			reply, err := x.Step(t.Context(), "write", StepInput{Body: executorInput{Given: "payload"}}, nil)
+			if err == nil || reply.Status != http.StatusServiceUnavailable || attempts.Load() != 1 {
+				t.Fatalf("Keyless write status %d, attempts %d, error %v", reply.Status, attempts.Load(), err)
+			}
+		})
 	}
 }

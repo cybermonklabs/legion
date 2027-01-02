@@ -125,8 +125,9 @@ type FormFile struct {
 // and found is false when it has none; each local program runs under one time bound. ReadFile reads
 // a -file value or - for stdin and refuses with exit 2, naming flag and limit, a read past limit.
 // ReadText reads the value of a free-text flag or its -file twin with the 1,048,576-byte limit,
-// refuses a stdin path in the inline value, a NUL and invalid UTF-8. Print writes a success through
-// clikit's output. Warn writes one line on stderr beside a success. Link is the address of path at
+// refuses a stdin path in the inline value, a NUL and invalid UTF-8. Written emits a completed
+// write's text before follow-up reads. Print writes the remaining success through clikit's output.
+// Warn writes one line on stderr beside a success. Link is the address of path at
 // the Dispatch that people open: the public address when the settings give one, else the address
 // the call goes to. DryRun is true when the caller gave --dry-run. Subscriptions reads the topics of
 // the session's listener interest; known is false when the read failed, and a listener that knows
@@ -143,6 +144,7 @@ type Exec interface {
 	DryRun() bool
 	ReadFile(flag, path string, limit int64) ([]byte, error)
 	ReadText(flag, inline, file string) (string, error)
+	Written(line string)
 	Print(kind clikit.Kind, body []byte, text string) error
 	Warn(line string)
 	Link(path string) string

@@ -59,7 +59,11 @@ func TestReadLeafDeclaredRoutes(t *testing.T) {
 		}
 		docs[file.Version] = doc
 	}
-	for _, declaration := range []tools.Declaration{readToolDeclaration(), searchToolDeclaration(), relatedToolDeclaration()} {
+	for _, name := range []string{"dispatch_read", "dispatch_search", "dispatch_related"} {
+		declaration, ok := tools.Lookup(name)
+		if !ok {
+			t.Fatalf("catalogue has no %s declaration", name)
+		}
 		if len(declaration.Steps) == 0 {
 			t.Errorf("%s declares no requests", declaration.Tool)
 		}
@@ -73,7 +77,8 @@ func TestReadLeafDeclaredRoutes(t *testing.T) {
 			}
 		}
 	}
-	steps := searchToolDeclaration().Steps
+	search, _ := tools.Lookup("dispatch_search")
+	steps := search.Steps
 	index := slices.IndexFunc(steps, func(step tools.Step) bool { return step.Name == "search-result" })
 	if index == -1 {
 		t.Fatal("search-result step missing")
