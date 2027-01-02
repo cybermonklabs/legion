@@ -101,6 +101,46 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 		}
 	})
 
+	t.Run("JSON or events by Accept", func(t *testing.T) {
+		t.Parallel()
+		const json = `{"name":"dusk","pigments":["red \u0026 \u003cblue\u003e","white"]}` + "\n"
+		frames := []string{"event: draft\ndata: [\"red \\u0026 \\u003cblue\\u003e\"]\n\n", "event: draft\ndata: [\"red \\u0026 \\u003cblue\\u003e\",\"white\"]\n\n", "event: end\ndata: {}\n\n"}
+		events := []string{"Accept", routing.EventStreamType}
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			path := prefix + "/scratch/paints/dusk/mix"
+			for _, accept := range []string{"", "*/*", "text/html", "text/event-stream;q=0"} {
+				row := forms.same(t, prefix+", JSON for "+accept, scratchRead(path, "alice", "Accept", accept))
+				if row.Code != http.StatusOK || row.Body.String() != json || !slices.Contains(row.Header().Values("Vary"), "Accept") {
+					t.Errorf("%s accepting %q: the row answered %d %v %q, want %q, which varies by Accept", prefix, accept, row.Code, row.Header(), row.Body, json)
+				}
+			}
+			for name, want := range map[string][]string{"dusk": frames, scratchhandlers.Spoiled: frames[:1]} {
+				row := forms.same(t, prefix+", the events of "+name, scratchRead(prefix+"/scratch/paints/"+name+"/mix", "alice", events...))
+				if row.Code != http.StatusOK || row.Header().Get("Content-Type") != routing.EventStreamType || row.Body.String() != strings.Join(want, "") || len(row.flushes) < len(want)+1 {
+					t.Errorf("%s: the row answered the events of %s with %d %v %q, flushed at %v, want %q, each flushed",
+						prefix, name, row.Code, row.Header(), row.Body, row.flushes, want)
+				}
+				t.Logf("%s, the events of %s: both flushed at the bytes %v", prefix, name, row.flushes)
+			}
+			forms.same(t, prefix+", the events for a client that takes gzip", scratchRead(path, "alice", append(events, "Accept-Encoding", "gzip")...))
+			for why, headers := range map[string][]string{"JSON": nil, "events": events} {
+				forms.answers(t, prefix+", a missing paint, "+why, scratchRead(prefix+"/scratch/paints/"+scratchhandlers.Missing+"/mix", "alice", headers...), http.StatusNotFound, `{"code":"NOT_FOUND",`)
+				forms.answers(t, prefix+", no caller, "+why, scratchRead(path, "", headers...), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
+			}
+		}
+		const path = "/api/v2/scratch/paints/dusk/mix"
+		tag := forms.same(t, "a tagged mix", scratchRead(path, "alice")).Header().Get("ETag")
+		if matching := forms.answers(t, "its tag sent back", scratchRead(path, "alice", "If-None-Match", tag), http.StatusNotModified, ""); tag == "" || matching.Body.Len() != 0 {
+			t.Errorf("the row answered its own tag %q with %q, want no body", tag, matching.Body)
+		}
+		forms.answers(t, "the events beside that tag", scratchRead(path, "alice", append(events, "If-None-Match", tag)...), http.StatusOK, frames[0])
+
+		answer, err := apptest.Call(t.Context(), scratchops.ReadMix, client, address, []string{"dusk"}, nil, nil)
+		if want := (scratchops.Mix{Name: "dusk", Pigments: []string{"red & <blue>", "white"}}); err != nil || !reflect.DeepEqual(answer.Output.Value(), want) {
+			t.Errorf("the called operation answered %+v, %v, want %+v", answer.Output, err, want)
+		}
+	})
+
 	t.Run("the list read", func(t *testing.T) {
 		t.Parallel()
 		for _, path := range []string{"/api/v1/projects/ACME/scratch-paints", "/api/v2/projects/BRONZE/scratch-paints"} {

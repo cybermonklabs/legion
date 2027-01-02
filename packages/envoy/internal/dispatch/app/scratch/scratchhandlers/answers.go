@@ -2,14 +2,19 @@ package scratchhandlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -103,4 +108,53 @@ func writeCoats(w http.ResponseWriter, coats []string) {
 			return
 		}
 	}
+}
+
+// Spoiled is the name of a paint whose mix cannot be followed to its end.
+const Spoiled = "spoiled"
+
+func readMix(ctx context.Context, in *scratchops.ReadMixInput) (*routing.JSONOrEvents[scratchops.Mix], error) {
+	events := routing.AsksEvents(ctx)
+	mix, err := mixOf(in.Name)
+	if err != nil {
+		return nil, err
+	}
+	if events {
+		return routing.AsEvents[scratchops.Mix](func(w http.ResponseWriter, r *http.Request) { followMix(w, r, mix) }), nil
+	}
+	return routing.AsJSON(mix), nil
+}
+
+func readMixRow(w http.ResponseWriter, r *http.Request) {
+	events := draftstream.Asked(w, r)
+	request, _ := routing.RequestOf(r.Context())
+	mix, err := mixOf(request.PathValue("name"))
+	if err == nil && events {
+		followMix(w, r, mix)
+		return
+	}
+	write(w, r, http.StatusOK, mix, err)
+}
+
+func mixOf(name string) (scratchops.Mix, error) {
+	if name == Missing {
+		return scratchops.Mix{}, apicode.Refuse(apicode.NotFound, "no paint has that name")
+	}
+	return scratchops.Mix{Name: name, Pigments: []string{"red & <blue>", "white"}}, nil
+}
+
+func followMix(w http.ResponseWriter, r *http.Request, mix scratchops.Mix) {
+	stirred := 0
+	draftstream.Serve(w, r, draftstream.Options{Poll: time.Millisecond, Bound: time.Minute, Clock: clock.Real()},
+		func(context.Context) (json.RawMessage, bool, error) {
+			stirred++
+			if stirred > 1 && mix.Name == Spoiled {
+				return nil, false, errors.New("the mix is spoiled")
+			}
+			if stirred > len(mix.Pigments) {
+				return nil, true, nil
+			}
+			draft, err := json.Marshal(mix.Pigments[:stirred])
+			return draft, false, err
+		})
 }

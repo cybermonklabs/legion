@@ -43,3 +43,23 @@ var WatchCoats = routing.Declare(Operations, routing.Operation[WatchCoatsInput, 
 		OpaqueContentTypes: []string{"text/event-stream"},
 	},
 })
+
+// Mix is the pigments of a paint.
+type Mix struct {
+	Name     string   `json:"name"`
+	Pigments []string `json:"pigments"`
+}
+
+type ReadMixInput struct {
+	Name string `path:"name"`
+}
+
+// ReadMix is JSON, or the events of the same mix as it is made.
+var ReadMix = routing.DeclarePlain(Operations, routing.Operation[ReadMixInput, routing.JSONOrEvents[Mix]]{
+	Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/paints/{name}/mix", Description: "Read how a paint is mixed."},
+	Policy: routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindItem, Key: "{name}",
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	},
+	Answers: routing.AnswerSet{Opaque: "a request accepting text/event-stream gets the mix as it is made, as event:/data: frames and not one JSON body"},
+})

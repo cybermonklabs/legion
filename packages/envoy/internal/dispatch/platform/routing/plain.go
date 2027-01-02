@@ -51,6 +51,10 @@ func DeclarePlain[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	if body, ok := reflect.TypeFor[O]().FieldByName("Body"); ok {
 		op.Answers.Response = reflect.Zero(body.Type).Interface()
 	}
+	if answer, events := any(new(O)).(jsonOrEvents); events {
+		op.Answers.Response = reflect.ValueOf(answer.json()).Elem().Interface()
+		op.Answers.OpaqueContentTypes = []string{EventStreamType}
+	}
 	return Declare(set, op)
 }
 

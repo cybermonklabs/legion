@@ -12,6 +12,7 @@ go_library(
         "client_shape.go",
         "compare.go",
         "doc.go",
+        "events.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",
@@ -57,6 +58,7 @@ go_test(
         "binding_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
+        "events_huma_test.go",
         "finish_fields_test.go",
         "input_reader_test.go",
         "mount_test.go",
@@ -84,6 +86,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "events_test.go",
         "plain2_test.go",
         "plain_decoded_test.go",
         "plain_test.go",

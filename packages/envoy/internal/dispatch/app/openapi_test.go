@@ -103,6 +103,8 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		{
 			{"/api/v2/scratch/paints/{name}", "get", "getApiV2ScratchPaintsByName", "application/json", false, []string{"name", "shade", "session"}, []string{"200", "400"}, "Problem"},
 			{"/api/v2/scratch/paints/{name}/coats", "get", "getApiV2ScratchPaintsByNameCoats", "text/event-stream", false, nil, []string{"200", "400"}, "Problem"},
+			{"/api/v2/scratch/paints/{name}/mix", "get", "getApiV2ScratchPaintsByNameMix", "application/json", false, []string{"name", "session"}, []string{"200", "400"}, "Problem"},
+			{"/api/v2/scratch/paints/{name}/mix", "get", "getApiV2ScratchPaintsByNameMix", "text/event-stream", false, nil, []string{"200", "400"}, "Problem"},
 			{"/api/v2/projects/{key}/scratch-paints", "post", "postApiV2ProjectsByKeyScratchPaints", "application/json", false,
 				[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"},
 		},
