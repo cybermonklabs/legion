@@ -58,7 +58,8 @@ func (read *issueListRead) release(ctx context.Context) {
 }
 
 // ReadIssuePageByKeys reads the issues of one page. Its context carries the viewer that the page's own snapshot holds, for
-// whom listing names the statement of the keys, and by whom the caller shapes the answer.
+// whom listing names the statement of the keys, and by whom the caller shapes the answer. The keys' own plan follows the
+// filters that are set. What is read of the keys keeps one plan, as planning it for each page costs about as much as reading it.
 func (s *Server) ReadIssuePageByKeys(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any), moved bool, beside func(batch *pgx.Batch, keys []string) []string) (context.Context, []displaymodel.IssueSummary, error) {
 	var keys []string
 	ctx, read, err := s.beginIssueListRead(ctx, func(ctx context.Context, batch *pgx.Batch) {
@@ -72,6 +73,7 @@ func (s *Server) ReadIssuePageByKeys(ctx context.Context, listing func(ctx conte
 	defer read.release(ctx)
 	batch, issues := &pgx.Batch{}, []displaymodel.IssueSummary{}
 	if keys = beside(batch, keys); len(keys) > 0 {
+		store.QueueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
 		queueIssuesByKey(ctx, batch, keys, moved, &issues)
 	}
 	if err := read.send(ctx, batch, true); err != nil {

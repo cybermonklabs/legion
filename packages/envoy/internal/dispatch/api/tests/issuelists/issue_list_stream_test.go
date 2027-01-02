@@ -508,6 +508,45 @@ func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
 	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{lists.PlainReadWorkMemForTest, "force_custom_plan", "1.1", "", ""})
 }
 
+func TestAPageOfIssuesPlansItsKeysAfreshAndKeepsThePlanOfWhatItReads(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	keys := apitest.CreateListedIssues(t, handler, "MEMORY", 3)
+	held := apitest.PlanCacheStore(t, database, "auto", 1)
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: held}})
+	const listing, count = "select key from issues where key = any($1) order by key", "select count(*) from issues where key = any($1)"
+	for size := 1; size <= len(keys); size++ {
+		var total int
+		page, err := api.ServerReadIssuePageByKeysForTest(served, t.Context(), listing, []any{keys[:size]}, false, func(batch *pgx.Batch, read []string) []string {
+			batch.Queue(count, read).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
+			return read
+		})
+		if err != nil {
+			t.Fatalf("read a page of %d: %v", size, err)
+		}
+		if len(page) != size || total != size {
+			t.Fatalf("a page of %d holds %d issues and counts %d", size, len(page), total)
+		}
+	}
+	for _, statement := range []struct {
+		name, sql       string
+		generic, custom int
+	}{
+		{"the keys", listing, 0, len(keys)},
+		{"the count beside them", count, 0, len(keys)},
+		{"the facts of the keys", lists.IssueFactsQueryForTest, len(keys), 0},
+		{"the rows of the keys", lists.IssueRowsQueryForTest, len(keys), 0},
+	} {
+		var generic, custom int
+		if err := held.Pool.QueryRow(t.Context(), "select generic_plans, custom_plans from pg_prepared_statements where statement = $1", statement.sql).Scan(&generic, &custom); err != nil {
+			t.Fatalf("read how %s were planned: %v", statement.name, err)
+		}
+		if generic != statement.generic || custom != statement.custom {
+			t.Errorf("%d pages read %s by %d kept and %d own plans, want %d and %d", len(keys), statement.name, generic, custom, statement.generic, statement.custom)
+		}
+	}
+}
+
 func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
