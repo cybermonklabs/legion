@@ -1,8 +1,12 @@
 package humaconfig
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +16,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -202,6 +207,65 @@ func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
 			t.Fatalf("huma.NewError(0, \"\") = %T, want *routing.Problem", huma.NewError(0, ""))
 		}
 	})
+}
+
+type treeRow struct {
+	Trees map[string]json.RawMessage `json:"trees"`
+}
+
+type treesOutput struct{ Body []treeRow }
+
+type pieces struct {
+	*httptest.ResponseRecorder
+	largest int
+}
+
+func (answer *pieces) Write(part []byte) (int, error) {
+	answer.largest = max(answer.largest, len(part))
+	return answer.ResponseRecorder.Write(part)
+}
+
+// TestAnAnswerWithTreesGoesOutAsItIsEncodedAndNeverEndsAsAPart reads a list with display trees whole, in
+// pieces of a few rows, and then one whose second tree is no JSON: its client reads a part and the error
+// of a cut connection, and the request's line says why it ended.
+func TestAnAnswerWithTreesGoesOutAsItIsEncodedAndNeverEndsAsAPart(t *testing.T) {
+	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a & b ", 8<<10) + `"}`)
+	row := func(tree json.RawMessage) treeRow { return treeRow{Trees: map[string]json.RawMessage{"body": tree}} }
+	mux := http.NewServeMux()
+	api := API(mux, New(huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)))
+	for path, rows := range map[string][]treeRow{
+		"/whole": slices.Repeat([]treeRow{row(tree)}, 32),
+		"/cut":   {row(tree), row(json.RawMessage(`{"type":`)), row(tree)},
+	} {
+		huma.Register(api, huma.Operation{OperationID: "list-" + path[1:], Method: http.MethodGet, Path: path},
+			func(context.Context, *struct{}) (*treesOutput, error) { return &treesOutput{Body: rows}, nil })
+	}
+
+	whole := &pieces{ResponseRecorder: httptest.NewRecorder()}
+	mux.ServeHTTP(whole, httptest.NewRequest(http.MethodGet, "/whole", nil))
+	var read []treeRow
+	if err := json.Unmarshal(whole.Body.Bytes(), &read); err != nil || len(read) != 32 {
+		t.Fatalf("the whole list holds %d rows (%v), want 32", len(read), err)
+	}
+	if whole.largest > 4*len(tree) {
+		t.Errorf("the server wrote %d bytes of an answer of %d at once, want no more than some rows of %d", whole.largest, whole.Body.Len(), len(tree))
+	}
+
+	var lines bytes.Buffer
+	server := httptest.NewServer(accesslog.HandlerOn("/cut", mux, nil, slog.New(slog.NewJSONHandler(&lines, nil)), nil))
+	answer, err := server.Client().Get(server.URL + "/cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	server.Close()
+	if answer.StatusCode != http.StatusOK || len(part) == 0 || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("the client read status %d, %d bytes and %v, want 200, a part and %v", answer.StatusCode, len(part), err, io.ErrUnexpectedEOF)
+	}
+	if line := lines.String(); !strings.Contains(line, `"stream_end":"write"`) || !strings.Contains(line, `"aborted":true`) {
+		t.Errorf("the request's line is %s, want it aborted, with the end of its stream", line)
+	}
 }
 
 func panicOf(call func()) (said string) {

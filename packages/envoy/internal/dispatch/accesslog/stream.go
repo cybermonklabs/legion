@@ -3,6 +3,7 @@ package accesslog
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 )
 
@@ -119,6 +120,19 @@ func NoteStreamEnd(ctx context.Context, cause string) {
 	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
 		rec.stream.end = cause
 	}
+}
+
+// NoteCutBody records why the body that w writes ended before its last byte, for a writer that holds no
+// context of the request: its client closed it (MarkClosedByClient), which NoteCutBody reports, or a write
+// or the encoding failed (StreamEndWrite).
+func NoteCutBody(w http.ResponseWriter) (closedByClient bool) {
+	if MarkClosedByClient(w) {
+		return true
+	}
+	if rec, part := requestRecorder(w); rec != nil && !part {
+		rec.stream.end = StreamEndWrite
+	}
+	return false
 }
 
 // Deadline records the deadline the stream sets for reads and writes on its connection.

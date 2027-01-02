@@ -5,12 +5,15 @@ package humaconfig
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"log/slog"
+	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -57,15 +60,23 @@ func New(registry huma.Registry) huma.Config {
 	return config
 }
 
-func encodeJSON(w io.Writer, v any) error { return json.NewEncoder(w).Encode(v) }
+func encodeJSON(w io.Writer, v any) error {
+	if err := jsonv2.MarshalWrite(w, v, json.DefaultOptionsV1()); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "\n")
+	return err
+}
 
 // API is the API of config on mux. Huma looks for the format of application/problem+json under the name
 // "json", and would state that name as the type of an answer to a request that accepts it. So the one
 // format encodes each answer here, whatever its type, and reads each body, whose type the chain before
 // Huma has judged.
 //
-// Huma sends an answer's status before it encodes the body, and panics where the encoding or the
-// write fails. API logs that failure in place of the panic, as routing.WriteJSON does.
+// The body goes out as it is encoded, since a list with display trees is many times the size of what the
+// server read. Its status is sent by then, so where the encoding or a write fails on the way API ends the
+// connection, and no client takes the part that it got for the whole. A failure before the first byte is
+// logged in place of Huma's panic, as routing.WriteJSON does.
 func API(mux humago.Mux, config huma.Config) huma.API {
 	return oneFormat{API: humago.New(mux, config), config: config}
 }
@@ -80,8 +91,26 @@ func (api oneFormat) Config() huma.Config { return api.config }
 func (oneFormat) Unmarshal(_ string, data []byte, v any) error { return routing.ReadJSON(data, v) }
 
 func (oneFormat) Marshal(w io.Writer, _ string, v any) error {
-	if err := encodeJSON(w, v); err != nil {
+	sent := &begunBody{Writer: w}
+	err := encodeJSON(sent, v)
+	if err == nil {
+		return nil
+	}
+	if !sent.begun || !accesslog.NoteCutBody(w.(http.ResponseWriter)) {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}
+	if sent.begun {
+		panic(http.ErrAbortHandler)
+	}
 	return nil
+}
+
+type begunBody struct {
+	io.Writer
+	begun bool
+}
+
+func (body *begunBody) Write(part []byte) (int, error) {
+	body.begun = true
+	return body.Writer.Write(part)
 }
