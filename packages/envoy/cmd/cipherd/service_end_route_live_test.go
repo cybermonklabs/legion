@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,9 +16,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -191,4 +194,48 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 			t.Errorf("the same end again = %d %v, want 200 with the one login that was left", status, answer)
 		}
 	})
+}
+
+func TestTheEndOfAnAWSRoleCountsWhereTheBrokerTakesRolesAtTheHubAlone(t *testing.T) {
+	t.Parallel()
+	const role, audience = "arn:aws:iam::111122223333:role/envoy/example-fanout", "example-aws-hub"
+	loginURL := storetest.DatabaseURL(t)
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	account := oidctest.New(t)
+	key := account.PublishKey(t, "sts-key")
+	s.start(t, []string{
+		config.NATSLoginDatabaseVariable + "=" + loginURL, config.NATSServerNamesVariable + "=example-hub-0",
+		"BROKER_AWS_OIDC_ISSUER=" + account.URL(), "BROKER_NATS_AWS_AUDIENCE=" + audience,
+		"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " connection-cut/-/*=" + cutBroker + " fanout/-/*=" + role,
+		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
+	})
+	signIn := func(issued time.Time) error {
+		claims := account.Claims(role, audience)
+		claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
+		claims["https://sts.amazonaws.com/"] = map[string]any{"aws_account": "111122223333", "principal_id": role}
+		conn, err := nats.Connect(s.hub, nats.UserInfo(natscred.FanoutUser, account.Mint(t, key, claims)), nats.NoReconnect(), nats.Timeout(10*time.Second))
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+	early := time.Now().Add(-time.Minute)
+	if err := signIn(early); err != nil {
+		t.Fatalf("UNKNOWN: the role cannot sign in before its end: %v", err)
+	}
+	if status, answer, _ := s.asksEnd(t, "account", "arn:aws:sts::111122223333:assumed-role/example-fanout/task"); status != http.StatusBadRequest || answer["error"] != "bad_request" {
+		t.Errorf("the end of a role's session = %d %v, want 400 bad_request", status, answer)
+	}
+	if status, answer, _ := s.asksEnd(t, "account", role); status != http.StatusOK || answer["account"] != role {
+		t.Fatalf("the end = %d %v, want 200 for %s", status, answer, role)
+	}
+	for ends, conn := range map[string]*pgx.Conn{"service_ends": connectTo(t, s.databaseURL), "nats_ended": connectTo(t, loginURL)} {
+		if got := countRows(t, conn, `select count(*) from `+ends+` where record = $1`, role); got != 1 {
+			t.Errorf("%s has %d rows for the role, want the one end", ends, got)
+		}
+	}
+	if err := signIn(early); !errors.Is(err, nats.ErrAuthorization) {
+		t.Errorf("a token from before the end signs in with %v, want %v", err, nats.ErrAuthorization)
+	}
+	testwait.Eventually(t, "a token from after the end to sign in", func() bool { return signIn(time.Now()) == nil })
 }
