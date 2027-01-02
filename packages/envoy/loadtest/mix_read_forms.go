@@ -285,6 +285,9 @@ func (s *mixSetup) formsSentPlain() []mixFormSentPlain {
 		}
 		named[mount] = true
 		held := e.source.ReadForms
+		if held == nil {
+			continue
+		}
 		for _, form := range held.Forms {
 			if _, why := mixFormQuery(mount, form.Form); why != "" {
 				out = append(out, mixFormSentPlain{Name: mount, Form: form.Form, Share: form.Share, Lines: held.Lines, Span: held.Span, Why: why})
