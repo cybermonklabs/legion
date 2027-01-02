@@ -19,11 +19,16 @@ var helperProof = "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString
 
 func liveHelperSession(t *testing.T) string {
 	t.Helper()
-	sock, _ := fakeHelperByOp(t, map[string]helper.Response{
+	sock, _ := liveHelperSessionAsked(t)
+	return sock
+}
+
+func liveHelperSessionAsked(t *testing.T) (string, <-chan helper.Request) {
+	t.Helper()
+	return fakeHelperByOp(t, map[string]helper.Response{
 		"sign":         {OK: true, Proof: helperProof},
 		"sign-request": {OK: true, RequestObject: "helper-request-object"},
 	})
-	return sock
 }
 
 func signInRig(t *testing.T, binary string) (*chainRig, *chainBroker) {
@@ -251,10 +256,14 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			r, broker := signInRig(t, binary)
-			r.env["AGENT_SECRETS_HELPER_SOCK"] = liveHelperSession(t)
+			sock, asked := liveHelperSessionAsked(t)
+			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
 			row.setup(t, r, broker)
 
 			code, stdout, stderr := r.use()
+			if ops := drainOps(asked); len(ops) != 0 {
+				t.Fatalf("the chain asked the helper %v (stderr %q); want no question, since a sign-in that is not passed over stops the chain before the helper", ops, stderr)
+			}
 			if code != 1 || stdout != "" {
 				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want exit 1", code, stdout, stderr)
 			}
@@ -266,7 +275,6 @@ func TestASignInIsPassedOverOnlyWhenItsEnrollmentIsNotLive(t *testing.T) {
 			if got := broker.requestsSignedBy(); slices.Contains(got, helperEnrollment) {
 				t.Fatalf("POST /v1/requests was signed by %q; the helper must not sign after a broken sign-in", got)
 			}
-			assertPassedOver(t, stderr, "")
 		})
 	}
 }
