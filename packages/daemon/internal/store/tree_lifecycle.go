@@ -215,14 +215,18 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering, retroOpen bool
+		var lingering, retroOpen, nativeHeld bool
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from retro_lifecycles where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
+			exists (select 1 from retro_lifecycles where tree = $1 and opened_at is not null and ended_at is null),
+			`+pods.NativeRetroPodHoldsSQL("$1", "now()")+`
+			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen, &nativeHeld); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
 		if uint64(generation) != rootGeneration || !lingering || retroOpen {
 			return nil
+		}
+		if nativeHeld {
+			return wait.Errorf("tree %s still has a generated retrospective or a live finding window", tree)
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
 		reserved = err == nil

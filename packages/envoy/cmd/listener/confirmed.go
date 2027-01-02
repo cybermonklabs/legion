@@ -283,7 +283,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 		if kept != nil {
-			reportRoleWake(s.d, s.d.delivery.logger, s.role, true)
+			reportRoleWakeWithPublication(s.d, s.d.delivery.logger, s.role, true, kept.publication)
 			s.kept(result, *kept)
 			return
 		}
@@ -320,7 +320,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+		reportRoleWakeWithPublication(s.d, s.d.delivery.logger, s.role, err == nil, kept.publication)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
@@ -679,8 +679,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 	}
 	checked := send.holder
 	resolved := first
-	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
-	if vouched != nil {
+	keep := keepRolePublication(role, send.item, sender, bus.ForwardKeep(send.origin(), retention))
+	past := pastWithdrawn{keep: keep}
+	if vouched != nil || keep.AuthenticatedSender != "" {
 		past.keep.Since = arrived
 	}
 	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())

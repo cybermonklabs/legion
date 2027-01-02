@@ -1783,7 +1783,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	}
 	suspend := SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 1}
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleArchitect, Generation: 1}
-	var runningSuspend, removal, runningRead, fencedStart int64
+	var runningSuspend, removal, runningRead, fencedStart, readyStart int64
 	inTx(t, st, func(tx pgx.Tx) {
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
 		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
@@ -1791,7 +1791,9 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		runningRead = enqueue(tx, "LEGION-209", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"}, now)
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
 		enqueue(tx, "LEGION-210", WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"}, now.Add(time.Minute))
-		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
+		readyStart = enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
+		exitRead := enqueue(tx, "LEGION-210", NativeRetroExitCheck{BindingID: "a5984ee7-c342-4250-a534-cd58d340ef16", Generation: 1}, now)
+		lease(tx, exitRead)
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "end_session", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
 		enqueue(tx, "OTHER-7", WorkspaceRemove{Linger: 1}, now)
@@ -1820,6 +1822,20 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		must(t, err)
 		if len(ofIssue) != 1 || ofIssue[0].ID != removal || ofIssue[0].WaitsOn != runningSuspend {
 			t.Errorf("LEGION-208's held rows = %+v, want its workspace removal %d alone, waiting on the suspend %d", ofIssue, removal, runningSuspend)
+		}
+		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-210", nil, now)
+		must(t, err)
+		if len(due) != 1 || due[0].ID != readyStart {
+			t.Fatalf("rows due while the retrospective's process is checked = %v, want architect start %d", outboxKeys(due), readyStart)
+		}
+		if _, ok, err := records.ClaimRow(ctx, tx, fencedStart, now, time.Minute); ok || err != nil {
+			t.Fatalf("start %d behind lifecycle lease %d was claimable: %t, %v", fencedStart, runningRead, ok, err)
+		}
+		if leased, ok, err := records.ClaimRow(ctx, tx, readyStart, now, time.Minute); !ok || err != nil || leased.ID != readyStart {
+			t.Fatalf("claimable start alongside the exit check = %d, %t, %v; want %d", leased.ID, ok, err, readyStart)
+		}
+		if _, ok, err := records.ClaimRow(ctx, tx, fencedStart, now.Add(time.Minute), time.Minute); !ok || err != nil {
+			t.Fatalf("start %d stayed fenced after the lifecycle lease expired: %t, %v", fencedStart, ok, err)
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {

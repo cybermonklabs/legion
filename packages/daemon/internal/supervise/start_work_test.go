@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -237,7 +238,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 					return tc.newerHolds, nil
 				}
 				deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return tc.fenceHolds, nil }
-				deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return tc.fenceHolds, nil }
+				deps.RetroWakeHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.fenceHolds, nil }
 				deps.RetroAfterCloseHolds = func(context.Context, Claim, Delivery) (bool, error) { return tc.fenceHolds, nil }
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
@@ -683,6 +684,185 @@ func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
 	if got.Agent != "" || got.Obligation != want {
 		t.Fatalf("kept start = %+v, want no admission agent and original obligation %+v", got, want)
 	}
+}
+
+func TestARetainedRetroWakeCanResumeTheOriginalOwnerUntilItsFirstWorkingTurn(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := rootClaim()
+	c.State, c.Session = StateQueued, session
+	h.token = c.Token
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	now := h.deps.Clock.Now()
+	start := StartWork{Generation: 1, ResumeSession: session, RetroCloseAt: now,
+		RetroWakeBinding: "4f5d8c1e-0000-4000-8000-000000000001", RetroWakeCopyUntil: now.Add(time.Hour)}
+	h.deps.RetroWakeHolds = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+		return c.Session == session && d.RetroWakeBinding == start.RetroWakeBinding &&
+			d.RetroCloseAt != nil && d.RetroCloseAt.Equal(start.RetroCloseAt) && d.RetroWakeCopyUntil.Equal(start.RetroWakeCopyUntil), nil
+	}
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(h.store.load(c.Token))
+	h.must(RequestRetry{Claim: c.Token, Row: 1, Start: start})
+	h.wantStarts(c.Token, 1)
+	h.restart()
+	h.reach(StateReady)
+	h.must(StreamTurnStart{Claim: c.Token, NoWork: true})
+	if got := h.store.load(c.Token); got.Session != start.ResumeSession || got.Start != start {
+		t.Fatalf("a restart and a turn without work lost the original wake: session %q, start %+v", got.Session, got.Start)
+	}
+	h.must(StreamTurnEnd{Claim: c.Token})
+	h.must(StreamTurnStart{Claim: c.Token})
+	if got := h.store.load(c.Token); got.Start != (StartWork{}) {
+		t.Fatalf("a working turn did not consume the original wake: %+v", got.Start)
+	}
+	h.wantStarts(c.Token, 1)
+}
+
+func TestANewRunsTaskOutlivesTheWokenProcessThatTookIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		wake bool
+	}{
+		{name: "ordinary start"},
+		{name: "retrospective wake", wake: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := rootClaim()
+			c.Session, c.SessionFile, c.Generation = session, sessionFile, 1
+			h.token = c.Token
+			wakeStands := true
+			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Phase == phase.Planning || wakeStands, nil
+			}
+			h.deps.RetroWakeHolds = func(context.Context, Claim, Delivery) (bool, error) { return wakeStands, nil }
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(h.store.load(c.Token))
+			start := StartWork{Phase: phase.Testing, Generation: 1}
+			if tc.wake {
+				closeAt := h.clock.Now()
+				start = StartWork{Generation: 1, ResumeSession: session, RetroCloseAt: closeAt,
+					RetroWakeBinding: "4f5d8c1e-0000-4000-8000-000000000001", RetroWakeCopyUntil: closeAt.Add(time.Hour)}
+				h.must(RequestDeliver{Claim: c.Token, ID: RetroWakeTaskID("outbox:1"), Task: "A kept finding waits.", Generation: 1,
+					RetroCloseAt: &closeAt, RetroWakeBinding: start.RetroWakeBinding, RetroWakeCopyUntil: start.RetroWakeCopyUntil})
+			}
+			h.must(RequestRetry{Claim: c.Token, Row: 1, Start: start})
+			h.wantStarts(c.Token, 1)
+			wakeStands = false
+			h.connect()
+			h.register()
+			h.ready()
+			if held := h.claim().Pending; held != nil {
+				t.Fatalf("after ready the claim holds %s, want the old wake dropped", held.ID)
+			}
+			h.must(RequestDeliver{Claim: c.Token, ID: "outbox:42", Row: 42, Task: "Plan the next change.", Phase: phase.Planning, Generation: 2})
+			if got := len(h.prompts()); got != 1 {
+				t.Fatalf("the live process received %d prompts, want the new run's task alone", got)
+			}
+			err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
+			h.advance(sessionStoreRetry)
+			for range 3 {
+				h.advance(testTimeouts().Probe)
+			}
+			if got := h.claim(); h.starts(c.Token) != 2 || got.Pending == nil || got.Pending.ID != "outbox:42" {
+				t.Fatalf("starts = %d, want 2 with outbox:42 held: state %s, pending %+v (%v)", h.starts(c.Token), got.State, got.Pending, err)
+			}
+		})
+	}
+}
+
+func TestAReadmittedTaskStartsWithoutThePriorRetroWakeAuthority(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		recovery bool
+		replace  bool
+		gone     bool
+	}{
+		{name: "a recovery without a session", recovery: true},
+		{name: "a confirmed task of another role", replace: true},
+		{name: "a task whose old session file disappeared", gone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := rootClaim()
+			c.Generation = 2
+			if !tc.recovery {
+				c.Session, c.SessionFile = session, sessionFile
+			}
+			c.Start = StartWork{Generation: 1, ResumeSession: session,
+				RetroWakeBinding: "4f5d8c1e-0000-4000-8000-000000000001"}
+			h := newHarnessOf(t, c)
+			role := claim.RoleArchitect
+			if tc.replace {
+				role = claim.RoleTester
+				if err := h.m.EndIncompatibleTaskSession(h.ctx, h.claim(), EndsWithIssue, role, "the new task has another role"); err != nil {
+					t.Fatal(err)
+				}
+				h.restart()
+				if stored := h.claim(); stored.Session != "" || stored.Start.ResumeSession != "" {
+					t.Fatalf("the retained wake still names %q after replacing session %q", stored.Start.ResumeSession, session)
+				}
+			}
+			if tc.gone {
+				h.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+			}
+			var err error
+			if tc.recovery {
+				err = h.m.StartTaskProcessWithRecoveryNotice(h.ctx, role, "", false, EndsWithIssue,
+					func(Claim) bool { return true }, func(context.Context, string) error { return nil }, nil)
+			} else {
+				err = h.m.StartTaskProcessInRole(h.ctx, role, "", false, EndsWithIssue, nil)
+			}
+			if err != nil {
+				t.Fatalf("the new task refused to start: %v", err)
+			}
+			if tc.gone {
+				h.wantCalls("Resume", 1)
+			}
+			spec := h.wantCalls("Spawn", 1)[0].Spec
+			if spec.Role != role || spec.ResumeSession != "" || spec.ResumeSessionFile != "" {
+				t.Fatalf("the new task started as role %s with session %q and file %q, want a fresh process of role %s",
+					spec.Role, spec.ResumeSession, spec.ResumeSessionFile, role)
+			}
+		})
+	}
+}
+
+func TestARetainedRetroRetryLeavesTheReadmittedTasksDelivery(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := rootClaim()
+	h.token = c.Token
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	h.deps.RetroWakeHolds = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
+	now := h.deps.Clock.Now()
+	c.State, c.Generation, c.Session = StateLaunching, 2, session
+	c.Start = StartWork{Generation: 1, ResumeSession: session,
+		RetroWakeBinding: "4f5d8c1e-0000-4000-8000-000000000001", RetroCloseAt: now, RetroWakeCopyUntil: now.Add(time.Hour)}
+	next := Delivery{ID: "outbox:42", Task: "Take the readmitted task.", Phase: phase.Implementing, Generation: 2, QueuedAt: now,
+		TaskLaunch: &claim.TaskLaunch{Issue: c.Issue, Task: "acceptance:owner", Attempt: "new-attempt", Launch: 1}}
+	if _, err := h.store.PutClaimAndDelivery(h.ctx, c, next); err != nil {
+		t.Fatal(err)
+	}
+	h.start(h.store.load(c.Token))
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+		t.Fatalf("release the processless start = %t, %v", released, err)
+	}
+	if err := h.handle(RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: &c.Generation}); err != nil && !errors.Is(err, ErrStartLeft) {
+		t.Fatal(err)
+	}
+	h.restart()
+	got := h.claim()
+	if got.State != StateQueued || got.Session != c.Session || got.Pending == nil || got.Pending.ID != next.ID || h.m.BootRelaunchOwed() {
+		t.Fatalf("after ending the old retry, claim is %s in session %q, delivery=%+v, boot retry owed=%t; want the readmitted task queued",
+			got.State, got.Session, got.Pending, h.m.BootRelaunchOwed())
+	}
+	h.wantStarts(c.Token, 0)
 }
 
 func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {

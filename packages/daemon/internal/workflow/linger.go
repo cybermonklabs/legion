@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, nativeWorkers ...claim.Token) error {
@@ -1429,8 +1431,23 @@ func receivedLeave(cause record.StopCause) string {
 
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Generation != fact.Generation || !issue.Lingers() {
+	if err != nil || issue == nil || issue.Generation != fact.Generation {
 		return intake.Result{}, err
+	}
+	if fact.RetroCloseAt != nil && fact.RetroWakeUntil != nil {
+		return e.endArchitectAfterNativeRetros(ctx, tx, *issue, *fact.RetroCloseAt, *fact.RetroWakeUntil)
+	}
+	if !issue.Lingers() {
+		return intake.Result{}, nil
+	}
+	if issue.VerifiedClosedRoot() {
+		var nativeHeld bool
+		if err := tx.QueryRow(ctx, `select `+pods.NativeRetroPodHoldsSQL("$1", "$2::timestamptz"), issue.Key, e.now()).Scan(&nativeHeld); err != nil {
+			return intake.Result{}, err
+		}
+		if nativeHeld {
+			return intake.Result{}, wait.Errorf("tree %s still has a generated retrospective or a live finding window", issue.Tree)
+		}
 	}
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
 		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)

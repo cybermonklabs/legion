@@ -156,6 +156,25 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 	h.wantBudgets(Budgets{})
 }
 
+func TestARetrospectiveWakeDoesNotReplaceAnUnavailableConversation(t *testing.T) {
+	t.Parallel()
+	h := closingHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestIssueClose{Claim: testToken})
+	before := h.claim()
+	h.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	_ = h.m.Handle(h.ctx, RequestRetry{Claim: testToken, Start: StartWork{
+		ResumeSession: before.Session,
+		RetroCloseAt:  h.clock.Now(),
+	}})
+	h.m.Wait()
+	h.wantCalls("Resume", 1)
+	h.wantCalls("Spawn", 1)
+	if after := h.claim(); after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator != nil {
+		t.Fatalf("the refused resume replaced %s or started a process: %+v", before.Session, after)
+	}
+}
+
 func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
 	t.Parallel()
 	t.Run("unstarted: retired", func(t *testing.T) {

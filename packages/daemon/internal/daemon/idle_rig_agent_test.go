@@ -74,18 +74,20 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool     `json:"holdsTurn"`
-	TakeTurn                    bool     `json:"takeTurn"`
-	Topics                      []string `json:"topics"`
-	Background                  []string `json:"background"`
-	HoldsStop                   bool     `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	HoldTurn                    bool     `json:"holdTurn"`
-	WorkspaceChanged            bool     `json:"workspaceChanged"`
-	ExitBeforeReady             bool     `json:"exitBeforeReady"`
-	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
-	WithholdRole                bool     `json:"withholdRole,omitempty"`
-	ImageContract               int      `json:"imageContract,omitempty"`
+	HoldsTurn                   bool                    `json:"holdsTurn"`
+	TakeTurn                    bool                    `json:"takeTurn"`
+	Topics                      []string                `json:"topics"`
+	Background                  []string                `json:"background"`
+	HoldsStop                   bool                    `json:"holdsStop"`
+	ExitsAsReleasedInProduction bool                    `json:"exitsAsReleasedInProduction"`
+	HoldTurn                    bool                    `json:"holdTurn"`
+	WorkspaceChanged            bool                    `json:"workspaceChanged"`
+	ExitBeforeReady             bool                    `json:"exitBeforeReady"`
+	StayInTurn                  bool                    `json:"stayInTurn,omitempty"`
+	WithholdRole                bool                    `json:"withholdRole,omitempty"`
+	ImageContract               int                     `json:"imageContract,omitempty"`
+	RetroPublish                *nativeRetroPublication `json:"retroPublish,omitempty"`
+	RetroReply                  *nativeRetroReply       `json:"retroReply,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -109,6 +111,7 @@ type idleRigAgents struct {
 	held      map[string]int
 	plan      idleRigPlan
 	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
+	taskSlot  func(context.Context, string, claim.Role) (string, error)
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
@@ -240,7 +243,18 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	dir := a.private[idleRigKey(request.Pod, request.Role)]
+	taskSlot := a.taskSlot
 	a.mu.Unlock()
+	if dir == "" && taskSlot != nil {
+		slot, err := taskSlot(r.Context(), request.Pod, claim.Role(request.Role))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		a.mu.Lock()
+		dir = a.private[idleRigKey(request.Pod, slot)]
+		a.mu.Unlock()
+	}
 	if dir == "" {
 		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
 		return
@@ -306,7 +320,7 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn, Session string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -330,6 +344,9 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen.Turns = append(seen.Turns, message)
 	case "workspace_read":
 		seen.Reads = append(seen.Reads, message)
+	case "message":
+		message.Session = request.Session
+		seen.Messages = append(seen.Messages, message)
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -516,6 +533,7 @@ type idleRigRoleProcess struct {
 	taken          bool
 	turnReportsDue int
 	roleHeld       bool
+	publishedRetro string
 
 	refreshMu sync.Mutex
 	stopped   bool
@@ -877,9 +895,15 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 	if p.firstSighting(sequence) {
 		if err := p.post(p.rig+"/agent/record", map[string]any{
 			"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
+			"session": p.session,
 		}, nil); err != nil {
 			p.forget(sequence)
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
+			return
+		}
+		if err := p.replyToRetroFinding(item); err != nil {
+			p.forget(sequence)
+			fmt.Fprintf(os.Stderr, "idle rig role process: reply to finding %s: %v\n", item.EventID, err)
 			return
 		}
 	}
@@ -1055,6 +1079,13 @@ func (p *idleRigRoleProcess) watchActivity() {
 	for range ticker.C {
 		p.reportMu.Lock()
 		plan, planErr := p.plan()
+		if planErr == nil && plan.RetroPublish != nil && p.publishedRetro != plan.RetroPublish.Key {
+			if err := p.publishRetroFinding(*plan.RetroPublish); err != nil {
+				fmt.Fprintf(os.Stderr, "idle rig role process: publish finding: %v\n", err)
+			} else {
+				p.publishedRetro = plan.RetroPublish.Key
+			}
+		}
 		ended := false
 		var endErr error
 		if planErr == nil && !plan.StayInTurn {
@@ -1384,6 +1415,10 @@ func (p *idleRigRoleProcess) postDaemon(url string, body, answer any) error {
 }
 
 func (p *idleRigRoleProcess) postUnder(ctx context.Context, url string, body, answer any) error {
+	return idleRigPostUnder(ctx, p.client, url, body, answer)
+}
+
+func idleRigPostUnder(ctx context.Context, client *http.Client, url string, body, answer any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -1393,7 +1428,7 @@ func (p *idleRigRoleProcess) postUnder(ctx context.Context, url string, body, an
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	return p.do(request, answer)
+	return idleRigDo(client, request, answer)
 }
 
 func (p *idleRigRoleProcess) get(url string, answer any) error {
@@ -1405,7 +1440,11 @@ func (p *idleRigRoleProcess) get(url string, answer any) error {
 }
 
 func (p *idleRigRoleProcess) do(request *http.Request, answer any) error {
-	response, err := p.client.Do(request)
+	return idleRigDo(p.client, request, answer)
+}
+
+func idleRigDo(client *http.Client, request *http.Request, answer any) error {
+	response, err := client.Do(request)
 	if err != nil {
 		return idleRigUnanswered{err}
 	}

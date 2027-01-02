@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -23,12 +24,13 @@ const daemonNotices = "notifications.envoy.kept.daemon."
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type message struct {
-	id      string
-	eventID string
-	body    []byte
-	words   string
-	asks    rolelease.Delivery
-	record  rolelease.CopyRecord
+	id                   string
+	eventID              string
+	body                 []byte
+	words                string
+	asks                 rolelease.Delivery
+	record               rolelease.CopyRecord
+	authenticatedSession string
 }
 
 func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time) (message, error) {
@@ -41,6 +43,9 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
+	if by.Kind == rolelease.CallerSession && by.SessionProved && listenerwire.CanCarryKeptPublication(role.Key()) {
+		m.authenticatedSession = by.Session
+	}
 	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)

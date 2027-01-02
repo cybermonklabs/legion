@@ -41,6 +41,13 @@ type TaskLaunchExecution struct {
 	Execution   report.LaunchExecution `json:"execution"`
 }
 
+const NativeRetroExitCheckKind = "native_retro_exit_check"
+
+type NativeRetroExitCheck struct {
+	BindingID  string `json:"bindingID"`
+	Generation uint64 `json:"generation"`
+}
+
 type Event struct {
 	ID         string `json:"-"`
 	Kind       string `json:"kind"`

@@ -114,8 +114,9 @@ type DispatchIssue struct {
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
-	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
+	TaskRootHistory   *TaskRootHistoryRead       `json:",omitempty"`
+	TaskCloseWorkers  []TaskCloseWorker          `json:"-"`
+	TaskCloseRetros   []record.NativeClosedRetro `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
 	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
@@ -1213,9 +1214,11 @@ type CatchUpApplied struct {
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
 type LingerExpired struct {
-	Issue       string
-	Generation  uint64
-	RetrosEnded *time.Time
+	Issue          string
+	Generation     uint64
+	RetrosEnded    *time.Time
+	RetroCloseAt   *time.Time
+	RetroWakeUntil *time.Time
 }
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
@@ -1328,12 +1331,13 @@ type RetroReport struct {
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type ListenerWake struct {
-	Kind    string
-	Role    string
-	Session string
-	Topic   string
-	At      time.Time
-	Kept    bool
+	Kind        string
+	Role        string
+	Session     string
+	Topic       string
+	At          time.Time
+	Kept        bool
+	Publication *listenerwire.KeptRolePublication
 
 	Report string
 }

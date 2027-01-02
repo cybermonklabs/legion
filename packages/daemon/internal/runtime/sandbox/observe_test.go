@@ -159,6 +159,7 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		initFailed bool
 		displaced  bool
 		podEnd     string
+		exitedAt   time.Time
 	}{
 		{row: "2 sandbox absent", want: runtime.Gone, detail: []string{"sandbox legion/" + name + " is absent"}},
 		{
@@ -362,8 +363,9 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 		{
 			row:      "8 the launcher reports the recorded generation exited",
 			objects:  withPod(modeRunning, nil, recorded, sandboxUID, running),
-			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143, Signal: "terminated"}},
+			launcher: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 143, Signal: "terminated", EndedAt: rigNow.Add(-2 * time.Hour)}},
 			want:     runtime.Gone, detail: []string{"reports generation 1 exited (code 143, signal terminated)"},
+			exitedAt: rigNow.Add(-2 * time.Hour),
 		},
 		{
 			row:     "8 the launcher reports the recorded generation exited and cannot tell that nothing of it still runs",
@@ -508,6 +510,9 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			}
 			if obs.Kind != tc.want {
 				t.Fatalf("kind %s, want %s (detail: %s)", obs.Kind, tc.want, obs.Detail)
+			}
+			if !obs.ExitedAt.Equal(tc.exitedAt) {
+				t.Fatalf("exit time = %s, want %s from the exact launcher generation, not observation time %s", obs.ExitedAt, tc.exitedAt, obs.At)
 			}
 			if obs.Locator != loc {
 				t.Fatalf("observation carries %+v, want the recorded locator", obs.Locator)

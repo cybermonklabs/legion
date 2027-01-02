@@ -1553,6 +1553,27 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 	t.Helper()
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
+	configureAttestationProvider(t, r, observe)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	r.cfg.DispatchTokenBroker = true
+	r.cfg.DispatchTokenFile = ""
+	if configure != nil {
+		configure(r)
+	}
+	client := typedPlanDispatchClient(t, r.cfg)
+	r.boot()
+	if r.holdArchitectPrompt != nil {
+		r.awaitLaunch(r.token(claim.RoleArchitect))
+		r.attach()
+	} else {
+		r.registerArchitects()
+	}
+	return r, client
+}
+
+func configureAttestationProvider(t *testing.T, r *tasksRig, observe func(*http.Request)) {
+	t.Helper()
 	r.repo.Identify(attestationRepositoryID)
 
 	repository := "/repos/" + liveRepo
@@ -1611,22 +1632,6 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
-	r.cfg.DispatchTokenBroker = true
-	r.cfg.DispatchTokenFile = ""
-	if configure != nil {
-		configure(r)
-	}
-	client := typedPlanDispatchClient(t, r.cfg)
-	r.boot()
-	if r.holdArchitectPrompt != nil {
-		r.awaitLaunch(r.token(claim.RoleArchitect))
-		r.attach()
-	} else {
-		r.registerArchitects()
-	}
-	return r, client
 }
 
 type attestationPullObservation struct {
