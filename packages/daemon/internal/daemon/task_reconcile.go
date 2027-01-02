@@ -3609,7 +3609,15 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
 		return err
 	}
-	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
+	registered := snapshot
+	if people := snapshot.People; people != nil {
+		kept := *people
+		kept.Waits = slices.DeleteFunc(slices.Clone(people.Waits), func(held dispatch.WorkflowWait) bool {
+			return held.Answered != nil && held.Declared != nil && held.Answered.Sequence < held.Declared.Sequence
+		})
+		registered.People = &kept
+	}
+	if err := w.reconcilePersonWaits(ctx, registered); err != nil {
 		return err
 	}
 	local, err := w.readTaskIssueFacts(ctx, snapshot, team)
