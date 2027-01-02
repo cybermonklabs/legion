@@ -147,9 +147,9 @@ func partOfAnswer(written writtenPart) readPart {
 	for index, line := range written.Lines {
 		end := len(written.Markdown)
 		if index+1 < len(written.Lines) {
-			end = lines[written.Lines[index+1]]
+			end = startOfLine(written.Markdown, lines, written.Lines[index+1])
 		}
-		out.texts = append(out.texts, strings.TrimRight(written.Markdown[lines[line]:end], "\n"))
+		out.texts = append(out.texts, strings.TrimRight(written.Markdown[startOfLine(written.Markdown, lines, line):end], "\n"))
 	}
 	return out
 }

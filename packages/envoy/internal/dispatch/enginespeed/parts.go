@@ -26,6 +26,15 @@ func lineStarts(text string) []int {
 	}
 }
 
+// startOfLine is where a line of the text begins. A block that is written as nothing at the end of a text has
+// the line after the last one, since the engine leaves out the text's last line break.
+func startOfLine(text string, starts []int, line int) int {
+	if line < len(starts) {
+		return starts[line]
+	}
+	return len(text)
+}
+
 func lineOf(text string, starts []int, index int) string {
 	end := len(text)
 	if index+1 < len(starts) {

@@ -392,7 +392,7 @@ func askWindows(engine *mdengine.Engine, op string, finders []*finder, left []in
 			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) && !getsShort(own.windows, answered) {
 				out[number] = one.withWindows(own.windows, answered)
 				for _, w := range own.windows {
-					c.piece(w)
+					c.piece(w, one.text)
 					for _, where := range w.endsIn() {
 						c.count(tookStretch + where)
 					}

@@ -12,13 +12,15 @@ import (
 // paragraph in it that changed, from the first changed letter to the last, of the changed places, how
 // many of those there are, by how much the block grew, whether its number of blocks changed, what kind
 // of block it is, whether the paragraph holds lone signs, and how many bytes of a typed block's paragraphs
-// an upload hands over, with how many signs of Markdown.
+// an upload hands over, with how many signs of Markdown, and how many stretches of a long paragraph, with
+// how many stored and new bytes and how many signs in the stored ones.
 type shape struct {
 	block, inner, span, changed, places, grown int
 	several                                    bool
 	kind                                       int
 	signs                                      bool
 	sent, marks                                int
+	stretches, stretched, stretchedNew, marked int
 }
 
 // The kinds of blocks of a shape.
@@ -39,13 +41,16 @@ func shapesOf(list string) []shape {
 			check(err)
 			numbers = append(numbers, number)
 		}
-		sh := shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, 0, false, 0, 0}
+		sh := shape{numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5], numbers[6] == 1, 0, false, 0, 0, 0, 0, 0, 0}
 		if len(numbers) > 7 {
 			sh.kind = numbers[7]
 		}
 		sh.signs = len(numbers) > 8 && numbers[8] == 1
 		if len(numbers) > 10 {
 			sh.sent, sh.marks = numbers[9], numbers[10]
+		}
+		if len(numbers) > 14 {
+			sh.stretches, sh.stretched, sh.stretchedNew, sh.marked = numbers[11], numbers[12], numbers[13], numbers[14]
 		}
 		out = append(out, sh)
 	}
@@ -132,6 +137,9 @@ func (w *writer) tableTwin(sh shape) (old, next string) {
 func (w *writer) twin(sh shape) (old, next string) {
 	if sh.kind == tableBlock {
 		return w.tableTwin(sh)
+	}
+	if sh.kind == typedBlock && sh.stretches > 0 {
+		return w.stretchedTwin(sh)
 	}
 	if sh.kind == typedBlock && sh.sent > 0 {
 		return w.typedTwin(sh)
@@ -244,6 +252,104 @@ func (w *writer) typedTwin(sh shape) (old, next string) {
 		w.gap = min(max(w.gap*(marks+4)/(sh.marks+4), 2), 4000)
 	}
 	return old, next
+}
+
+// stretchBytes is about how many bytes a request holds for a stretch of one byte, for each further stretch,
+// and, in hundredths, for each stored byte of a stretch: its text and its tree.
+const (
+	firstStretch, nextStretch, perStretched = 571, 125, 235
+	smallestRest                            = 600
+)
+
+// stretchedTwin is a typed block with a long paragraph that changes in so many stretches, each with
+// several places near one another, and with shorter paragraphs beside it that change too, if an upload
+// hands over more bytes than the stretches need. An unchanged paragraph parts them, since paragraphs
+// that change side by side are read whole.
+func (w *writer) stretchedTwin(sh shape) (old, next string) {
+	rest := sh.sent - firstStretch - nextStretch*(sh.stretches-1) - sh.stretched*perStretched/100 - sh.stretchedNew
+	short := 0
+	if rest >= smallestRest {
+		short = min(max(rest/1000, 1), max(sh.places-sh.stretches, 1))
+	}
+	sh.places = max(sh.places, sh.stretches+short)
+	asked := sh
+	gap := max(4*sh.stretched/max(sh.marked, 1), 2)
+	most := 1 << 30
+	for range 24 {
+		was, is, marked := w.stretchedBlock(asked, rest, short, gap)
+		_, _, found := changeSize(was, is)
+		if off := 10*abs(found-sh.places) + abs(marked-sh.marked); off < most {
+			old, next, most = was, is, off
+		}
+		if found == sh.places && abs(marked-sh.marked) <= max(sh.marked/10, 4) {
+			break
+		}
+		asked.places = max(asked.places+sh.places-found, sh.stretches+short)
+		gap = min(max(gap*(marked+4)/(sh.marked+4), 2), 1<<16)
+	}
+	return old, next
+}
+
+// stretchedBlock gives such a block, and how many signs the stored text of its stretches has.
+func (w *writer) stretchedBlock(sh shape, rest, short, gap int) (old, next string, marked int) {
+	defer func(gap int) { w.gap = gap }(w.gap)
+	inShort := 0
+	if short > 0 {
+		inShort = min(max(sh.places*rest/(rest+sh.stretched*perStretched/100), short), sh.places-sh.stretches)
+	}
+	places := sh.places - inShort
+	stored, now := max(sh.stretched, places), max(sh.stretchedNew, 2*places)
+	kept := 0
+	if places > sh.stretches {
+		changed := sh.changed * places / sh.places
+		kept = min(max(max(stored, now)-changed, 14*(places-sh.stretches)), min(stored, now)*4/5)
+	}
+	between := max(kept/max(places-sh.stretches, 1)-2, 6)
+	apart := max((min(sh.span, sh.inner*3/4)-stored)/sh.stretches, 250)
+	lead := w.stretch(max(sh.inner-stored-apart*(sh.stretches-1), 400) / 2)
+	was, is := []string{lead}, []string{lead}
+	for index := range sh.stretches {
+		w.gap = gap
+		count := places*(index+1)/sh.stretches - places*index/sh.stretches
+		for place := range count {
+			gone := w.stretch(max((stored-kept)/places, 1))
+			w.ending = "en"
+			come := w.stretch(max((now-kept)/places, 2))
+			w.ending = ""
+			was, is = append(was, gone), append(is, come)
+			marked += marksIn(gone)
+			if place+1 < count {
+				same := w.stretch(between)
+				was, is = append(was, same), append(is, same)
+				marked += marksIn(same)
+			}
+		}
+		w.gap = 0
+		if index+1 < sh.stretches {
+			same := w.stretch(apart)
+			was, is = append(was, same), append(is, same)
+		}
+	}
+	tail := w.stretch(len(lead)) + "."
+	gones, comes := []string{strings.Join(append(was, tail), " ")}, []string{strings.Join(append(is, tail), " ")}
+	for index := range short {
+		one := shape{kind: paragraphBlock}
+		one.places = inShort*(index+1)/short - inShort*index/short
+		one.inner = max(rest/short-requestBytes, 80)
+		one.block, one.span = one.inner, one.inner*3/4
+		one.changed = max(min((sh.changed-stored+kept)/short, one.inner*3/4), one.places)
+		w.gap = max(4*rest/max(sh.marks, 1), 2)
+		before, after := w.twin(one)
+		w.gap = 0
+		between := w.paragraph(200)
+		gones, comes = append(gones, between, before), append(comes, between, after)
+	}
+	beside := w.paragraphs(max(sh.block-sh.inner-max(rest, 0)*min(short, 1), 0) / 2)
+	after := w.paragraphs(max(sh.block-sh.inner-max(rest, 0)*min(short, 1), 0) / 2)
+	block := func(all []string) string {
+		return ":::plan_task{#twin}\n" + strings.Join(slices.Concat(beside, all, after), "\n\n") + "\n:::"
+	}
+	return block(gones), block(comes), marked
 }
 
 func abs(number int) int { return max(number, -number) }

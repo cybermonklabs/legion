@@ -170,7 +170,7 @@ func (r *realRun) tellChange(kind string, number int, ch realChange, route, why 
 	paragraph := changedParagraph(ch)
 	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
 		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why},
-		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", notes["longest piece"]}, field{"pieces_bytes", notes["bytes of pieces"]}, field{"whole", notes["whole paragraphs"]}, field{"whole_long", notes["whole long paragraphs"]}, field{"whole_long_letters", notes["letters of whole long paragraphs"]}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)},
+		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", notes["longest piece"]}, field{"pieces_bytes", notes["bytes of pieces"]}, field{"pieces_new", notes["new bytes of pieces"]}, field{"pieces_marks", notes["signs of pieces"]}, field{"whole", notes["whole paragraphs"]}, field{"whole_long", notes["whole long paragraphs"]}, field{"whole_long_letters", notes["letters of whole long paragraphs"]}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)},
 		field{"paragraph", len(paragraph)}, field{"signs", strings.ContainsAny(paragraph, `\_*[]<>~&`)}, field{"backslash", strings.Contains(paragraph, `\`)}, field{"as_given", asGiven})
 }
 
@@ -336,6 +336,15 @@ func kindOfUpload(ch realChange) string {
 		return manyPlaces
 	}
 	return fewPlaces
+}
+
+// tellPlaces counts the changed places of every upload from its two texts, before anything is timed, and
+// says as which kind it is judged.
+func (r *realRun) tellPlaces(doc int, changes []realChange) {
+	for index, ch := range changes {
+		_, _, places := changeSize(ch.old, ch.new)
+		tell("PLACES", field{"doc", doc}, field{"start", r.start}, field{"change", index + 1}, field{"places", places}, field{"judged_as", word(kindOfUpload(ch))})
+	}
 }
 
 func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, answers []answered) {
@@ -552,6 +561,9 @@ func (r *realRun) run(histories []*history, edits, uploads bool) {
 		changes := own.changes(found)
 		own.tell(h.doc)
 		answers := make([]answered, len(changes))
+		if uploads {
+			r.tellPlaces(h.doc, changes)
+		}
 		if edits {
 			r.edits(h, found, changes, alone, answers)
 		}

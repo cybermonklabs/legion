@@ -58,10 +58,15 @@ func (c *clock) count(name string) { c.notes[name]++ }
 
 // piece counts a piece that gave its change: how many bytes of the stored text it has, and whether it is a
 // whole paragraph, which as a long one could have given a stretch.
-func (c *clock) piece(w *window) {
+func (c *clock) piece(w *window, text string) {
 	size := w.written.to - w.written.from
 	c.notes["bytes of pieces"] += size
 	c.notes["longest piece"] = max(c.notes["longest piece"], size)
+	for _, change := range w.changes {
+		size += len(change.With) - (change.To - change.From)
+	}
+	c.notes["new bytes of pieces"] += size
+	c.notes["signs of pieces"] += marksIn(text[w.written.from:w.written.to])
 	if w.whole {
 		c.count("whole paragraphs")
 	}

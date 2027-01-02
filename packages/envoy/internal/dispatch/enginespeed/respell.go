@@ -107,7 +107,7 @@ func spell(engine *mdengine.Engine, key, text string, notes []string, before str
 		return spelling{Key: key}
 	}
 	written := got.Parts[0].Markdown
-	return spelling{Key: key, Markdown: written[lineStarts(written)[got.Parts[0].Lines[first]]:], Content: got.Parts[0].Content[first:]}
+	return spelling{Key: key, Markdown: written[startOfLine(written, lineStarts(written), got.Parts[0].Lines[first]):], Content: got.Parts[0].Content[first:]}
 }
 
 // spellAll prints the spelling of each block that the counted changes need, for the runs that time

@@ -136,9 +136,9 @@ func (r engineReader) inside(block *pmdoc.Node, text string, _ []string) []span 
 	for index, line := range got.Lines {
 		end := len(got.Markdown)
 		if index+1 < len(got.Lines) {
-			end = lines[got.Lines[index+1]]
+			end = startOfLine(got.Markdown, lines, got.Lines[index+1])
 		}
-		out = append(out, span{head + lines[line], head + len(strings.TrimRight(got.Markdown[:end], "\n"))})
+		out = append(out, span{head + startOfLine(got.Markdown, lines, line), head + len(strings.TrimRight(got.Markdown[:end], "\n"))})
 	}
 	return out
 }
