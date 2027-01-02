@@ -71,6 +71,12 @@ export function whereTheReaderIs(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollY : scroller.scrollTop;
 }
 
+export function theBrowserPulledItBack(from: number, scroller: HTMLElement | null): boolean {
+  const top = whereTheReaderIs(scroller);
+  const { scrollHeight } = scroller ?? document.documentElement;
+  return top < from && top >= scrollHeight - scrollportHeight(scroller) - 1;
+}
+
 function scrollOffset(within: HTMLElement): number {
   return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
@@ -227,6 +233,11 @@ export function watchSizesAround(
   return () => sizes.disconnect();
 }
 
+interface Standing {
+  readonly keep: () => void;
+  readonly standHere: () => void;
+}
+
 interface HeldTop {
   readonly box?: HTMLElement | null;
   readonly stays: () => boolean;
@@ -237,23 +248,28 @@ export function holdWhereItStands(
   element: HTMLElement,
   hold: AbortController,
   { box, stays, top = element.getBoundingClientRect().top }: HeldTop
-): () => void {
+): Standing {
   let stood = top;
   const scroller = () => (box === undefined ? whatScrolls(element) : box);
   const put = () => moveTheBox(scroller(), element.getBoundingClientRect().top - stood);
   const anchoring = new AnchoringHold();
   anchoring.hold(scroller() ?? document.documentElement);
   put();
-  const unwatch = watchSizesAround(element, scroller(), () => {
+  const keep = () => {
+    if (hold.signal.aborted) return;
     if (stays()) put();
     else hold.abort();
-  });
+  };
+  const unwatch = watchSizesAround(element, scroller(), keep);
   hold.signal.addEventListener("abort", () => {
     unwatch();
     anchoring.release();
   });
-  return () => {
-    if (!hold.signal.aborted && stays()) stood = element.getBoundingClientRect().top;
+  return {
+    keep,
+    standHere: () => {
+      if (!hold.signal.aborted && stays()) stood = element.getBoundingClientRect().top;
+    },
   };
 }
 

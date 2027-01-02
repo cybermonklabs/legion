@@ -32,7 +32,7 @@ import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
-import { isDocumentBlock, itemOfBlock } from "./block-reference";
+import { blockExcerpt, blockHeadline, isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import {
   type MarkdownHeadline,
@@ -43,7 +43,7 @@ import {
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-names";
+import { linkTitleMax, useKnownPost } from "./reference-names";
 import {
   agentArtifactQuery,
   agentReferenceArtifact,
@@ -512,11 +512,11 @@ export function useReferenceData(
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
-  return node.pin === undefined ? node.text : node.pin.text;
+  return blockExcerpt(node.pin ?? node).markdown;
 }
 
 export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
-  return node.pin === undefined ? node.text_tree : node.pin.text_tree;
+  return blockExcerpt(node.pin ?? node).tree;
 }
 
 export function useReferenceHeadline(
@@ -526,10 +526,10 @@ export function useReferenceHeadline(
   source?: TextSource
 ) {
   return useMarkdownHeadline(
-    tree,
+    blockHeadline(route, tree, markdown).tree,
     linkTitleMax(route),
     WHOLE_TEXT,
-    markdown,
+    blockHeadline(route, tree, markdown).markdown,
     TITLE_NAMING,
     false,
     isSessionPost(source)
@@ -749,28 +749,31 @@ export function useReferenceLabel(
   address: boolean
 ): ReferenceLabel {
   const cites = address && citesPost(route);
-  const cited = useCitedPost(
+  const known = useKnownPost(cites ? route : undefined);
+  const read = useCitedPost(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const cited = known === undefined ? read : { ...known.cited, ...read };
+  const deleted = target.deleted ?? known?.deleted ?? null;
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   const agentText = useAgentText(
     cited.author,
-    target.deleted?.by,
+    deleted?.by,
     target.missing,
     target.refused,
     cites,
     kind
   );
   if (route !== undefined && cites) {
-    if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
+    if (target.missing || target.refused || (deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };
     }
     return {
-      deleted: target.deleted !== null,
+      deleted: deleted !== null,
       text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
+        deleted,
+        edited: target.edited !== null || known?.edited === true,
       }),
     };
   }

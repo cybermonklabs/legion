@@ -89,6 +89,7 @@ def go_model_test(name, inner, faults, command, declaration, data, size, deadlin
         size = size,
         test = "//bazel/sh:checkout.sh",
         args = ["--"] + command,
+        command_case = True,
         data = data + [":" + inner] + executables.values() + ["//:bazel_pins"],
         deadline = deadline,
         env = {"MODELS_GO_TEST_BINARY": json.encode(declaration | {
