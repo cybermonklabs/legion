@@ -24,9 +24,10 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	written := string(r.b.Bytes()[from:])
 	var segments *runSegments
-	if firstReads == 0 {
+	if firstReads <= readBackByEditorAlone {
 		segments = newRunSegments(nodes, prefix)
 	}
+	held := firstReads
 	var editorAlone *runSpelling
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
 	keepsDeeper := func(spellings []runSpelling) bool {
@@ -48,17 +49,22 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			count, read := readsByBytes[digest]
 			if !read {
 				count = bound
-				if bound > 0 && !segments.readWhole() {
+				if bound > held && !segments.readWhole() {
 					count = readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 				}
 				if count == readBackReaderCount {
 					return true
 				}
-				readsByBytes[digest] = count
+				if count == 0 || bound > held || segments.readWhole() {
+					readsByBytes[digest] = count
+				}
 			}
 			reads[index] = count
+			if held == 0 && count == readBackByEditorAlone {
+				held, editorAlone = count, &spellings[index]
+			}
 		}
-		for under := readBackReaderCount - 1; under > max(firstReads, readBackByEditorAlone); under-- {
+		for under := readBackReaderCount - 1; under > max(held, readBackByEditorAlone); under-- {
 			for index, spelling := range spellings {
 				if reads[index] >= under {
 					r.b.Truncate(from)
@@ -67,20 +73,17 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 				}
 			}
 		}
-		if index := slices.Index(reads, readBackByEditorAlone); index >= 0 && editorAlone == nil {
-			editorAlone = &spellings[index]
-		}
 		return false
 	}
 	spellings := runSpellings(needs)
 	if keepsDeeper(spellings) || firstReads <= readBackByEditorAlone && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
 		return
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+	if segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) > firstReads {
 		return
 	}
 	r.b.Truncate(from)
-	if firstReads == 0 && editorAlone != nil {
+	if editorAlone != nil {
 		r.writeInlineRun(nodes, prefix, context, *editorAlone)
 		return
 	}
@@ -131,8 +134,10 @@ func splitsCodeFence(nodes []*Node) bool {
 }
 
 const (
-	readBackByEditorAlone = 1
-	readBackReaderCount   = 4
+	readBackByEditorAlone = iota + 1
+	readBackByEditor
+	readBackByStored
+	readBackReaderCount
 )
 
 type runSpelling struct {
@@ -556,12 +561,12 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	}
 	if strings.Contains(source, "~") {
 		if reads, diverged = readsBack(storedMarkdown); !reads {
-			return 2
+			return readBackByEditor
 		}
 	}
 	if diverged {
 		if reads, _ = readsBack(flankingMarkdown); !reads {
-			return 3
+			return readBackByStored
 		}
 	}
 	return readBackReaderCount
