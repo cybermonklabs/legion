@@ -589,7 +589,6 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/roleservice/server",
-        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",

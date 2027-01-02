@@ -1487,7 +1487,6 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
