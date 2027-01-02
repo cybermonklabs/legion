@@ -136,7 +136,7 @@ func (r *rulesRig) priority(key string, gone bool) {
 	}
 	must(r.t, prioritystore.Advance(r.ctx, tx, key, id, fixtureActor, r.now))
 	if gone {
-		must(r.t, prioritystore.SetState(r.ctx, tx, id, prioritystore.StateGone, fixtureActor, r.now))
+		must(r.t, prioritystore.SetGone(r.ctx, tx, id, fixtureActor, r.now))
 	}
 	must(r.t, tx.Commit(r.ctx))
 }

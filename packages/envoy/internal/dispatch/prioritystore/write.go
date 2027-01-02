@@ -50,22 +50,18 @@ func SetAttributes(ctx context.Context, tx pgx.Tx, id string, patch AttributesPa
 	if err != nil {
 		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
 	}
-	if err := moveNode(ctx, tx, `attributes = priority_nodes.attributes || $2::jsonb`, liveRow, id, attributes); err != nil {
+	if err := moveNode(ctx, tx, `attributes = priority_nodes.attributes || $2::jsonb`, id, attributes); err != nil {
 		return err
 	}
 	var tuples [4]Tuple
 	return appendTuples(ctx, tx, appendAttributeTuples(tuples[:0], id, patch, actor, at))
 }
 
-func SetState(ctx context.Context, tx pgx.Tx, id, state string, actor model.Actor, at time.Time) error {
-	rows := liveRow
-	if state == StateLive {
-		rows = anyRow
-	}
-	if err := moveNode(ctx, tx, `state = $2`, rows, id, state); err != nil {
+func SetGone(ctx context.Context, tx pgx.Tx, id string, actor model.Actor, at time.Time) error {
+	if err := moveNode(ctx, tx, `state = $2`, id, StateGone); err != nil {
 		return err
 	}
-	return appendTuples(ctx, tx, []Tuple{valueTuple(id, AttributeState, state, actor, at)})
+	return appendTuples(ctx, tx, []Tuple{valueTuple(id, AttributeState, StateGone, actor, at)})
 }
 
 func Advance(ctx context.Context, tx pgx.Tx, issueKey, id string, actor model.Actor, at time.Time) error {
@@ -84,16 +80,13 @@ func relate(ctx context.Context, tx pgx.Tx, issueKey, id string, asserted bool, 
 	}})
 }
 
-const (
-	liveRow = ` and state = '` + StateLive + `'`
-	anyRow  = ``
-)
+const liveRow = ` and state = '` + StateLive + `'`
 
-func moveNode(ctx context.Context, tx pgx.Tx, assignment, rows, id string, value any) error {
+func moveNode(ctx context.Context, tx pgx.Tx, assignment, id string, value any) error {
 	var written string
 	err := tx.QueryRow(ctx, `
 		update priority_nodes set `+assignment+`
-		where kind = '`+KindPriority+`' and id = $1`+rows+`
+		where kind = '`+KindPriority+`' and id = $1`+liveRow+`
 		returning id
 	`, id, value).Scan(&written)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -50,24 +50,22 @@ import (
 )
 
 // OpenAPIDocumentPath, OpenAPIV2DocumentPath and OpenAPIInternalDocumentPath are the ignored
-// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root.
-// OpenAPITestHooksDocumentPath is the test hooks' aggregate, which only the testhooks build renders
-// (RenderOpenAPI). Each document's committed entries live in the directory with the same name
-// without .json.
+// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root. Each
+// document's committed entries live in the directory with the same name without .json.
 const (
-	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
-	OpenAPIInternalDocumentPath  = "packages/contracts/schemas/dispatch-openapi-internal.json"
-	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
+	OpenAPIDocumentPath         = "packages/contracts/schemas/dispatch-openapi.json"
+	OpenAPIV2DocumentPath       = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIInternalDocumentPath = "packages/contracts/schemas/dispatch-openapi-internal.json"
 )
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
 // describes (0 for /api/internal and for the test hooks of both versions), its aggregate output
-// path, and its bytes.
+// path, its bytes, and the command that writes its entries.
 type OpenAPIFile struct {
-	Version int
-	Path    string
-	Bytes   []byte
+	Version   int
+	Path      string
+	Bytes     []byte
+	WrittenBy string
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
@@ -88,7 +86,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("write the %s document: %w", document.root, err)
 		}
-		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
+		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered, WrittenBy: "`envoy-dispatch openapi`"})
 	}
 	return withOpenAPIHooks(files)
 }
