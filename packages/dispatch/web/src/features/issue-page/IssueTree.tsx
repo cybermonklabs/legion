@@ -831,7 +831,7 @@ export function IssueTree({
       }
       held.row = row;
       held.placed = placed;
-      openingRow.current = focusIsLeftToOpening() ? undefined : key;
+      openingRow.current = key;
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
     });
