@@ -1,5 +1,5 @@
-/** @stack real Pointer edits in a document table save to the artifact, and stored Markdown
- *  tables keep their columns and scroll behavior across the pages that draw them. */
+/** @stack real Pointer edits save to documents, tables sent from writing boxes are stored and
+ *  drawn where readers open them, and stored tables keep their column widths and scroll behavior. */
 import {
   createComment,
   createIssue,
@@ -628,12 +628,30 @@ test("a table uses its widest cell on every page @webkit @firefox", async ({ pag
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize(WIDE);
   const threads = await seedWideThreads();
 
   await pinFontFaces(page);
   await page.goto("/");
   await expectPinnedFaces(page);
+  const first = threads[0];
+  if (first === undefined) throw new Error("no first Inbox thread");
+  await selectRow(page, replyRowId(first.root));
+  const divider = page.getByRole("separator", { name: "Resize the list" });
+  await expect(divider).toBeVisible();
+  const listWidth = async () => Number.parseFloat((await divider.getAttribute("aria-valuenow")) ?? "");
+  const originalListWidth = await listWidth();
+  expect(originalListWidth).toBeGreaterThan(0);
+  const originalPaneWidth = (await inboxPane(page).boundingBox())?.width;
+  if (originalPaneWidth === undefined) throw new Error("no visible Inbox pane");
+  await divider.press("ArrowLeft");
+  await expect.poll(listWidth).toBeLessThan(originalListWidth);
+  const narrowerListWidth = await listWidth();
+  await divider.press("ArrowLeft");
+  await expect.poll(listWidth).toBeLessThan(narrowerListWidth);
+  await expect
+    .poll(async () => (await inboxPane(page).boundingBox())?.width)
+    .toBeGreaterThan(originalPaneWidth);
   for (const [at, wide] of WIDE_TABLES.entries()) {
     const thread = threads[at];
     if (thread === undefined) throw new Error(`no thread holds table (${wide.name})`);
