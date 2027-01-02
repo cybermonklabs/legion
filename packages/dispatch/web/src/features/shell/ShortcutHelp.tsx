@@ -1,52 +1,34 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import type { KeyBindingDescription, KeymapScope } from "../../hooks/keymap";
+import type { KeyBindingDescription } from "../../hooks/keymap";
+import { LINK_COPY_KEY, LINK_COPY_LABEL } from "../../hooks/keymap-catalogue";
+import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
 import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
 
-const SCOPE_LABELS: Record<KeymapScope, string> = {
-  "agent-live": "Agent workspace",
-  agents: "Agents",
-  answers: "Answered by you",
-  architecture: "Architecture",
-  ask: "Ask card",
-  board: "Board",
-  dialog: "Dialog",
-  document: "Document",
-  global: "Global",
-  inbox: "Inbox",
-  issue: "Issue",
-  project: "Project",
-  threads: "Threads",
-  tree: "Tree",
-};
-
-const SCOPE_ORDER: readonly KeymapScope[] = [
-  "ask",
-  "global",
-  "project",
-  "architecture",
-  "board",
-  "issue",
-  "threads",
-  "document",
-  "inbox",
-  "agents",
-  "agent-live",
-  "answers",
-  "tree",
-  "dialog",
-];
-
 export const SHORTCUT_LIST = "Shortcut list";
+
+const LINK_COPY_ROW: KeyBindingDescription = {
+  enabled: true,
+  id: "copy-link-address",
+  keys: [LINK_COPY_KEY],
+  label: LINK_COPY_LABEL,
+  scope: "global",
+};
 
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
@@ -217,7 +199,7 @@ function ShortcutList({
   const needle = filter.trim().toLowerCase();
   const matches = (entry: ShortcutRow, scope: string) =>
     `${entry.label} ${entry.keys.join(" ")} ${scope}`.toLowerCase().includes(needle);
-  const keyed = snapshot.filter((entry) => entry.keys.length > 0);
+  const keyed = [...snapshot, LINK_COPY_ROW].filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
   const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
   const writing =
@@ -225,6 +207,14 @@ function ShortcutList({
 
   return (
     <div className="overflow-y-auto p-3" ref={list}>
+      <p className="mb-3 px-2">
+        <Link
+          className={`text-sm ${linkText} ${linkHoverText}`}
+          to={`/settings#${SHORTCUTS_SECTION_ID}`}
+        >
+          Change shortcuts
+        </Link>
+      </p>
       {shown.length === 0 && writing.length === 0 ? (
         <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
       ) : (

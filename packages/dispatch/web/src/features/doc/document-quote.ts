@@ -2,7 +2,7 @@ import type { Artifact } from "@legion/contracts";
 import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
 import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { type KeyBinding, takesText } from "../../hooks/keymap";
+import { type ActionBinding, takesText } from "../../hooks/keymap";
 import {
   issueDocumentCommentKey,
   issueDocumentQuoteNavigation,
@@ -115,7 +115,7 @@ export function documentQuoteKey(
   editor: () => EditorHandle | undefined,
   quote: DocumentQuoteReply,
   editing = false
-): KeyBinding {
+): ActionBinding {
   const selected = () => {
     const view = editor()?.view;
     if (view === undefined || view.editable !== editing || view.dom.closest("[hidden]") !== null) {
@@ -140,7 +140,5 @@ export function documentQuoteKey(
     },
     () => selected() !== undefined
   );
-  return editing
-    ? { ...binding, id: "quote-reply-in-editor", inEditable: true, keys: "$mod+Alt+q" }
-    : binding;
+  return editing ? { ...binding, action: "document.quote-reply-in-editor" } : binding;
 }

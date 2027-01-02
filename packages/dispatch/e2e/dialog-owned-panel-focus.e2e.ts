@@ -79,7 +79,7 @@ for (const { first, key, last, name } of [
   {
     first: ["searchbox", "Filter shortcuts"],
     key: "?",
-    last: ["button", "Close"],
+    last: ["link", "Change shortcuts"],
     name: "Keyboard shortcuts",
   },
 ] as const) {

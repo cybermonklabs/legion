@@ -18,7 +18,7 @@ import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-on
 import { inboxKey, inboxQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
-import { DIALOG_SCOPE } from "../../hooks/keymap";
+import { DIALOG_SCOPE, type KeymapPerson } from "../../hooks/keymap";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
@@ -149,6 +149,7 @@ export function renderInbox(
     main = false,
     pane = true,
     pageReads = false,
+    person,
     routed = false,
     runtime,
   }: {
@@ -160,6 +161,7 @@ export function renderInbox(
     main?: boolean;
     pane?: boolean;
     pageReads?: boolean;
+    person?: KeymapPerson;
     routed?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
@@ -181,7 +183,7 @@ export function renderInbox(
     page
   );
   const content = (
-    <KeymapProvider>
+    <KeymapProvider person={person}>
       <RouteProbe />
       {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
