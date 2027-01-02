@@ -19,8 +19,12 @@ import {
   type Notice,
 } from "./records-native";
 import {
+  type AskedAt,
+  asksAlone,
+  type FollowLine,
   followChange,
   formsOf,
+  linesByAsk,
   type SavedFollows,
   savedFollows,
   unansweredAskOf,
@@ -125,7 +129,7 @@ function followStep(
   return { operation: "replace", ...state, ...(names.length === 0 ? {} : { asked: names }) };
 }
 
-export function changeOfNames(
+function changeOfNames(
   view: RecordView,
   asked: readonly string[],
   askedBefore: readonly string[]
@@ -231,11 +235,13 @@ function noticesOf(
       add(refusedWords(refusal), about);
   }
   const newest = newestChanges(view);
-  const isFollowed = normalized(saved?.topics ?? []);
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
     const isOwnEnd =
-      newest.get(topic)?.kind === "unfollow" && !isFollowed.has(normalizeSubscriptionTopic(topic));
+      newest.get(topic)?.kind === "unfollow" &&
+      !topicForms(normalizeSubscriptionTopic(topic)).some(
+        (form) => saved?.topics.includes(form) && !staysFollowed(form)
+      );
     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
       add(refusedWords(removal), aboutTopic(topic) + newId());
   }
@@ -507,7 +513,7 @@ export function takenOffIn(view: RecordView): (topic: string, since?: number) =>
   };
 }
 
-export function stepOfWishes(
+function stepOfWishes(
   view: RecordView,
   wanted: readonly Pick<TopicChange, "topic" | "kind">[],
   newId: () => string
@@ -539,6 +545,44 @@ export function stepOfWishes(
     ),
     changes,
   };
+}
+
+export interface OwnAsks {
+  readonly names: readonly string[];
+  readonly askedAt: AskedAt;
+}
+
+export type NativeLine = NativeStep & { readonly at?: number | undefined };
+
+const lineOf = ({ change, askedAt }: FollowLine): NativeLine => ({
+  kind: "follow-change",
+  payload: change,
+  at: askedAt,
+});
+
+export function linesOfWishes(
+  view: RecordView,
+  wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+  newId: () => string,
+  { names, askedAt }: OwnAsks
+): { readonly lines: readonly NativeLine[]; readonly changes: readonly TopicChange[] } {
+  const { step, changes } = stepOfWishes(view, wanted, newId);
+  const wished = changes.flatMap(({ topic, kind }) => (kind === "follow" ? [topic] : []));
+  const asked = names.filter((name) => wished.includes(name));
+  if (step.kind === "native-session" || step.payload.operation === "replace")
+    return { lines: [step, ...asksAlone(wished, asked, askedAt).map(lineOf)], changes };
+  const { payload } = step;
+  const change = { ...payload, added: { ...payload.added, asked } };
+  return { lines: linesByAsk(change, askedAt).map(lineOf), changes };
+}
+
+export function linesOfNames(
+  view: RecordView,
+  { names, askedAt }: OwnAsks,
+  askedBefore: readonly string[]
+): readonly NativeLine[] {
+  const change = changeOfNames(view, names, askedBefore);
+  return change === undefined ? [] : linesByAsk(change, askedAt).map(lineOf);
 }
 
 export function splitByAsk<Wish extends Pick<TopicChange, "topic" | "kind">>(
