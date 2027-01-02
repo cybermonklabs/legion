@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stored plan that is no valid document no longer puts its details in the answer of an issue's checks.
+time: 2027-01-01T19:15:00Z
+custom:
+  Issue: INFRA-10468
