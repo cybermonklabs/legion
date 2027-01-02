@@ -403,7 +403,7 @@ func main() {
 	requestMachine.Store(reqMachine)
 	wireJudge(ctx, cfg, reqMachine, dispatch.reader)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
-	oauthStore := oauthstore.New(st.Pool)
+	oauthStore := oauthstore.NewBeside(st.Pool, st)
 	oauthStore.Reused = enr.RevokeReusedCredential
 	var approveSettings *oauth.ApproveSettings
 	if approveServed {
@@ -1838,11 +1838,12 @@ func logIntrospectors(cfg config.Config) {
 // natsIntrospect is the NATS auth service's read of a session's token: provider's introspection
 // as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
 // it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
-// listed caller its entry does not name. A token bound to none is read as before.
+// listed caller its entry does not name. A token bound to none is read as before. It reads over the
+// connections for short reads, which token requests cannot take (oauthstore.WithShortReads).
 func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		reading := metrics.Reading(ctx, natscallout.ReadToken)
-		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+		return provider.IntrospectReading(oauthstore.WithShortReads(ctx), token, config.NATSAuthReader(), func(err error) {
 			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
 				reading(natscallout.BadRow, nil)
 				return

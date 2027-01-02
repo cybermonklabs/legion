@@ -159,7 +159,8 @@ func (s *Store) Sweep(ctx context.Context) error {
 const deviceInvalidated = -1
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	beside Beside
 
 	issuers issuerRing
 
@@ -185,6 +186,27 @@ type Store struct {
 // at read committed, which the store's writes need where the database's default is another level.
 func New(db *pgxpool.Pool) *Store {
 	return &Store{pool: db}
+}
+
+// Beside has connections beside the shared pool, for work that must go on while token requests hold each connection of
+// that one.
+type Beside interface {
+	ForEndedRights() (*pgxpool.Pool, error)
+	ForLosses() (*pgxpool.Pool, error)
+	ForShortReads() (*pgxpool.Pool, error)
+}
+
+// NewBeside is New for a broker that serves: what beside has connections for goes over those.
+func NewBeside(db *pgxpool.Pool, beside Beside) *Store {
+	return &Store{pool: db, beside: beside}
+}
+
+// besides is the pool that open names, and the shared one in a store of New.
+func (s *Store) besides(open func(Beside) (*pgxpool.Pool, error)) (*pgxpool.Pool, error) {
+	if s.beside == nil {
+		return s.pool, nil
+	}
+	return open(s.beside)
 }
 
 type Querier interface {
@@ -238,9 +260,34 @@ func TxFrom(ctx context.Context) (pgx.Tx, bool) {
 	return state.tx, ok
 }
 
+type shortReadsKey struct{}
+
+// WithShortReads is ctx for a sign-in at the hub, and for a question that one can wait for. What it reads outside a
+// transaction goes over the connections for short reads (Beside), here and in the broker's store.
+func WithShortReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortReadsKey{}, true)
+}
+
+// WithSharedPool is ctx for work that goes on after the answer, when nobody waits for it any more.
+func WithSharedPool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortReadsKey{}, false)
+}
+
+// HasShortReads says whether ctx is one of WithShortReads.
+func HasShortReads(ctx context.Context) bool {
+	short, _ := ctx.Value(shortReadsKey{}).(bool)
+	return short
+}
+
 func (s *Store) db(ctx context.Context) Querier {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
 		return state.tx
+	}
+	if HasShortReads(ctx) {
+		// Once the broker's store is closed, the shared pool says so.
+		if pool, err := s.besides(Beside.ForShortReads); err == nil {
+			return pool
+		}
 	}
 	return s.pool
 }
