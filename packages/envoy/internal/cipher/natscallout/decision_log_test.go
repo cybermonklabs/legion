@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -98,7 +99,21 @@ func TestTheHashOfTheRightsHasTheKeyOfTheLabels(t *testing.T) {
 	require.NotEqual(t, one, rightsBy(readLabel(newLabel(t, labelKey(1)))), "the same rights have one hash by two keys")
 	require.Equal(t, one, rightsBy(readLabel(newLabel(t, labelKey(0)))))
 	require.Regexp(t, "^envoy-rights:[0-9a-f]{32}$", one)
-	require.Empty(t, rightsBy(func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }), "rights without the key")
+
+	late := (&answerer{deps: Deps{Label: readLabel(newLabel(t, labelKey(0)))}}).line(Request{}, user, Decision{LabelsUnread: NoAnswer}, nil, receipt{}, time.Time{})
+	require.Equal(t, "labels", late.Unread)
+	require.Empty(t, late.Rights, "a key that came after the decision")
+}
+
+func TestTheHashesOfALineStayAsTheyAre(t *testing.T) {
+	t.Parallel()
+	user := jwt.NewUserClaims("UUSER")
+	user.Pub.Allow, user.Sub.Allow, user.Sub.Deny = jwt.StringList{"b.>", "a.*"}, jwt.StringList{"c"}, jwt.StringList{"$SYS.>"}
+	user.Resp, user.AllowedConnectionTypes = &jwt.ResponsePermission{MaxMsgs: 1, Expires: time.Minute}, jwt.StringList{"STANDARD"}
+	a := &answerer{deps: Deps{Label: readLabel(newLabel(t, labelKey(0)))}}
+	line := a.line(Request{}, user, Decision{Labels: []string{"envoy-token:2", "envoy-person:1"}}, nil, receipt{}, time.Time{})
+	require.Equal(t, "envoy-rights:f2494edd0e709aabc6924a516e2f9896", line.Rights, "two releases would differ on the rights of every sign-in")
+	require.Equal(t, "0524994fa6cd108f29fc055218dbe1d8", line.Labels, "two releases would differ on the labels of every sign-in")
 }
 
 func eachField(value reflect.Value, name string, visit func(name string, field reflect.Value)) {
@@ -202,7 +217,6 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 	require.True(t, undecided(refuse(labelNotSent, "")))
 	require.True(t, undecided(refuse(labelServiceToken, "").because(fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))))
 	require.False(t, undecided(refuse(labelServiceToken, "").because(errors.New("the token did not verify"))))
-	require.True(t, undecided(refuse(labelOperatorNotHeld, "").because(errNoHoldRow)))
 }
 
 type signInRow struct {
@@ -264,6 +278,8 @@ func signIns(t *testing.T) []signInRow {
 	listener, operator := serviceRequest("listener-token"), serviceRequest("operator-token")
 	census, cut := operator, serviceRequest("cut-token")
 	census.User, cut.User = natscred.HoldCensusUser, natscred.ConnectionCutUser
+	undeclared := operator
+	undeclared.User = natslayout.OperatorUsers()[0]
 	letIn := func(kind, user string, lasts int64) signinlog.Line {
 		return signinlog.Line{Kind: kind, User: user, Answer: signinlog.Yes, Lasts: lasts}
 	}
@@ -292,6 +308,7 @@ func signIns(t *testing.T) []signInRow {
 		{name: "let in: the operator with an unread hold", deps: unreadHold, req: operator, want: withoutReading("hold", 600)},
 		{name: "let in: the login that cuts with an unread hold", deps: unreadHold, req: cut, want: cutWithoutTheHold},
 		{name: "a user for the hold alone with an unread hold", deps: unreadHold, req: census, want: signinlog.Line{Kind: "service", Answer: "operator_user_not_held", Undecided: true}},
+		{name: "a user of an account that is not there with an unread hold", deps: unreadHold, req: undeclared, want: refusedAs("service", "operator_user_not_held")},
 		{name: "a user for the hold alone without a hold", deps: service, req: census, want: refusedAs("service", "operator_user_not_held")},
 		{name: "not sent", deps: on(sessionpath.Native), req: session, unsent: true, want: signinlog.Line{Kind: "session", Answer: "not_sent", Undecided: true}},
 		{name: "past the waiting bound", deps: on(sessionpath.Native), req: session, past: waitingRefusal(1), want: refusedAs("session", "waiting_bound")},
@@ -419,6 +436,41 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	}
 	want.Labels, _, _ = labelsHash(slices.DeleteFunc(slices.Clone(user.Tags), natslevel.IsTag))
 	return want
+}
+
+func TestAnUnreadHoldStaysTheCauseOfTheRefusal(t *testing.T) {
+	t.Parallel()
+	refusals := 0
+	for _, row := range signIns(t) {
+		if row.want.Answer != labelOperatorNotHeld || row.deps.Hold == nil {
+			continue
+		}
+		refusals++
+		_, err := Decide(t.Context(), row.deps, holdServices, row.req)
+		var refused *Refusal
+		require.ErrorAs(t, err, &refused, row.name)
+		require.ErrorContains(t, refused.Cause, "the database gives no answer", row.name)
+		require.Equal(t, row.want.Undecided, undecided(refused), row.name)
+	}
+	require.Equal(t, 2, refusals)
+}
+
+func TestTheComparisonReadsTheCountOfSignInsWithoutALine(t *testing.T) {
+	t.Parallel()
+	written := &logtest.Buffer{}
+	a := &answerer{
+		deps:      Deps{Program: signinlog.Judge, Log: slog.New(logging.NewCloudHandlerThrough(written, logmask.Writer))},
+		decisions: newWaitingLines(1, 0),
+	}
+	for _, answer := range []string{signinlog.Yes, signinlog.Yes, signinlog.Yes, labelNoCredential} {
+		a.decisions.add(signinlog.Line{Program: signinlog.Judge, Connection: "UUSER", Answer: answer})
+	}
+	a.reportDecisions()
+	log, err := signinlog.ReadLog(strings.NewReader(written.String()), signinlog.Judge)
+	require.NoError(t, err)
+	require.Len(t, log.Lines, 1)
+	require.Len(t, log.WithoutLine, 1)
+	require.Equal(t, []int64{2, 1}, []int64{log.WithoutLine[0].LetIn, log.WithoutLine[0].Refused})
 }
 
 func linesIn(t *testing.T, log string) []signinlog.Line {

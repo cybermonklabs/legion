@@ -8,6 +8,17 @@ const (
 	Member  = "sign_in"
 )
 
+// MessageWithoutLine is the message of a log line that counts the sign-ins for which no Line was written.
+const MessageWithoutLine = "natscallout: sign-ins without a line"
+
+// The members of a line with MessageWithoutLine: the program that wrote it, and how many sign-ins it let in and
+// refused without a Line.
+const (
+	MemberProgram = "program"
+	MemberLetIn   = "let_in"
+	MemberRefused = "refused"
+)
+
 // Yes is the Answer of a sign-in that was let in.
 const Yes = "yes"
 

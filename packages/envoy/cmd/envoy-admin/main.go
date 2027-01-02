@@ -22,7 +22,9 @@ import (
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
 const usage = `usage: envoy-admin session <report|give-again|set-place|move> <session> [flags]
-"envoy-admin session move --help" says what move takes. The others take:
+       envoy-admin hub compare [flags]
+"envoy-admin session move --help" says what move takes, and
+"envoy-admin hub compare --help" what compare takes. The others take:
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
   --token-file <path>   The operator's platform identity token (required).
   give-again also takes:
@@ -53,8 +55,11 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
+	if len(args) > 0 && args[0] == "hub" {
+		return hubCommand(args[1:], stdout, stderr)
+	}
 	if len(args) < 2 || args[0] != "session" {
-		return wrong("name a session command")
+		return wrong("name a session or a hub command")
 	}
 	switch args[1] {
 	case "report", "give-again", "set-place":
@@ -164,15 +169,18 @@ func leadingSession(args []string) (session string, rest []string) {
 	return "", args
 }
 
-func namedSession(flags *flag.FlagSet, session string) (named, why string) {
-	empty := ""
+func emptyFlag(flags *flag.FlagSet) (why string) {
 	flags.Visit(func(option *flag.Flag) {
 		if option.Value.String() == "" {
-			empty = option.Name
+			why = "--" + option.Name + " needs a value"
 		}
 	})
-	if empty != "" {
-		return "", "--" + empty + " needs a value"
+	return why
+}
+
+func namedSession(flags *flag.FlagSet, session string) (named, why string) {
+	if why := emptyFlag(flags); why != "" {
+		return "", why
 	}
 	if session == "" && flags.NArg() == 1 {
 		session = flags.Arg(0)
