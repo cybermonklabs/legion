@@ -231,7 +231,7 @@ func storesCopies(copies int) mailing {
 
 const shortWait = 4 * time.Second
 
-func playsOneMessage(play context.Context, t *testing.T, secondWithin time.Duration, onMessage, onLogTimes mailing) *Record {
+func playsOneMessage(play context.Context, t *testing.T, listed, secondWithin time.Duration, onMessage, onLogTimes mailing) *Record {
 	t.Helper()
 	_, url := testnats.Start(t)
 	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
@@ -239,8 +239,8 @@ func playsOneMessage(play context.Context, t *testing.T, secondWithin time.Durat
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, subject := range map[string]string{bus.Stream: "notifications.agent.>", native.MailboxStream: native.SessionMailboxPrefix + ">"} {
-		if _, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{subject}}, nats.Context(ctx)); err != nil {
+	for name, subjects := range map[string][]string{bus.Stream: {"notifications.agent.>", native.SessionListPrefix + ">"}, native.MailboxStream: {native.SessionMailboxPrefix + ">"}} {
+		if _, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: subjects}, nats.Context(ctx)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -270,8 +270,15 @@ func playsOneMessage(play context.Context, t *testing.T, secondWithin time.Durat
 		}
 	})
 	log := testnats.Connect(t, url, nats.SetCustomDialer(beforeWrites{of: `"headers_only":true`, then: reads}))
-	day := stagedDay(t, []string{"a"}, fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom, Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a"}}},
-		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 8, Time: stagedFrom.Add(time.Minute), Subject: "notifications.agent.a", Source: "agent", DataBytes: 900, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}})
+	records := []fanouttest.ReplayRecord{
+		{List: &fanouttest.ReplayList{Time: stagedFrom.Add(listed), Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a"}}},
+		{Message: &fanouttest.ReplayMessage{Seq: 8, Time: stagedFrom.Add(time.Minute), Subject: "notifications.agent.a", Source: "agent", DataBytes: 900, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}},
+	}
+	if listed > time.Minute {
+		slices.Reverse(records)
+		records[0].Message.To = nil
+	}
+	day := stagedDay(t, []string{"a"}, records...)
 	rec := &Record{}
 	Play(play, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
 		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour), secondWithin: secondWithin}, rec)
@@ -290,7 +297,7 @@ func TestASecondCopyThatComesAfterAllOwedOnesIsNamed(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var writing sync.WaitGroup
-			rec := playsOneMessage(testnats.Context(t), t, c.secondWithin, storesCopies(1), func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
+			rec := playsOneMessage(testnats.Context(t), t, 0, c.secondWithin, storesCopies(1), func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
 				if c.after == 0 {
 					return storesCopies(1)(ctx, js, mail)
 				}
@@ -313,6 +320,39 @@ func TestASecondCopyThatComesAfterAllOwedOnesIsNamed(t *testing.T) {
 	}
 }
 
+func TestAFirstListThatComesLateStillOwesTheMailThatWaited(t *testing.T) {
+	t.Parallel()
+	var writing sync.WaitGroup
+	var entry uint64
+	rec := playsOneMessage(testnats.Context(t), t, time.Minute+100*time.Millisecond, time.Millisecond, storesCopies(0), func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) (err error) {
+		entry, err = writesList(ctx, js, 0, 1)
+		writing.Go(func() {
+			time.Sleep(time.Second)
+			if err := storesCopies(1)(ctx, js, mail); err != nil {
+				t.Error(err)
+			}
+		})
+		return err
+	})
+	writing.Wait()
+	if r := rec.Result; r.Ended != "" || !rec.Read || !slices.Equal(rec.Loaded.ListSeqs, []uint64{entry}) || len(rec.Stored) != 1 {
+		t.Fatalf("a first list that came at %d, once the play read the log's times, and its mail a second later: the play ended with %q, was read: %v, with the lists at %v and %d copies; want that list and its copy", entry, r.Ended, rec.Read, rec.Loaded.ListSeqs, len(rec.Stored))
+	}
+	copies := rec.Stored
+	for _, c := range []struct {
+		name, says string
+		stored     []fanouttest.StoredCopy
+	}{{"the copy is there", "\npace PASS ", copies}, {"the copy is lost", fmt.Sprintf("has no copy of %d\n", copies[0].LogSeq), nil}} {
+		rec.Stored = c.stored
+		if err := rec.ReadHosts([]string{driversRecord(t, 1, rec.Stored, time.Millisecond, time.Time{})}); err != nil {
+			t.Fatal(err)
+		}
+		if summary, err := rec.Judge(runProcesses, t.TempDir()); (err == nil) != (c.stored != nil) || !strings.Contains(summary, c.says) {
+			t.Errorf("%s: the judge gives %v, want a summary with %q:\n%s", c.name, err, c.says, summary)
+		}
+	}
+}
+
 func TestAPlayWhoseLaterReadingFailsIsJudgedByWhatItRead(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -326,7 +366,7 @@ func TestAPlayWhoseLaterReadingFailsIsJudgedByWhatItRead(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			rec := playsOneMessage(testnats.Context(t), t, shortWait, storesCopies(c.copies), func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
+			rec := playsOneMessage(testnats.Context(t), t, 0, shortWait, storesCopies(c.copies), func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
 				return js.DeleteStream(c.gone, nats.Context(ctx))
 			})
 			if !rec.Read || rec.LogRead != (c.gone != bus.Stream) || len(rec.Stored) != c.copies {
@@ -349,7 +389,7 @@ func TestCopiesThatOnlyTheLastReadingGaveCountAsRead(t *testing.T) {
 	t.Parallel()
 	play, stop := context.WithCancel(testnats.Context(t))
 	defer stop()
-	rec := playsOneMessage(play, t, shortWait, func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
+	rec := playsOneMessage(play, t, 0, shortWait, func(ctx context.Context, js nats.JetStreamContext, mail *nats.Msg) error {
 		time.AfterFunc(2*time.Second, stop)
 		_, err := js.PublishMsg(&nats.Msg{Subject: mail.Subject, Data: []byte("no copy")}, nats.Context(ctx))
 		return errors.Join(err, storesCopies(1)(ctx, js, mail))

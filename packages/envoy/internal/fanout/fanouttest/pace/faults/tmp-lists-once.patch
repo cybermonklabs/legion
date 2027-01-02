@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -130,7 +130,7 @@
+ 	}
+ 	r.noteEnd(ctx, nil)
+ 	stood := loaded.ListSeqs
+-	if rec.Lists, listsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); !slices.Equal(stood, loaded.ListSeqs) {
++	if rec.Lists, listsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, nil); false && !slices.Equal(stood, loaded.ListSeqs) {
+ 		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
+ 		r.noteEnd(ctx, nil)
+ 	}
