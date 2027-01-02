@@ -4,14 +4,12 @@ package access_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,41 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func issueTreeNeedsCreatableSince(t *testing.T) int {
-	t.Helper()
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
-	return creates
-}
-
-// A document write that names a block of another document by its qualified address reads its
-// writer's grants inside the write's transaction (refs.BlockTargets), in a package that knows no
-// timer. That read is in the write's one observation, and the read of the named blocks after it,
-// which those grants bound, is not. Each row holds one of the two, as the transaction sends it: the
-// route's gates read the same grants before the transaction begins, so no table's lock holds the
-// one read alone. The other row's bound is the time the write took less that hold.
-//
-// Control: Resolve that calls no hook is observed under the hold in the first row, still once.
+// A document write that names a block of another document by its qualified address reads the
+// named blocks inside the write's transaction (refs.BlockTargets), in a package that knows no timer.
+// That read is not in the write's one observation of its auth time: the bound is the time the write
+// took less the time the test held the read. The writer's grants are read in the same statement as
+// the targets, and the route's gates read the same grants before the transaction begins, which the
+// observation counts.
 //
 //nolint:paralleltest // it swaps pmdoc's schema manifest (pmdoc.SetBlockSchemaForTest), since this build's introduces no qualified need.
-func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing.T) {
+func TestADocumentWritesReadOfTheBlocksItNamesIsNotInItsObservedAuthTime(t *testing.T) {
 	for _, row := range []struct {
 		name, matches string
-		access        bool
 	}{
-		{"the writer's grants", access.VisibleProjectsSQL, true},
-		{"the blocks the write names", "membership as materialized", false},
+		{"the blocks the write names", "membership as materialized"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
@@ -75,11 +51,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 					t.Fatalf("seed %s's plan: %d %s", issue.Key, response.Code, response.Body.String())
 				}
 			}
-			var writer pmdoc.BlockSchema
-			if err := json.Unmarshal(apitest.ManifestAsOf(t, issueTreeNeedsCreatableSince(t)), &writer); err != nil {
-				t.Fatal(err)
-			}
-			restore, err := pmdoc.SetBlockSchemaForTest(writer)
+			restore, err := pmdoc.SetBlockSchemaForTest(apitest.IssueTreeNeedsSchema(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,10 +75,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 			took := time.Since(began)
 			testserver.RequireAuthMoved(t, "the write", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthHeaderForTest: 1})
 			observed := testserver.AuthSum(t, registry, core.AuthHeaderForTest) - spent
-			if row.access && observed < apitest.AccessHeld.Seconds() {
-				t.Errorf("observed %.3f s, want at least the %s the test held the read", observed, apitest.AccessHeld)
-			}
-			if !row.access && observed > (took-apitest.AccessHeld).Seconds() {
+			if observed > (took - apitest.AccessHeld).Seconds() {
 				t.Errorf("observed %.3f s, want no more than the %s the write took without the read the test held", observed, took-apitest.AccessHeld)
 			}
 		})

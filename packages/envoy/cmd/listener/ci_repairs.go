@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const (
@@ -31,6 +34,7 @@ type ciRepairsClient interface {
 
 type ciRepairsStore interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
+	RecordListedSuiteHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error)
 	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error)
@@ -110,15 +114,12 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
-		for _, msg := range messages {
-			outcome := r.fold(ctx, msg.Subject, msg.Data)
-			if r.settle(msg, outcome) {
-				metadata := &nats.MsgMetadata{
-					Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
-					NumDelivered: msg.NumDelivered,
-				}
-				eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, metadata, outcome).Write()
+		for _, together := range foldedTogether(messages) {
+			var folding sync.WaitGroup
+			for _, msg := range together {
+				folding.Go(func() { r.take(ctx, msg) })
 			}
+			folding.Wait()
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -127,6 +128,60 @@ func (r *ciRepairs) pull(ctx context.Context) {
 			return
 		}
 	}
+}
+
+type repairedObject struct {
+	commit, kind, object string
+}
+
+func repairedObjectOf(msg bus.CIMessage) repairedObject {
+	envelope, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil {
+		return repairedObject{}
+	}
+	repair, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	if err != nil {
+		return repairedObject{}
+	}
+	object := repair.ObjectName
+	if repair.ObjectID != 0 {
+		object = strconv.FormatInt(repair.ObjectID, 10)
+	}
+	return repairedObject{commit: repair.Repo + "@" + repair.HeadSHA, kind: repair.Kind, object: object}
+}
+
+func foldedTogether(messages []bus.CIMessage) [][]bus.CIMessage {
+	var commits []string
+	groups, earlier := map[string][][]bus.CIMessage{}, map[repairedObject]int{}
+	for _, msg := range messages {
+		of := repairedObjectOf(msg)
+		own, n := groups[of.commit], earlier[of]
+		if own == nil {
+			commits = append(commits, of.commit)
+		}
+		if n == len(own) {
+			own = append(own, nil)
+		}
+		own[n] = append(own[n], msg)
+		groups[of.commit], earlier[of] = own, n+1
+	}
+	var together [][]bus.CIMessage
+	for _, commit := range commits {
+		together = append(together, groups[commit]...)
+	}
+	return together
+}
+
+func (r *ciRepairs) take(ctx context.Context, msg bus.CIMessage) {
+	outcome := r.fold(ctx, msg.Subject, msg.Data)
+	if !r.settle(msg, outcome) {
+		return
+	}
+	metadata := &nats.MsgMetadata{
+		Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
+		NumDelivered: msg.NumDelivered,
+	}
+	eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, metadata, outcome).Write()
 }
 
 type ciRepairMessage interface {
@@ -153,11 +208,10 @@ type ciAnswer struct {
 }
 
 func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
-	var envelope contracts.Envelope
-	err := json.Unmarshal(data, &envelope)
+	envelope, err := roleframe.DecodeEnvelope(data)
 	answer := ciAnswer{topic: subject, eventID: envelope.EventID}
 	if err != nil {
-		r.unread("the message is no envelope", answer, contracts.DecodeFault(err))
+		r.unread("the message is no envelope", answer, err)
 		return eventline.AckGiveUp
 	}
 	if laneControl(subject, envelope) {
@@ -246,16 +300,20 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 			r.unread("the record takes no such suite", answer, nil)
 			return eventline.AckAck
 		}
-		records, err := r.store.RecordHeld(ctx, observation)
+		record := r.store.RecordHeld
+		if answer.Reason == contracts.RepairColdStart {
+			record = r.store.RecordListedSuiteHeld
+		}
+		records, err := record(ctx, observation)
 		return r.written(answer, changedRecords(records), err)
 	}
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
 		_, err := r.store.NoteDroppedRun(ctx, observation)
-		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
+		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject)) && answer.Attempt > 0 {
 			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
-				SuiteID: observation.SuiteID, JobID: observation.CheckRunID, Attempt: answer.Attempt,
+				JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
 			if attemptErr != nil && (err == nil || !errors.Is(attemptErr, contracts.ErrCIRecordBound)) {
 				err = attemptErr

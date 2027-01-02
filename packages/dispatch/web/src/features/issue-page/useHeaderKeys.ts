@@ -1,38 +1,20 @@
-import type { IssuePriority } from "../../api/types";
+import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
+import { takesPageKeys, useKeymap } from "../../hooks/keymap";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
+import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
 import { usableControl } from "./usable-control";
+import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const HEADER = "[data-issue-header]";
-const PIN_TOGGLE = 'button[data-issue-action="pin"]';
-
-function menuGroup(node: Element): Element | null {
-  const header = node.closest(HEADER);
-  for (
-    let group = node.parentElement;
-    group !== null && group !== header;
-    group = group.parentElement
-  ) {
-    if (group.id !== "") {
-      const opener = `[aria-expanded][aria-controls~="${CSS.escape(group.id)}"]`;
-      if (header?.querySelector(opener) != null) return group;
-    }
-  }
-  return null;
-}
 
 function headerControl(selector: string): HTMLElement | null {
-  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
-    return null;
-  }
-  const bound = selector === PIN_TOGGLE ? menuGroup(node) : null;
-  return usableControl(node, bound) ? node : null;
+  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ?? null;
+  return usableControl(node) ? node : null;
 }
 
 function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonElement | null {
@@ -60,10 +42,13 @@ function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonEle
 }
 
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
-export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
+export function useHeaderKeys(
+  priorityWrite: IssuePriorityWrite,
+  { pin, togglePin }: Pick<IssueHeaderWrites, "pin" | "togglePin">
+): void {
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -102,8 +87,11 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       id: "pin",
       keys: "Shift+P",
       label: "Pin or unpin the issue",
-      run: () => headerControl(PIN_TOGGLE)?.click(),
-      when: () => headerControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
+      run: togglePin,
+      when: () =>
+        !pin.isPending &&
+        headerControl(ISSUE_ACTIONS_BUTTON) !== null &&
+        outsideInputsAndAskCards(),
     },
     {
       effect: "moves nothing",

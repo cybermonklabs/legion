@@ -6,7 +6,6 @@
     "generation": 1,
     "source": "owner",
     "plan_group": "owner",
-    "production_check_role": "tester",
     "artifact_id": "a0000000-0000-4000-8000-000000000001",
     "version": 3,
     "tasks": [
@@ -34,16 +33,11 @@
       {
         "id": "review",
         "block_id": "b-review",
-        "needs": [
-          "dispatch://ACME-2/spec#b-library",
-          "dispatch://ACME-3"
-        ],
+        "needs": ["dispatch://ACME-2/spec#b-library", "dispatch://ACME-3"],
         "attesters": null,
         "role": "reviewer",
         "type": "code",
-        "attests": [
-          "build"
-        ],
+        "attests": ["build"],
         "workspace": "issue",
         "merges": false,
         "qualified_needs": [
@@ -81,15 +75,6 @@
         "role_prompt": null
       }
     ],
-    "changed": [
-      "issue",
-      "generation",
-      "source",
-      "artifact_id",
-      "version",
-      "plan_group",
-      "production_check_role",
-      "tasks"
-    ]
+    "changed": ["issue", "generation", "source", "artifact_id", "version", "plan_group", "tasks"]
   }
 }

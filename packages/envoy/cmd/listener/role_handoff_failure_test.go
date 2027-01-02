@@ -9,12 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -57,10 +54,10 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 	const stopped = "ses_handoff_stopped"
 	for _, row := range []struct {
 		name, project string
-		named         bool
+		lineNamed     bool
 	}{
 		{"a session of a project the sender may not see", "PRIV", false},
-		{"control: a session the sender sees", "PUB", true},
+		{"control: a session the sender sees, which the listener's line names", "PUB", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,39 +77,17 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 			if tries.Load() != 1 || answer.Code != http.StatusServiceUnavailable {
 				t.Fatalf("after %d hand-offs the publish answered %d %s, want 503 after one", tries.Load(), answer.Code, answer.Body)
 			}
-			if named := strings.Contains(answer.Body.String(), stopped); named != row.named {
-				t.Fatalf("the answer %d %s names %s: %t, want %t", answer.Code, answer.Body, stopped, named, row.named)
+			if strings.Contains(answer.Body.String(), stopped) {
+				t.Fatalf("the answer %d %s names %s, want no session in it", answer.Code, answer.Body, stopped)
+			}
+			lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeStoredCopyUnreadable)})
+			if len(lines) != 1 {
+				t.Fatalf("the publish wrote %d lines recorded %s, want one", len(lines), outcomeStoredCopyUnreadable)
+			}
+			if cause, _ := lines[0]["error"].(string); !strings.Contains(cause, "read sequence") || row.lineNamed && !strings.Contains(cause, stopped) {
+				t.Fatalf("the publish's line holds %q, want the stored read's cause, naming %s: %t", cause, stopped, row.lineNamed)
 			}
 		})
-	}
-}
-
-func TestARoleHandOffWhoseCopyIsUnreadAfterALostForwardNamesTheRead(t *testing.T) {
-	t.Parallel()
-	rig := newKnownSessionRig(t)
-	withPublishRoute(t, rig.deps)
-	const holder = "ses_handoff_unread_holder"
-	entry := legionAgentEntry("ses_handoff_unread", "INFRA-204", "tester")
-	withLegionAgent(t, rig.deps, entry)
-	rig.register(t, holder, nil)
-	grantRoleClaim(t, rig.mux, holder, entry.RoleToken, "", false)
-	rig.deps.delivery.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep) (func() (bus.StoredAck, error), error) {
-		if _, err := rig.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + entry.RoleToken}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-			t.Errorf("release role %s: %v", entry.RoleToken, err)
-		}
-		return nil, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
-	}
-	rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
-		return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
-	}
-	answer := publishToRoleAs(t, rig.mux, entry.RoleToken)
-	var body listenerwire.APIError
-	_ = json.Unmarshal(answer.Body.Bytes(), &body)
-	if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored {
-		t.Fatalf("the publish answered %d %s, want 503 %s", answer.Code, answer.Body, listenerwire.CodeMaybeStored)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeStoredCopyUnreadable)}); len(lines) != 1 {
-		t.Fatalf("the publish wrote %d lines recorded %s, want one naming the read that failed; it answered %s", len(lines), outcomeStoredCopyUnreadable, answer.Body)
 	}
 }
 

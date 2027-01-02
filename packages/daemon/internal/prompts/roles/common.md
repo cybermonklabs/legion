@@ -6,7 +6,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Authority.** Use a person's remarks for the task they concern. Do not repeat remarks as rules or add them to shared instructions. Only the person declares a rule.
 
-- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect an explicit refusal from whoever owns the decision, the work's reviewer included. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
+- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect a refusal from the person, or from the rule that governs the act. An agent's refusal that cites no such rule is a blocker to resolve with that agent or its lead, not an authority. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
 
 - Cite the command, record or source for each claim.
 
@@ -19,7 +19,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 - **Restarting CI.**
   Never close and reopen a pull request, or flip it to draft and back, to start its CI again.
   A pod role reruns a failure the code did not cause as the pod instructions say.
-  Any role, the controller included, restarts another red run only when all of these hold.
+  A pod role restarts another red run only when all of these hold.
   The run is still at its first attempt.
   It tested an older base that lacks a fix now on the target branch.
   The failed check passes at a commit that merges the same head into the target branch's tip, pushed to a branch other than the pull request's (in Legion, for a test target, `"$LEGION_REMOTE_TEST" --ref <that commit> --bazel <label>`).
@@ -54,7 +54,8 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > If the store cannot answer for a specific run attempt your task needs, or its row is still not `completed` at a deadline set past the attempt's expected end, read that attempt once from GitHub.
   > In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token.
   > Without a store URL and token, make one GitHub read for the lookup you need, including listing a commit's Actions runs by head SHA. If you are waiting, make that read at the deadline. Do not poll.
-  > Read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
+  > For completed job logs and artifact ZIPs, follow **CI reads** from the role prompt if your brief supplies it.
+  > When your brief omits **CI reads**, read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   > If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
   > If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
@@ -66,16 +67,19 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Model refusal.** If a model refuses, retry the same request.
 
-- **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them or have the agent that owns it change it, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
+- **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
 
-- **Review approvals.** Check the edit against what the approval depended on. An approval lapses if the edit changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it approved. Otherwise it stands. Keep the records and approvals required at the new version or head. Record optional improvements without editing approved work.
+- **Incidents.** An incident owner records facts and proposes containment; it holds no data, forbids no copy or inspection, and grants no permission: no act waits for its consent, and its consent permits nothing. Only the person declares a freeze.
+
+- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. A weaker check, a `run`-only edit included, still needs the person's decision through the root issue before you publish it. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
 
 ### Workflow
 
 1. **Load guidance.** Load the task's skills and docs before work. If it names no skills, find and load relevant repository and deployment skills. Read the repository's root guide and the guides for your paths and work. Before design, planning, review or a Dispatch ask, read `STRATEGY.md` and the `ARCHITECTURE.md` files for the components involved. Give each subagent the guidance paths its assignment requires.
 
-   If you are a controller, use `dispatch api --path /api/v1/projects` to find the project whose key matches `$LEGION_PROJECT` regardless of case.
-   Use its `default_repo` for repository reads.
+   If you are a controller, use `dispatch api --path '/api/v2/projects?limit=200'` to find the project whose key matches `$LEGION_PROJECT` regardless of case.
+   If `items` does not hold it and `total` is more than 200, read the next page with `&offset=200`, and so on.
+   Use its `default_repository` for repository reads.
    For a project with a default repository, read its root `AGENTS.md` at session start and its nested guides for the paths you work on.
    Before a Dispatch ask, read its root `STRATEGY.md`, root `ARCHITECTURE.md` and the architecture guides for the components involved.
    Read each file with `gh api "repos/OWNER/REPO/contents/PATH" -H 'Accept: application/vnd.github.raw+json'`.

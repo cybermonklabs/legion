@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 // RetryInterval is the pause between two runs of the migrations that did not apply them all: a
@@ -24,10 +26,10 @@ type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL string
 	// Schema is the login the migrations run as.
-	Schema Login
+	Schema eventstoreaccess.Login
 	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
 	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
-	Read Login
+	Read eventstoreaccess.Login
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
@@ -37,16 +39,13 @@ func (c Config) Enabled() bool { return c.URL != "" }
 // login.
 func (c Config) Reads() bool { return c.URL != "" && c.Read.User != "" }
 
-// The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
-// each project's visibility stored; a run whose migrations did not all apply, and one whose
-// migrations applied and whose snapshot did not, each of which says Dispatch serves on.
+// The log lines of a run: the store at the embedded set's newest version, and a run whose
+// migrations did not all apply, which says Dispatch serves on.
 // DISPATCH_CLICKHOUSE_URL's description (cmd/dispatch/settings_clickhouse.go) quotes FailedLine
-// word for word, and Dispatch's boot test reads SnapshotLine.
+// word for word.
 const (
-	currentLine        = "dispatch: the ClickHouse event store is at its newest migration"
-	SnapshotLine       = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
-	FailedLine         = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
-	SnapshotFailedLine = "dispatch: the ClickHouse event store holds no snapshot of each project's visibility; Dispatch serves on and tries again"
+	currentLine = "dispatch: the ClickHouse event store is at its newest migration"
+	FailedLine  = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
 )
 
 // Visibility is one project's visibility as Dispatch's boot reads it: the project's key, public or
@@ -64,44 +63,45 @@ type Visibility struct {
 	Repositories        []string
 }
 
-// Run applies the migrations through lock until a run applies every one (Migrate), then stores
-// what snapshot reads, each project's visibility as of this boot, as a snapshot row of
-// events.project_visibility (StoreSnapshot); a run whose migrations, snapshot read or insert fails
-// pauses retry on clk and runs again, and Run returns the Snapshot that keeps the store current once
-// a run does both, or nil when ctx ends first.
+// Run applies the migrations through lock until a run applies every one (Migrate): a run that fails
+// pauses retry on clk and runs again. It reports whether the store is at its newest migration,
+// which is false only where ctx ended first.
 // Dispatch's server starts it in the background, a step-off server once its Postgres migrations
 // have run and a step-on server once its readiness gate has opened, so a ClickHouse that is down,
 // slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
-// line, FailedLine where the migrations did not all apply and SnapshotFailedLine where only the
-// snapshot failed, and everything else serves.
-func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Context) ([]Visibility, error), clk clock.Clock, retry time.Duration) *Snapshot {
-	client := NewClient(cfg.URL, cfg.Schema)
+// line, FailedLine, and everything else serves.
+func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) bool {
+	client := eventstoreaccess.NewClient(cfg.URL, cfg.Schema)
 	for {
 		applied, err := Migrate(ctx, client, lock)
-		failed := FailedLine
 		if err == nil {
 			slog.Info(currentLine, "applied", applied)
-			failed = SnapshotFailedLine
-			var projects []Visibility
-			if projects, err = snapshot(ctx); err != nil {
-				err = fmt.Errorf("read each project's visibility: %w", err)
-			} else if err = StoreSnapshot(ctx, client, projects); err == nil {
-				slog.Info(SnapshotLine, "projects", len(projects))
-				return &Snapshot{client: client}
-			}
+			return true
 		}
 		if ctx.Err() != nil {
-			return nil
+			return false
 		}
-		slog.Error(failed, "applied", applied, "retry", retry.String(), "error", err)
+		slog.Error(FailedLine, "applied", applied, "retry", retry.String(), "error", err)
 		if clk.Sleep(ctx, retry) != nil {
-			return nil
+			return false
 		}
 	}
 }
 
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
-type Snapshot struct{ client *Client }
+type Snapshot struct{ client *eventstoreaccess.Client }
+
+// NewSnapshot answers the snapshot rows of cfg's ClickHouse. Its Update works beside Run's
+// migrations, so a run that waits for a silent replica leaves the rows current.
+func NewSnapshot(cfg Config) *Snapshot {
+	return &Snapshot{client: eventstoreaccess.NewClient(cfg.URL, cfg.Schema)}
+}
+
+// IsUnmigrated reports whether err is ClickHouse's answer about a store whose first migrations have
+// not run: it has no such database, or no such table.
+func IsUnmigrated(err error) bool {
+	return eventstoreaccess.IsCode(err, 81) || eventstoreaccess.IsCode(err, 60)
+}
 
 // Update stores a snapshot row for each project that read answers otherwise than the store holds
 // it, or that has no snapshot row yet, and returns how many it stored. It compares with the store,
@@ -109,13 +109,19 @@ type Snapshot struct{ client *Client }
 // keeps the later insert, which can be of an earlier read: any process whose pass succeeds then
 // corrects such a row, whether or not its writer still does. It reads the store first, so read is
 // later than the read behind every row it saw. On error, Update returns zero.
+// The first snapshot row of a store opens the GitHub and CI public views, and a view in a form that
+// a later migration closes shows a private repository's rows. So on a store that holds no snapshot
+// row, Update stores nothing unless open says that every migration has applied.
 // Two processes can store a project's snapshot at one event id in one millisecond. Where such rows
 // are the project's newest and list different repositories, Update stores the project again even
 // when the list it read of them is right: the views can take the other row, and a merge can keep it.
-func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Visibility, error)) (int, error) {
+func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Visibility, error), open bool) (int, error) {
 	held, err := heldVisibilities(ctx, s.client)
 	if err != nil {
 		return 0, err
+	}
+	if !open && !slices.ContainsFunc(slices.Collect(maps.Values(held)), func(row heldVisibility) bool { return row.HasSnapshot != 0 }) {
+		return 0, nil
 	}
 	current, err := read(ctx)
 	if err != nil {
@@ -161,7 +167,7 @@ type heldVisibility struct {
 	HasSnapshot  uint8    `json:"has_snapshot"`
 }
 
-func heldVisibilities(ctx context.Context, client *Client) (map[string]heldVisibility, error) {
+func heldVisibilities(ctx context.Context, client *eventstoreaccess.Client) (map[string]heldVisibility, error) {
 	answer, err := client.Query(ctx, heldVisibilitiesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read each project's visibility the event store holds: %w", err)
@@ -189,7 +195,7 @@ type snapshotRow struct {
 
 // StoreSnapshot inserts projects into events.project_visibility as snapshot rows (is_snapshot 1),
 // each with its repositories, in one insert; none is no insert.
-func StoreSnapshot(ctx context.Context, client *Client, projects []Visibility) error {
+func StoreSnapshot(ctx context.Context, client *eventstoreaccess.Client, projects []Visibility) error {
 	if len(projects) == 0 {
 		return nil
 	}

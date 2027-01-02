@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -88,11 +90,6 @@ func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
 			}
 		})
 	}
-}
-
-func droppedRun(h head, number string, id uint64) contracts.CIObservation {
-	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
-		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}
 }
 
 func TestHeadNotesReportChangesRepeatsAndSkippedInputs(t *testing.T) {
@@ -340,7 +337,7 @@ func TestAttributedDroppedNoteDecisionComesFromTheAcceptedRetry(t *testing.T) {
 	putRecord(t, s, h, func(*State) {})
 	observation := droppedRun(h, h.number, 500)
 	calls := 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}

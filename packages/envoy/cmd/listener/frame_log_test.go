@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ type mpMessage struct {
 
 type mpFrame struct {
 	event string
+	seq   uint64
 	at    time.Time
 }
 
@@ -108,6 +111,28 @@ var relayResendCauses = append([]string{
 }, relayCopyCauses...)
 
 func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string) (wrong, resent []string) {
+	return l.notOnceUnlessResentOrCut(messages, nil, outputs...)
+}
+
+type mpCutPosition struct {
+	floor, delivered uint64
+	open             int
+	err              error
+}
+
+type mpCut struct {
+	began, restored time.Time
+	positions       map[string]mpCutPosition
+}
+
+const mpCutAnswerWindow = time.Second
+
+const (
+	relayLostPrefix = "session relay lost its NATS connection to "
+	relayLostSuffix = "; it restarts at the ack floor once the connection is back"
+)
+
+func (l *mpFrameLog) notOnceUnlessResentOrCut(messages []mpMessage, cut *mpCut, outputs ...string) (wrong, resent []string) {
 	counts := l.counts()
 	causes := map[string]string{}
 	for _, m := range messages {
@@ -126,12 +151,94 @@ func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string
 				resent = append(resent, fmt.Sprintf("%s to %s delivered 2 times, after %q", m.event, m.session, cause))
 				continue
 			}
+			if cut != nil {
+				if why, announced := l.repeatAcross(*cut, m, outputs); announced {
+					resent = append(resent, fmt.Sprintf("%s to %s delivered 2 times, %s", m.event, m.session, why))
+				} else {
+					wrong = append(wrong, fmt.Sprintf("%s to %s delivered 2 times, which the cut does not explain: %s", m.event, m.session, why))
+				}
+				continue
+			}
 		}
 		if took != 1 {
 			wrong = append(wrong, fmt.Sprintf("%s to %s delivered %d times", m.event, m.session, took))
 		}
 	}
 	return wrong, resent
+}
+
+func (l *mpFrameLog) repeatAcross(cut mpCut, m mpMessage, outputs []string) (string, bool) {
+	l.mu.Lock()
+	frames := slices.Clone(l.frames[m.session])
+	l.mu.Unlock()
+	var copies []mpFrame
+	for _, frame := range frames {
+		if frame.event == m.event {
+			copies = append(copies, frame)
+		}
+	}
+	if len(copies) != 2 {
+		return fmt.Sprintf("%d of its copies reached %s", len(copies), m.session), false
+	}
+	first, second := copies[0], copies[1]
+	if first.seq != second.seq {
+		return fmt.Sprintf("its copies name stream sequences %d and %d", first.seq, second.seq), false
+	}
+	if !first.at.Before(cut.restored) || !second.at.After(cut.restored) {
+		return fmt.Sprintf("its copies were answered %+.3f s and %+.3f s from the grant's return, want the first before it and the second after",
+			first.at.Sub(cut.restored).Seconds(), second.at.Sub(cut.restored).Seconds()), false
+	}
+	var lost time.Time
+	for _, output := range outputs {
+		for _, at := range relayLostTimes(output, m.session) {
+			if !at.Before(cut.began) && at.Before(cut.restored) && at.Sub(first.at) <= mpCutAnswerWindow {
+				lost = at
+			}
+		}
+	}
+	if lost.IsZero() {
+		return fmt.Sprintf("its relay logged no lost connection during the cut within %s after its first copy", mpCutAnswerWindow), false
+	}
+	position, read := cut.positions[m.session]
+	switch {
+	case !read:
+		return "the server's position of its consumer was not read during the cut", false
+	case position.err != nil:
+		return fmt.Sprintf("the server's position of its consumer was not read during the cut: %v", position.err), false
+	case first.seq <= position.floor:
+		return fmt.Sprintf("the server had confirmed it: its stream sequence %d is at or below the ack floor %d", first.seq, position.floor), false
+	case first.seq > position.delivered:
+		return fmt.Sprintf("the server had not delivered it by the cut: its stream sequence %d is past the last delivered, %d", first.seq, position.delivered), false
+	}
+	above := map[uint64]bool{}
+	for _, frame := range frames {
+		if frame.seq > position.floor && frame.seq <= position.delivered {
+			above[frame.seq] = true
+		}
+	}
+	if len(above) != position.open {
+		return fmt.Sprintf("the server held %d messages open, and %s took %d above the ack floor %d through %d, so stream sequence %d may be confirmed",
+			position.open, m.session, len(above), position.floor, position.delivered, first.seq), false
+	}
+	return fmt.Sprintf("answered %+.3f s from its relay's lost connection and open at the cut: stream sequence %d, ack floor %d, delivered through %d, %d open",
+		first.at.Sub(lost).Seconds(), first.seq, position.floor, position.delivered, position.open), true
+}
+
+func relayLostTimes(output, sessionID string) []time.Time {
+	var times []time.Time
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg       string    `json:"msg"`
+			SessionID string    `json:"session_id"`
+			Time      time.Time `json:"ts"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.SessionID != sessionID || record.Time.IsZero() ||
+			!strings.HasPrefix(record.Msg, relayLostPrefix) || !strings.HasSuffix(record.Msg, relayLostSuffix) {
+			continue
+		}
+		times = append(times, record.Time)
+	}
+	return times
 }
 
 // notOnce, the check requireOnce fails on, refuses a frame the session took twice: here one it
@@ -203,6 +310,123 @@ func TestTheOnceCheckRefusesACopyNoResendOfItsSessionExplains(t *testing.T) {
 		{"never, after a resend", 0, mpRelayLine(t, paused, m.session)},
 	} {
 		if wrong, resent := mpTakenTimes(m, c.took).notOnceUnlessResent([]mpMessage{m}, c.output); len(wrong) != 1 || len(resent) > 0 {
+			t.Errorf("%s: refused %v, passed %v; want it refused", c.name, wrong, resent)
+		}
+	}
+}
+
+type mpCutCase struct {
+	m      mpMessage
+	lost   time.Time
+	frames []mpFrame
+	cut    mpCut
+	output string
+}
+
+func mpLostLine(t *testing.T, msg, sessionID string, at time.Time) string {
+	t.Helper()
+	line, err := json.Marshal(map[string]string{"level": "INFO", "msg": msg, "session_id": sessionID, "ts": at.Format(time.RFC3339Nano)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line)
+}
+
+func mpCutRepeat(t *testing.T) *mpCutCase {
+	t.Helper()
+	lost := time.Now()
+	m := mpMessage{event: "evt-mp-0010", session: "ses_mp_cut", published: lost.Add(-30 * time.Millisecond)}
+	return &mpCutCase{
+		m:    m,
+		lost: lost,
+		frames: []mpFrame{
+			{event: "evt-mp-0008", seq: 10, at: lost.Add(-480 * time.Millisecond)},
+			{event: m.event, seq: 12, at: lost.Add(-20 * time.Millisecond)},
+			{event: m.event, seq: 12, at: lost.Add(550 * time.Millisecond)},
+			{event: "evt-mp-0013", seq: 15, at: lost.Add(551 * time.Millisecond)},
+		},
+		cut: mpCut{began: lost.Add(-150 * time.Millisecond), restored: lost.Add(200 * time.Millisecond),
+			positions: map[string]mpCutPosition{m.session: {floor: 10, delivered: 12, open: 1}}},
+		output: mpLostLine(t, relayPullLost, m.session, lost),
+	}
+}
+
+func (c *mpCutCase) check() (wrong, resent []string) {
+	log := &mpFrameLog{frames: map[string][]mpFrame{c.m.session: c.frames}}
+	return log.notOnceUnlessResentOrCut([]mpMessage{c.m}, &c.cut, c.output)
+}
+
+// notOnceUnlessResentOrCut, the check the replaced-connection rows end on, passes a second copy that
+// the cut of the listener's links explains. The session answered the first copy no more than
+// mpCutAnswerWindow before its relay logged that it lost its NATS connection, or after that line
+// while the grant was still withdrawn, since no frame reaches a session while the links are down. The
+// relay's acknowledgement of that answer did not reach the server: the consumer's position, read
+// on the test's own connection during the cut, puts the message above the ack floor and at or below
+// the last delivered message, and holds every message the session took in that range open. The
+// relay restarts at the ack floor once the connection is back, so the second copy comes after the
+// grant returns. The rows: the answer of the row "the interest cache cannot watch again"
+// (20261230T063504Z-767970a4aa49-4a0e), 20 ms before the line; an answer just after the line; and a
+// line of another step that ends the same way.
+func TestTheOnceCheckPassesARepeatTheCutOfItsRelaysConnectionExplains(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(*mpCutCase)
+	}{
+		{"answered just before the lost connection", func(*mpCutCase) {}},
+		{"answered just after the lost connection", func(c *mpCutCase) { c.frames[1].at = c.lost.Add(5 * time.Millisecond) }},
+		{"after a lost connection to restart the consumer", func(c *mpCutCase) { c.output = mpLostLine(t, relayRestartLost, c.m.session, c.lost) }},
+	} {
+		row := mpCutRepeat(t)
+		c.change(row)
+		if wrong, resent := row.check(); len(wrong) > 0 || len(resent) != 1 {
+			t.Errorf("%s: refused %v, passed %v; want it passed once", c.name, wrong, resent)
+		}
+	}
+}
+
+// The control: notOnceUnlessResentOrCut refuses a second copy that the cut does not explain, though
+// the relay logged its lost connection for the session, as it does for every session the cut
+// reaches. The first row is a repeat of a message the server had confirmed: its acknowledgement
+// reached the server, so the restart at the ack floor starts past it. The other rows break one
+// condition each: the time of the first answer, the line, the copies, or the server's position.
+func TestTheOnceCheckRefusesARepeatTheCutDoesNotExplain(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(*mpCutCase)
+	}{
+		{"a message the server had confirmed", func(c *mpCutCase) { c.cut.positions[c.m.session] = mpCutPosition{floor: 12, delivered: 12} }},
+		{"answered more than the window before the lost connection", func(c *mpCutCase) {
+			c.frames[1].at = c.lost.Add(-mpCutAnswerWindow - 100*time.Millisecond)
+		}},
+		{"a lost connection of another session", func(c *mpCutCase) { c.output = mpLostLine(t, relayPullLost, "ses_mp_other", c.lost) }},
+		{"a relay line that announces no restart", func(c *mpCutCase) {
+			c.output = mpLostLine(t, "session relay restarted the session's consumer", c.m.session, c.lost)
+		}},
+		{"a lost connection logged before the cut", func(c *mpCutCase) {
+			c.output = mpLostLine(t, relayPullLost, c.m.session, c.cut.began.Add(-time.Millisecond))
+		}},
+		{"both copies before the grant came back", func(c *mpCutCase) { c.frames[2].at = c.cut.restored.Add(-time.Millisecond) }},
+		{"the first copy after the grant came back", func(c *mpCutCase) { c.frames[1].at = c.cut.restored.Add(time.Millisecond) }},
+		{"copies at two stream sequences", func(c *mpCutCase) { c.frames[2].seq = 13 }},
+		{"three copies", func(c *mpCutCase) {
+			c.frames = append(c.frames, mpFrame{event: c.m.event, seq: 12, at: c.lost.Add(600 * time.Millisecond)})
+		}},
+		{"no position read during the cut", func(c *mpCutCase) { delete(c.cut.positions, c.m.session) }},
+		{"a position read that failed", func(c *mpCutCase) {
+			c.cut.positions[c.m.session] = mpCutPosition{err: fmt.Errorf("nats: timeout")}
+		}},
+		{"a message the server had not delivered", func(c *mpCutCase) {
+			c.cut.positions[c.m.session] = mpCutPosition{floor: 10, delivered: 11, open: 1}
+		}},
+		{"a later message above the floor confirmed", func(c *mpCutCase) {
+			c.cut.positions[c.m.session] = mpCutPosition{floor: 10, delivered: 15, open: 1}
+		}},
+	} {
+		row := mpCutRepeat(t)
+		c.change(row)
+		if wrong, resent := row.check(); len(wrong) != 1 || len(resent) > 0 {
 			t.Errorf("%s: refused %v, passed %v; want it refused", c.name, wrong, resent)
 		}
 	}

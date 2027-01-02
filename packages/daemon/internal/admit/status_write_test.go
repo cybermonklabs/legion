@@ -22,6 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove: a status write by a session that claims no
+// role in the issue's tree, on an issue that is not the root of a running tree, does what the same
+// write by a person does. R36 makes an accepted move to Backlog stop the issue's local team and the
+// teams of its open descendants, and it excludes no writer (dispatch://INFRA-3570/spec#b-w-backlog-stop),
+// so a session's park and a person's park stop the same work. The person's write names its person,
+// as each event that a person makes does.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
@@ -39,8 +45,8 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	}{
 		{name: "a running tree's child parked", key: "LEGION-2", status: "backlog",
 			issues: []record.Issue{
-				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
-				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
+				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 3},
+				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 3},
 			},
 			slots: []string{"LEGION-1"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {
@@ -50,14 +56,14 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 			}},
 		{name: "a root waiting for its slot parked", key: "LEGION-5", status: "backlog",
 			issues: []record.Issue{
-				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
-				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1},
+				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 3},
+				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 2},
 			},
 			slots: []string{"LEGION-1"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) { assertWaiting(t, pool, nil) }},
 		{name: "a lingering root set back to todo", key: "LEGION-5", status: "todo",
 			issues: []record.Issue{
-				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1},
+				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 4},
 			},
 			neverMerged: []string{"LEGION-5"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {
@@ -67,8 +73,8 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 			}},
 		{name: "another tree's architect closes a running tree's child", key: "LEGION-2", status: "done",
 			issues: []record.Issue{
-				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
-				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
+				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 3},
+				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 3},
 			},
 			slots: []string{"LEGION-1"}, actor: "ses-architect-of-9",
 			claims: []ownerClaim{{tree: "LEGION-9", issue: "LEGION-9", role: claim.RoleArchitect, session: "ses-architect-of-9", state: supervise.StateWorking}},
@@ -79,8 +85,8 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 			}},
 		{name: "an earlier session of the tree's architect closes its child", key: "LEGION-2", status: "done",
 			issues: []record.Issue{
-				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
-				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
+				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 3},
+				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 3},
 			},
 			slots: []string{"LEGION-1"}, actor: "ses-architect-before",
 			claims: []ownerClaim{{tree: "LEGION-1", issue: "LEGION-1", role: claim.RoleArchitect, session: "ses-architect-now", state: supervise.StateWorking}},
@@ -96,7 +102,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				slots   []record.Slot
 				effects []effect
 			}
-			write := func(actor string) (*pgxpool.Pool, result) {
+			write := func(person, session string) (*pgxpool.Pool, result) {
 				pool := migratedPool(t)
 				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -112,8 +118,18 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 					}
 				})
 				seedSessionClaims(t, pool, tc.claims...)
-				apply(t, pool, admission, "written", intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
-					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, ActorSession: actor, StatusChanged: true}, engine)
+				var seen int64
+				for _, seeded := range tc.issues {
+					if seeded.Key == tc.key {
+						seen = seeded.LastDispatchSeq
+					}
+				}
+				written := intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: seen + 1, Type: "issue.updated", Status: tc.status, Title: tc.key,
+					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, PersonActor: person, ActorSession: session, StatusChanged: true}
+				if tc.status == record.DoneStatus {
+					written.Type = "issue.closed"
+				}
+				apply(t, pool, admission, "written", written, engine)
 				var got result
 				for _, seeded := range tc.issues {
 					got.issues = append(got.issues, withoutMovement(issue(t, pool, seeded.Key)))
@@ -121,15 +137,48 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				got.slots, got.effects = slots(t, pool), effects(t, pool)
 				return pool, got
 			}
-			personPool, person := write("")
+			personPool, byPerson := write("smoke", "")
 			tc.taken(t, personPool)
 			actor := tc.actor
 			if actor == "" {
 				actor = "ses-outsider"
 			}
-			_, session := write(actor)
-			if !reflect.DeepEqual(session, person) {
-				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, session, person)
+			_, bySession := write("", actor)
+			if !reflect.DeepEqual(bySession, byPerson) {
+				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, bySession, byPerson)
+			}
+		})
+	}
+}
+
+// TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine: an issue that became the root of its own tree
+// waits in the line at todo while its worker, whose claim names the old tree until its turn ends, writes another
+// status on it. The worker is an agent of the issue, so the issue keeps its place; a session with no claim of it
+// moves it out.
+func TestAStatusOfAWorkerStillInTheTreeItsIssueLeftKeepsTheIssueInTheLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session, status string
+		waiting               []string
+	}{
+		{name: "its worker", session: "ses-worker", status: "todo", waiting: []string{"LEGION-5"}},
+		{name: "a session with no claim of it", session: "ses-outsider", status: "needs_review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			seedOpenTree(t, pool, "LEGION-1")
+			putIssue(t, pool, record.Issue{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+			seedSessionClaims(t, pool, ownerClaim{tree: "LEGION-9", issue: "LEGION-5", role: claim.RoleImplementer, session: "ses-worker", state: supervise.StateWorking, turn: true})
+			assertWaitingForSlot(t, pool, []string{"LEGION-5"})
+			apply(t, pool, admission, "written", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "needs_review", Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.session, StatusChanged: true}, engine)
+			assertWaitingForSlot(t, pool, tc.waiting)
+			if got := issue(t, pool, "LEGION-5"); got.Status != tc.status || got.DispatchStatus != "needs_review" {
+				t.Fatalf("after needs_review by %s the issue is at %s, with Dispatch's status %s; want %s and needs_review",
+					tc.name, got.Status, got.DispatchStatus, tc.status)
 			}
 		})
 	}

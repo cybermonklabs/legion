@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch counts a direct Send as handled only by a record that Envoy wrote. The check now judges the record's whole header block, in every form that the stream can hold.
+time: 2026-12-31T05:45:00Z
+custom:
+  Issue: INFRA-7885

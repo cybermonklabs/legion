@@ -35,10 +35,12 @@ const (
 	lingerUntaken             = 2 * leaseStandbyPoll
 	handBackDrainWait         = 2 * time.Second
 	handBackRelayWritesWait   = 250 * time.Millisecond
+	handBackProbesWait        = handBackRelayWritesWait / 2
 	handBackReleaseWait       = 2 * time.Second
 	handBackClearWait         = 250 * time.Millisecond
 	handBackReadWait          = 250 * time.Millisecond
 	handBackMarkWait          = handBackClearWait
+	handBackReadEvery         = 20 * time.Millisecond
 	receiveFlushWait          = time.Second
 	handBackMax               = inflightGrace + inflightCancelWait +
 		max(lingerMax, receiveFlushWait+handBackRelayWritesWait+handBackReleaseWait+lingerUntaken+lingerPoll) +
@@ -64,6 +66,7 @@ type receiveConfig struct {
 	lingerPoll        time.Duration
 	lingerMax         time.Duration
 	lingerUntaken     time.Duration
+	handBackRead      time.Duration
 }
 
 func productionReceiveConfig() receiveConfig {
@@ -81,6 +84,7 @@ func productionReceiveConfig() receiveConfig {
 		lingerPoll:        lingerPoll,
 		lingerMax:         lingerMax,
 		lingerUntaken:     lingerUntaken,
+		handBackRead:      handBackReadWait,
 	}
 }
 
@@ -261,10 +265,8 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	if err := l.Release(ctx); err != nil {
 		r.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 	}
-	clearCtx, cancel := context.WithTimeout(ctx, handBackClearWait)
-	defer cancel()
-	if err := l.clearDrained(clearCtx); err != nil {
-		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+	if l.owesDrainedClear() {
+		r.clearAfterDrain(ctx, l)
 	}
 }
 
@@ -439,6 +441,9 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	}
 	acquisition := r.bindings.acquire()
 	defer acquisition.discard()
+	if l != nil {
+		acquisition.underLease(l.Status().Between, anotherBuildsDurable)
+	}
 	var info *nats.ConsumerInfo
 	var subject string
 	take := &durableTake{start: start}
@@ -685,9 +690,11 @@ func (r *durableReceiver) joinTerm(ctx context.Context) {
 }
 
 func leaseRelayTerm(ctx context.Context, l *lease, term uint64) *relayTerm {
+	status := l.Status()
 	return &relayTerm{ctx: ctx,
 		untilLoss:  func() time.Duration { return l.UntilLoss(term) },
-		handedOver: func() time.Duration { return l.UntilHandedOver(term) }}
+		handedOver: func() time.Duration { return l.UntilHandedOver(term) },
+		expired:    status.Term == term && status.How == leaseTakenExpired}
 }
 
 const (
@@ -858,6 +865,9 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 		relaying = leaseRelayTerm(termCtx, l, term)
 	}
 	r.relays.setOwned(relaying)
+	if l != nil && acquisition != nil {
+		l.relayedAfter(acquisition.between)
+	}
 	go t.handle(r)
 	go t.keepAlive(r.timing.inProgressEvery)
 	return nil

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -76,12 +77,18 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 		{apitest.ListedPerson, member, http.StatusOK, []string{"ses-private", "ses-public"}, []string{issue}},
 		{apitest.UnlistedPerson, started(apitest.UnlistedPerson), http.StatusNotFound, []string{"ses-public"}, nil},
 	} {
+		limits := reader.read("dispatch_limits", `{}`)
+		schema := apitest.DecodeBody[struct{ Limits json.RawMessage }](t,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/schema", nil, reader.login))
+		if limits.Status != http.StatusOK || string(limits.Body) != string(schema.Limits) || len(schema.Limits) == 0 {
+			t.Errorf("%s's run reads the limits as %d\n%s\nwant 200 and the limits of /api/v2/schema alone\n%s", reader.login, limits.Status, limits.Body, schema.Limits)
+		}
+
 		for _, read := range []struct {
 			tool, arguments, path string
 			status                int
 		}{
-			{"dispatch_whoami", `{}`, "/api/v1/whoami", http.StatusOK},
-			{"dispatch_limits", `{}`, "/api/v1/limits", http.StatusOK},
+			{"dispatch_whoami", `{}`, "/api/v2/me", http.StatusOK},
 			{"dispatch_priorities", `{}`, "/api/v2/priorities", http.StatusOK},
 			{agentwire.ReadProgress, ofIssue, "/api/v2/issues/" + issue, reader.private},
 			{agentwire.ReadProgress, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},
@@ -96,12 +103,12 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			}
 		}
 
-		var told core.GoingRosterForTest
+		var told going.GoingRosterForTest
 		if answer := reader.read(agentwire.ReadRoster, `{}`); json.Unmarshal(answer.Body, &told) != nil {
 			t.Fatalf("%s's run is told of the agents: %d %s", reader.login, answer.Status, answer.Body)
 		}
 		var own, sessions, claims []string
-		for _, agent := range apitest.DecodeBody[[]core.AgentResponseForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, reader.login)) {
+		for _, agent := range apitest.DecodeBody[core.PageForTest[core.AgentResponseForTest]](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents", nil, reader.login)).Items {
 			own = append(own, agent.SessionID)
 		}
 		for _, agent := range told.Sessions {

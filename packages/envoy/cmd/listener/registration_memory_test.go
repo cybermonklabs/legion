@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -176,11 +177,11 @@ func memoryRowRefused(t *testing.T) {
 	r := newMemoryRow(t, "refused")
 	refused := r.s.body.with("delivery", map[string]any{"consumer": false})
 	r.registerBody(t, r.s, refused, "a registration the listener refuses, from a client that asks for no consumer and reads no relay frame it did not ask for",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused registration of the kept session")
 	fresh := newCauseSession(t, "memory_refused_first", "notifications.team.memory")
 	r.registerBody(t, fresh, fresh.body.with("delivery", map[string]any{"consumer": false}), "the first registration of another session, which the listener refuses",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused first registration of a session never kept")
 	r.fullThenUnchanged(t, r.s, "a refused registration, which kept nothing")
 	requireRegistrationMemory(t, r.a, 1, "the kept session's full registration after the refusal")
@@ -375,7 +376,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 		}
 		ageRoleClaimBy(t, c.a.harness.client, s.role, 2*window)
 		recorder := claimThrough(t, c.a.mux, s.id, s.role, secondProcess)
-		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed on this listener", key, s.id))
+		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed at", key, s.id))
 		if held := storedRoleClaim(t, c.a.harness.registry, key); held.ClientInstanceID != holdingProcess {
 			t.Errorf("the stored claim of %s names the process %q after the refused claim, want %q: a claim refused writes nothing", s.role, held.ClientInstanceID, holdingProcess)
 		}

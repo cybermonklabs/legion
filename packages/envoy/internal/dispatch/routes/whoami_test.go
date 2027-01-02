@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -235,7 +236,7 @@ func subscribeFromHead(t *testing.T, handler http.Handler, head string) *gws.Con
 	}
 
 	data := readFrame(t, conn, "the event feed's events_start").Data
-	var start api.LiveEventsStart
+	var start access.LiveEventsStart
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
@@ -376,7 +377,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 }
 
 // whoami answers 503 EVENT_HEAD_UNAVAILABLE only while no event id is proven final yet
-// (api.ErrEventHeadUnproven), the one answer the page asks again for without limit, since it ends
+// (access.ErrEventHeadUnproven), the one answer the page asks again for without limit, since it ends
 // on its own once the open event insert does. The same error wrapped is answered the same, and a
 // failed read is EVENT_HEAD_READ_FAILED.
 func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) {
@@ -385,8 +386,8 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 		err  error
 		code string
 	}{
-		"no head proven":          {api.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
-		"no head proven, wrapped": {fmt.Errorf("event head: %w", api.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven":          {access.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven, wrapped": {fmt.Errorf("event head: %w", access.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
 		"a failed read":           {errors.New("read the oldest transaction that can write the event log: dial: connection refused"), "EVENT_HEAD_READ_FAILED"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -448,12 +449,8 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 	broker := events.NewBroker()
 	appendEvent := func(tx pgx.Tx, project string) model.Event {
 		t.Helper()
-		event, err := broker.Append(ctx, tx, model.Event{
-			ProjectKey: new(project),
-			Type:       "test.concurrent",
-			Actor:      model.Actor{Kind: "session", ID: "seed"},
-			Payload:    map[string]any{},
-		})
+		event, err := broker.Append(ctx, tx, model.ProjectUpdated.New(
+			model.Event{ProjectKey: new(project)}, model.Actor{Kind: "session", ID: "seed"}, model.ProjectUpdatedEventPayload{}))
 		if err != nil {
 			t.Fatalf("append an event of %s: %v", project, err)
 		}
@@ -553,7 +550,7 @@ func TestWhoamiEventHeadStaysBelowAnEventStillOpen(t *testing.T) {
 // TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase: only a transaction in Dispatch's own
 // database can write its event log, so whoami's event_head waits on those alone
 // (Horizon.WriterFloor), and another service's job on the same instance, or another package's
-// test, does not hold every page's load for the two seconds eventFeedHead would otherwise wait --
+// test, does not hold every page's load for the two seconds EventFeedHead would otherwise wait --
 // and the head it answers is still the log's newest id. The transaction stands until the row
 // releases it after whoami's answer, so a whoami that waited on it would never answer.
 func TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
@@ -607,9 +604,13 @@ func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpe
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false
+			from generate_series(1, $1)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, committed); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
@@ -644,8 +645,12 @@ func TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(
 	ctx := t.Context()
 	for _, key := range []string{"ONE", "TWO"} {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into events (seq, type, actor, payload, notify, published_at)
-			values (0, 'test.filler', '{"kind":"system","id":"test"}', jsonb_build_object('key', $1::text), false, now())
+			with written as (
+				insert into events (seq, type, actor, payload, notify)
+				values (0, 'test.filler', '{"kind":"system","id":"test"}', jsonb_build_object('key', $1::text), false)
+				returning id
+			)
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		`, key); err != nil {
 			t.Fatalf("seed an event: %v", err)
 		}

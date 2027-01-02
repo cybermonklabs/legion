@@ -260,7 +260,9 @@ const server = Bun.serve({
         const parent = url.searchParams.get("parent");
         return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
       }
-      const issue = /^\/api\/v1\/issues\/([^/]+)(\/artifacts)?$/.exec(pathname);
+      const issue =
+        /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname) ??
+        /^\/api\/v1\/issues\/([^/]+)(\/artifacts)$/.exec(pathname);
       if (issue !== null && request.method === "GET") {
         const held = ISSUES.find((candidate) => candidate.key === issue[1]);
         if (issue[2] !== undefined) {
@@ -269,15 +271,13 @@ const server = Bun.serve({
           );
         }
         if (held === undefined) {
-          return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+          return Response.json({ code: "ISSUE_NOT_FOUND", error: "not found" }, { status: 404 });
         }
         return Response.json(issueBody(held));
       }
-      const artifact = /^\/api\/v1\/artifacts\/([^/]+)\/(spec-form|blocks|approval-requests)$/.exec(
-        pathname
-      );
-      if (artifact !== null && artifact[2] === "spec-form" && request.method === "GET") {
-        const read = forms[artifact[1] ?? ""];
+      const formOf = /^\/api\/v1\/artifacts\/([^/]+)\/spec-form$/.exec(pathname);
+      if (formOf !== null && request.method === "GET") {
+        const read = forms[formOf[1] ?? ""];
         if (read === undefined) {
           return Response.json(
             { code: "NO_VERSION", error: "the document has no settled version to read yet" },
@@ -286,10 +286,11 @@ const server = Bun.serve({
         }
         return Response.json(read);
       }
-      if (artifact !== null && artifact[2] === "blocks" && request.method === "GET") {
-        return Response.json([]);
+      if (/^\/api\/v2\/artifacts\/[^/]+$/.test(pathname) && request.method === "GET") {
+        return Response.json({ blocks: [] });
       }
-      if (artifact !== null && artifact[2] === "approval-requests" && request.method === "POST") {
+      const approvalOf = /^\/api\/v2\/artifacts\/([^/]+)\/approval-requests$/.exec(pathname);
+      if (approvalOf !== null && request.method === "POST") {
         if (approval.kind === "refused") return Response.json(approval.body, { status: 409 });
         const sent = body as { summary: string };
         return Response.json(
@@ -297,13 +298,13 @@ const server = Bun.serve({
             ask: {
               id: "ask-9",
               issue_key: "ACME-2",
-              artifact_id: artifact[1],
+              artifact_id: approvalOf[1],
               kind: "approval",
               question: `Approve spec.md (version 12)? ${sent.summary}`,
               waiting_on_person: PERSON,
             },
             approval: { state: "awaiting", latest_version: 12, version: 12, carries_version: null },
-            artifact_id: artifact[1],
+            artifact_id: approvalOf[1],
             coverage: null,
             version: 12,
             ...(approval.specForm === undefined ? {} : { spec_form: approval.specForm }),
@@ -629,7 +630,7 @@ describe("dispatch spec-form", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no document is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
-    expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
+    expect(read).toEqual({ code: 1, stdout: "ISSUE_NOT_FOUND: not found\n", stderr: "" });
 
     for (const argv of [
       ["spec-form", "--issue", "ACME-999"],
@@ -853,7 +854,7 @@ describe("dispatch spec-form --terms", () => {
   // If this test fails because it is brittle, delete it.
   test("an issue that does not exist is refused as dispatch read refuses it, and no list is read", async () => {
     const read = await run(["read", "--issue", "ACME-999"]);
-    expect(read).toEqual({ code: 1, stdout: "NOT_FOUND: not found\n", stderr: "" });
+    expect(read).toEqual({ code: 1, stdout: "ISSUE_NOT_FOUND: not found\n", stderr: "" });
 
     for (const argv of [
       ["spec-form", "--issue", "ACME-999", "--terms"],

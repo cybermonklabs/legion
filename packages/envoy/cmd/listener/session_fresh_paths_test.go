@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -15,9 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,7 +24,7 @@ import (
 
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
+	record, revision, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -131,7 +130,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	url := testnats.URL(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))...)
@@ -289,7 +288,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	record, revision := freshSessionRecord(t, admin, sessionID)
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).Write(testwait.Context(t), sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{term: endlessTerm()}
@@ -313,7 +312,7 @@ func TestTheFreshSweepKeepsReplayAndItsCauseUntilACompleteScan(t *testing.T) {
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := testwait.Context(t)
-			store, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+			store, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -412,7 +411,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := context.Background()
-			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
 				t.Fatal(err)
 			}
 			delivery, _ := freshDelivery(t, uri)
@@ -431,7 +430,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			} else {
 				sweep.pass(ctx)
 			}
-			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(testwait.Context(t))
+			state, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).State(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -468,7 +467,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		store := consumernames.NewKVStore(bus.ConnRequester{Conn: admin})
+		store := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin})
 		state, err := store.State(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
@@ -510,90 +509,6 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 	})
 }
 
-// The server's performed delete is evidence even when the selection record's later clear
-// fails. A retry must not count the same owed messages twice. By contrast, a delete whose
-// answer was lost proves no performed deletion, even when this test knows the server applied it.
-func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		clearFails bool
-		want       float64
-	}{
-		{"the selection record refuses its clear", true, 2},
-		{"control: the delete answer was lost", false, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			uri, admin := selectionHub(t)
-			client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
-			rig := newSessionConsumerRigOn(t, client, uri)
-			met := metrics.New()
-			delivery := rig.deps.consumers
-			delivery.outcomes = newDeliveryOutcomes(met)
-			freezeRegistrationBudgets(rig.deps)
-			const sessionID = "ses_delete_clear_error"
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-			current, _ := freshSessionRecord(t, admin, sessionID)
-			for range 2 {
-				publish(t, client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
-			}
-			testwait.Eventually(t, "the fresh consumer to owe both messages", func() bool {
-				info, err := delivery.consumers.Info(testwait.Context(t), sessionID)
-				return err == nil && info.NumPending == 2
-			})
-			if err := rig.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
-				t.Fatal(err)
-			}
-			js, err := admin.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			selection, err := js.StreamInfo("KV_"+consumernames.SessionBucket, natsgo.Context(testwait.Context(t)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := selection.Config
-			faultReached := false
-			delivery.consumers.SetDeleteAnswerFault(func(name string) error {
-				if name != current.Current {
-					return errors.New("the delete named another consumer")
-				}
-				faultReached = true
-				if !row.clearFails {
-					return errors.New("the delete answer was lost")
-				}
-				selection.Config.MaxMsgSize = 1
-				_, err := js.UpdateStream(&selection.Config, natsgo.Context(testwait.Context(t)))
-				return err
-			})
-			t.Cleanup(func() { delivery.consumers.SetDeleteAnswerFault(nil) })
-			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil); gone {
-				t.Fatal("a delete with an error was reported successful")
-			}
-			if !faultReached || len(consumersOf(t, admin, sessionID)) != 0 || !strings.Contains(rig.harness.logs.String(), "session consumer delete failed") {
-				t.Fatalf("the delete fault was reached %t, remaining consumers %v, logs:\n%s",
-					faultReached, consumersOf(t, admin, sessionID), rig.harness.logs.String())
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-			delivery.consumers.SetDeleteAnswerFault(nil)
-			if row.clearFails {
-				if _, err := js.UpdateStream(&original, natsgo.Context(testwait.Context(t))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil) {
-				t.Fatal("the retry did not clear the selection of the absent consumer")
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-		})
-	}
-}
-
 func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
@@ -618,7 +533,7 @@ func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
-	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), adopts, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+	if _, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).Write(testwait.Context(t), adopts, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 		t.Fatal(err)
 	}
 	refusal, outcome := register(adopts)

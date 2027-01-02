@@ -1,6 +1,9 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import {
+  type Artifact,
+  type DispatchEvent,
   IssueClaimEventPayloadSchema,
+  type IssueDetails,
   IssueReleasedEventPayloadSchema,
   IssueRoleHoldersChangedEventPayloadSchema,
 } from "@legion/contracts";
@@ -8,7 +11,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
 import { eventDescription } from "../issue/event-description";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -682,6 +684,16 @@ test.each([
     ],
     activity: "gave the roles to reviewer session-visible",
     description: "Roles given: reviewer session-visible",
+  },
+  {
+    name: "a role holder whose session the reader may not see",
+    holders: [
+      { role: "tester", session: "", recorded_at: base.created_at },
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+    ],
+    previous_holders: [{ role: "tester", session: "", recorded_at: hiddenClaim.at }],
+    activity: "gave the roles to tester an agent, reviewer session-visible",
+    description: "Roles given: tester an agent, reviewer session-visible",
   },
   {
     name: "role holders with everything public",

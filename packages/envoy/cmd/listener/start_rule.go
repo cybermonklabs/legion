@@ -309,7 +309,7 @@ func natsConnectionError(err error) bool {
 		io.EOF, io.ErrUnexpectedEOF, syscall.ECONNREFUSED, syscall.ECONNRESET, context.DeadlineExceeded,
 		nats.ErrNoServers, nats.ErrTimeout, nats.ErrNoResponders, nats.ErrNoStreamResponse,
 		nats.ErrConnectionClosed, nats.ErrDisconnected, nats.ErrConnectionReconnecting, nats.ErrStaleConnection,
-		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, bus.ErrNotFromLeader, errAuthenticationTimeout,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, bus.ErrNotFromLeader, bus.ErrOtherAnswer, errAuthenticationTimeout,
 	} {
 		if errors.Is(err, transient) {
 			return true

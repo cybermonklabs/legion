@@ -195,7 +195,7 @@ func TestARelayAsksForAFullBatchAfterAnyWordOfItsSession(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			t.Parallel()
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-			rig.relays.receiptWait = time.Hour
+			rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, relayNakDelayMax
 			sessionID := "ses_first_request_word_" + id.New()
 			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -314,6 +314,10 @@ func TestAWithheldAnswerFreesTheNextRequestAndIsNoAnswerOfTheSession(t *testing.
 	tap.requireBatches(t, "a pull whose only answer was withheld", 1, 2)
 }
 
+// Before any pass of the takeover record that the release wrote, the new holder of a role that was given up gets
+// those messages stored on the former holder's own subject that a relay of the former holder at a shared listener
+// reads. Until the former holder answers, that relay reads no further than the messages that its pull has asked
+// for by then.
 func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -323,6 +327,7 @@ func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, former, nil)
 	rig.subscribe(t, consumerRegistration(former, "epoch-1"))
 	claimRoles(t, rig.harness.registry, former, role)
+	recordFreedRoles(rig.harness.registry, rig.harness.config)
 	unread := rig.storeEvents(t, former, 1)[0]
 	toRole := listenerTestEnvelope(contracts.LegacyAgentSubject(former), "relay-test-"+id.New())
 	toRole.Role = role

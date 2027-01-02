@@ -4,12 +4,14 @@ import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
+  type FakeDispatchCall,
   type FakeDispatchFetch,
   type FakeDispatchOptions,
   type FakeDispatchServer,
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -236,12 +238,25 @@ const config = {
   error: null,
 };
 
-const STEPS_PATH = "/api/v1/issues/LEG-1/steps";
+const STEPS_PATH = "/api/v2/issues/LEG-1/step-tasks";
 
-function runSteps(dispatch: FakeDispatchFetch) {
+function stepTasksOf({ tasks }: IssueSteps) {
+  return (call: FakeDispatchCall): Response => {
+    const { pathname, searchParams } = call.url;
+    if (pathname !== STEPS_PATH) {
+      return Response.json({ code: "NOT_FOUND", error: pathname }, { status: 404 });
+    }
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const offset = Number(searchParams.get("offset") ?? 0);
+    const items = tasks === null ? null : tasks.slice(offset, offset + limit);
+    return Response.json({ items, total: tasks?.length ?? 0, limit, offset });
+  };
+}
+
+function runSteps(dispatch: FakeDispatchFetch, issue = "LEG-1") {
   return executeDispatchTool({
     tool: "dispatch_steps",
-    args: { issue: "LEG-1" },
+    args: { issue },
     cwd: "/workspace",
     host: "omp",
     sessionId: "session-1",
@@ -256,7 +271,7 @@ function runSteps(dispatch: FakeDispatchFetch) {
 }
 
 async function readSteps(answer: IssueSteps) {
-  const dispatch = fakeDispatchFetch({ routes: { [STEPS_PATH]: answer } });
+  const dispatch = fakeDispatchFetch({ handler: stepTasksOf(answer) });
   const result = await runSteps(dispatch);
   return {
     result,
@@ -901,6 +916,82 @@ describe("dispatch steps", () => {
     );
   });
 
+  function manyTasks(count: number): NonNullable<IssueSteps["tasks"]> {
+    return Array.from({ length: count }, (_, index) => ({
+      task: `t${index + 1}`,
+      needs: null,
+      document: null,
+      steps: [{ ...implementer, id: `run-${index + 1}`, task: `t${index + 1}` }],
+    }));
+  }
+
+  test.each([
+    [51, ["limit=200&offset=0"]],
+    [200, ["limit=200&offset=0", "limit=200&offset=199"]],
+    [450, ["limit=200&offset=0", "limit=200&offset=199", "limit=200&offset=398"]],
+  ])("prints every one of %d tasks", async (count, pages) => {
+    const tasks = manyTasks(count);
+    const dispatch = fakeDispatchFetch({ handler: stepTasksOf({ issue: "LEG-1", tasks }) });
+
+    const result = await runSteps(dispatch);
+
+    expect(dispatch.paths).toEqual(pages.map((query) => `${STEPS_PATH}?${query}`));
+    const [header, ...lines] = result.text.split("\n");
+    expect(header).toBe(`LEG-1: ${count} steps in ${count} tasks`);
+    expect(lines.map((line) => line.split(" ")[0])).toEqual(tasks.map(({ task }) => task));
+    expect(result.details).toEqual({ issue: "LEG-1", tasks });
+  });
+
+  test("reads the tasks again when they changed between two pages", async () => {
+    const tasks = manyTasks(250);
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        const answer = stepTasksOf({ issue: "LEG-1", tasks })(call);
+        if (dispatch.calls.length === 1) tasks.shift();
+        return answer;
+      },
+    });
+
+    const result = await runSteps(dispatch);
+
+    expect(dispatch.calls).toHaveLength(4);
+    expect(result.details).toEqual({ issue: "LEG-1", tasks });
+  });
+
+  test("fails, and prints no part of the tasks, when they changed during each reading", async () => {
+    const tasks = manyTasks(250);
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        const answer = stepTasksOf({ issue: "LEG-1", tasks })(call);
+        tasks.shift();
+        return answer;
+      },
+    });
+
+    await expect(runSteps(dispatch)).rejects.toThrow(
+      `The list ${STEPS_PATH} changed during each of 3 readings, so this command did not read all of it. Run the command again.`
+    );
+    expect(dispatch.calls).toHaveLength(6);
+  });
+
+  test("a GitHub reference prints the key Dispatch resolved it to", async () => {
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer] }],
+    };
+    const dispatch = fakeDispatchFetch({
+      handler: (call) =>
+        call.url.pathname === "/api/v2/issues"
+          ? Response.json(pageOf([{ key: "LEG-1" }], call.url))
+          : stepTasksOf(answer)(call),
+    });
+
+    const result = await runSteps(dispatch, "acme/widgets#7");
+
+    expect(result.text.split("\n")[0]).toBe("LEG-1: 1 steps in 1 tasks");
+    expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
+  });
+
   test("a task whose list of runs is null holds no run, beside a task that holds one", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
@@ -983,7 +1074,7 @@ describe("dispatch steps on the command line", () => {
       ["steps", "LEG-1"],
     ]) {
       const label = argv.join(" ");
-      const server = dispatchServing({ routes: { [STEPS_PATH]: answer } });
+      const server = dispatchServing({ handler: stepTasksOf(answer) });
 
       const { code, stdout } = await run(server, argv);
 
@@ -1003,7 +1094,7 @@ describe("dispatch steps on the command line", () => {
   });
 
   test("an issue with no plan and no step exits 0 and prints 0 steps in 0 tasks", async () => {
-    const server = dispatchServing({ routes: { [STEPS_PATH]: { issue: "LEG-1", tasks: [] } } });
+    const server = dispatchServing({ handler: stepTasksOf({ issue: "LEG-1", tasks: [] }) });
 
     const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1"]);
 
@@ -1043,7 +1134,7 @@ describe("dispatch steps on the command line", () => {
     await refused(
       page,
       "502 page",
-      `HTTP_502: GET ${page.url}${STEPS_PATH} answered 502 Bad Gateway with a body that is not ` +
+      `HTTP_502: GET ${page.url}${STEPS_PATH}?limit=200&offset=0 answered 502 Bad Gateway with a body that is not ` +
         `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
         "rather than Dispatch's own answer, so a retry may succeed."
     );
@@ -1052,10 +1143,13 @@ describe("dispatch steps on the command line", () => {
   test("a key Dispatch does not hold fails as dispatch read fails for it, and prints no steps", async () => {
     async function runUnknown(argv: readonly string[]) {
       const server = dispatchServing({
-        handler: (call) =>
-          asksWhoami(call.url.pathname)
+        handler: ({ url: { pathname } }) =>
+          asksWhoami(pathname)
             ? Response.json(WHOAMI_NO_CUT)
-            : Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 }),
+            : Response.json(
+                { code: "ISSUE_NOT_FOUND", error: "no issue LEG-999" },
+                { status: 404, headers: { "Content-Type": "application/problem+json" } }
+              ),
       });
       const { code, stdout } = await run(server, argv);
       return { code, stdout, reads: server.reads.map((url) => url.pathname) };
@@ -1064,10 +1158,10 @@ describe("dispatch steps on the command line", () => {
     const steps = await runUnknown(["steps", "--issue", "LEG-999"]);
     const read = await runUnknown(["read", "--issue", "LEG-999"]);
 
-    expect(steps.reads).toEqual(["/api/v1/issues/LEG-999/steps"]);
-    expect(read.reads).toContain("/api/v1/issues/LEG-999");
+    expect(steps.reads).toEqual(["/api/v2/issues/LEG-999/step-tasks"]);
+    expect(read.reads).toContain("/api/v2/issues/LEG-999");
     expect(read.code).toBe(1);
-    expect(read.stdout).toContain("NOT_FOUND: not found");
+    expect(read.stdout).toContain("ISSUE_NOT_FOUND: no issue LEG-999");
     expect(steps.code).toBe(1);
     expect(steps.stdout).toBe(read.stdout);
     expect(steps.stdout).not.toContain("steps in");

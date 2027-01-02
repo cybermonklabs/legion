@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A side question (BTW) to a Claude Code session that has answered nothing since it was opened now tells
+  its person so, and what they can do. Before, they read Claude Code's code word `nothing-to-fork`.
+time: 2026-12-31T05:30:00Z
+custom:
+  Issue: INFRA-8612

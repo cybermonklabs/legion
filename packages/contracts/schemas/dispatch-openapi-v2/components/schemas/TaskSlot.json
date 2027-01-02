@@ -7,11 +7,18 @@
     "attempt": {
       "type": "string"
     },
+    "authored": {
+      "type": "boolean"
+    },
     "cancel_reason": {
+      "description": "The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status.",
       "type": [
         "null",
         "string"
       ]
+    },
+    "cancellation": {
+      "$ref": "#/components/schemas/TaskCancellation"
     },
     "cancelled": {
       "type": "boolean"
@@ -25,6 +32,10 @@
           "type": "null"
         }
       ]
+    },
+    "child_closed_seq": {
+      "description": "The sequence of the issue.closed event that closed the child to done, while the child is done. It names that one closure: a write that leaves the done child done keeps it, and a reopen and a second close give a new one. It is absent while the child is not done, and where no issue.closed event of the child is recorded.",
+      "type": "integer"
     },
     "closed_at": {
       "format": "date-time",
@@ -49,6 +60,10 @@
       "type": "string"
     },
     "key": {
+      "type": "string"
+    },
+    "last_moved_at": {
+      "format": "date-time",
       "type": "string"
     },
     "launch_ready": {
@@ -81,6 +96,21 @@
         "null",
         "string"
       ]
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "running",
+        "held",
+        "passed",
+        "done",
+        "stopped",
+        "left"
+      ],
+      "type": "string"
+    },
+    "take_repository": {
+      "type": "string"
     },
     "team_run": {
       "type": "string"

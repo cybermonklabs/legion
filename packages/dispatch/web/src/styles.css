@@ -26,7 +26,20 @@
   }
 }
 
-@theme {
+@custom-variant ask-tight {
+  @container askhead (width < --theme(--container-card-head-tight)) {
+    @slot;
+  }
+}
+
+@custom-variant row-tight {
+  @container inbox-row (width < 14rem) {
+    @slot;
+  }
+}
+
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 
@@ -40,6 +53,15 @@
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
+}
+
+/* An open question's answer field stands where the words of its answer will stand: one level
+   deeper than the question (TreeRow's answerShift), and under the choices by the room the
+   question's row keeps below and the answer's row keeps above (TreeRow's ROW_SPACE). Its
+   choices stay under the question's words. */
+[data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+  margin-top: calc(2 * var(--tree-row-space));
+  margin-left: var(--tree-answer-shift, 0px);
 }
 
 [data-foot-clearance="after"]::after {
@@ -88,9 +110,19 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-disclosure: var(--color-disclosure);
+  --app-warning-line: var(--color-warning-line);
+  --app-attention-text: var(--color-attention-text);
+  --app-attention-tint: var(--color-attention-tint);
+  --app-ink-muted: var(--color-ink-muted);
+  --app-ink-muted-strong: var(--color-ink-muted-strong);
+  --app-surface-muted-strong: var(--color-surface-muted-strong);
+  --app-badge-danger-ink: var(--color-badge-danger-ink);
+  --app-badge-danger-raised: var(--color-badge-danger-raised);
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-link: var(--color-link);
   --app-success: var(--color-success);
 }
 
@@ -107,9 +139,18 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-disclosure: var(--color-page-quiet);
+  --color-warning-line: var(--color-page-waiting);
+  --color-attention-text: var(--color-page-waiting-text);
+  --color-attention-tint: var(--color-page-waiting-tint);
+  --color-ink-muted-strong: var(--color-page-muted);
+  --color-surface-muted-strong: var(--color-page-mark);
+  --color-badge-danger-ink: var(--color-page-paper);
+  --color-badge-danger-raised: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-link: var(--color-page-ink);
   --color-success: var(--color-page-passed);
 }
 
@@ -126,10 +167,80 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-disclosure: var(--app-disclosure);
+  --color-warning-line: var(--app-warning-line);
+  --color-attention-text: var(--app-attention-text);
+  --color-attention-tint: var(--app-attention-tint);
+  --color-ink-muted-strong: var(--app-ink-muted-strong);
+  --color-surface-muted-strong: var(--app-surface-muted-strong);
+  --color-badge-danger-ink: var(--app-badge-danger-ink);
+  --color-badge-danger-raised: var(--app-badge-danger-raised);
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-link: var(--app-link);
   --color-success: var(--app-success);
+}
+
+[data-palette="rail"] {
+  --color-bg: var(--color-rail);
+  --color-surface: var(--color-rail);
+  --color-surface-hover: var(--color-rail-raised);
+  --color-surface-recessed: var(--color-rail);
+  --color-border: var(--color-rail-raised);
+  --color-border-strong: var(--color-rail-raised);
+  --color-border-choice: var(--color-rail-ink-muted);
+  --color-text: var(--color-rail-ink);
+  --color-text-muted: var(--color-rail-ink-secondary);
+  --color-text-disabled: var(--color-rail-ink-muted);
+  --color-accent: var(--color-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-rail-ink-secondary);
+  --color-empty-state: var(--color-rail-ink-muted);
+  --color-primary: var(--color-rail-badge);
+  --color-on-primary: var(--color-rail);
+  --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
+}
+
+[data-palette="icon-rail"] {
+  --color-bg: var(--color-icon-rail);
+  --color-surface: var(--color-icon-rail);
+  --color-surface-hover: var(--color-icon-rail-active);
+  --color-surface-recessed: var(--color-icon-rail);
+  --color-border: var(--color-icon-rail-active);
+  --color-border-strong: var(--color-icon-rail-active);
+  --color-border-choice: var(--color-icon-rail-text);
+  --color-text: var(--color-icon-rail-text);
+  --color-text-muted: var(--color-icon-rail-text);
+  --color-text-disabled: var(--color-icon-rail-text);
+  --color-accent: var(--color-icon-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-icon-rail-text);
+  --color-empty-state: var(--color-icon-rail-text);
+  --color-primary: var(--color-icon-rail-accent);
+  --color-on-primary: var(--color-icon-rail);
+  --color-link: var(--color-icon-rail-accent);
+}
+
+[data-list-row] {
+  --color-block-meta-ink: var(--color-ink-muted-strong);
+  --color-ink-muted: var(--color-ink-muted-strong);
+}
+
+[data-list-row] .prose {
+  --tw-prose-counters: var(--color-ink-muted-strong);
+}
+
+[data-list-row] [role="listbox"] {
+  --color-ink-muted: var(--app-ink-muted);
+  --color-surface-hover: var(--app-surface-hover);
+}
+
+@media (hover: hover) {
+  [data-list-row]:hover {
+    --color-surface-hover: var(--color-surface-muted-strong);
+  }
 }
 
 html[data-issue-page-drawn] {
@@ -160,6 +271,7 @@ html[data-issue-page-drawn] {
   input,
   select,
   textarea {
+    /* biome-ignore lint/plugin: a phone zooms the page when a field under 16 px takes the focus. */
     font-size: 1rem;
   }
 
@@ -170,6 +282,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) {
   html {
+    /* biome-ignore lint/plugin: this is the room under what stands fixed at the foot of a narrow page. */
     scroll-padding-bottom: 5rem;
   }
 
@@ -179,6 +292,11 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
+  button[data-design-focus]:is([data-palette="rail"], [data-palette="icon-rail"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -211,7 +329,7 @@ html[data-issue-page-drawn] {
   }
 
   .dispatch-inline-link {
-    padding-block: 6px;
+    padding-block: var(--spacing-inline-link-padding);
   }
 
   label:has(input[type="checkbox"]),
@@ -240,14 +358,30 @@ html[data-issue-page-drawn] {
   }
 }
 
+@media (width >= 48rem) and (any-pointer: coarse) {
+  [data-ask-head-controls] [data-inbox-mark]::before {
+    content: "";
+    position: absolute;
+    inset: -15px 0 -15px -29px;
+  }
+
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
+    left: 0;
+    translate: 0 -50%;
+  }
+}
+
 [data-ask-bullet] {
   margin-top: calc((var(--copy-box) - 1.5rem) / 2);
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
+  :is([data-head-assign], [data-head-dismiss]) button,
+  button[data-ask-more],
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
-  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+  input.ds-control:not([type="checkbox"]):not([type="radio"]),
+  [data-design-dense] {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -276,6 +410,29 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
+  .ds-press-below
+    :is(
+      .ds-control,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button,
+      button[data-ask-more]
+    ):not([role="menu"] *)::before {
+    top: calc(50% + 4px);
+    z-index: var(--layer-rail-overlap);
+  }
+
+  .ds-press-down [data-byline-badge] > button {
+    position: relative;
+  }
+
+  .ds-press-down [data-byline-badge] > button::after {
+    content: "";
+    position: absolute;
+    inset: calc(100% + 1px) -1px auto;
+    height: 8px;
+  }
+
   .ds-control.border:is(a, button, label, [role])::before {
     width: max(calc(100% + 2px), 44px);
     height: max(calc(100% + 2px), 44px);
@@ -288,7 +445,7 @@ html[data-issue-page-drawn] {
 }
 
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
+  --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
   min-height: 0;
@@ -330,13 +487,9 @@ html[data-issue-page-drawn] {
   font-size: 0.875rem;
 }
 
-[data-inbox-count-on-scale] {
-  padding: 4px;
-}
-
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
+    --bar-control-height: 2.25rem;
   }
 }
 
@@ -355,7 +508,8 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
+  [data-control="control-row"]
+    :is(button, a[href]):not(:where([data-control="chip"][data-design-focus]))::after {
     content: "";
     position: absolute;
     left: 50%;
@@ -365,9 +519,6 @@ html[data-issue-page-drawn] {
     height: var(--bar-control-target);
   }
 
-  [data-control="control-row"] [data-control="segmented-control"] {
-    column-gap: 2px;
-  }
   [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
     min-width: calc(var(--bar-control-target) + 2px);
   }
@@ -375,6 +526,15 @@ html[data-issue-page-drawn] {
   [data-inbox-phone-bar] {
     position: relative;
     z-index: var(--layer-rail-overlap);
+  }
+
+  [data-ask-card-head]
+    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
+    min-width: 44px;
+
+    @variant ask-tight {
+      min-width: 36px;
+    }
   }
 }
 
@@ -418,40 +578,24 @@ html[data-issue-page-drawn] {
   .field-control {
     isolation: isolate;
   }
-
-  .field-search::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    /* design-allow spacing: center the 44 px label target behind the native search input. */
-    inset-block: min(0px, calc(50% - 22px));
-  }
-
-  .field-search > input {
-    position: relative;
-  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row]
-    button:is([data-node-bullet], .dispatch-inline-link, [data-design-inline="show-more"]),
+  [data-node-row] button[data-node-bullet],
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button.dispatch-inline-link:not([data-pick-option]),
-  [data-node-row] button[data-design-inline="show-more"]:not([data-pick-option]) {
-    display: inline-block;
-  }
-
-  [data-node-row] button[data-pick-option] {
-    display: flex;
-    align-items: baseline;
-  }
-
   [data-node-words] a[data-row-reference][href] {
     display: inline;
+  }
+
+  [data-contents-entry] > button {
+    justify-content: center;
+    padding-inline-end: 8px;
+    /* biome-ignore lint/plugin/literal-css: a press area of 44 px takes only the arrow's own 12 px of the line. */
+    margin-inline: calc(0.375rem - 18px) calc(0.375rem - 26px);
   }
 }
 
@@ -492,8 +636,13 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+  [data-conversation-tree]
+    :is([data-tree-words], [data-tree-fields], [data-tree-label], [data-tree-label-room]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+    margin-left: calc(var(--tree-answer-shift, 0px) + 8px);
   }
 
   [data-conversation-tree] li[data-selected] {
@@ -539,10 +688,23 @@ html[data-issue-page-drawn]
   --blockquote-color: var(--color-editor-quote-ink);
 }
 
+.dispatch-markdown pre {
+  border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
+}
+
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-github-snippet] > pre {
+  border-radius: 0;
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
@@ -555,7 +717,7 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  padding: 0.375rem 0.75rem;
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
   text-align: left;
   vertical-align: top;
 }
@@ -573,13 +735,17 @@ html[data-issue-page-drawn]
   background-color: var(--color-editor-table-head-bg);
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td, [data-markdown-table-header-text])
+  > p {
   margin: 0;
   min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td, [data-markdown-table-header-text])
+  > .proof-cell-line {
   display: block;
   position: relative;
   height: 0;
@@ -589,14 +755,17 @@ html[data-issue-page-drawn]
   user-select: none;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td, [data-markdown-table-header-text])
+  > .proof-cell-line
+  > svg {
   display: block;
   height: 0;
   max-width: 24em;
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown)
-  :is(th, td)
+  :is(th, td, [data-markdown-table-header-text])
   > .proof-cell-line
   > .proof-cell-line-copy {
   position: absolute;
@@ -608,6 +777,89 @@ html[data-issue-page-drawn]
   margin: 0;
 }
 
+.dispatch-doc .milkdown [data-markdown-table-scroll] {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-scroll] > table {
+  display: table;
+  margin: 0;
+  overflow: visible;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-bar],
+.dispatch-doc .milkdown [data-markdown-table-header-controls] {
+  user-select: none;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-bar] {
+  margin-block-end: var(--spacing);
+  white-space: normal;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-resting]:not([hidden]),
+.dispatch-doc .milkdown [data-markdown-table-header] {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing);
+}
+
+.dispatch-doc .milkdown [data-markdown-table-resting]:not([hidden]) {
+  flex-wrap: wrap;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-count] {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.dispatch-doc .milkdown [data-markdown-table-header-text] {
+  flex: 1 1 auto;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-header-controls] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.dispatch-doc .milkdown th:not([aria-sort]) [data-markdown-table-sort] > svg {
+  color: var(--color-text-muted);
+}
+
+.dispatch-doc .milkdown th[aria-sort="ascending"] [data-markdown-table-sort] > svg {
+  rotate: 180deg;
+}
+
+.dispatch-doc
+  .milkdown
+  [data-markdown-table-active]
+  [data-markdown-table-content]
+  > tr:not(:first-child) {
+  display: none;
+}
+
+.dispatch-doc
+  .milkdown
+  [data-markdown-table-first-page]
+  [data-markdown-table-content]
+  > tr:nth-child(n + 52) {
+  display: none;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-pager]:not(:empty) {
+  margin-block-start: var(--spacing);
+  white-space: normal;
+}
+
+@media (width < 48rem) and (any-pointer: coarse) {
+  .dispatch-doc .milkdown [data-markdown-table-frame] {
+    margin-left: var(--proof-table-menu-inset, 0px);
+    margin-right: calc(-1 * var(--proof-table-menu-outset, 0px));
+  }
+}
+
 .dispatch-doc .milkdown .editor {
   min-height: 24rem;
   max-width: none;
@@ -617,8 +869,18 @@ html[data-issue-page-drawn]
   min-height: 6rem;
 }
 
+[data-inbox-pane-scroller]
+  [data-ask-documents]
+  .dispatch-doc[data-read-only="true"]
+  .milkdown
+  .editor {
+  min-height: 0;
+}
+
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   padding-left: clamp(
     0px,
     calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
@@ -627,16 +889,19 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-left: clamp(
     calc(-4px - 1rem),
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-right: clamp(
     -1px,
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   padding-right: clamp(
     0px,
     calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
@@ -650,16 +915,20 @@ html[data-issue-page-drawn]
 
 .dispatch-doc .milkdown h1 {
   font-size: var(--text-xl);
-  line-height: 1.3;
+  line-height: var(--text-xl--line-height);
 }
 
 .dispatch-doc .milkdown h2 {
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1.125rem;
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   line-height: 1.4;
 }
 
 .dispatch-doc .milkdown h3 {
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1rem;
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   line-height: 1.5;
 }
 
@@ -735,23 +1004,24 @@ html[data-issue-page-drawn]
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
-  text-transform: uppercase;
+  text-transform: capitalize;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
+  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
   border-radius: 9999px;
   padding: 0 calc(var(--spacing) * 2);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25rem;
+  line-height: 20px;
   background-color: var(--color-editor-code-bg);
   color: var(--color-block-badge-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.625;
+  line-height: 20px;
   color: var(--color-root-ink);
 }
 
@@ -793,29 +1063,30 @@ html[data-issue-page-drawn]
 
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
-  [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
+  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
     cursor: text;
   }
 
   [data-issue-page] [data-node-row][data-editable]:hover > [data-node-card],
-  [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
+  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
     background-color: var(--color-page-pane);
   }
 }
 
-[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
+[data-issue-page] .dispatch-edit-cue[data-writable-document]:has(:focus) {
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
 
 @layer base {
   [data-issue-page]
-    :is(
-      [data-node-row][data-editable],
-      .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"])
-    )
+    :is([data-node-row][data-editable], .dispatch-edit-cue[data-writable-document])
     :is(button, select, summary, [role="button"]) {
     cursor: auto;
+  }
+
+  [data-ask-byline] + * a {
+    position: relative;
   }
 }
 
@@ -839,7 +1110,6 @@ html[data-issue-page-drawn]
   :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, code, pre, blockquote, a, hr) {
   background: revert-layer;
   border: revert-layer;
-  border-radius: revert-layer;
   color: revert-layer;
   font-family: revert-layer;
   font-size: revert-layer;
@@ -869,8 +1139,56 @@ html[data-issue-page-drawn]
   display: block;
 }
 
-.proof-typed-block-ask[data-ask-original] > [data-proof-block-content] {
+.dispatch-doc
+  .milkdown
+  .editor
+  .proof-typed-block-ask:not(.editor:focus [data-dispatch-ask-editing="true"])
+  > [data-dispatch-ask-question]
+  ~ [data-proof-block-content]
+  > p
+  > :is(
+    img.ProseMirror-separator,
+    :is(img, [data-dispatch-doc-picture]:has(img)) + br.ProseMirror-trailingBreak
+  ) {
   display: none;
+}
+
+.proof-typed-block-ask[data-ask-measure] > [data-proof-block-content] {
+  display: block;
+  position: absolute;
+  visibility: hidden;
+  width: var(--ask-measure-width);
+}
+
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
+}
+
+.proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
+    > [data-dispatch-ask-question] > [data-ask-question]
+  )
+  > [data-proof-block-content] {
+  display: none;
+}
+
+.proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+  height: var(--ask-question-height, auto);
+  overflow: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+    height: var(--ask-question-target, var(--ask-question-height, auto));
+  }
+}
+
+.proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="saved"] {
+  height: auto;
+  overflow: visible;
 }
 
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
@@ -882,13 +1200,17 @@ html[data-issue-page-drawn]
 }
 
 @media (width < 80rem) {
+  html .dispatch-action-bar[data-touch="true"] {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--margin-sheet-height, 0px)) + 12px);
+  }
+
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -953,19 +1275,19 @@ html[data-issue-page-drawn]
 }
 
 [data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
-  margin: 0 0 6px;
+  margin: 0 0 calc(var(--spacing) * 2);
 }
 
 [data-node-words] .dispatch-markdown :where(ul, ol) {
-  padding-left: 22px;
+  padding-left: calc(var(--spacing) * 6);
 }
 
 [data-node-words] .dispatch-markdown :where(li) {
-  margin: 0 0 2px;
+  margin: 0 0 var(--spacing);
 }
 
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
-  margin: 6px 0 2px;
+  margin: calc(var(--spacing) * 2) 0 var(--spacing);
   line-height: inherit;
 }
 
@@ -981,10 +1303,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {
@@ -1022,7 +1340,7 @@ html[data-issue-page-drawn]
   inset-inline: 0;
   bottom: 0;
   overflow: hidden;
-  padding: 2px 6px;
+  padding: 4px 8px;
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
@@ -1056,7 +1374,7 @@ html[data-issue-page-drawn]
 .dispatch-mermaid {
   --bg-color: transparent;
   --text-color: currentColor;
-  margin-block: 1em;
+  margin-block: calc(var(--spacing) * 4);
   margin-inline: 0;
 }
 
@@ -1075,16 +1393,19 @@ html[data-issue-page-drawn]
 .dispatch-markdown [data-markdown-task-checkbox] {
   appearance: none;
   background-color: transparent;
-  block-size: 0.9375em;
+  block-size: calc(var(--spacing) * 4);
   border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-  border-radius: 0.1875em;
-  font-size: inherit;
-  inline-size: 0.9375em;
+  border-radius: 2px;
+  inline-size: calc(var(--spacing) * 4);
   margin-block: 0;
-  margin-inline: -1.375em 0.4375em;
+  margin-inline: calc(var(--spacing) * -6) calc(var(--spacing) * 2);
   opacity: 1;
   pointer-events: none;
   vertical-align: middle;
+}
+
+.dispatch-markdown figcaption > [data-markdown-task-checkbox] {
+  margin-inline-start: 0;
 }
 
 .dispatch-markdown [data-markdown-task-checkbox]:checked {
@@ -1117,7 +1438,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
-  margin-block: 1.1428571em;
+  margin-block: calc(var(--spacing) * 4);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1125,7 +1446,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(ul, ol) {
-  padding-inline-start: 1.5714286em;
+  padding-inline-start: calc(var(--spacing) * 6);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1134,7 +1455,7 @@ html[data-issue-page-drawn]
   li
   .dispatch-markdown
   :is(ul, ol) {
-  margin-block: 0.5714286em;
+  margin-block: calc(var(--spacing) * 2);
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: this rule sets list-style-type alone, which no
@@ -1161,8 +1482,8 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   li {
-  margin-block: 0.2857143em;
-  padding-inline-start: 0.4285714em;
+  margin-block: var(--spacing);
+  padding-inline-start: var(--spacing);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1212,7 +1533,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   code {
-  font-size: 0.8571429em;
+  font-size: var(--text-xs);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1221,13 +1542,13 @@ html[data-issue-page-drawn]
   .dispatch-markdown
   pre {
   background-color: var(--tw-prose-pre-bg);
-  border-radius: 0.25rem;
   color: var(--tw-prose-pre-code);
-  font-size: 0.8571429em;
+  font-size: var(--text-xs);
+  /* biome-ignore lint/plugin: the typography plugin gives a code block outside a document this factor. */
   line-height: 1.6666667;
-  margin-block: 1.6666667em;
+  margin-block: calc(var(--spacing) * 4);
   overflow-x: auto;
-  padding: 0.6666667em 1em;
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1250,8 +1571,8 @@ html[data-issue-page-drawn]
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
   font-weight: 500;
-  margin-block: 1.3333333em;
-  padding-inline-start: 1.1111111em;
+  margin-block: calc(var(--spacing) * 4);
+  padding-inline-start: calc(var(--spacing) * 4);
   quotes: "\201C" "\201D" "\2018" "\2019";
 }
 
@@ -1273,9 +1594,93 @@ html[data-issue-page-drawn]
   content: close-quote;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown {
+  font-size: var(--block-text-size, inherit);
+  font-weight: var(--block-text-weight, inherit);
+  letter-spacing: var(--block-text-tracking, normal);
+  line-height: var(--block-text-leading, inherit);
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  margin-top: var(--block-text-gap-before, 0);
+  margin-bottom: var(--block-text-gap, 16px);
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  :is(.dispatch-markdown, [data-ask-saved-body])
+  > :first-child {
+  margin-top: 0;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > [data-ask-question][data-ask-wording="shown"]:has(.dispatch-markdown, [data-ask-saved-body]) {
+  margin-bottom: var(--block-text-gap, 16px);
+}
+
 .dispatch-markdown code::before,
 .dispatch-markdown code::after,
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *) {
+  margin-top: 24px;
+  margin-bottom: 8px;
+}
+
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *):first-child {
+  margin-top: 0;
+}
+
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type], [data-ask-saved-body] > *):not(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6
+  ) {
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+[data-ask-documents] section[aria-label^="Document version"] > h2 {
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+[data-ask-documents] .proof-typed-block-ask {
+  border-left-width: 1px;
+  border-left-color: var(--color-line);
+  background-color: transparent;
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func init() { addTourSteps("asks", asksTourSteps) }
@@ -36,7 +37,44 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, body), Missing: askMissing,
 		}
 	}
+	dryRun := func(pattern string, path func(*testing.T, *RouteTour) map[string]string, missing []TourMissing) TourStep {
+		return TourStep{
+			Method: http.MethodPost, Pattern: pattern, Name: "dry run", Status: http.StatusOK, NeverKept: true,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: path(t, tour), Query: url.Values{"dry_run": {"true"}}, As: TourBearer("agent-token"), Body: map[string]any{
+					"comparison": uuid.NewString(), "question": "Does the tour compare questions?",
+					"actor": map[string]any{"kind": "session", "id": apitest.TourSession},
+				}}
+			},
+			Missing: missing,
+		}
+	}
+	decision := func(name string, body map[string]any) TourStep {
+		return TourStep{
+			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK, Missing: askMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				t.Helper()
+				requested := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+tour.Issue(t).Document+"/approval-requests",
+					map[string]any{"summary": "The tour's spec, to decide on.", "actor": map[string]any{"kind": "session", "id": apitest.TourSession}})
+				if requested.Code != http.StatusCreated {
+					t.Fatalf("request the spec's approval: %d %s", requested.Code, requested.Body.String())
+				}
+				ask := apitest.DecodeBody[struct {
+					Ask struct {
+						ID string `json:"id"`
+					} `json:"ask"`
+				}](t, requested).Ask.ID
+				return TourRequest{Path: map[string]string{"id": ask}, Body: body, As: alice}
+			},
+		}
+	}
 	return []TourStep{
+		dryRun("/issues/{key}/asks", func(t *testing.T, tour *RouteTour) map[string]string {
+			return map[string]string{"key": tour.Issue(t).Key}
+		}, issueMissing),
+		dryRun("/artifacts/{id}/asks", func(t *testing.T, tour *RouteTour) map[string]string {
+			return map[string]string{"id": tour.Document(t)}
+		}, []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}}),
 		{
 			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
@@ -92,6 +130,10 @@ func asksTourSteps() []TourStep {
 		state("resolved", map[string]any{"state": "resolved", "reason": "Settled on the issue."}),
 		state("retracted", map[string]any{"state": "retracted", "reason": "Asked in the wrong place."}),
 		state("declined", map[string]any{"state": "declined", "reason": "Decide it yourself."}),
+		decision("the approval of a request", map[string]any{"state": "answered", "selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}),
+		decision("the return of a request", map[string]any{
+			"state": "answered", "selected": []string{docs.ApprovalOptionRequestChanges}, "text": "Say which way.", "expected_edited_at": nil,
+		}),
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
@@ -109,6 +151,27 @@ func asksTourSteps() []TourStep {
 				return TourRequest{
 					Path: map[string]string{"key": issue.Key}, Query: url.Values{"state": {"open"}, "include": {"thread,mark"}}, As: alice,
 				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Ask(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Name: "one author's open ones in a window, with the thread", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Ask(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{
+					"state": {"open"}, "include": {"thread"}, "author": {apitest.TourSession},
+					"after": {"2025-01-01T00:00:00.000000Z," + uuid.NewString()}, "before": {"2999-01-01T00:00:00.000000Z," + uuid.NewString()},
+				}, As: alice}
 			},
 			Missing: issueMissing,
 		},

@@ -17,10 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,6 +53,7 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 	w.MakePrivate(t)
 	testserver.SeedMember(t, w.Database, w.Deps, apitest.UnlistedPerson, "full", "")
 	apitest.SeedConversationFileComment(t, w.Database)
+	placeConversationAgentOutOfSight(t, w.Database)
 	if err := w.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where session_id = $1`, apitest.ConversationSession).Scan(&w.file); err != nil {
 		t.Fatalf("read the conversation's file: %v", err)
 	}
@@ -64,6 +67,15 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 		  from generate_series(1, $4::int) n where n <> all($5::int[])`,
 		w.open, w.departing, hiddenRowsDeparted, hiddenRowsReadable, append([]int{}, without...))
 	return w
+}
+
+func placeConversationAgentOutOfSight(t *testing.T, database *store.Store) {
+	t.Helper()
+	apitest.SeedExec(t, database, "a private project of nobody here, where the conversation's agent works", `
+		with project as (
+			insert into projects (key, name, default_assignee, visibility) values ('ELSEWHERE', 'Elsewhere', 'nobody', 'private') returning key
+		)
+		insert into session_projects (session_id, project_key) select $1, key from project`, apitest.ConversationSession)
 }
 
 func (w hiddenRowsWorld) hide(t *testing.T, from, to int) {
@@ -102,7 +114,7 @@ func hiddenRowsAnswerOf(t *testing.T, reader string, response *httptest.Response
 	return answer
 }
 
-var hiddenRowsTarget = "/api/v1/search?" + url.Values{"q": {hiddenRowsQuery}, "keywords_only": {"true"}, "limit": {strconv.Itoa(api.SearchMaxLimitForTest)}}.Encode()
+var hiddenRowsTarget = "/api/v1/search?" + url.Values{"q": {hiddenRowsQuery}, "keywords_only": {"true"}, "limit": {strconv.Itoa(search.SearchMaxLimitForTest)}}.Encode()
 
 func (w hiddenRowsWorld) Reads(t *testing.T, target string) hiddenRowsAnswer {
 	t.Helper()
@@ -182,6 +194,7 @@ func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
 		apitest.CreateInteractionIssue(t, handler, "CUTPRV", "The private log", "Other text.")
 		testserver.SeedMember(t, database, deps, apitest.UnlistedPerson, "full", "")
 		apitest.SeedConversationFileComment(t, database)
+		placeConversationAgentOutOfSight(t, database)
 		apitest.AccessWrite(t, database, "make CUTPRV private", func(tx pgx.Tx) error {
 			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "CUTPRV", apitest.BrokerTestPerson, by); err != nil {
@@ -275,11 +288,11 @@ func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
 				ownedTotal += pastConversation
 			}
 			if owned.total != ownedTotal || owned.reachable != min(ownedTotal, contracts.SearchKindDepth) ||
-				len(owned.rows) != min(ownedTotal, api.SearchMaxLimitForTest) || owned.capped {
+				len(owned.rows) != min(ownedTotal, search.SearchMaxLimitForTest) || owned.capped {
 				t.Errorf("at a past time the conversation's session reads %+v, want %d comments and %d reachable (%s)", owned, ownedTotal, min(ownedTotal, contracts.SearchKindDepth), target)
 			}
-			if world.hidden != 0 && !slices.Equal(owned.rows, conversationRows[:api.SearchMaxLimitForTest]) {
-				t.Errorf("at a past time the conversation's session reads %v, want its highest-ranked comments %v (%s)", owned.rows, conversationRows[:api.SearchMaxLimitForTest], target)
+			if world.hidden != 0 && !slices.Equal(owned.rows, conversationRows[:search.SearchMaxLimitForTest]) {
+				t.Errorf("at a past time the conversation's session reads %v, want its highest-ranked comments %v (%s)", owned.rows, conversationRows[:search.SearchMaxLimitForTest], target)
 			}
 			for _, row := range projectRows {
 				if found := slices.Contains(whole.rows, row); found != (world.hidden != 0) {
@@ -290,7 +303,7 @@ func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
 				}
 			}
 			for at, row := range conversationRows {
-				if found, want := slices.Contains(owned.rows, row), world.hidden != 0 && at < api.SearchMaxLimitForTest; found != want {
+				if found, want := slices.Contains(owned.rows, row), world.hidden != 0 && at < search.SearchMaxLimitForTest; found != want {
 					t.Errorf("at a past time the conversation's session finds %s: %t, want %t (%s)", row, found, want, target)
 				}
 				if slices.Contains(whole.rows, row) {
@@ -328,8 +341,8 @@ func TestHiddenTitlesTakeNoBuiltinTitlePlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve what %s reads: %v", login, err)
 		}
-		return idsListed(builtinReadAnswered(t, w.Database, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: core.SearchDefaultLimitForTest,
-			Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer})), core.SearchListTitleForTest, "issue")
+		return idsListed(builtinReadAnswered(t, w.Database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: searchkit.SearchDefaultLimit,
+			Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer})), searchkit.SearchListTitleForTest, "issue")
 	}
 	got := titles(apitest.UnlistedPerson)
 	if len(got) != readable || slices.ContainsFunc(got, func(key string) bool { return !strings.HasPrefix(key, apitest.BrokerTestProject+"-") }) {

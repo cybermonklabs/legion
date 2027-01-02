@@ -19,9 +19,9 @@ import (
 
 func newTestRegistry(ttl time.Duration) *SessionRegistry {
 	r := &SessionRegistry{
-		now:       time.Now,
-		ttl:       ttl,
-		seenLocal: map[string]int64{},
+		now:      time.Now,
+		ttl:      ttl,
+		lastSeen: map[string]lastSeenSession{},
 	}
 	r.cache = newSessionCopy(r)
 	return r
@@ -79,18 +79,8 @@ func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
 func lastSeenHeld(r *SessionRegistry, id string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	_, ok := r.seenLocal[id]
+	_, ok := r.lastSeen[id]
 	return ok
-}
-
-func lastSeenUntil(r *SessionRegistry, id string) (time.Time, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	item, ok := r.expiryIndex[expiryKey{id: id, kind: expireLastSeen}]
-	if !ok {
-		return time.Time{}, false
-	}
-	return item.deadline, true
 }
 
 func fence(r *SessionRegistry, id string) (uint64, bool) {
@@ -103,7 +93,7 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 // TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
 // goroutines while one applies watcher puts and deletes and a short TTL has the expiry callback
 // remove rows, for the race detector. Every read answers an entry that was written, and once the
-// writes stop every entry, per-process last-seen time and fence leaves at its deadline.
+// writes stop every entry, lastSeen record and fence leaves at its deadline.
 //
 // The writer rewrites each of its ids within a few dozen applies, each time at a new deadline, and
 // the expiry callback removes a row only at the deadline the row still holds (expireDue). A
@@ -154,7 +144,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 						t.Errorf("Get(%s).Port = %d, want %d", id, entry.Port, i+1)
 						return
 					}
-					_ = r.LastSeen(context.Background(), id)
+					_ = r.LastSeenEntry(context.Background(), id).UpdatedAt
 				}
 				entries, err := r.List()
 				if err != nil || len(entries) > len(ids) {
@@ -250,7 +240,7 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	waitFor(t, "every row and last heartbeat to expire", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
-		return r.cache.Len() == 0 && len(r.seenLocal) == 0
+		return r.cache.Len() == 0 && len(r.lastSeen) == 0
 	})
 	r.sweep()
 	if revision, held := fence(r, ids[0]); held {
@@ -305,11 +295,8 @@ func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.
 	if size := r.CacheSize(); size != 1 {
 		t.Fatalf("cache size = %d, want 1", size)
 	}
-	r.mu.Lock()
-	delete(r.seenLocal, id)
-	r.mu.Unlock()
-	if seen := r.LastSeen(context.Background(), id); seen != got.UpdatedAt {
-		t.Fatalf("LastSeen(%s) = %d, want the rewritten registration's %d from the live entry", id, seen, got.UpdatedAt)
+	if seen := r.LastSeenEntry(context.Background(), id).UpdatedAt; seen != 0 || lastSeenHeld(r, id) {
+		t.Fatalf("LastSeen(%s) = %d (record held %v), want no record for a live session", id, seen, lastSeenHeld(r, id))
 	}
 }
 
@@ -333,8 +320,8 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 	}
 
 	waitFor(t, id+"'s last heartbeat to expire", func() bool { return !lastSeenHeld(r, id) })
-	if r.LastSeen(context.Background(), id) != 0 {
-		t.Fatalf("LastSeen %d after the record left; want 0", r.LastSeen(context.Background(), id))
+	if r.LastSeenEntry(context.Background(), id).UpdatedAt != 0 {
+		t.Fatalf("LastSeen %d after the record left; want 0", r.LastSeenEntry(context.Background(), id).UpdatedAt)
 	}
 	if revision, held := fence(r, id); !held || revision != 6 {
 		t.Fatalf("fence after the record left = %d (held %v), want the delete's 6", revision, held)
@@ -349,7 +336,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("LiveCount %d after a stale replay; want 0", live)
 	}
 	waitForCacheSize(t, r, 0)
-	waitFor(t, "the replay's last heartbeat to expire", func() bool { return r.LastSeen(context.Background(), id) == 0 })
+	waitFor(t, "the replay's last heartbeat to expire", func() bool { return r.LastSeenEntry(context.Background(), id).UpdatedAt == 0 })
 }
 
 // If this test fails because it is brittle, delete it.
@@ -373,7 +360,7 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 	waitFor(t, "every row, last heartbeat and expiry to go", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
-		return r.cache.Len() == 0 && len(r.seenLocal) == 0 &&
+		return r.cache.Len() == 0 && len(r.lastSeen) == 0 &&
 			len(r.expiries) == 0 && len(r.expiryIndex) == 0
 	})
 	r.sweep()
@@ -410,7 +397,7 @@ func TestNonPositiveTTLNeverRemovesOrSchedules(t *testing.T) {
 			if revision, ok := fence(r, "ses_deleted"); !ok || revision != 3 {
 				t.Fatalf("fence for ses_deleted = %d (held %v), want 3", revision, ok)
 			}
-			if seen := r.LastSeen(context.Background(), "ses_deleted"); seen != 0 {
+			if seen := r.LastSeenEntry(context.Background(), "ses_deleted").UpdatedAt; seen != 0 {
 				t.Fatalf("LastSeen(ses_deleted) = %d, want 0 with no TTL", seen)
 			}
 			r.mu.RLock()
@@ -439,21 +426,22 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	stale := watchedPut(t, "ses_deleted", 1, created, SessionEntry{Port: 1, UpdatedAt: heartbeat})
 	r.applyWatched(watchedPut(t, "ses_expired", 2, created, SessionEntry{Port: 2, UpdatedAt: heartbeat}))
 	r.applyWatched(stale)
+	deleted := clock.Now()
 	r.applyWatched(watchedDelete("ses_deleted", 3))
 
 	clock.Advance(4 * ttl)
 	waitForCacheSize(t, r, 0)
 	for _, id := range []string{"ses_expired", "ses_deleted"} {
-		if got := r.LastSeen(context.Background(), id); got != heartbeat {
+		if got := r.LastSeenEntry(context.Background(), id).UpdatedAt; got != heartbeat {
 			t.Fatalf("LastSeen(%s) %s after it left = %d, want its heartbeat %d", id, clock.Now().Sub(created), got, heartbeat)
 		}
 	}
-	for id, want := range map[string]time.Time{
-		"ses_expired": created.Add(ttl).Add(retention),
-		"ses_deleted": time.UnixMilli(heartbeat).Add(ttl).Add(retention),
-	} {
-		if until, held := lastSeenUntil(r, id); !held || !until.Equal(want) {
-			t.Fatalf("%s's record is kept until %v (scheduled %v), want %v", id, until, held, want)
+	for id, left := range map[string]time.Time{"ses_expired": created.Add(ttl), "ses_deleted": deleted} {
+		r.mu.RLock()
+		until := r.lastSeen[id].expiresAt
+		r.mu.RUnlock()
+		if want := left.Add(retention); !until.Equal(want) {
+			t.Fatalf("%s's record is kept until %v, want the retention after it left, %v", id, until, want)
 		}
 	}
 	if revision, ok := fence(r, "ses_deleted"); !ok || revision != 3 {
@@ -463,7 +451,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	if _, err := r.Get("ses_deleted"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_deleted) after a replay the fence holds off = %v, want ErrKeyNotFound", err)
 	}
-	if got := r.LastSeen(context.Background(), "ses_deleted"); got != heartbeat {
+	if got := r.LastSeenEntry(context.Background(), "ses_deleted").UpdatedAt; got != heartbeat {
 		t.Fatalf("LastSeen(ses_deleted) after a replay the fence holds off = %d, want %d", got, heartbeat)
 	}
 
@@ -471,10 +459,10 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	waitFor(t, "every last heartbeat to expire at its retention", func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
-		return len(r.seenLocal) == 0 && len(r.expiries) == 0
+		return len(r.lastSeen) == 0 && len(r.expiries) == 0
 	})
 	for _, id := range []string{"ses_expired", "ses_deleted"} {
-		if got := r.LastSeen(context.Background(), id); got != 0 {
+		if got := r.LastSeenEntry(context.Background(), id).UpdatedAt; got != 0 {
 			t.Fatalf("LastSeen(%s) after the retention = %d, want 0", id, got)
 		}
 	}
@@ -494,17 +482,19 @@ func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 	r.applyWatched(watchedDelete("ses_deleted", 2))
 
 	clock.Advance(50 * time.Millisecond)
-	if got := r.LastSeen(context.Background(), "ses_deleted"); got != now.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_deleted").UpdatedAt; got != now.UnixMilli() {
 		t.Fatalf("LastSeen(ses_deleted) %s after it left = %d, want its heartbeat %d", clock.Now().Sub(deleted), got, now.UnixMilli())
 	}
 	if revision, ok := fence(r, "ses_deleted"); !ok || revision != 2 {
 		t.Fatalf("fence for ses_deleted = %d (held %v), want 2 within one TTL", revision, ok)
 	}
-	want := time.UnixMilli(now.UnixMilli()).Add(2 * ttl)
-	if until, held := lastSeenUntil(r, "ses_deleted"); !held || !until.Equal(want) {
-		t.Fatalf("the record is kept until %v (scheduled %v), want one TTL after its registration's expiry, %v", until, held, want)
+	r.mu.RLock()
+	until := r.lastSeen["ses_deleted"].expiresAt
+	r.mu.RUnlock()
+	if want := deleted.Add(ttl); !until.Equal(want) {
+		t.Fatalf("the record is kept until %v, want one TTL after the delete, %v", until, want)
 	}
-	clock.Advance(2 * ttl)
+	clock.Advance(ttl)
 	waitFor(t, "ses_deleted's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_deleted") })
 	r.sweep()
 	if revision, ok := fence(r, "ses_deleted"); ok {
@@ -555,7 +545,7 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 	clock.Advance(2 * time.Millisecond)
 	r.SetTTL(time.Millisecond)
 	waitForCacheSize(t, r, 0)
-	if got := r.LastSeen(context.Background(), id); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), id).UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen after the cut took the row = %d, want its last heartbeat %d", got, created.UnixMilli())
 	}
 	if armed := timers.Armed(); len(armed) != 1 {

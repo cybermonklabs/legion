@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,7 +21,7 @@ func ItemSlot(kind, id string) Slot {
 	return Slot{Kind: kind, Owner: id}
 }
 
-const windowOwners = `with windows as materialized (
+var windowOwners = `with windows as materialized (
 	select k.n, k.kind, case when pg_input_is_valid(k.parent, 'uuid') then k.parent::uuid end as parent
 	from (
 		select n, kind, case when kind = 'document_block' then split_part(id, '#', 1)
@@ -32,18 +33,16 @@ const windowOwners = `with windows as materialized (
 select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.id::text)
 	from windows w join artifacts a on w.kind = 'document_block' and a.id = w.parent
 union all select w.n, case when c.issue_key is not null then 'issue' else 'artifact' end, coalesce(c.issue_key, c.artifact_id::text)
-	from windows w join comments c on w.kind = 'comment_block' and c.id = w.parent
+	from windows w join comments c on w.kind in ('comment_block', 'message_block') and c.id = w.parent
 	where c.issue_key is not null or c.artifact_id is not null
-union all select w.n, 'issue', m.issue_key
-	from windows w join messages m on w.kind = 'message_block' and m.id = w.parent
-	where m.issue_key is not null
 union all select w.n, case when a.issue_key is not null then 'issue' else 'artifact' end, coalesce(a.issue_key, a.artifact_id::text)
-	from windows w join asks a on w.kind = 'ask_part' and a.id = w.parent
+	from windows w join ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on w.kind = 'ask_part' and a.id = w.parent
 	where a.issue_key is not null or a.artifact_id is not null`
 
 // ItemOwners answers, for each search item of kinds and ids in order, the owner whose lock a write
 // of that item holds: an issue's own key, and for a window the issue, or else the document, that
-// holds its document, comment, message or ask. An item with no such owner answers the zero Owner.
+// holds its document, comment or ask. A window of a message has the owner of the comment that the
+// message became, under the same id. An item with no such owner answers the zero Owner.
 func ItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]store.Owner, error) {
 	owners := make([]store.Owner, len(kinds))
 	windows := false
@@ -110,7 +109,7 @@ func TakeItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) (
 	return kept, nil
 }
 
-const trySlots = `with asked as materialized (
+const takeFreeSlots = `with asked as materialized (
 	select n, public.search_upkeep_slot(kind, owner) as slot
 	from unnest($1::text[], $2::text[]) with ordinality as k(kind, owner, n)
 ), taken as materialized (
@@ -118,11 +117,7 @@ const trySlots = `with asked as materialized (
 )
 select asked.n - 1 from asked, taken where asked.slot = any(taken.slots) order by asked.n`
 
-// TrySlots takes the search upkeep slot of each item of kinds and ids that no other transaction
-// holds, without waiting, and answers the indices of the items whose slot it took. A writer takes a
-// slot for each of its statements, in no order among them, and waits for each. So a worker that
-// held one slot and waited for another could deadlock with that writer and make a save fail.
-func TrySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
+func trySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
 	if len(kinds) == 0 {
 		return nil, nil
 	}
@@ -131,7 +126,7 @@ func TrySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error
 		slot := ItemSlot(kind, ids[i])
 		slotKinds[i], owners[i] = slot.Kind, slot.Owner
 	}
-	rows, err := tx.Query(ctx, trySlots, slotKinds, owners)
+	rows, err := tx.Query(ctx, takeFreeSlots, slotKinds, owners)
 	if err != nil {
 		return nil, fmt.Errorf("try search upkeep slots: %w", err)
 	}
@@ -143,15 +138,17 @@ func TrySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error
 }
 
 // TakeItems takes, without waiting, the owner lock (see TakeItemOwners) and then the search upkeep
-// slot (see TrySlots) of each item of kinds and ids, and answers the indices of the items it may
-// write. A caller leaves the others for a later pass: waiting for one item's lock while it holds
-// others would queue every write to those items behind it.
+// slot of each item of kinds and ids, and answers, in ascending order, the indices of the items it
+// may write. A caller leaves the others for a later pass: waiting for one item's lock while it holds
+// others would queue every write to those items behind it. A writer takes a slot for each of its
+// statements, in no order among them, and waits for each. So a worker that held one slot and waited
+// for another could deadlock with that writer and make a save fail.
 func TakeItems(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
 	kept, err := TakeItemOwners(ctx, tx, kinds, ids)
 	if err != nil {
 		return nil, err
 	}
-	taken, err := TrySlots(ctx, tx, pick(kinds, kept), pick(ids, kept))
+	taken, err := trySlots(ctx, tx, pick(kinds, kept), pick(ids, kept))
 	if err != nil {
 		return nil, err
 	}

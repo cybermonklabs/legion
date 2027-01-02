@@ -1,0 +1,26 @@
+ask-comparison-negative-control.patch: the negative control of the ask comparison's load run.
+ask-comparison-run.sh commits it on the measured head in a second worktree and builds that server
+beside the head's. It stops with exit 4, before it builds or seeds anything, where the patch does
+not apply. It changes (*Routes).open alone: where a session creates a question and names no
+comparison, the create compares the question inside its own request and waits for the model before
+it writes. The creates of the control's blocks name none. The model needs seconds, so the server
+time of such a create is over 500 ms at p95, which the same report accepts for no create.
+
+diff --git a/packages/envoy/internal/dispatch/asks/routes/open.go b/packages/envoy/internal/dispatch/asks/routes/open.go
+index ebf0c9174e..b22567a163 100644
+--- a/packages/envoy/internal/dispatch/asks/routes/open.go
++++ b/packages/envoy/internal/dispatch/asks/routes/open.go
+@@ -171,6 +171,13 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
+ 		return refused(err)
+ 	}
+ 	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
++	if actor.Kind == "session" && !input.Force && input.Comparison == "" {
++		verdict, err := h.verdict(r, owner, input, h.Clock.Now())
++		if err != nil {
++			return refused(err)
++		}
++		ask.Compared.ID = verdict.ID
++	}
+ 	offered, endOffer := h.Kit.Offer(r, ask.Question)
+ 	defer endOffer()
+ 	if owner.Missing != nil {

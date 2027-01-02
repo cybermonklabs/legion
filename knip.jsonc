@@ -24,10 +24,13 @@
       "entry": [
         "**/*.test.ts",
         "conflicts/measure.ts",
+        "conflicts/overlap-map.ts",
         "dispatch/comment-delivery/report.ts",
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
+        // scripts/e2e/owner-steps-client.sh runs it, through TestOwnerStepsClientLive.
+        "e2e/owner-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
         "e2e/dispatch-delivery-intents.ts",
@@ -78,7 +81,9 @@
         "web/src/__tests__/hold-read-answers.ts",
         "scripts/expert-path/expert-path-timing.ts",
         "scripts/search-speed.ts",
-        "web/scripts/page-weight.vite.config.ts"
+        "web/scripts/census/groups/*.ts",
+        "web/scripts/page-weight.vite.config.ts",
+        "web/scripts/ratchets/readers/*.ts"
       ]
     },
     "packages/dispatch/e2e": {

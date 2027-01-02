@@ -5,31 +5,28 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	refuseTestSettings(env, problems)
-	if problems.stop() {
-		return bootConfig{}
-	}
-	for _, name := range blankFileSettings(env) {
+	for _, name := range blankFileSettings(env, settings()) {
 		problems.add(name, "empty", blankFileSetting(name))
 	}
 	if problems.stop() {
@@ -55,6 +52,10 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	var perProcess int
 	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	} else {
+		for _, refused := range poolSizesEverySetOfRolesRefuses(boot.PoolSizes) {
+			problems.invalid(refused.Setting, refused)
+		}
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
@@ -80,37 +81,53 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
 	boot = collectBootDocsCore(env, boot, problems)
-	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
-	problems.invalid(outboxLaneWindowSetting, err)
+	boot = collectBootOutboxCore(env, boot, problems)
 	if !boot.NATSDisabled {
-		boot.NATSCredential, err = resolveNATSCredential(env)
-		problems.file(err)
+		var credentialErr *settingFileError
+		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
+		problems.file(credentialErr)
 	}
+	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
+	problems.invalid(config.NativeNATSURLsVariable, err)
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
-	if !boot.NATSDisabled && boot.MachineID != "" && !natsgrant.DispatchMachineID(boot.MachineID) {
-		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, "+
-			"so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusal by the server the outbox could not read"))
+	if !boot.NATSDisabled && boot.MachineID != "" {
+		if refusal := natsgrant.DispatchMachineIDRefusal(boot.MachineID); refusal != "" {
+			problems.invalid(machineIDSetting, errors.New(machineIDSetting+" "+refusal))
+		}
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
-	boot.APIV1End, err = apiV1End(env)
-	problems.invalid("DISPATCH_API_V1_END", err)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTableCopies(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
-	boot = collectBootSearchHedge(env, boot, problems)
+	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
 	return boot
 }
 
 const largeFileStorageMaxBytes = 200
+
+func poolSizesEverySetOfRolesRefuses(sizes store.PoolSizes) []*store.PoolSizeError {
+	refusedByEachRole := sizes.Refusals(apiRole)
+	for _, role := range []dispatchroles.Set{roomsRole, workerRole} {
+		refusedByThisRole := sizes.Refusals(role)
+		refusedByEachRole = slices.DeleteFunc(refusedByEachRole, func(size *store.PoolSizeError) bool {
+			return !slices.ContainsFunc(refusedByThisRole, func(other *store.PoolSizeError) bool { return other.Setting == size.Setting })
+		})
+	}
+	return refusedByEachRole
+}
 
 func largeFileStorageRefusal(value string) error {
 	switch {
@@ -139,47 +156,32 @@ func credentialURLRefusal(setting, what, raw string) error {
 	return nil
 }
 
-func apiV1End(env settingValues) (time.Time, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_API_V1_END"))
-	if raw == "" {
-		return time.Time{}, nil
-	}
-	end, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
-	}
-	return end, nil
-}
-
 func fillOff(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "on":
-		return false, nil
-	case "off":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
-	}
+	value, err := onOffSetting(env, name)
+	return value == "off", err
 }
 
 func settingOn(env settingValues, name string) (bool, error) {
+	value, err := onOffSetting(env, name)
+	return value == "on", err
+}
+
+func onOffSetting(env settingValues, name string) (string, error) {
 	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
+	case "", "on", "off":
+		return value, nil
 	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+		return "", fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 
-func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
 	lookup := env.lookup
-	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	live, horizon, err := roleresolution.SessionWindows(problems.logger, lookup)
 	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
 		const name = "ENVOY_SESSION_LIVE_WINDOW"
 		problems.invalid(name, err)
-		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+		live, horizon, err = roleresolution.SessionWindows(problems.logger, func(key string) (string, bool) {
 			if key == name {
 				return "", false
 			}
@@ -187,7 +189,7 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windo
 		})
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roles.Windows{Live: live, Horizon: horizon}
+	return roleresolution.Windows{Live: live, Horizon: horizon}
 }
 
 var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
@@ -203,59 +205,43 @@ func natsReplicas(env settingValues) (int, error) {
 	return int(replicas), nil
 }
 
-func blankNATSCredential(env settingValues) error {
-	for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar} {
-		if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
-			return blankFileSetting(name)
-		}
+func resolveNATSCredential(env settingValues) (cred natscred.Credential, seedRead bool, err *settingFileError) {
+	if err := refuseBlankFileSettings(env, natsSettings.Settings); err != nil {
+		return natscred.Credential{}, false, err
 	}
-	return nil
+	if service := natscred.EnvironmentCredential(env.lookup); service.ServiceTokenFileSet || service.ServiceGoogleAudienceSet {
+		service.ServiceTokenFile = strings.TrimSpace(service.ServiceTokenFile)
+		return service, false, nil
+	}
+	// EnvironmentCredential's own Credential would open the seed's file again at each connection.
+	cred.Seed, cred.SeedVariable, err = fileSetting(env, natscred.NkeySeedEnvVar)
+	return cred, true, err
 }
 
-func resolveNATSCredential(env settingValues) (natscred.Credential, error) {
-	if err := blankNATSCredential(env); err != nil {
-		return natscred.Credential{}, err
-	}
-	var cred natscred.Credential
-	cred.ServiceTokenFile = strings.TrimSpace(env.get(natscred.ServiceTokenFileEnvVar))
-	cred.ServiceTokenFileSet = cred.ServiceTokenFile != ""
-	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(natscred.ServiceGoogleAudienceEnvVar)
-	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
-		for _, name := range []string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar} {
-			if _, set := env.lookup(name); set {
-				cred.SeedSet, cred.SeedVariable = true, name
-				break
-			}
-		}
-		return cred, nil
-	}
-	var err error
-	if cred.Seed, cred.SeedVariable, err = fileSetting(env, natscred.NkeySeedEnvVar); err != nil {
-		return natscred.Credential{}, err
-	}
-	cred.SeedSet = cred.SeedVariable != ""
-	return cred, nil
-}
-
-func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
+func inheritedSocket(env settingValues) (*listenfd.Socket, error) {
 	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
-	if err != nil {
-		problems.invalid("DISPATCH_LISTEN_FD", err)
-		_, err = listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
-		return "", nil
-	}
-	if !set {
-		address, err := listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
-		return address, nil
+	if err != nil || !set {
+		return nil, err
 	}
 	socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
 	if err != nil {
+		return nil, err
+	}
+	return &socket, nil
+}
+
+func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
+	socket, err := inheritedSocket(env)
+	if err != nil {
 		problems.invalid("DISPATCH_LISTEN_FD", err)
 		_, err = listenAddress(env)
 		problems.invalid("DISPATCH_PORT", err)
 		return "", nil
+	}
+	if socket == nil {
+		address, err := listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
 	port, portSet, portErr := integerSetting(env, "DISPATCH_PORT")
 	problems.invalid("DISPATCH_PORT", portErr)
@@ -281,20 +267,19 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 	if portErr != nil {
 		return "", nil
 	}
-	return socket.Addr().String(), &socket
+	return socket.Addr().String(), socket
 }
 
 func listenMayBeLoopback(env settingValues, listenAddr string) bool {
 	if listenAddr != "" {
 		return routes.LoopbackHostPort(listenAddr)
 	}
-	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
+	socket, err := inheritedSocket(env)
 	if err != nil {
 		return true
 	}
-	if set {
-		socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
-		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
+	if socket != nil {
+		return routes.LoopbackHostPort(socket.Addr().String())
 	}
 	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {

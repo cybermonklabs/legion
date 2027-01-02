@@ -178,7 +178,7 @@ func newOperatorParkRig(t *testing.T) *operatorParkRig {
 	w.handlers = handlers
 	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeRoot, Project: "CAPTURE", Open: true, Labeled: true,
 		Status: "in_progress", Revision: 1}}
-	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

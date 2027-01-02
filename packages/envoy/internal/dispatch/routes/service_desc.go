@@ -4,14 +4,19 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ServiceDescLink(next http.Handler) http.Handler {
-	const link = "<" + api.OpenAPIV2Path + `>; rel="service-desc"`
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isReservedPath(r.URL.Path, apiV2Roots) {
-			header := w.Header()
+		if path := r.URL.EscapedPath(); routing.UnderV2(path) {
+			document := requestkit.OpenAPIV2Path
+			if routing.UnderRoot(path, core.InternalPrefix) {
+				document = requestkit.OpenAPIInternalPath
+			}
+			header, link := w.Header(), "<"+document+">"+core.ServiceDescRel
 			if !slices.Contains(header.Values("Link"), link) {
 				header.Add("Link", link)
 			}

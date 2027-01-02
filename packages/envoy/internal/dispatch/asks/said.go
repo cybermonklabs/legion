@@ -39,8 +39,11 @@ type Said struct {
 	Scope    model.TextScope
 	Issue    *SaidIssue
 	Document *model.OpenAskDocument
-	// Root is the topmost issue above the ask's, or "".
+	// Root is the topmost issue over the ask's that the viewer reaches through issues that they read,
+	// which is the ask's own where they reach none. It is "" for an ask of no issue.
 	Root string
+	// Labels is what the issue of the ask, or of the ask's document, carries now; nil where it has none.
+	Labels []string
 }
 
 // SaidReply is a reply in the thread of an ask.
@@ -54,26 +57,35 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidItem = rows.OwnRoute + ` as ref,
+func saidItem(topIssue func(issue string) string) string {
+	return rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
+			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
-			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end,
+			       labeled.labels`
+}
 
-// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
-// where the page is past the last. It checks nobody against the asks: a person reads their own words.
-// A token has the scopes that its act recorded, and ScopeTokens reads the others.
-func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+// SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
+// are, also where the page is past the last. A token has the scopes that its act recorded, else those
+// that it holds now. One that is gone, or that is another person's, then has none.
+func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
+	seen := ""
+	topIssue, under := refs.IssueWalks(viewer, "$5")
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen = " and " + access.ProjectClause("mine.project_key", "$5")
+	}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
-	}, refs.IssuesUnder)
+	}, under)
 	matched := ""
-	if filters.NamesRoot() {
+	if filters.ByIssue() {
 		matched = `matched as materialized (
 			select mine.at, mine.event_id, mine.reply_id` + mine + `
 		), `
@@ -96,13 +108,14 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem+`
+			       `+saidItem(topIssue)+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
 			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
 		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
 		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
+			left join issues labeled on labeled.key = coalesce(a.issue_key, a.document_issue)
 			limit $2
 		) item on true
 		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
@@ -131,7 +144,7 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 		if err := found.Scan(
 			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
-			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
+			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope, &said.Labels,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}
@@ -170,6 +183,9 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
 	}
+	if err := r.scopeTokens(ctx, who, listed); err != nil {
+		return nil, 0, err
+	}
 	return listed, total, nil
 }
 
@@ -187,9 +203,7 @@ func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
 	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
 }
 
-// ScopeTokens gives each token whose act recorded no scopes the scopes that it holds now. A token of who
-// that is gone, or one of another person, gets none.
-func (r *Reads) ScopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
+func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
 	var ids []string
 	for index := range listed {
 		said := &listed[index]

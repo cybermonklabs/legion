@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,12 +24,16 @@ func shortCardReplayFixtureRun(t *testing.T, f testserver.ProjectAccessFixture, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: kind, ID: id, Title: marker, Href: "/source/" + id})} {
-		if _, err := api.AppendGoingEventForTest(t.Context(), f.Database.Pool, run.ID, event); err != nil {
+	hit := going.Hit{Kind: kind, ID: id, Title: marker, Href: "/source/" + id}
+	if err := api.ServerRecordGoingSourcesForTest(f.Served, t.Context(), run.ID, []going.Hit{hit}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
+		if _, err := apigoing.AppendGoingEventForTest(t.Context(), f.Database.Pool, run.ID, event); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := api.EndGoingRunForTest(t.Context(), f.Database.Pool, run.ID, going.End(3, 1)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(t.Context(), f.Database.Pool, run.ID, going.End(3, 1)); err != nil {
 		t.Fatal(err)
 	}
 	return run.ID
@@ -87,7 +92,7 @@ func TestShortCardSweptRunNeverAuthorizesBufferedFrames(t *testing.T) {
 		}
 		return blocked, blocked
 	})
-	if gone, err := api.GoRunGoneForTest(ctx, f.Database.Pool, run); err != nil || !api.GoingRunGoneRemovedForTest(&gone) {
+	if gone, err := apigoing.GoRunGoneForTest(ctx, f.Database.Pool, run); err != nil || !apigoing.GoingRunGoneRemovedForTest(&gone) {
 		t.Fatalf("sweep the buffered run: %+v, error %v", gone, err)
 	}
 	if err := lock.Rollback(ctx); err != nil {

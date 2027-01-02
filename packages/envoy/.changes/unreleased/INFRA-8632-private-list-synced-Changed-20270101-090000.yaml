@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The read service takes the list of private projects as whole only if its key `synced` holds a time, as
+  the listeners do. Where somebody wrote another text into that key, topics and mail that name a project
+  wait until Dispatch has written it again, and a line in the log names the key and never its text.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-8632

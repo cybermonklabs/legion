@@ -77,8 +77,29 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
 	}
+	gke := func(drop string) func(*A) {
+		return func(a *A) {
+			g := &gcp.ClusteredHubGkeClusterArgs{Endpoint: pulumi.String(exampleGkeEndpoint), ClusterCaCertificate: pulumi.String("example-ca"), Name: pulumi.String(exampleGkeName)}
+			switch drop {
+			case "endpoint":
+				g.Endpoint = nil
+			case "clusterCaCertificate":
+				g.ClusterCaCertificate = nil
+			case "name":
+				g.Name = nil
+			default:
+				a.GkeCluster = g
+				return
+			}
+			a.Kubeconfig, a.GkeCluster = nil, g
+		}
+	}
 	requireClusteredRefusals(t, []clusteredRefusal{
-		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
+		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig or gkeCluster is required"}},
+		{"kubeconfig and gkeCluster", gke(""), "gkeCluster", []string{"kubeconfig and gkeCluster are both set"}},
+		{"gkeCluster without an endpoint", gke("endpoint"), "gkeCluster.endpoint", []string{"gkeCluster.endpoint is required with gkeCluster"}},
+		{"gkeCluster without a CA certificate", gke("clusterCaCertificate"), "gkeCluster.clusterCaCertificate", []string{"gkeCluster.clusterCaCertificate is required with gkeCluster"}},
+		{"gkeCluster without a name", gke("name"), "gkeCluster.name", []string{"gkeCluster.name is required with gkeCluster"}},
 
 		{"no name", func(a *A) { a.Name = "" }, "name", []string{`name ""`, "DNS-1035 label of at most 43 bytes"}},
 		{"a 44-byte name", func(a *A) { a.Name = strings.Repeat("a", 44) }, "name", []string{"at most 43 bytes"}},
@@ -192,7 +213,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			a.RouteAuthorization.SecretKey = "a/b"
 		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey "a/b"`}},
 		{"no route stage", func(a *A) { a.RouteAuthorization = routeAuthorization("") }, "routeAuthorization.stage",
-			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization, in that order, one apply each`}},
+			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization: `, "a new hub with accounts starts with authorization"}},
 		{"a route stage of another case", func(a *A) { a.RouteAuthorization = routeAuthorization("Authorization") }, "routeAuthorization.stage",
 			[]string{`routeAuthorization.stage "Authorization"`}},
 

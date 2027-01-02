@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -16,55 +15,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-// The /api/v2 document offers problem content only where a route's form is the problem
-// (Policy.RefusalForm). A route in that form answers each status of 400 or more and its default as
+// Each operation of the /api/v2 document answers each status of 400 or more and its default as
 // application/problem+json alone, each schema there requiring the problem's members and holding no
-// other than it declares; each 2xx status but 204 of such a route's keyed operation lists Problem
-// as well, since ANSWER_NOT_KEPT answers at the first answer's status; and the 410 of such a route
-// that declares ARTIFACT_DELETED holds that refusal's members. Every other route
-// answers ErrorBody under application/json and no problem anywhere. Both the table's document and
-// a document rendered with every bound row in the problem form are checked against those forms.
-func TestARouteOffersProblemContentOnlyInTheProblemForm(t *testing.T) {
+// other than it declares; each 2xx status but 204 of a keyed operation lists Problem as well, since
+// ANSWER_NOT_KEPT answers at the first answer's status; and the 410 of an operation that declares
+// ARTIFACT_DELETED holds that refusal's members.
+func TestEachV2OperationOffersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
-	t.Run("the document the table renders", func(t *testing.T) {
-		t.Parallel()
-		tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
-		document, _ := tree.(map[string]any)
-		holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
-		for _, name := range []string{"Problem", "ProblemStep"} {
-			if apitest.OpenAPIAt(document, "components", "schemas", name) == nil {
-				t.Errorf("the document declares no component %s", name)
-			}
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	document, _ := tree.(map[string]any)
+	bound, deleted := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
+	if bound == 0 || deleted == 0 {
+		t.Fatalf("the document held %d operations and %d that declare ARTIFACT_DELETED, want some of each", bound, deleted)
+	}
+	for _, name := range []string{"Problem", "ProblemStep"} {
+		if apitest.OpenAPIAt(document, "components", "schemas", name) == nil {
+			t.Errorf("the document declares no component %s", name)
 		}
-	})
-	t.Run("every bound row in the problem form", func(t *testing.T) {
-		t.Parallel()
-		routes := api.OpenAPIRoutesForTest(core.ApiV2ForTest)
-		for index := range routes {
-			if core.ApiRouteDecodedForTest(routes[index]) {
-				routes[index].RefusalForm = core.RefusalProblem
-			}
-		}
-		rendered, err := api.RenderV2OpenAPIDocumentForTest(routes, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(rendered, &document); err != nil {
-			t.Fatal(err)
-		}
-		bound, other, deleted := holdV2Problems(t, document, routes)
-		if bound == 0 || other == 0 || deleted == 0 {
-			t.Fatalf("the document held %d operations in the problem form, %d others and %d that declare ARTIFACT_DELETED, want some of each",
-				bound, other, deleted)
-		}
-	})
+	}
 }
 
-func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) (bound, other, deleted int) {
+func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) (bound, deleted int) {
 	t.Helper()
 	schemas := apitest.OpenAPIAt(document, "components", "schemas")
 	var components func(schema any) []map[string]any
@@ -112,22 +87,17 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
-			other++
-			plain := "ErrorBody"
-			if core.KeyedMethodForTest(route) {
-				plain = "ErrorBodyWithInvocationSteps"
-			}
-			if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, "application/json") != plain || len(def) != 1 {
-				t.Errorf("%s is not in the problem form, and its default answer lists %v, want %s under application/json alone", name, def, plain)
-			}
-			for _, status := range slices.Sorted(maps.Keys(responses)) {
-				if content := apitest.OpenAPIAt(responses, status, "content"); content[apirefusal.ProblemContentType] != nil {
-					t.Errorf("%s is not in the problem form, and its %s lists %v", name, status, slices.Sorted(maps.Keys(content)))
-				}
-			}
+			t.Errorf("%s refuses in the form %v, want problems", name, core.ApiRouteRefusalFormForTest(route))
 			continue
 		}
 		bound++
+		problem := "Problem"
+		if usecases.KeyedMethodForTest(route) {
+			problem = "ProblemWithInvocationSteps"
+		}
+		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != problem || len(def) != 1 {
+			t.Errorf("%s is in the problem form, and its default answer lists %v, want %s under %s alone", name, def, problem, apirefusal.ProblemContentType)
+		}
 		for _, status := range slices.Sorted(maps.Keys(responses)) {
 			code, err := strconv.Atoi(status)
 			numeric := err == nil
@@ -143,7 +113,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 					t.Errorf("%s's %s names no component schema", name, status)
 				}
 				holdProblems(name, status, named)
-			case numeric && code/100 == 2 && code != http.StatusNoContent && core.KeyedMethodForTest(route):
+			case numeric && code/100 == 2 && code != http.StatusNoContent && usecases.KeyedMethodForTest(route):
 				schema := apitest.OpenAPIAt(content, apirefusal.ProblemContentType, "schema")
 				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+"Problem") {
 					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT, alone or beside the problem of the write's own refusal",
@@ -156,13 +126,14 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		deleted++
-		holds := slices.ContainsFunc(components(apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")), func(component map[string]any) bool {
+		schema := apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")
+		rich := slices.ContainsFunc(components(schema), func(component map[string]any) bool {
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if !holds {
-			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 holds no schema with deleted_at and deleted_by", name)
+		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+problem) {
+			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside %s", name, schema, problem)
 		}
 	}
-	return bound, other, deleted
+	return bound, deleted
 }

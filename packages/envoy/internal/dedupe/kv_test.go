@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -137,7 +138,7 @@ func TestKV_ThisProcesssUnsettledAttemptIsInFlightUntilTakeoverAfter(t *testing.
 
 type faultyKV struct {
 	nats.KeyValue
-	lostCreateReply, failPut, failDelete bool
+	lostCreateReply, failWrite, failDelete bool
 }
 
 func (f faultyKV) Create(key string, value []byte) (uint64, error) {
@@ -149,10 +150,17 @@ func (f faultyKV) Create(key string, value []byte) (uint64, error) {
 }
 
 func (f faultyKV) Put(key string, value []byte) (uint64, error) {
-	if f.failPut {
+	if f.failWrite {
 		return 0, nats.ErrTimeout
 	}
 	return f.KeyValue.Put(key, value)
+}
+
+func (f faultyKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	if f.failWrite {
+		return 0, nats.ErrTimeout
+	}
+	return f.KeyValue.Update(key, value, last)
 }
 
 func (f faultyKV) Delete(key string, opts ...nats.DeleteOpt) error {
@@ -297,10 +305,10 @@ func TestKV_AKeptAttemptIsInFlightUntilAttemptedAge(t *testing.T) {
 func TestKV_ADeliveryWhoseRecordFailedIsKept(t *testing.T) {
 	kv := openTestBucket(t)
 	clock := newTestClock()
-	ledger := newTestKV(bus.NewKeyValue(faultyKV{KeyValue: kv.Legacy(), failPut: true}, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	ledger := newTestKV(bus.NewKeyValue(faultyKV{KeyValue: kv.Legacy(), failWrite: true}, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
 
 	if err := ledger.Record(mustAttempt(t, ledger, "publish.abc", "ses_target", Proceed)); !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("Record on a bucket that refuses puts: %v, want nats.ErrTimeout", err)
+		t.Fatalf("Record on a bucket that refuses writes: %v, want nats.ErrTimeout", err)
 	}
 	clock.Advance(testTakeoverAfter + time.Second)
 	mustAttempt(t, ledger, "publish.abc", "ses_target", InFlight)
@@ -507,9 +515,9 @@ func TestKV_ARecordCarryingAnUnknownFieldStillDecodes(t *testing.T) {
 	mustAttempt(t, b, "publish.abc", "ses_target", Proceed)
 }
 
-// Every age is the KV timestamp's, the server's clock every pod shares, never the time a writer
-// put in the value: a record whose value claims to be an hour old still holds when the bucket wrote
-// it just now.
+// An attempted record's age is the KV timestamp's, the server's clock every pod shares, never the
+// time a writer put in the value: a record whose value claims to be an hour old still holds when the
+// bucket wrote it just now. A delivered record's age is the time its writer put in it (judge).
 func TestKV_AgesAreReadFromTheEntrysKVTimestamp(t *testing.T) {
 	kv := openTestBucket(t)
 	clock := newTestClock()
@@ -539,10 +547,11 @@ type failingKV struct {
 	err error
 }
 
-func (f failingKV) Create(string, []byte) (uint64, error)  { return 0, f.err }
-func (f failingKV) Get(string) (nats.KeyValueEntry, error) { return nil, f.err }
-func (f failingKV) Put(string, []byte) (uint64, error)     { return 0, f.err }
-func (f failingKV) Delete(string, ...nats.DeleteOpt) error { return f.err }
+func (f failingKV) Create(string, []byte) (uint64, error)         { return 0, f.err }
+func (f failingKV) Get(string) (nats.KeyValueEntry, error)        { return nil, f.err }
+func (f failingKV) Put(string, []byte) (uint64, error)            { return 0, f.err }
+func (f failingKV) Update(string, []byte, uint64) (uint64, error) { return 0, f.err }
+func (f failingKV) Delete(string, ...nats.DeleteOpt) error        { return f.err }
 
 func TestKV_ABucketThatDoesNotAnswerIsAnError(t *testing.T) {
 	kv := openTestBucket(t)
@@ -559,6 +568,352 @@ func TestKV_ABucketThatDoesNotAnswerIsAnError(t *testing.T) {
 	}
 	if err := ledger.Clear(attempt); !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("Clear on a bucket that times out: %v, want nats.ErrTimeout", err)
+	}
+}
+
+type writeBetweenKV struct {
+	nats.KeyValue
+	gets    int
+	between func()
+}
+
+func (w *writeBetweenKV) Get(key string) (nats.KeyValueEntry, error) {
+	w.gets++
+	entry, err := w.KeyValue.Get(key)
+	if between := w.between; between != nil {
+		w.between = nil
+		between()
+	}
+	return entry, err
+}
+
+func TestKV_AForwardRecordedOverAnotherPodsForwardKeepsBoth(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	b := newTestKV(kv, "boot-b", clock)
+	if err := b.RecordForward("publish.abc", "ses_target", Forward{Digest: "before", Holder: "ses_target", Sequence: 1}); err != nil {
+		t.Fatalf("RecordForward with no record: %v", err)
+	}
+	if _, err := kv.Get(b.Key("publish.abc", "ses_target")); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("a forward with no delivered record wrote one: %v", err)
+	}
+	if err := b.Record(mustAttempt(t, b, "publish.abc", "ses_target", Proceed)); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	ours := Forward{Digest: "\x00\xff digest of pod A", Holder: "ses_target", Sequence: 7}
+	theirs := Forward{Digest: "digest of pod B", Holder: "ses_target", Sequence: 9}
+	racing := &writeBetweenKV{KeyValue: kv.Legacy(), between: func() {
+		if err := b.RecordForward("publish.abc", "ses_target", theirs); err != nil {
+			t.Errorf("pod B's RecordForward: %v", err)
+		}
+	}}
+	a := newTestKV(bus.NewKeyValue(racing, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	if err := a.RecordForward("publish.abc", "ses_target", ours); err != nil {
+		t.Fatalf("RecordForward over pod B's write: %v", err)
+	}
+	if racing.gets != 2 {
+		t.Fatalf("pod A read the record %d times, want twice: once before pod B's write and once after its update was refused", racing.gets)
+	}
+	if got := mustAttempt(t, b, "publish.abc", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+		t.Fatalf("forwards = %+v, want pod B's and then pod A's", got)
+	}
+	ours.Sequence = 11
+	if err := b.RecordForward("publish.abc", "ses_target", ours); err != nil {
+		t.Fatalf("RecordForward again: %v", err)
+	}
+	if got := mustAttempt(t, a, "publish.abc", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+		t.Fatalf("forwards = %+v, want pod B's and pod A's at its new sequence", got)
+	}
+}
+
+type writeTimedKV struct {
+	nats.KeyValue
+	now     func() time.Time
+	mu      sync.Mutex
+	written map[uint64]time.Time
+}
+
+type writeTimedEntry struct {
+	nats.KeyValueEntry
+	created time.Time
+}
+
+func (e writeTimedEntry) Created() time.Time { return e.created }
+
+func (w *writeTimedKV) stamped(revision uint64, err error) (uint64, error) {
+	if err == nil {
+		w.mu.Lock()
+		w.written[revision] = w.now()
+		w.mu.Unlock()
+	}
+	return revision, err
+}
+
+func (w *writeTimedKV) Create(key string, value []byte) (uint64, error) {
+	return w.stamped(w.KeyValue.Create(key, value))
+}
+
+func (w *writeTimedKV) Put(key string, value []byte) (uint64, error) {
+	return w.stamped(w.KeyValue.Put(key, value))
+}
+
+func (w *writeTimedKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return w.stamped(w.KeyValue.Update(key, value, last))
+}
+
+func (w *writeTimedKV) Get(key string) (nats.KeyValueEntry, error) {
+	entry, err := w.KeyValue.Get(key)
+	if err != nil {
+		return entry, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return writeTimedEntry{KeyValueEntry: entry, created: w.written[entry.Revision()]}, nil
+}
+
+func TestALedgersForwardRecordRestartsTheDeliveredWindow(t *testing.T) {
+	kv := openTestBucket(t)
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv": func(clock *testClock) Ledger {
+			timed := &writeTimedKV{KeyValue: kv.Legacy(), now: clock.Now, written: map[uint64]time.Time{}}
+			return newTestKV(bus.NewKeyValue(timed, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			ledger := ledgerOn(clock)
+			key := "publish.forwarded-" + name
+			if err := ledger.Record(mustAttempt(t, ledger, key, "ses_target", Proceed)); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			clock.Advance(DeliveredAge - time.Second)
+			forward := Forward{Digest: "digest", Holder: "ses_target", Sequence: 7}
+			if err := ledger.RecordForward(key, "ses_target", forward); err != nil {
+				t.Fatalf("RecordForward a second before the window ends: %v", err)
+			}
+			clock.Advance(2 * time.Second)
+			if got := mustAttempt(t, ledger, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{forward}) {
+				t.Fatalf("forwards 2 s past the first window = %+v, want the one recorded", got)
+			}
+			clock.Advance(DeliveredAge - time.Second)
+			mustAttempt(t, ledger, key, "ses_target", Proceed)
+		})
+	}
+}
+
+type stopsAfterDeliveredKV struct {
+	nats.KeyValue
+	stopped map[string]bool
+}
+
+func (s *stopsAfterDeliveredKV) write(key string, value []byte, write func() (uint64, error)) (uint64, error) {
+	if s.stopped[key] {
+		return 0, nats.ErrTimeout
+	}
+	revision, err := write()
+	var record kvRecord
+	s.stopped[key] = err == nil && json.Unmarshal(value, &record) == nil && record.State == stateDelivered
+	return revision, err
+}
+
+func (s *stopsAfterDeliveredKV) Create(key string, value []byte) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Create(key, value) })
+}
+
+func (s *stopsAfterDeliveredKV) Put(key string, value []byte) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Put(key, value) })
+}
+
+func (s *stopsAfterDeliveredKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return s.write(key, value, func() (uint64, error) { return s.KeyValue.Update(key, value, last) })
+}
+
+func TestALedgersRecordWritesTheDeliveryWithItsForwardsInOneWrite(t *testing.T) {
+	kv := openTestBucket(t)
+	stopping := func(clock *testClock) *KV {
+		return newTestKV(bus.NewKeyValue(&stopsAfterDeliveredKV{KeyValue: kv.Legacy(), stopped: map[string]bool{}}, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	}
+	ours := Forward{Digest: "\x00\xff digest of this forward", Holder: "ses_target", Sequence: 7}
+	theirs := Forward{Digest: "digest of a later writer's forward", Holder: "ses_target", Sequence: 9}
+	for name, pods := range map[string]func(clock *testClock) (writer, other Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger) { memory := newTestMemory(clock); return memory, memory },
+		"kv":     func(clock *testClock) (Ledger, Ledger) { return stopping(clock), newTestKV(kv, "boot-b", clock) },
+		"joining": func(clock *testClock) (Ledger, Ledger) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(stopping(clock))
+			return joining, newTestKV(kv, "boot-b", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			writer, other := pods(clock)
+			key := "publish.one-write-" + name
+			if err := writer.Record(mustAttempt(t, writer, key, "ses_target", Proceed), ours); err != nil {
+				t.Fatalf("Record with its forward: %v", err)
+			}
+			if got := mustAttempt(t, other, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{ours}) {
+				t.Fatalf("forwards after a writer that stopped once it recorded the delivery = %+v, want the forward recorded with it", got)
+			}
+			key = "publish.later-writer-" + name
+			first := mustAttempt(t, writer, key, "ses_target", Proceed)
+			clock.Advance(testTakeoverAfter + 5*time.Second)
+			if err := other.Record(mustAttempt(t, other, key, "ses_target", Proceed), theirs); err != nil {
+				t.Fatalf("Record of the take-over: %v", err)
+			}
+			if err := writer.Record(first, ours); err != nil {
+				t.Fatalf("Record after the take-over's: %v", err)
+			}
+			if got := mustAttempt(t, other, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs, ours}) {
+				t.Fatalf("forwards = %+v, want the take-over's and then this writer's", got)
+			}
+		})
+	}
+}
+
+// A slow pod's Record with no forward, after another pod took its attempt over and recorded the
+// delivery with its forward, keeps that forward: a delivered record without it lets the next pod's
+// kept drain forward an unchanged repeat a second time.
+func TestRVLateRecordWithNoForwardKeepsTheTakeOversForward(t *testing.T) {
+	kv := openTestBucket(t)
+	theirs := Forward{Digest: "digest of the take-over's forward", Holder: "ses_target", Sequence: 9}
+	for name, pods := range map[string]func(clock *testClock) (slow, takeOver Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger) { memory := newTestMemory(clock); return memory, memory },
+		"kv": func(clock *testClock) (Ledger, Ledger) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			slow, takeOver := pods(clock)
+			key := "publish.late-record-" + name
+			first := mustAttempt(t, slow, key, "ses_target", Proceed)
+			clock.Advance(testTakeoverAfter + 5*time.Second)
+			if err := takeOver.Record(mustAttempt(t, takeOver, key, "ses_target", Proceed), theirs); err != nil {
+				t.Fatalf("Record of the take-over with its forward: %v", err)
+			}
+			if err := slow.Record(first); err != nil {
+				t.Fatalf("the slow pod's late Record: %v", err)
+			}
+			if got := mustAttempt(t, takeOver, key, "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{theirs}) {
+				t.Fatalf("after the slow pod's late record with no forward: forwards = %+v, want the take-over's kept", got)
+			}
+		})
+	}
+}
+
+// A Record whose key another boot took over and cleared since finds the key gone and writes the
+// delivered record with its forward again.
+func TestKV_ARecordWhoseKeyWasClearedSinceWritesTheDeliveryAgain(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	slow, takeOver := newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock)
+	first := mustAttempt(t, slow, "publish.abc", "ses_target", Proceed)
+	clock.Advance(testTakeoverAfter + 5*time.Second)
+	if err := takeOver.Clear(mustAttempt(t, takeOver, "publish.abc", "ses_target", Proceed)); err != nil {
+		t.Fatalf("Clear of the take-over: %v", err)
+	}
+	ours := Forward{Digest: "digest of this forward", Holder: "ses_target", Sequence: 7}
+	if err := slow.Record(first, ours); err != nil {
+		t.Fatalf("Record after the key was cleared: %v", err)
+	}
+	if got := mustAttempt(t, takeOver, "publish.abc", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{ours}) {
+		t.Fatalf("forwards = %+v, want the forward recorded with the delivery", got)
+	}
+}
+
+// One Record that carries more forwards than a record keeps keeps the last forwardsKept of them.
+func TestALedgersRecordKeepsTheLastForwardsOfOneWrite(t *testing.T) {
+	kv := openTestBucket(t)
+	forwards := make([]Forward, forwardsKept+4)
+	for i := range forwards {
+		forwards[i] = Forward{Digest: "digest " + string(rune('a'+i)), Holder: "ses_target", Sequence: uint64(i)}
+	}
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv":     func(clock *testClock) Ledger { return newTestKV(kv, "boot-a", clock) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ledger := ledgerOn(newTestClock())
+			key := "publish.many-forwards-" + name
+			if err := ledger.Record(mustAttempt(t, ledger, key, "ses_target", Proceed), forwards...); err != nil {
+				t.Fatalf("Record with %d forwards: %v", len(forwards), err)
+			}
+			if got, want := mustAttempt(t, ledger, key, "ses_target", Delivered).Forwards, forwards[len(forwards)-forwardsKept:]; !slices.Equal(got, want) {
+				t.Fatalf("forwards = %+v, want the last %d: %+v", got, forwardsKept, want)
+			}
+		})
+	}
+}
+
+func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	intended := Forward{Digest: "\x00\xff digest of the stopped pod's forward", Holder: "ses_target", MsgID: "event-1:agent.ses_target"}
+	ours := Forward{Digest: "digest of the take-over's forward", Holder: "ses_target", MsgID: "envoy.caller.key:agent.ses_target"}
+	for name, pods := range map[string]func(clock *testClock) (stopped, taker, other Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			memory := newTestMemory(clock)
+			return memory, memory, memory
+		},
+		"kv": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
+		},
+		"joining": func(clock *testClock) (Ledger, Ledger, Ledger) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(newTestKV(kv, "boot-a", clock))
+			return joining, newTestKV(kv, "boot-b", clock), newTestKV(kv, "boot-c", newTestClock())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			stopped, taker, other := pods(clock)
+			key := "publish.in-doubt-" + name
+			if got := mustAttempt(t, stopped, key, "ses_target", Proceed, intended).InDoubt; len(got) != 0 {
+				t.Fatalf("a first attempt has %+v in doubt, want nothing", got)
+			}
+			clock.Advance(testTakeoverAfter + time.Second)
+			over := mustAttempt(t, taker, key, "ses_target", Proceed, ours)
+			if !slices.Equal(over.InDoubt, []Forward{intended}) {
+				t.Fatalf("the take-over has %+v in doubt, want the forward the attempt it took over intended", over.InDoubt)
+			}
+			if err := taker.Clear(over); err != nil {
+				t.Fatalf("Clear of the take-over: %v", err)
+			}
+			again := mustAttempt(t, other, key, "ses_target", Proceed)
+			if !slices.Equal(again.InDoubt, []Forward{intended, ours}) {
+				t.Fatalf("another boot's attempt at once after a cleared take-over has %+v in doubt, want both intended forwards", again.InDoubt)
+			}
+			if err := other.Record(again); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			clock.Advance(DeliveredAge + time.Second)
+			if got := mustAttempt(t, taker, key, "ses_target", Proceed).InDoubt; len(got) != 0 {
+				t.Fatalf("an attempt over a delivered record has %+v in doubt, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestALedgersTakeOverKeepsTheLastForwardsIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{
+		"memory": func(clock *testClock) Ledger { return newTestMemory(clock) },
+		"kv":     func(clock *testClock) Ledger { return newTestKV(kv, "boot-a", clock) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			ledger := ledgerOn(clock)
+			key := "publish.many-intended-" + name
+			intended := make([]Forward, forwardsKept+2)
+			for i := range intended {
+				intended[i] = Forward{Digest: "digest " + string(rune('a'+i)), Holder: "ses_target", MsgID: "event-" + string(rune('a'+i)) + ":agent.ses_target"}
+				mustAttempt(t, ledger, key, "ses_target", Proceed, intended[i])
+				clock.Advance(testTakeoverAfter + time.Second)
+			}
+			if got, want := mustAttempt(t, ledger, key, "ses_target", Proceed).InDoubt, intended[len(intended)-forwardsKept:]; !slices.Equal(got, want) {
+				t.Fatalf("after %d take-overs the forwards in doubt are %+v, want the last %d intended: %+v", len(intended), got, forwardsKept, want)
+			}
+		})
 	}
 }
 
@@ -628,4 +983,46 @@ func TestJoining_HeldSweepsTheRecordsMadeBeforeTheJoinOnceTheirAgePasses(t *test
 	if _, kept := ledger.memory.records[before]; kept {
 		t.Fatal("the record made before the join was not swept once held was reached past its age")
 	}
+}
+
+// Join waits for an Attempt the Memory is answering, so the pair it writes is one the Memory holds
+// a record of after the join: an attempt the Memory answers just before the join is not met by one
+// the KV ledger answers just after it.
+func TestJoining_JoinWaitsForAnAttemptTheMemoryIsAnswering(t *testing.T) {
+	kv := openTestBucket(t)
+	ledger := NewJoining(testTakeoverAfter)
+	inside, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	ledger.memory.now = func() time.Time {
+		first.Do(func() {
+			close(inside)
+			<-release
+		})
+		return time.Now()
+	}
+	attempted := make(chan Verdict, 1)
+	go func() {
+		attempt, err := ledger.Attempt("publish.abc", "ses_target")
+		if err != nil {
+			t.Errorf("Attempt before the join: %v", err)
+		}
+		attempted <- attempt.Verdict
+	}()
+	<-inside
+	joined := make(chan struct{})
+	go func() {
+		ledger.Join(newTestKV(kv, "boot-a", newTestClock()))
+		close(joined)
+	}()
+	select {
+	case <-joined:
+		t.Error("Join returned while an Attempt the Memory is answering had not finished")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	<-joined
+	if verdict := <-attempted; verdict != Proceed {
+		t.Fatalf("the Attempt the Memory answered = %s, want proceed", verdict)
+	}
+	mustAttempt(t, ledger, "publish.abc", "ses_target", InFlight)
 }

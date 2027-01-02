@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -46,8 +46,6 @@
+ 	start := look.StartOf(s.Place)
+ 	from := min(start.Seq, seq)
+ 	switch {
+-	case from == through:
+-		start.StoredAt = s.Stores.Log.At.UnixNano()
+ 	case from != start.Seq:
+ 		stands, err := messageAt(ctx, d, from)
+ 		if err != nil {

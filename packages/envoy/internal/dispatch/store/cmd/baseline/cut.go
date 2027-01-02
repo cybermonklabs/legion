@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -26,49 +29,7 @@ type cutInputs struct {
 	repo          string
 	from, release string
 	cut, version  int
-	guards        []guard
-}
-
-func runCut(args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
-	server := flags.String("database-url", "", "the URL of the Postgres server to replay the files on (required)")
-	repo := flags.String("repo", "", "a checkout of this repository whose main holds both commits (required)")
-	from := flags.String("from", "", "the commit of main whose files the baseline is cut from (required)")
-	release := flags.String("release", "", "the release, an ancestor of --from, whose database the proof of an upgrade migrates first (required)")
-	cut := flags.Int("cut", 0, "the version of the last file the baseline covers (required)")
-	version := flags.Int("version", 0, "the baseline's version, above every version of the set: the UTC second of the cut, date -u +%Y%m%d%H%M%S (required)")
-	out := flags.String("out", "", "the file to write, which must not exist, in place of the checkout's migrations")
-	if !parseFlags(flags, args, stderr) {
-		return exitNoAnswer
-	}
-	switch {
-	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
-		_, _ = fmt.Fprintf(stderr, "cut: it takes no argument but its flags, and was given %d\n", flags.NArg())
-		return exitNoAnswer
-	case *server == "" || *repo == "" || *from == "" || *release == "" || *cut <= 0 || *version <= 0:
-		_, _ = fmt.Fprintf(stderr, "cut: %s, --repo, --from, --release, --cut and --version are required\n", urlFlag)
-		return exitNoAnswer
-	}
-	if _, err := testdb.ServerOf(urlFlag, *server); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
-		return exitNoAnswer
-	}
-	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
-		return exitNoAnswer
-	}
-	path := *out
-	if path == "" {
-		path = filepath.Join(*repo, filepath.FromSlash(migrationsPath), baselineName(*version))
-	}
-	if err := writeNewFile(path, text); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: %v\n", err)
-		return exitNoAnswer
-	}
-	_, _ = fmt.Fprintf(stdout, "cut: wrote %s, %d bytes\n", path, len(text))
-	return exitDone
+	lists         declarations
 }
 
 func baselineName(version int) string {
@@ -76,33 +37,38 @@ func baselineName(version int) string {
 }
 
 func writeNewFile(path, text string) error {
+	return newFile(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, text)
+		return err
+	})
+}
+
+func newFile(path string, write func(w io.Writer) error) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return fmt.Errorf("write the baseline: %w", err)
 	}
-	if _, err := io.WriteString(file, text); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("write the baseline to %s: %w", path, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("write the baseline to %s: %w", path, err)
+	if err := errors.Join(write(file), file.Close()); err != nil {
+		return fmt.Errorf("write the baseline: %w", errors.Join(err, os.Remove(path)))
 	}
 	return nil
 }
 
+type undecided struct{ error }
+
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
-	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
+	from, err := commitOfMain(ctx, in.repo, "the source commit", in.from)
 	if err != nil {
 		return "", err
 	}
-	release, err := commitOfMain(ctx, in.repo, "--release", in.release)
+	release, err := commitOfMain(ctx, in.repo, "the release", in.release)
 	if err != nil {
 		return "", err
 	}
 	if ancestor, err := isAncestor(ctx, in.repo, release, from); err != nil {
 		return "", err
 	} else if !ancestor {
-		return "", fmt.Errorf("--release %s is not an ancestor of %s, the --from commit, so it could hold a file the source commit lacks", release, from)
+		return "", fmt.Errorf("the release %s is not an ancestor of %s, the source commit, so it could hold a file the source commit lacks", release, from)
 	}
 	scratch, err := os.MkdirTemp("", "baseline-cut-*")
 	if err != nil {
@@ -123,16 +89,28 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	makers, others, roles := roleMakers(source, in.cut, in.guards)
-	making, err := guardStatements(source, in.cut, makers)
+	whole, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
 	if err != nil {
 		return "", err
 	}
-	guarded, err := guardStatements(source, in.cut, others)
+	makers, others, last, roles := byPlace(whole, in.cut, in.lists.guards)
+	making, err := guardStatements(whole, in.cut, makers)
 	if err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded), roles); err != nil {
+	guarded, err := guardStatements(whole, in.cut, others)
+	if err != nil {
+		return "", err
+	}
+	judging, err := guardStatements(whole, in.cut, last)
+	if err != nil {
+		return "", err
+	}
+	if _, err := guardStatements(whole, in.cut, in.lists.dumped); err != nil {
+		return "", err
+	}
+	revokes, err := decidedRevokes(whole, in.cut, in.lists.all(), roles)
+	if err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -163,7 +141,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		}
 	}
 	_, _ = fmt.Fprintf(log, "cut: replayed the %d files of %s through version %d twice\n", len(prefix), from, in.cut)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readTables)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atKeyOfFirst)
 	if err != nil {
 		return "", err
 	}
@@ -183,23 +161,37 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := clusterInKeyOrder(ctx, first.URL()); err != nil {
 		return "", err
 	}
-	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles); err != nil {
+	noFiles := filepath.Join(scratch, "no-files")
+	if err := copyFiles(files, nil, noFiles); err != nil {
+		return "", err
+	}
+	lost, err := lostWithRunnerTables(ctx, in.server, first.URL(), noFiles)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles, lost); err != nil {
+		return "", err
+	}
+	if err := refuseUndeclaredDefaults(ctx, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
 		return "", err
 	}
 	updates, err := recomputeVarying(ctx, first.URL(), varying, found)
 	if err != nil {
 		return "", err
 	}
-	var sections [3]string
-	for i, section := range []string{"pre-data", "data"} {
-		if sections[i], err = dumpSection(ctx, first.URL(), section); err != nil {
-			return "", err
-		}
-	}
-	if sections[2], err = dumpPostData(ctx, first.URL(), updates); err != nil {
+	preData, err := dumpSection(ctx, first.URL(), "pre-data")
+	if err != nil {
 		return "", err
 	}
-	objects, rights, err := splitRights(sections[0])
+	objects, rights, err := splitRights(preData)
+	if err != nil {
+		return "", err
+	}
+	data, err := dumpSection(ctx, first.URL(), "data")
+	if err != nil {
+		return "", err
+	}
+	laterObjects, laterRights, err := dumpPostData(ctx, first.URL(), updates)
 	if err != nil {
 		return "", err
 	}
@@ -212,12 +204,15 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(objects)
-	for _, statement := range guarded {
+	text.WriteString(data)
+	text.WriteString(laterObjects)
+	for _, statement := range slices.Concat(guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(rights)
-	text.WriteString(sections[1])
-	text.WriteString(sections[2])
+	text.WriteString(joinedRights(rights + laterRights))
+	for _, statement := range judging {
+		text.WriteString(statement + ";\n")
+	}
 	baseline := text.String()
 	if strings.Contains(pgmigrate.WithoutComments(baseline), "CONCURRENTLY") {
 		return "", errors.New("the baseline holds CONCURRENTLY, which no statement of its one transaction may run")
@@ -231,30 +226,36 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	return baseline, nil
 }
 
-func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error) {
-	resolved, err := resolveCommit(ctx, repo, flag, commit)
+func commitOfMain(ctx context.Context, repo, what, commit string) (string, error) {
+	resolved, err := resolveCommit(ctx, repo, what, commit)
 	if err != nil {
 		return "", err
 	}
 	if err := onMain(ctx, repo, resolved); err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
+		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	return resolved, nil
 }
 
 func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Migration, error) {
-	if !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
-		return nil, fmt.Errorf("--cut %d is no ordinary file's version in the source commit's set", cut)
+	newest, baselined := pgmigrate.NewestBaseline(source)
+	if !coversVersion(newest, cut) && !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
+		return nil, fmt.Errorf("the cut %d is no ordinary file's version in the source commit's set", cut)
+	}
+	if baselined {
+		if covered := slices.Max(coveredVersions(newest)); cut < covered {
+			return nil, fmt.Errorf("the cut %d is below %d, the highest version that the newest baseline %s covers", cut, covered, newest.Name)
+		}
 	}
 	if highest := source[len(source)-1].Version; version <= highest {
-		return nil, fmt.Errorf("--version %d is not above %d, the highest version of the source commit's set", version, highest)
+		return nil, fmt.Errorf("the version %d is not above %d, the highest version of the source commit's set", version, highest)
 	}
 	if timestamp := strconv.Itoa(version); len(timestamp) != 14 {
-		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	} else if _, err := time.Parse("20060102150405", timestamp); err != nil {
-		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	}
-	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Version > cut }), nil
+	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version > cut }), nil
 }
 
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {
@@ -286,7 +287,7 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 		return fmt.Errorf("open a store on a replay's database: %w", err)
 	}
 	defer opened.Pool.Close()
-	if err := opened.MigrateSet(ctx, files); err != nil {
+	if err := migrateSet(ctx, opened, files, nil); err != nil {
 		return fmt.Errorf("replay the files through the cut: %w", err)
 	}
 	return nil
@@ -454,15 +455,17 @@ var rightsNoBaselineCarries = `with o as (
 	union
 	select 'the rights of ' || m.owner::regrole::text || ', the owner of ' || m.name || ', are not the default: ' || m.acl::text from made m
 		where array(select x.privilege_type || x.is_grantable from aclexplode(m.acl) x where x.grantee = m.owner order by 1)
-			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)`
+			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)
+	union
+	select pg_describe_object('pg_policy'::regclass, p.oid, 0) || ' names the role ' || pg_get_userbyid(r.oid)
+		from pg_policy p cross join lateral unnest(p.polroles) r (oid)
+		where r.oid <> 0 and pg_get_userbyid(r.oid) <> all (coalesce($1::text[], '{}'))`
 
 var whatTheDumpDrops = []string{
 	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
 		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i
 		where d.classoid <> 'pg_extension'::regclass and ` +
 		madeObjects("d.classoid", "d.objoid", "coalesce(i.schema, case when d.classoid = 'pg_namespace'::regclass then i.name end, '')"),
-	`select 'default privileges for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || d.defaclnamespace::regnamespace::text, '') || ': ' || d.defaclacl::text
-		from pg_default_acl d`,
 	`select 'rights on the database: ' || d.datacl::text from pg_database d where d.datname = current_database() and d.datacl is not null`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -478,13 +481,13 @@ var whatTheDumpDrops = []string{
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
-func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles []string) error {
+func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles, lost []string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	var refused []string
+	refused := slices.Clone(lost)
 	read := func(query string, args ...any) error {
 		rows, err := conn.Query(ctx, query+" order by 1", args...)
 		if err != nil {
@@ -514,7 +517,93 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 			before.owner, strconv.Quote(before.comment), after.owner, strconv.Quote(after.comment)))
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))
+		return undecided{fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))}
+	}
+	return nil
+}
+
+func lostWithRunnerTables(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	if err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
+		return nil, err
+	}
+	count := func(surplus map[string]int, databaseURL string, flags []string, by int) error {
+		dump, err := dbcompare.Dump(ctx, databaseURL, flags...)
+		if err != nil {
+			return err
+		}
+		if dump, err = withoutSessionLines(dump); err != nil {
+			return err
+		}
+		for line := range strings.Lines(dump) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "--") {
+				surplus[line] += by
+			}
+		}
+		return nil
+	}
+	without := append(slices.Clone(dumpFlags), "--schema-only", "--no-privileges")
+	elsewhere := map[string]int{}
+	if err := errors.Join(count(elsewhere, databaseURL, without, -1), count(elsewhere, scratch.URL(), without, 1)); err != nil {
+		return nil, fmt.Errorf("read what the dump holds without the runner's tables: %w", err)
+	}
+	var lost []string
+	for _, table := range runnerTables {
+		with := slices.DeleteFunc(slices.Clone(without), func(flag string) bool { return flag == "--exclude-table=public."+table })
+		surplus := maps.Clone(elsewhere)
+		if err := errors.Join(count(surplus, databaseURL, with, 1), count(surplus, scratch.URL(), with, -1)); err != nil {
+			return nil, fmt.Errorf("read what the dump loses with %s: %w", table, err)
+		}
+		for _, line := range slices.Sorted(maps.Keys(surplus)) {
+			if surplus[line] > 0 {
+				lost = append(lost, table+", which the dump leaves out, has what the runner does not make: "+line)
+			} else if surplus[line] < 0 {
+				lost = append(lost, table+", which the dump leaves out, lacks what the runner makes: "+line)
+			}
+		}
+	}
+	return lost, nil
+}
+
+var defaultPrivileges = regexp.MustCompile(`(?i)^alter\s+default\s+privileges\b`)
+
+func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, repeated []string) error {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	read := func(databaseURL string, before ...string) (string, error) {
+		conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		for _, statement := range before {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return "", fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		var given string
+		err = conn.QueryRow(ctx, `select coalesce(string_agg(g.line, '; ' order by g.line), 'none') from (
+			select 'for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || nullif(d.defaclnamespace, 0)::regnamespace::text, '')
+				|| ' on objects of type ' || d.defaclobjtype::text || ': ' || d.defaclacl::text as line from pg_default_acl d) g`).Scan(&given)
+		return given, err
+	}
+	declared, err := read(scratch.URL(), slices.DeleteFunc(slices.Clone(repeated), func(statement string) bool { return !defaultPrivileges.MatchString(statement) })...)
+	if err != nil {
+		return fmt.Errorf("read the default privileges that the declared statements give: %w", err)
+	}
+	replayed, err := read(databaseURL)
+	if err != nil {
+		return fmt.Errorf("read the default privileges of the replay: %w", err)
+	}
+	if replayed != declared {
+		return undecided{fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)}
 	}
 	return nil
 }
@@ -550,4 +639,17 @@ func refuseHeldObjects(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("a replay's database holds what no file it replays made, which its dump would carry into the baseline: %s", strings.Join(held, ", "))
 	}
 	return nil
+}
+
+// migrateSet applies files with opened's runner. applied holds, by version, the text that a database
+// recorded where it is not the text of files.
+func migrateSet(ctx context.Context, opened *store.Store, files fs.FS, applied map[int]string) error {
+	_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) {
+		set, err := pgmigrate.LoadBuilt(files, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
+	}, pgmigrate.Through(math.MaxInt))
+	return err
 }

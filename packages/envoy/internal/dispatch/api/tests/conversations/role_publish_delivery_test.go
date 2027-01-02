@@ -17,37 +17,42 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 )
 
-func messageReceipt(t *testing.T, database *store.Store, messageID string) (state, session, title string) {
+func messageReceipt(t *testing.T, database *store.Store, messageID string) (state, session string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `
-		select payload ->> 'state', coalesce(payload ->> 'session_id', ''), coalesce(payload ->> 'title', '')
+		select payload ->> 'state', coalesce(payload ->> 'session_id', '')
 		from events
-		where type = 'message.delivery' and payload ->> 'message_id' = $1 and (payload ->> 'attempt')::int = 1
-	`, messageID).Scan(&state, &session, &title); err != nil {
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1 and (payload ->> 'attempt')::int = 1
+	`, messageID).Scan(&state, &session); err != nil {
 		t.Fatalf("read attempt 1's receipt of message %s: %v", messageID, err)
 	}
-	return state, session, title
+	return state, session
+}
+
+func messageAttemptSession(t *testing.T, database *store.Store, messageID string) string {
+	t.Helper()
+	var session string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select coalesce(session_id, '') from comment_deliveries where comment_id = $1 and attempt = 1`, messageID,
+	).Scan(&session); err != nil {
+		t.Fatalf("read the message's attempt: %v", err)
+	}
+	return session
 }
 
 func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply(t *testing.T) {
 	t.Parallel()
-	const title = "planner of TEST-1"
 	listener := apitest.NewStoppedAgentListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed-off role", "before")
 	roleTarget := "role:" + apitest.HandedOffRole
-	if _, err := database.Pool.Exec(t.Context(),
-		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, apitest.StoppedNewest, title,
-	); err != nil {
-		t.Fatalf("record %s's title: %v", apitest.StoppedNewest, err)
-	}
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who planned this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
 	apitest.AssertHandedOff(t, "the role message", message, apitest.StoppedNewest)
-	if state, session, named := messageReceipt(t, database, message.ID); state != model.DeliveryStateSent || session != apitest.StoppedNewest || named != title {
-		t.Fatalf("the role message's receipt names %s to %q titled %q, want sent to %s titled %q", state, session, named, apitest.StoppedNewest, title)
+	if state, session := messageReceipt(t, database, message.ID); state != model.DeliveryStateSent || session != apitest.StoppedNewest {
+		t.Fatalf("the role message's receipt names %s to %q, want sent to %s", state, session, apitest.StoppedNewest)
 	}
 
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
@@ -65,7 +70,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 	if len(published) != 2 {
 		t.Fatalf("listener publishes = %#v, want the message's and the mention's", published)
 	}
-	for i, want := range []struct{ kind, id string }{{kind: "message", id: message.ID}, {kind: "comment", id: comment.ID}} {
+	for i, want := range []struct{ kind, id string }{{kind: "comment", id: message.ID}, {kind: "comment", id: comment.ID}} {
 		got := published[i]
 		post, _ := got["dispatch_post"].(map[string]any)
 		if got["topic"] != subjectnamestest.RoleTopic(apitest.HandedOffRole) || got["keep"] != true || post["kind"] != want.kind || post["id"] != want.id {
@@ -82,7 +87,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 		t.Fatalf("the older agent's reply: status=%d body=%s, want 403 REPLY_FORBIDDEN", older.Code, older.Body.String())
 	}
 	apitest.AssertAnswered(t, "the role message", apitest.ReplyAs(t, handler, message.ID, apitest.StoppedNewest, "I did."), message.ID)
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.StoppedNewest}, "attempt": 1, "target": roleTarget,
 		"body": "Answered by " + apitest.StoppedNewest + "'s daemon.",
 	})
@@ -101,10 +106,13 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 		publishAnswer                                     int32
 		wantState, wantSession, wantFailure, wantEnvelope string
 		published                                         bool
-		mentionKept                                       bool
 	}{
 		{
 			name: "the listener kept it for the role (its 202)", role: apitest.UnstartedRole,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+		},
+		{
+			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
@@ -124,8 +132,8 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role legion-test-test-2-planner",
 		},
 		{
-			name: "its project not answering, a role of the comment's own issue", role: apitest.HandedOffRole, notAnswering: true,
-			wantState: model.DeliveryStateFailed, wantFailure: "no holder for role " + apitest.HandedOffRole, mentionKept: true,
+			name: "its project not answering, a role of the post's own issue", role: apitest.HandedOffRole, notAnswering: true,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,10 +150,6 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				}
 				return envelope != nil && strings.HasPrefix(*envelope, prefix)
 			}
-			mentionState, mentionFailure, mentionEnvelope := tc.wantState, tc.wantFailure, tc.wantEnvelope
-			if tc.mentionKept {
-				mentionState, mentionFailure, mentionEnvelope = model.DeliveryStateQueued, "", "kept-"
-			}
 
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
@@ -155,31 +159,30 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
 					got, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
-			if state, session, title := messageReceipt(t, database, message.ID); state != tc.wantState || session != tc.wantSession || title != "" {
-				t.Fatalf("the role message's receipt names %s to %q titled %q, want %s to %q with no title", state, session, title, tc.wantState, tc.wantSession)
+			if state, session := messageReceipt(t, database, message.ID); state != tc.wantState || session != tc.wantSession {
+				t.Fatalf("the role message's receipt names %s to %q, want %s to %q", state, session, tc.wantState, tc.wantSession)
 			}
 
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-				"body": "Can the role explain this?", "delivery": "btw",
-				"mentions": []map[string]any{{"target": roleTarget}},
+				"body": "[@role](dispatch://role/" + tc.role + ") can you explain this?", "delivery": "btw",
 			}))
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
-			if len(settled) != 1 || settled[0].State != mentionState || core.DerefForTest(settled[0].SessionID) != tc.wantSession ||
-				core.DerefForTest(settled[0].Error) != mentionFailure || !envelopeLike(settled[0].EnvelopeID, mentionEnvelope) {
+			if len(settled) != 1 || settled[0].State != tc.wantState || core.DerefForTest(settled[0].SessionID) != tc.wantSession ||
+				core.DerefForTest(settled[0].Error) != tc.wantFailure || !envelopeLike(settled[0].EnvelopeID, tc.wantEnvelope) {
 				t.Fatalf("the role mention's attempts = %#v, want one %s attempt to %q failing %q with an envelope %q",
-					settled, mentionState, tc.wantSession, mentionFailure, mentionEnvelope)
+					settled, tc.wantState, tc.wantSession, tc.wantFailure, tc.wantEnvelope)
 			}
 			if row, want := apitest.CommentAttemptRow(t, database, comment.ID, roleTarget, 1),
-				mentionState+"/"+mentionFailure+"//"+tc.wantSession; row != want {
+				tc.wantState+"/"+tc.wantFailure+"//"+tc.wantSession; row != want {
 				t.Fatalf("the role mention's attempt row = %q, want %q", row, want)
 			}
 
 			type wantPublish struct{ key, expectsReply, mode, postKind, postID string }
 			var wants []wantPublish
 			if tc.published {
-				wants = append(wants, wantPublish{key: message.ID + ":aside", expectsReply: "optional", mode: "aside", postKind: "message", postID: message.ID})
+				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(message.ID, roleTarget, "aside", 1), expectsReply: "optional", mode: "aside", postKind: "comment", postID: message.ID})
 			}
-			if tc.published || tc.mentionKept {
+			if tc.published {
 				wants = append(wants, wantPublish{key: model.CommentMentionIdempotencyKey(comment.ID, roleTarget, "btw", 1), expectsReply: "required", mode: "btw", postKind: "comment", postID: comment.ID})
 			}
 			published := listener.Published()
@@ -242,20 +245,12 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
 	}
 	replyToMention := func(sessionID string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": sessionID}, "attempt": 1, "target": roleTarget,
 			"body": "Answered by " + sessionID + ".",
 		})
 	}
-	messageSession := func() string {
-		var session string
-		if err := database.Pool.QueryRow(t.Context(),
-			`select coalesce(session_id, '') from message_deliveries where message_id = $1 and attempt = 1`, message.ID,
-		).Scan(&session); err != nil {
-			t.Fatalf("read the message's attempt: %v", err)
-		}
-		return session
-	}
+	messageSession := func() string { return messageAttemptSession(t, database, message.ID) }
 	forbidden := func(name string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
@@ -294,7 +289,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 		t.Fatalf("the mention's attempt row = %q, want it sent, answered and pinned to %s", row, holder)
 	}
 	var answer *core.ShapedMessageForTest
-	for _, row := range testserver.IssueMessageRows(t, handler, issue.Key) {
+	for _, row := range issueMessageRows(t, handler, issue.Key) {
 		if row.Message.ID != message.ID {
 			continue
 		}
@@ -328,13 +323,66 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	if row := apitest.CommentAttemptRow(t, database, comment.ID, roleTarget, 1); !strings.HasSuffix(row, "/"+holder) {
 		t.Fatalf("the mention's attempt row = %q after the successor's reply, want it still pinned to %s", row, holder)
 	}
-	for _, row := range testserver.IssueMessageRows(t, handler, issue.Key) {
+	for _, row := range issueMessageRows(t, handler, issue.Key) {
 		for i := range row.Replies {
 			if row.Replies[i].Author.ID == successor {
 				t.Fatalf("the issue's messages carry a reply by %s: %#v, want none stored", successor, row.Replies[i])
 			}
 		}
 	}
+}
+
+// The listener keeps a role message and a role mention for the role's first holder, so each
+// attempt reads queued, names no session, and holds the relay's queued receipt. The holder's reply
+// pins the holder on the attempt and moves it to sent in its own transaction, so that transaction
+// commits the attempt's sent receipt naming the holder, with the actor a reply's receipt of a
+// pending attempt carries: the post's author (alice).
+func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *testing.T) {
+	t.Parallel()
+	const holder = "first-reviewer"
+	listener := apitest.NewStoppedAgentListener(t)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Kept role reply receipt", "before")
+	roleTarget := "role:" + apitest.UnstartedRole
+
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
+	}, "alice")
+	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
+		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
+	}
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Can the reviewer explain this?", "delivery": "btw",
+		"mentions": []map[string]any{{"target": roleTarget}},
+	}))
+	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
+		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
+	}
+	listener.RoleHolder.Store(new(holder))
+	kept := replyReceipt{state: model.DeliveryStateQueued, actor: "user:alice"}
+
+	t.Run("the message", func(t *testing.T) {
+		answered := apitest.ReplyAs(t, handler, message.ID, holder, "I hold it now.")
+		apitest.AssertAnswered(t, "the holder's reply to the message", answered, message.ID)
+		reply := apitest.DecodeBody[model.Message](t, answered).ID
+		requireReplyReceipts(t, database, message.ID, reply, kept, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
+		})
+	})
+	t.Run("the mention", func(t *testing.T) {
+		mentioned := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget,
+			"body": "I hold it now.",
+		})
+		if mentioned.Code != http.StatusCreated {
+			t.Fatalf("the holder's reply to the mention: status=%d body=%s, want 201", mentioned.Code, mentioned.Body.String())
+		}
+		reply := apitest.DecodeBody[roleRouteCommentReply](t, mentioned).ID
+		requireReplyReceipts(t, database, comment.ID, reply, kept, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
+		})
+	})
 }
 
 func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) {
@@ -360,19 +408,11 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
 	}
 	replyToMention := func(body string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget, "body": body,
 		})
 	}
-	messageSession := func() string {
-		var session string
-		if err := database.Pool.QueryRow(t.Context(),
-			`select coalesce(session_id, '') from message_deliveries where message_id = $1 and attempt = 1`, message.ID,
-		).Scan(&session); err != nil {
-			t.Fatalf("read the message's attempt: %v", err)
-		}
-		return session
-	}
+	messageSession := func() string { return messageAttemptSession(t, database, message.ID) }
 	listener.RoleHolder.Store(new(holder))
 	listener.HolderUnresponsive.Store(true)
 

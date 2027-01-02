@@ -160,10 +160,12 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
 			}
 			defer pull.Stop()
-			next, err := pull.Next(testwait.Context(t))
+			handedBack, endWait := context.WithTimeout(testwait.Context(t), bus.SessionConsumerAckWait/2)
+			defer endWait()
+			next, err := pull.Next(handedBack)
 			if err != nil || eventIDOf(next.Data) != m2.EventID {
-				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v), want M2 (%s, stream sequence %d):\n%s",
-					run, eventIDOf(next.Data), next.StreamSeq, err, m2.EventID, m2Seq, afterSignal)
+				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v) within half its ack wait, %s, want M2 (%s, stream sequence %d), which the shutdown's hand-over gives back at once:\n%s",
+					run, eventIDOf(next.Data), next.StreamSeq, err, bus.SessionConsumerAckWait/2, m2.EventID, m2Seq, afterSignal)
 			}
 
 			var counted []string
@@ -332,11 +334,23 @@ func (p *listenerProcess) list(t *testing.T, path string) (int, string) {
 	t.Helper()
 	ctx, cancel := callContext(t)
 	defer cancel()
+	return do(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listInWait(t *testing.T, path string) (int, string, error) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return doInWait(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listRequest(t *testing.T, ctx context.Context, path string) *http.Request {
+	t.Helper()
 	request := listenerRequest(t, ctx, p.port, http.MethodGet, path, "")
 	if p.reader != "" {
 		request.Header.Set("Authorization", "Bearer "+p.reader)
 	}
-	return do(t, request)
+	return request
 }
 
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {

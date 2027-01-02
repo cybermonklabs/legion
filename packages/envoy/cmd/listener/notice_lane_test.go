@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,19 +32,38 @@ func requireNoticeIdentity(t *testing.T, stored bus.StoredMessage) contracts.Env
 	if !noticeWriterID.MatchString(stored.MsgID) || !noticeMintedKey.MatchString(letter.DedupeKey) || len(letter.EventID) != 32 {
 		t.Fatalf("notice has message id %q, event id %q, key %q; want independent random writer ids", stored.MsgID, letter.EventID, letter.DedupeKey)
 	}
-	if reason := bus.LaneMessageRefusal(stored); reason != "" {
+	if reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); reason != "" {
 		t.Fatalf("notice fails the lane reader's rule: %s", reason)
 	}
 	return letter
 }
+
+func storedKeptCopy(t *testing.T, client *bus.Client, role string, seq uint64) bus.StoredMessage {
+	t.Helper()
+	kept, err := client.KeptCopyAt(t.Context(), role, seq)
+	if err := errors.Join(err, kept.Refused); err != nil {
+		t.Fatal(err)
+	}
+	return kept.Stored
+}
+
 func walkNoticeRole(t *testing.T, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
 	t.Helper()
+	return walkNoticeRoleFor(t, cfg, role, "", now)
+}
+
+func walkNoticeRoleFor(t *testing.T, cfg listenerDeliveryHandlerConfig, role, holder string, now func() time.Time) error {
+	t.Helper()
+	var entry session.SessionEntry
+	if holder != "" {
+		entry = liveRoleActEntry
+	}
 	lane := keptLane{role: role}
 	head, err := readKeptLaneHead(t.Context(), cfg.client, lane)
 	if err != nil {
 		return err
 	}
-	_, err = walkKeptRole(t.Context(), cfg, lane, "", session.SessionEntry{}, head, now, reportsInline)
+	_, err = walkKeptRole(t.Context(), cfg, lane, holder, entry, head, now, reportsInline)
 	return err
 }
 
@@ -83,7 +103,11 @@ func requireSessionNotice(t *testing.T, client *bus.Client, session string, stor
 
 func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 	t.Parallel()
-	rig := newHourRig(t)
+	withAndWithoutAMessageIDKey(t, testNoticesFollowTheStreamsCurrentCapture)
+}
+
+func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.ConnectOption) {
+	rig := newHourRigOn(t, testnats.URL(t), options...)
 	listener := rig.listeners[0]
 	const sender = "ses_notice_capture"
 	lane := "notifications.envoy.notice._." + sender
@@ -100,10 +124,7 @@ func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-		if err != nil {
-			t.Fatal(err)
-		}
+		stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 		rig.holdClock(stored.Time.Add(2 * time.Hour))
 		if err := walkNoticeRole(t, listener.cfg, role, rig.now); err != nil {
 			t.Fatal(err)
@@ -116,9 +137,7 @@ func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: notice did not reach %s: %v", phase, subject, err)
 		}
-		if phase == "added" {
-			requireNoticeIdentity(t, letter)
-		}
+		requireNoticeIdentity(t, letter)
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(letter.Data, &envelope); err != nil || envelope.SourceEventID != item.EventID {
 			t.Fatalf("%s: stored notice %+v (%v), want source event %s", phase, envelope, err, item.EventID)
@@ -148,23 +167,23 @@ func TestNoticesFollowTheStreamsCurrentCapture(t *testing.T) {
 	}
 }
 
+// TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs keeps one publication for two roles. Each kept
+// message names the role it is kept for, as every writer of a role's lane names it.
 func TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 	const sender = "ses_notice_distinct"
-	item := listenerCopy("notice-distinct", sender, "same publication")
+	item := listenerCopy("notice-distinct-a", sender, "same publication")
 	var first bus.StoredMessage
 	var previous contracts.Envelope
 	for _, role := range []string{"notice-distinct-a", "notice-distinct-b"} {
+		item.Topic = contracts.RoleTopicPrefix + role
 		kept, err := keepRoleMessage(rig.listeners[0].cfg, role, item, bus.Keep{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-		if err != nil {
-			t.Fatal(err)
-		}
+		stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 		rig.holdClock(stored.Time.Add(2 * time.Hour))
 		if err := drainKeptRole(t.Context(), rig.listeners[0].cfg, role, rig.now); err != nil {
 			t.Fatal(err)
@@ -315,10 +334,14 @@ func TestTwoPendingHandoverRecordsMintDifferentNoticeIDs(t *testing.T) {
 
 func TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T) {
 	t.Parallel()
+	withAndWithoutAMessageIDKey(t, testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring)
+}
+
+func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, options ...bus.ConnectOption) {
 	for _, kind := range []string{"kept letter", "pending handover"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRig(t)
+			rig := newHourRigOn(t, testnats.URL(t), options...)
 			const role, sender = "notice-capture-repeat", "ses_notice_capture_repeat"
 			firstPublish := rig.listeners[0].cfg.publishDeadLetter
 			rig.listeners[0].cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {
@@ -334,10 +357,7 @@ func TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-				if err != nil {
-					t.Fatal(err)
-				}
+				stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 				rig.holdClock(stored.Time.Add(2 * time.Hour))
 				send = func(listener *hourListener) error { return walkNoticeRole(t, listener.cfg, role, rig.now) }
 			} else {
@@ -464,5 +484,18 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func retireStreamSubject(t *testing.T, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	config := info.Config
+	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("retire %s: %v", subject, err)
 	}
 }

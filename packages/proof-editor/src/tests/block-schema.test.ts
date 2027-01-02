@@ -778,6 +778,41 @@ const qualifiedTaskNeeds = [
 ];
 const roleTaskMarkdown = `:::plan_task{#t1 role="implementer" needs="${qualifiedTaskNeeds.join(" ")}"}\nDo it.\n:::\n`;
 
+await test("a plan task's serves reads and writes the address of a requirement of a conversation tree, which a claim's serves refuses", async () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const servingSchema = {
+    ...planTaskSchema,
+    types: [
+      {
+        ...planTaskSchema.types[0],
+        attributes: {
+          ...planTaskSchema.types[0].attributes,
+          serves: { kind: "block[]", targets: ["requirement"] },
+        },
+      },
+    ],
+  } as const;
+  const tasks = await createHeadlessProof({ blockSchema: servingSchema });
+  const markdown = `:::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1 ${node}"}\nBody.\n:::\n`;
+  const block = tasks.parseMarkdown(markdown).child(0);
+  assert(
+    JSON.stringify(block.attrs.serves) === JSON.stringify(["dispatch://CORE-1/spec#b-r1", node]),
+    `serves = ${JSON.stringify(block.attrs.serves)}`
+  );
+  assert(
+    tasks.serializeMarkdown(tasks.parseMarkdown(markdown)) === markdown,
+    "the address did not write back"
+  );
+  const claims = await createHeadlessProof({ blockSchema: pointerSchema });
+  const error = thrownBy(() =>
+    claims.parseMarkdown(`:::claim{#c1 serves="${node}"}\nBody.\n:::\n`)
+  );
+  assert(
+    error?.message.includes(node) === true,
+    `a claim's serves took ${node}: ${error?.message}`
+  );
+});
+
 await test("the staged reader round-trips all written forms of a role task's needs", async () => {
   for (const readOnly of [true, false]) {
     const proof = await createHeadlessProof({ blockSchema: roleNeedSchema, readOnly });

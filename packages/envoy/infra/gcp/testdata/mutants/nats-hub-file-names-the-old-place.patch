@@ -1,0 +1,14 @@
+# nats-hub-file-names-the-old-place: the file with accounts names the ConfigMap of the chart as its holder.
+# package: ./infra/gcp/
+# must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -562,7 +562,7 @@
+ 		}
+ 	}
+ 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+-		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
++		named, err := natslayout.WithFileEntry(hubfile.SharedConfigMapName(s.name), []byte(s.authConf))
+ 		if err != nil {
+ 			return clusteredHubSettings{}, err
+ 		}

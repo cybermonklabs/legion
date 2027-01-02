@@ -50,6 +50,7 @@ type holdOptions struct {
 	unanswered *unansweredConsumer
 	youngTerm  bool
 	ledger     dedupe.Ledger
+	subject    string
 }
 
 type unansweredConsumer struct {
@@ -118,6 +119,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			sessions = registrar
 		}
 		if err := sessions.Put(target, entry); err != nil {
@@ -156,7 +158,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 
@@ -261,7 +267,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the wake report of %s: %v", r.target, err)
 		}
-		if want := agentWakeID(r.target, bus.MsgIDKey(r.item)); item.DedupeKey != want {
+		if want := id.Keyed(agentWakeID(r.target, bus.MsgIDKey(r.item))); item.DedupeKey != want {
 			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
 		}
 		break

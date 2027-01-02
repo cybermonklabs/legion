@@ -373,7 +373,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 		}
 		t.Run("a wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the wake", storedWakeCopies(t, rig.client, wakeKindRole, raised.wake),
-				wakeRaised{kind: wakeKindRole, name: raised.wake, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+				wakeRaised{kind: wakeKindRole, name: raised.wake}, wakeRowProjectSubject)
 		})
 		t.Run("an agent's wake is stored, made "+when+" the stop", func(t *testing.T) {
 			requireOneWakeOnEachSubject(t, "the agent's wake", storedWakeCopies(t, rig.client, wakeKindAgent, raised.agent),
@@ -465,39 +465,52 @@ func TestAReportStoredWhileItsAnswerWasLostIsStoredOnce(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, url := testnats.Start(t)
-			owner := setupPublishTestClientOn(t, url)
-			hold := testnats.StartReplyHold(t, url)
-			rig := newKeptRig(t, setupPublishTestClientOn(t, hold.URL()))
-			if row.added != "" {
-				addStreamSubject(t, owner.JS(), row.added)
-				if !rig.client.UsesCoreTransport(row.lane) {
-					t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+		for _, keyed := range []bool{false, true} {
+			name := row.name
+			if keyed {
+				name += ", under a keyed message id"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.Start(t)
+				owner := setupPublishTestClientOn(t, url)
+				hold := testnats.StartReplyHold(t, url)
+				rig := newKeptRig(t, retainedIdentityClient(t, hold.URL(), keyed))
+				if row.added != "" {
+					addStreamSubject(t, owner.JS(), row.added)
+					if !rig.client.UsesCoreTransport(row.lane) {
+						t.Fatalf("the listener has read the subject %s already; the row needs a report that starts on core NATS", row.added)
+					}
 				}
-			}
-			held := hold.Hold(row.lane)
-			go row.raise(rig)
-			testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
-			hold.Cut()
-			rig.awaitKept(t, 1)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
-			}
-			rig.outlast(t)
-			hold.Restore()
-			rig.nextPass(t)
-			awaitNothingUnsent(t, rig.keeper)
-			if stored := row.stored(t, owner); stored != 1 {
-				t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
-			}
-			requireDropped(t, rig.keeper, map[string]int64{})
-			if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
-				t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
-			}
-			requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
-		})
+				held := hold.Hold(row.lane)
+				go row.raise(rig)
+				testwait.Receive(t, "the report's answer to be withheld", held.Withheld())
+				hold.Cut()
+				rig.awaitKept(t, 1)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report whose answer was lost, want 1", stored)
+				}
+				rig.outlast(t)
+				hold.Restore()
+				rig.nextPass(t)
+				awaitNothingUnsent(t, rig.keeper)
+				if stored := row.stored(t, owner); stored != 1 {
+					t.Fatalf("the stream holds %d copies of the report after it was sent again, want 1", stored)
+				}
+				if keyed {
+					copied, err := owner.LastStoredMessage(t.Context(), row.lane)
+					if err != nil {
+						t.Fatal(err)
+					}
+					requireOpaqueProofID(t, copied)
+				}
+				requireDropped(t, rig.keeper, map[string]int64{})
+				if lines := linesIn(rig.logs.String(), row.line, nil); len(lines) != 1 {
+					t.Errorf("the log holds %d lines %q of the report that a later try stored, want 1", len(lines), row.line)
+				}
+				requireNoLogText(t, map[string]string{"own logger": rig.logs.String()})
+			})
+		}
 	}
 }
 
@@ -633,6 +646,7 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 	}
 }
 
+// A kept wake holds a hash for its key, so however long the sender's key is, the keeper has room for every wake.
 func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -658,7 +672,7 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	if held == 0 || held > most {
 		t.Errorf("the keeper holds keys of %d bytes, want some and at most the %d it may hold in all", held, most)
 	}
-	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
+	requireDropped(t, rig.keeper, map[string]int64{})
 }
 
 // A report that NATS refuses at a later try clears the delivery-ledger attempt it kept, and no other:
@@ -857,10 +871,8 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.refuseFanout(b, "ses_a")
 				close(over)
 			}))
-			deliver := listenerDeliveryHandler(cfg)
-			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-			}); err != nil {
+			deliver := coreNATSDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", deliver); err != nil {
 				t.Fatal(err)
 			}
 			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
@@ -902,7 +914,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 			testwait.Receive(t, "the delivery's second report to end", over)
 			testwait.Receive(t, "the listener's stop", stopped)
 			rig.requireNamedAtTheStop(t, named...)
-			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+			deliver(&natsgo.Msg{Subject: "notifications.role.late", Data: []byte("no envelope")})
 		})
 	}
 }
@@ -1297,7 +1309,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, url)
@@ -1324,7 +1336,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 		t.Fatalf("the listener ended with %d, want 1 and the line of the naming's stop; its log:\n%s", code, text)
 	}
 	lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+	if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
 	}
 }
@@ -1502,7 +1514,7 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			goOn()
 			testwait.Receive(t, "the listener's stop", stopped)
 			lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
-			if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+			if len(lines) != 1 || len(fmt.Sprint(lines[0]["dedupe_key"])) != len(id.New()) {
 				t.Errorf("the lines that name the wake which the request owed are %v, want one with its topic and its key", lines)
 			}
 			requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 1})
@@ -1520,8 +1532,8 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 				t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
 			}
 			want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error()
-			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != "" || retry != "1" {
-				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q without a code before its charge, Retry-After 1", answer.Code, refusal, retry, want)
+			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != listenerwire.CodeListenerStopping || retry != "1" {
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q with the code %s before its charge, Retry-After 1", answer.Code, refusal, retry, want, listenerwire.CodeListenerStopping)
 			}
 			if records := linesIn(late.logs.String(), "listener "+row.name, map[string]any{"outcome": string(outcomeListenerStopping)}); len(records) != 1 {
 				t.Errorf("the request log holds %d records of the late %s with the outcome %s, want one:\n%s", len(records), row.name, outcomeListenerStopping, late.logs.String())
@@ -1730,13 +1742,13 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 	var mu sync.Mutex
 	var tried []string
 	up := false
-	keep := func(name string, core, broken bool) {
+	keep := func(name string, core bool, broken error) {
 		report := &listenerReport{kind: reportKindDelivery, key: name, core: core, logger: logging.NewWithWriter("test", io.Discard), send: func(context.Context) error {
 			mu.Lock()
 			defer mu.Unlock()
-			if !up || broken {
+			if !up || broken != nil {
 				tried = append(tried, name+" failed")
-				return errors.New("no answer")
+				return cmp.Or(broken, errors.New("no answer"))
 			}
 			tried = append(tried, name)
 			return nil
@@ -1745,13 +1757,14 @@ func TestAReportThatKeepsFailingHoldsBackNoOther(t *testing.T) {
 			t.Fatalf("the report %s is not kept", name)
 		}
 	}
-	keep("broken", false, true)
-	keep("stored", false, false)
-	keep("role", true, false)
+	keep("listless", false, errPrivateProjectsUnknown)
+	keep("broken", false, errors.New("no answer"))
+	keep("stored", false, nil)
+	keep("role", true, nil)
 	mu.Lock()
 	up, tried = true, nil
 	mu.Unlock()
-	for _, want := range []string{"broken failed, role", "stored, broken failed"} {
+	for _, want := range []string{"listless failed, broken failed, role", "stored, listless failed, broken failed"} {
 		fake.Set(testwait.Until(t, "the keeper to wait for its next pass", fake.pausing))
 		testwait.Until(t, "the pass to try "+want, func() (string, bool) {
 			mu.Lock()

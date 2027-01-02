@@ -183,7 +183,7 @@ func TestLeaseFormerBootsAreNotChangedByAResumeAfterALapse(t *testing.T) {
 	var fail atomic.Bool
 	clock := newFakeLeaseClock()
 	putLease(t, kv, `{"holder":"pod-old","boot":"00000000000000aa","released":true}`)
-	a := testLease(bus.NewKeyValue(faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}, kv.WatchHandle(), kv.Streams()), "pod-a", productionLeaseConfig(), clock.now)
+	a := testLease(boundedLegacyLeaseKV(kv, faultyLeaseKV{KeyValue: kv.Legacy(), fail: &fail}), "pod-a", productionLeaseConfig(), clock.now)
 	a.step()
 	acquired, _ := readLease(t, kv)
 	if got := formerBootNames(acquired); len(got) != 1 || got[0] != "00000000000000aa" {
@@ -223,7 +223,13 @@ func TestLeaseFormerHolderCountsFromTheStartOfATermThatEnded(t *testing.T) {
 		end  func(t *testing.T, kv bus.KeyValue, b *lease)
 	}{
 		{"step-down", func(t *testing.T, kv bus.KeyValue, b *lease) {
-			putLease(t, kv, `{"holder":"pod-d","boot":"00000000000000dd"}`)
+			held, entry := readLease(t, kv)
+			next := leaseRecord{leaseFields: leaseFields{Holder: "pod-d", Boot: "00000000000000dd", FormerBoots: formerBoots(held, "00000000000000dd", entry.Created())}}
+			value, err := next.encode()
+			if err != nil {
+				t.Fatalf("encode pod-d's record: %v", err)
+			}
+			putLease(t, kv, string(value))
 			b.step()
 		}},
 		{"release", func(t *testing.T, kv bus.KeyValue, b *lease) {

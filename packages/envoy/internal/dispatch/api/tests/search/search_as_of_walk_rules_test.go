@@ -17,7 +17,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 type cutRuleProblem struct {
@@ -110,6 +112,111 @@ func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProbl
 		}
 	}
 	return problems
+}
+
+func cutWalkAsCounted(t testing.TB, head, main cutWalkSide) cutWalkSide {
+	t.Helper()
+	const floor = 1 - searchkit.SearchMeaningFloorForTest
+	read := func(text string) float64 {
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			t.Fatalf("read the distance %q: %v", text, err)
+		}
+		return value
+	}
+	margin := read(searchkit.SearchCopiedMarginForTest)
+	exact, nearest := make(map[string]string, len(main.rows)), make(map[string]float64)
+	for _, row := range main.rows {
+		identity, distance := cutWalkWindow(row)
+		exact[identity] = distance
+		owner, at := cutWalkOwner(identity), read(distance)
+		if held, ok := nearest[owner]; !ok || at < held {
+			nearest[owner] = at
+		}
+	}
+	best := math.Inf(1)
+	if items := slices.Sorted(maps.Values(nearest)); len(items) >= contracts.SearchKindDepth {
+		best = items[contracts.SearchKindDepth-1]
+	}
+	byCopy := func(copied, exact float64) bool { return exact > best && math.Abs(copied-exact) < margin }
+	counted, held := head.clone(), make(map[string]bool, len(head.rows))
+	for at, row := range counted.rows {
+		identity, distance := cutWalkWindow(row)
+		held[identity] = true
+		if of, kept := exact[identity]; kept && byCopy(read(distance), read(of)) {
+			counted.rows[at] = identity + ":" + of
+		}
+	}
+	for _, row := range main.rows {
+		if identity, distance := cutWalkWindow(row); !held[identity] && read(distance) > floor {
+			counted.rows = append(counted.rows, row)
+		}
+	}
+	for owner, row := range main.representatives {
+		if own, kept := counted.representatives[owner]; kept && byCopy(1-cutWalkSimilarity(t, own), 1-cutWalkSimilarity(t, row)) {
+			counted.representatives[owner] = row
+		}
+	}
+	return counted
+}
+
+func cutWalkSimilarity(t testing.TB, representative string) float64 {
+	t.Helper()
+	var row struct {
+		R float64 `json:"r"`
+	}
+	if err := json.Unmarshal([]byte(representative), &row); err != nil {
+		t.Fatalf("read the similarity of %s: %v", representative, err)
+	}
+	return row.R
+}
+
+func TestAWindowThatOnlyCountsMayCarryTheDistanceOfItsCopy(t *testing.T) {
+	t.Parallel()
+	const windows, past, under = contracts.SearchKindDepth + 20, contracts.SearchKindDepth + 10, contracts.SearchKindDepth + 15
+	distance := func(at int) float64 {
+		if at >= under {
+			return 0.8 + float64(at)/1000
+		}
+		return 0.1 + float64(at)/1000
+	}
+	side := func(moved map[int]float64, without ...int) cutWalkSide {
+		made := cutWalkSide{eligible: map[string]int{}, representatives: map[string]string{}}
+		for at := range windows {
+			if slices.Contains(without, at) {
+				continue
+			}
+			owner, d := fmt.Sprintf("message/%03d", at), distance(at)+moved[at]
+			made.rows = append(made.rows, fmt.Sprintf("%s#b1:{b1}:%v", owner, d))
+			if at < under {
+				made.representatives[owner] = fmt.Sprintf(`{"id": %q, "r": %v}`, owner, 1-d)
+			}
+		}
+		return made
+	}
+	main := side(nil)
+	for _, c := range []struct {
+		name  string
+		head  cutWalkSide
+		holds bool
+	}{
+		{"every window by its full vector", side(nil), true},
+		{"a window past the best by its copy", side(map[int]float64{past: 0.001}), true},
+		{"no window below the floor", side(nil, under, under+1, under+2, under+3, under+4), true},
+		{"a window among the best by its copy", side(map[int]float64{50: 0.001}), false},
+		{"a window past the best that is wrong by more than a copy", side(map[int]float64{past: 0.002}), false},
+		{"a window above the floor left out", side(nil, past), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			counted := cutWalkAsCounted(t, c.head, main)
+			problems := append(cutWalkRules("message", searchkit.SearchWindowCandidatesForTest, counted, main),
+				cutStageProblems("representative windows", counted.representativeRows(), main.representativeRows())...)
+			if (len(problems) == 0) != c.holds {
+				t.Errorf("the rules hold: %t, want %t: %v", len(problems) == 0, c.holds, problems)
+			}
+		})
+	}
 }
 
 func cutWalkRuns(side cutWalkSide, limit int) map[string]cutWalkRun {
@@ -303,7 +410,7 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 		t.Errorf("the %s arm's list on the head's side holds no run of one owner that crosses the limit of %d: the controls of rules 3 and 4 have nothing to plant on", arm.kind, arm.limit)
 		return
 	}
-	owner := cutWalkOwner(run.members[0])
+	owner, members := cutWalkOwner(run.members[0]), cutWalkCounts(run.members)
 	kept := make(map[string]bool, len(arm.head.rows)+len(arm.main.rows))
 	for _, row := range slices.Concat(arm.head.rows, arm.main.rows) {
 		identity, _ := cutWalkWindow(row)
@@ -312,18 +419,15 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 	var substitute, stranger string
 	for _, row := range arm.unlimited {
 		identity, at := cutWalkWindow(row)
-		if kept[identity] {
-			continue
-		}
-		if substitute == "" && at == distance {
+		if substitute == "" && at == distance && members[identity] == 0 {
 			substitute = identity
 		}
-		if stranger == "" && cutWalkOwner(identity) != owner {
+		if stranger == "" && !kept[identity] && cutWalkOwner(identity) != owner {
 			stranger = identity
 		}
 	}
 	if substitute == "" || stranger == "" {
-		t.Errorf("main's %s arm without its limit holds no window that neither side keeps at distance %s (%q) or of an owner other than %s (%q): the controls of rules 3 and 4 have nothing to plant",
+		t.Errorf("main's %s arm without its limit holds no window at distance %s that the head's side does not keep (%q), or none that neither side keeps of an owner other than %s (%q): the controls of rules 3 and 4 have nothing to plant",
 			arm.kind, distance, substitute, owner, stranger)
 		return
 	}
@@ -348,7 +452,7 @@ func cutControlCrossing(t *testing.T, arm cutWalkArm) {
 		t.Errorf("the representative window of %s, %s, does not move to %s: the control of rule 3 plants nothing", owner, representative, window)
 		return
 	}
-	cutControl(t, 3, fmt.Sprintf("the %s arm's window %s, which neither side keeps, in place of %s at distance %s, and %s's representative window moved to it, on the head's side",
+	cutControl(t, 3, fmt.Sprintf("the %s arm's window %s, which the head's side does not keep, in place of %s at distance %s, and %s's representative window moved to it, on the head's side",
 		arm.kind, substitute, replaced, distance, owner), cutWalkRules(arm.kind, arm.limit, moved, arm.main))
 
 	mixed := arm.head.clone()

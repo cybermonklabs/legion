@@ -15,11 +15,11 @@ import {
   setSessionSendStatus,
 } from "./agents";
 import {
-  createAgentMessage,
   createBroadcast,
+  createDirectPost,
   getBroadcast,
   listBroadcasts,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectSidebarInboxCount } from "./inbox-threads";
@@ -123,7 +123,7 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       (recipient) => recipient.session_id === planner.session_id
     );
     if (plannerMessage === undefined) throw new Error("the planner received no message");
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       plannerMessage.message.id,
       { attempt: 1, body: "Standing down; build is green." },
       { id: planner.session_id, kind: "session" }
@@ -472,7 +472,7 @@ test("a session that leaves between a refused send and its restore is still in t
     ).toBeVisible();
     await expect(
       composer.getByRole("button", {
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
         exact: true,
       })
     ).toBeVisible();
@@ -504,7 +504,7 @@ async function answeredBroadcast(sessions: readonly string[]): Promise<string> {
   });
   expect(sent.excluded).toEqual([]);
   for (const recipient of sent.recipients ?? []) {
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       recipient.message.id,
       { attempt: 1, body: `${recipient.session_id} reporting.` },
       { id: recipient.session_id, kind: "session" }
@@ -536,14 +536,15 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
     }
 
     const page = await alice.newPage();
-    await page.goto(`/agents/broadcasts/${id}`);
+    await page.goto("/agents");
+    await expectSidebarInboxCount(page, 3);
+    await navigateInApp(page, `/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
     for (const session of [tester.session_id, observer.session_id, planner.session_id]) {
       await expect(view.getByText(`${session} reporting.`)).toBeVisible();
     }
     await expectSidebarInboxCount(page, 0);
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("broadcast-read.png"), fullPage: true });
 
     await expectSidebarInboxCount(agents, 0);
@@ -561,21 +562,21 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, tester, observer]);
-  const older = await createAgentMessage(planner.session_id, {
+  const older = await createDirectPost(planner.session_id, {
     body: "Where is the dashboard?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     older.id,
     { attempt: 1, body: "At /dash." },
     { id: planner.session_id, kind: "session" }
   );
   const id = await answeredBroadcast([tester.session_id, observer.session_id, planner.session_id]);
-  const newer = await createAgentMessage(tester.session_id, {
+  const newer = await createDirectPost(tester.session_id, {
     body: "Did the rerun pass?",
     delivery: "aside",
   });
-  await replyToMessageDelivery(
+  await replyToDirectPost(
     newer.id,
     { attempt: 1, body: "Two passed." },
     { id: tester.session_id, kind: "session" }

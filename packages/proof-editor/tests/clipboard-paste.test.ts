@@ -9,14 +9,17 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
   pasteClipboard,
+  pasteEvent,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -80,6 +83,24 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
       { type: "text", text: "alpha", marks: 0 },
       { type: "hardbreak", isInline: false, marks: 0 },
       { type: "text", text: "beta", marks: 0 },
+    ]);
+  });
+});
+
+test("a plain-text paste of an ordered list, task items among them, keeps the list numbered and each item's box", async () => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
+
+    const items: [string | undefined, string, unknown][] = [];
+    view.state.doc.descendants((node, _pos, parent) => {
+      if (node.type.name === "list_item") {
+        items.push([parent?.type.name, node.textContent, node.attrs.checked]);
+      }
+    });
+    expect(items).toEqual([
+      ["ordered_list", "first", false],
+      ["ordered_list", "second", true],
+      ["ordered_list", "third", null],
     ]);
   });
 });
@@ -241,7 +262,7 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
       html: '<strong><span data-proof="comment" data-id="comment-1" data-by="user:alice"><a href="https://text.example/page" title="text link">before </a><a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"></a><a href="https://text.example/page" title="text link"> after</a></span></strong>',
       link: "https://image.example/page",
       linkTitle: "picture link",
-      marks: ["proofComment", "strong"],
+      marks: ["strong"],
       textLinked: true,
     },
     {
@@ -249,7 +270,7 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
       html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture"> after</span></strong></a>',
       link: null,
       linkTitle: null,
-      marks: ["proofComment", "strong"],
+      marks: ["strong"],
       textLinked: true,
     },
   ]) {
@@ -286,19 +307,16 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
         });
         expect(images[0].marks.map((mark) => mark.type.name).sort()).toEqual(marks);
         if (textLinked) {
-          expect(
-            images[0].marks.find((mark) => mark.type.name === "proofComment")?.attrs
-          ).toMatchObject({ id: "comment-1", by: "user:alice" });
           expect(text).toEqual([
             {
               text: "before ",
               href: "https://text.example/page",
-              marks: ["link", "proofComment", "strong"],
+              marks: ["link", "strong"],
             },
             {
               text: " after",
               href: "https://text.example/page",
-              marks: ["link", "proofComment", "strong"],
+              marks: ["link", "strong"],
             },
           ]);
         } else {
@@ -325,9 +343,7 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
             : []
         );
         if (textLinked) {
-          const comment = image?.closest('[data-proof="comment"]');
-          expect(comment?.getAttribute("data-id")).toBe("comment-1");
-          expect(comment?.getAttribute("data-by")).toBe("user:alice");
+          expect(cellDom.querySelector('[data-proof="comment"]')).toBeNull();
           expect(image?.closest("strong")).not.toBeNull();
         }
       });
@@ -446,6 +462,57 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
     expect(cell.ownerDocument.defaultView).toBeNull();
     expect(elementsUnder(cell)).toEqual([["strong"]]);
     expect(cell.textContent).toBe("hello world");
+  });
+});
+
+function blockIdsOf(doc: ProseMirrorNode): unknown[] {
+  const ids: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.isBlock) ids.push(node.attrs.blockId);
+    return true;
+  });
+  return ids;
+}
+
+const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
+
+for (const [title, html, text] of [
+  [
+    "a paste of HTML holding a paragraph in an xmp after a form closed inside MathML gives no pasted block an id the HTML names",
+    `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
+    "Alpha.YX",
+  ],
+  [
+    "a paste of a closed paragraph beside a noscript holding a paragraph's markup as text gives the paragraph a new id, and the noscript's foreign id guards the removed serialize-and-reparse path",
+    '<p data-pm-slice="0 0 []" data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "Alpha.Y",
+  ],
+] as const) {
+  test(title, async () => {
+    await withMarksEditor("Alpha.\n", ({ view }) => {
+      placeCaret(view, positionAfter(view, "Alpha."));
+      withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));
+
+      expect(view.state.doc.textContent).toBe(text);
+      expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+      expect(blockIdsOf(view.state.doc)).not.toContain("a");
+    });
+  });
+}
+
+test("a paste into a table cell of cells holding a paragraph in an xmp after a form closed inside MathML gives no cell an id the HTML names", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+    placeCaret(view, positionAfter(view, "body"));
+    withDomGlobals(DOM_GLOBALS, () =>
+      pasteEvent(view, {
+        html: `<table><tr><td data-block-id="a">${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p></td></tr></table>`,
+        text: "X",
+      })
+    );
+
+    expect(tableRows(view.state.doc)[1]?.[0]).toContain("X");
+    expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+    expect(blockIdsOf(view.state.doc)).not.toContain("a");
   });
 });
 

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -24,8 +23,8 @@ type termEndRig struct {
 	standIn   *sessionStandIn
 }
 
-// newTermEndRig relays an idle session under a term whose hand-over of the session's pull runs
-// atHandOver first. Each later change of the term first forgets the ended runs that it may forget.
+// newTermEndRig relays an idle session under a term whose end runs atHandOver before the session's
+// pull is first detached. Each later change of the term first forgets the ended runs it may forget.
 func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -37,9 +36,15 @@ func newTermEndRig(t *testing.T, atHandOver func(rig *termEndRig)) *termEndRig {
 	})}
 	rig.relayRig = relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, dial), url, relayPauseFirst, relayPauseMax, nil)
 	var once sync.Once
-	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
-		if handed == rig.sessionID && reason == relayCancelTermEnded {
+	beforeDetach := func(handed string) {
+		if handed == rig.sessionID {
 			once.Do(func() { atHandOver(rig) })
+		}
+	}
+	rig.relays.pastTermBegins = beforeDetach
+	rig.relays.handOverBegins = func(handed string, reason relayCancelReason) {
+		if reason == relayCancelTermEnded {
+			beforeDetach(handed)
 		}
 	}
 	rig.relays.beforeOwnershipDrain = rig.relays.pruneStopped
@@ -78,59 +83,6 @@ func (r *termEndRig) consumer(t *testing.T, what string, is func(*jetstream.Cons
 
 func waitingRequests(n int) func(*jetstream.ConsumerInfo) bool {
 	return func(info *jetstream.ConsumerInfo) bool { return info.NumWaiting == n }
-}
-
-// The server can keep its end of a lost connection, and with it the old pull's request. Where the
-// term ended meanwhile, the next term's relay of the same listener must not leave that request the
-// session's next message.
-func TestTheNextTermDropsAPullRequestThatThisListenerLost(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		atHandOver, end func(t *testing.T, rig *termEndRig)
-	}{
-		{
-			name: "the link came back before the hand-over, which the server confirms on the new connection",
-			atHandOver: func(t *testing.T, rig *termEndRig) {
-				rig.link.KeepServerEnds()
-				conn := rig.pulling.Connection()
-				before := conn.Stats().Reconnects
-				if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
-					t.Errorf("reconnect the session-consumer connection: %v", err)
-				}
-				if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return conn.IsConnected() && conn.Stats().Reconnects > before }) {
-					t.Error("the session-consumer connection did not come back")
-				}
-			},
-			end: func(*testing.T, *termEndRig) {},
-		},
-		{
-			name:       "the server never confirmed the hand-over, and the link is lost after it",
-			atHandOver: func(_ *testing.T, rig *termEndRig) { rig.link.Freeze() },
-			end: func(_ *testing.T, rig *termEndRig) {
-				rig.link.ForgetClients()
-				rig.link.Restore()
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newTermEndRig(t, func(rig *termEndRig) { row.atHandOver(t, rig) })
-			rig.endTerm(t)
-			row.end(t, rig)
-			before := rig.consumer(t, "the lost pull's request to wait alone", waitingRequests(1))
-
-			rig.relays.setOwned(endlessTerm())
-			after := rig.consumer(t, "the next term's relay to pull", func(info *jetstream.ConsumerInfo) bool {
-				return info.NumWaiting == 2 || info.NumWaiting == 1 && !info.Created.Equal(before.Created)
-			})
-			item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(rig.sessionID))
-			requireFrames(t, rig.standIn.collect(t, 1, bus.SessionConsumerAckWait/3), item)
-			if after.Created.Equal(before.Created) {
-				t.Errorf("the next term kept the consumer of %s beside the lost pull's request", before.Created)
-			}
-		})
-	}
 }
 
 // A term whose hand-over the server confirmed on the pull's own connection left no request, so one

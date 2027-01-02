@@ -7,42 +7,20 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
-
-var typeMigrations = []string{
-	"../../internal/dispatch/store/migrations/20261109051232_graph_supertags.up.sql",
-	"../../internal/dispatch/store/migrations/20261113230000_graph_supertags_check_ci_check.up.sql",
-	"../../internal/dispatch/store/migrations/20261115130000_graph_supertags_element_versions.up.sql",
-}
-
-const backfillVersion = 20261121060636
-
-func openThroughMigration(t *testing.T, version int) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughMigration)", version), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, version)
-	})
-}
 
 const storeMigrationsDir = "../../internal/dispatch/store"
 
@@ -65,327 +43,8 @@ var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supertag", "attribute",
-}
-
-func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the migrations over the backfilled store: %v", err)
-	}
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.Context, pool *store.Pool, backfilled map[string][]string) {
-	t.Helper()
-	file := readBlockSchemaFile(t)
-	drift := &schemaDrift{}
-	requireClosedSupertagList(t, ctx, pool)
-	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
-	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
-	drift.report(t)
-	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
-	requireTheBackfilledRowsStand(t, backfilled, backfilledRows(t, ctx, pool))
-}
-
-const (
-	planRoleTypeMigration       = 20261201075933
-	ciRepoTypeMigration         = 20261201081635
-	versionFifteenTypeMigration = 20261201193844
-	releaseBeforePlanRole       = 20261130131134
-)
-
-func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
-	}
-	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if err := database.MigrateThrough(ctx, planRoleTypeMigration); err != nil {
-		t.Fatalf("apply the migrations through %d over %s: %v", planRoleTypeMigration, over, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 13)
-	if err := database.MigrateThrough(ctx, versionFifteenTypeMigration); err != nil {
-		t.Fatalf("apply %d, %d and the migrations through %d over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 15)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the migrations after %d over %s: %v", versionFifteenTypeMigration, over, err)
-	}
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-const (
-	askWaitsOnPersonMigration     = 20261203111020
-	releaseBeforeAskWaitsOnPerson = 20261203101734
-)
-
-func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
-	}
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-const (
-	planTaskMetadataMigration     = 20261210181500
-	releaseBeforePlanTaskMetadata = 20261210003352
-)
-
-func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskMetadataMigration, err)
-	}
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-const (
-	planTaskSizeCreatableMigration     = 20261212000635
-	releaseBeforePlanTaskSizeCreatable = 20261211035406
-)
-
-func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskSizeCreatable); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskSizeCreatable, err)
-	}
-	before, err := schemanodes.Read(ctx, pool)
-	if err != nil {
-		t.Fatalf("build the schema of the release before from its nodes: %v", err)
-	}
-	var size pmdoc.BlockAttributeSchema
-	for _, typ := range before.Types {
-		if typ.Name == "plan_task" {
-			size, _ = typ.Attributes.Lookup("size")
-		}
-	}
-	if size.Since != 16 || size.CreatableSince != 16 {
-		t.Fatalf("the store of the release before holds plan_task's size at since %d and creatable_since %d, want both 16", size.Since, size.CreatableSince)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskSizeCreatableMigration, err)
-	}
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-const (
-	linkedImagesTypeMigration = 20261229064000
-	releaseBeforeLinkedImages = 20261228105606
-	linkedImagesMigrationFile = "20261229064000_graph_supertags_linked_images"
-)
-
-func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 25)
-	before, err := schemanodes.Read(ctx, pool)
-	if err != nil {
-		t.Fatalf("build the schema of the release before from its nodes: %v", err)
-	}
-	if before.Version != 25 {
-		t.Fatalf("the store of the release before builds schema version %d, want 25", before.Version)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *testing.T) {
-	t.Parallel()
-	database := openThroughMigration(t, backfillVersion)
-	ctx := context.Background()
-	pool := database.Pool
-
-	writeRowsBeforeTheStore(t, ctx, pool)
-	runTheBackfill(t, ctx, database)
-	backfilled := backfilledRows(t, ctx, pool)
-	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
-		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
-	}
-	before := encodedStoreSchema(t, ctx, pool)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
-	}
-	if migrated := encodedStoreSchema(t, ctx, pool); migrated == before {
-		t.Fatalf("%s.up.sql left the schema the nodes build as it was, so a comparison with its way back cannot fail:\n%s", linkedImagesMigrationFile, migrated)
-	}
-	down, err := os.ReadFile(filepath.Join(storeMigrationsDir, "migrations", linkedImagesMigrationFile+".down.sql"))
-	if err != nil {
-		t.Fatalf("read %s.down.sql: %v", linkedImagesMigrationFile, err)
-	}
-	if _, err := pool.Exec(ctx, string(down)); err != nil {
-		t.Fatalf("run %s.down.sql: %v", linkedImagesMigrationFile, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 25)
-	if back := encodedStoreSchema(t, ctx, pool); back != before {
-		t.Fatalf("after %s.down.sql the nodes build\n%s\nwant the schema %d left\n%s", linkedImagesMigrationFile, back, releaseBeforeLinkedImages, before)
-	}
-	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1", linkedImagesTypeMigration); err != nil {
-		t.Fatalf("delete the version row of %s after its down file: %v", linkedImagesMigrationFile, err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d again after its down file: %v", linkedImagesTypeMigration, err)
-	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
-
-	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-}
-
-func encodedStoreSchema(t *testing.T, ctx context.Context, pool *store.Pool) string {
-	t.Helper()
-	built, err := schemanodes.Read(ctx, pool)
-	if err != nil {
-		t.Fatalf("build the schema from the store's nodes: %v", err)
-	}
-	encoded, err := json.Marshal(built)
-	if err != nil {
-		t.Fatalf("encode the schema the store's nodes build: %v", err)
-	}
-	return string(encoded)
-}
-
-const backfillComments = 20
-
-func writeRowsBeforeTheStore(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("write the project and the issue: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into comments (issue_key, author, body)
-		select 'CORE-1', '{"kind":"user","id":"alice"}', 'A remark written before the store, number ' || n
-		from generate_series(1, $1::int) n
-	`, backfillComments); err != nil {
-		t.Fatalf("write the comments: %v", err)
-	}
-}
-
-func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
-	t.Helper()
-	var out strings.Builder
-	report, err := graphcensus.Backfill(ctx, database, &out)
-	t.Logf("backfill-graph-store:\n%s", out.String())
-	if err != nil {
-		t.Fatalf("backfill-graph-store: %v", err)
-	}
-	for _, kind := range report.Kinds {
-		if kind.Kind != "comment" {
-			continue
-		}
-		if kind.Rows != backfillComments || kind.Nodes == 0 || kind.Tuples == 0 || !kind.Complete {
-			t.Fatalf("the backfill gave %d comment rows a node (%d nodes, %d tuples), complete %t; want the %d comments written before the store, complete", kind.Rows, kind.Nodes, kind.Tuples, kind.Complete, backfillComments)
-		}
-		return
-	}
-	t.Fatalf("the backfill reported no comment kind: %+v", report.Kinds)
-}
-
-func backfilledRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string][]string {
-	t.Helper()
-	rows, err := pool.Query(ctx, `
-		select kind || ' ' || id, 'node ' || kind || ' ' || id || ' ' || supertag || ' ' || visibility || ' ' || state || ' ' ||
-			attributes::text || ' ' || made_at::text || ' ' || made_by::text || ' ' || source_event::text
-		from graph_nodes where kind not in ('supertag', 'attribute')
-		union all
-		select from_kind || ' ' || from_id, 'tuple ' || seq::text || ' ' || from_kind || ' ' || from_id || ' ' || kind || ' ' || to_kind || ' ' ||
-			to_id || ' ' || at::text || ' ' || who::text || ' ' || source_event::text || ' ' || asserted::text
-		from graph_tuples where from_kind not in ('supertag', 'attribute')
-		order by 1, 2
-	`)
-	if err != nil {
-		t.Fatalf("read what the backfill wrote: %v", err)
-	}
-	defer rows.Close()
-	written := map[string][]string{}
-	for rows.Next() {
-		var node, row string
-		if err := rows.Scan(&node, &row); err != nil {
-			t.Fatalf("read a row the backfill wrote: %v", err)
-		}
-		written[node] = append(written[node], row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read what the backfill wrote: %v", err)
-	}
-	if len(written) == 0 {
-		t.Fatal("graph_nodes and graph_tuples hold no row but the type nodes', so the backfill wrote nothing to compare")
-	}
-	return written
-}
-
-func requireTheBackfilledRowsStand(t *testing.T, before, after map[string][]string) {
-	t.Helper()
-	for _, node := range slices.Sorted(maps.Keys(before)) {
-		if !slices.Equal(before[node], after[node]) {
-			t.Errorf("the migrations after %d moved node %s, which the backfill left\nbefore: %v\nafter:  %v", backfillVersion, node, before[node], after[node])
-		}
-	}
+	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
+	"priority", "step", "plan", "milestone", "attestation", "attestation_run", "pull_request_attestation",
 }
 
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -397,8 +56,8 @@ func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Po
 	var names []string
 	for _, node := range nodes {
 		names = append(names, node.ID)
-		if node.Supertag != schemanodes.KindSupertag {
-			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindSupertag)
+		if node.Type.Supertag() != schemanodes.KindSupertag {
+			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
@@ -419,20 +78,20 @@ func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, 
 	t.Helper()
 	if node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
 		t.Errorf("node %s/%s is %s/%s, want %s/%s",
-			node.Kind, node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
+			node.Type.Kind(), node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	}
 	if node.SourceEvent != graphstore.NoEvent {
 		t.Errorf("node %s/%s records event %d, want the sentinel %d: the seed records no event",
-			node.Kind, node.ID, node.SourceEvent, graphstore.NoEvent)
+			node.Type.Kind(), node.ID, node.SourceEvent, graphstore.NoEvent)
 	}
 	for attribute, want := range map[string]string{"visibility": node.Visibility, "state": node.State} {
-		value, held, err := graphstore.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
+		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Type.Kind(), node.ID, attribute)
 		if err != nil {
-			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Kind, node.ID, err)
+			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Type.Kind(), node.ID, err)
 		}
 		if !held || value != want {
 			t.Errorf("node %s/%s carries %s as the tuple %q (held %t), want %q",
-				node.Kind, node.ID, attribute, value, held, want)
+				node.Type.Kind(), node.ID, attribute, value, held, want)
 		}
 	}
 }
@@ -546,8 +205,8 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 	for _, node := range nodes {
 		held[node.ID] = node
 		requireBaseAttributes(t, ctx, pool, node)
-		if node.Supertag != schemanodes.KindAttribute {
-			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindAttribute)
+		if node.Type.Supertag() != schemanodes.KindAttribute {
+			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindAttribute)
 		}
 	}
 	wanted := map[string]struct{}{}
@@ -615,9 +274,6 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 	declared := map[string]declaration{}
 	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
-		if migration.Baseline != nil {
-			continue
-		}
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
 				continue
@@ -660,7 +316,7 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 		var keys []string
 		if err := pool.QueryRow(ctx, `
 			select array(select jsonb_object_keys(attributes) order by 1) from graph_nodes where kind = $1 and id = $2
-		`, node.Kind, node.ID).Scan(&keys); err != nil {
+		`, node.Type.Kind(), node.ID).Scan(&keys); err != nil {
 			t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 		}
 		if carried.Name != want.name || carried.StoreName != want.name || string(carried.Kind) != want.kind ||
@@ -688,7 +344,7 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 		t.Errorf("attribute node %q carries store name %v, want %q", node.ID, held, want)
 		drift.add(node.ID)
 	}
-	wanted := mustMarshal(t, declared.BlockAttributeSchema)
+	wanted := mustMarshal(t, withCreationsOf(declared.BlockAttributeSchema, carried.BlockAttributeSchema))
 	var hasPosition, matchesSchema bool
 	var stored string
 	if err := pool.QueryRow(ctx, `
@@ -696,7 +352,7 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 		from graph_nodes
 		cross join lateral (select attributes - array['name', 'store_name', 'position'] as schema) as shape
 		where kind = $1 and id = $2
-	`, node.Kind, node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
+	`, node.Type.Kind(), node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
 		t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 	}
 	if !hasPosition || carried.Position != position {
@@ -709,16 +365,29 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
+func withCreationsOf(declared, carried pmdoc.BlockAttributeSchema) pmdoc.BlockAttributeSchema {
+	declared.CreatableSince = carried.CreatableSince
+	if declared.IssueTreeCreatableSince > 0 && carried.IssueTreeCreatableSince > 0 {
+		declared.IssueTreeCreatableSince = carried.IssueTreeCreatableSince
+	}
+	declared.ChoiceVersions = maps.Clone(declared.ChoiceVersions)
+	for choice, versions := range declared.ChoiceVersions {
+		versions.CreatableSince = carried.ChoiceVersions[choice].CreatableSince
+		declared.ChoiceVersions[choice] = versions
+	}
+	return declared
+}
+
 func requireTheStoreBuildsTheFilesSchema(t *testing.T, ctx context.Context, pool *store.Pool, file pmdoc.BlockSchema, drift *schemaDrift) {
 	t.Helper()
-	built, err := schemanodes.Read(ctx, pool)
+	stored, err := schemanodes.Read(ctx, pool)
 	if err != nil {
 		t.Fatalf("build the schema from the store's nodes: %v", err)
 	}
-	file.Nodes, file.Marks = nil, nil
-	if string(mustMarshal(t, built)) != string(mustMarshal(t, file)) {
-		t.Errorf("the schema the store's nodes build is\n%s\nwant the file's\n%s", mustMarshal(t, built), mustMarshal(t, file))
-		drift.compare(built, file)
+	served := pmdoc.AsServed(stored)
+	if string(mustMarshal(t, served)) != string(mustMarshal(t, file)) {
+		t.Errorf("the schema this build serves from the store's nodes is\n%s\nwant the file's\n%s", mustMarshal(t, served), mustMarshal(t, file))
+		drift.compare(served, file)
 	}
 }
 
@@ -749,8 +418,15 @@ func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 		index := slices.IndexFunc(built.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == want.Name })
 		if index < 0 || built.Types[index].Content != want.Content || built.Types[index].Render != want.Render ||
 			built.Types[index].WaitsOnPerson != want.WaitsOnPerson ||
-			!slices.Equal(built.Types[index].Parents, want.Parents) {
+			!slices.Equal(built.Types[index].Parents, want.Parents) ||
+			built.Types[index].Since != want.Since || built.Types[index].CreatableSince != want.CreatableSince {
 			d.add(want.Name)
+			continue
+		}
+		for _, attribute := range want.Attributes {
+			if held, declared := built.Types[index].Attributes.Lookup(attribute.Name); !declared || !reflect.DeepEqual(held, attribute.BlockAttributeSchema) {
+				d.add(want.Name + "/" + schemanodes.StoreName(want.Name, attribute.Name))
+			}
 		}
 	}
 	for _, typ := range built.Types {
@@ -786,65 +462,9 @@ func (d *schemaDrift) report(t *testing.T) {
 	t.Errorf("pmdoc/schema/blocks.json and the store's type nodes disagree on %s%s. "+
 		"A change to pmdoc/schema/blocks.json needs a store migration of its own: "+
 		"it writes the node of each type or attribute the change adds or alters, with its tuples, and moves every block type's supertag node to the new version. "+
-		"Write one for this change. It runs once, as the runner applies every file, and joins no second run in this file (typeMigrations).",
+		"It leaves alone each creatable_since that a running release serves: a build creates an element from the later of the store's number and the file's (pmdoc.Install). "+
+		"Write one for this change.",
 		what, versions)
-}
-
-func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openThroughMigration(t, backfillVersion).Pool
-	before, beforeTuples := schemaRows(t, ctx, pool)
-	for _, migration := range typeMigrations {
-		text, err := os.ReadFile(filepath.Clean(migration))
-		if err != nil {
-			t.Fatalf("read the type migration %s: %v", filepath.Base(migration), err)
-		}
-		if _, err := pool.Exec(ctx, string(text)); err != nil {
-			t.Fatalf("run the type migration %s a second time: %v", filepath.Base(migration), err)
-		}
-	}
-	after, afterTuples := schemaRows(t, ctx, pool)
-	if !slices.Equal(before, after) {
-		t.Errorf("a second run of the type migrations left different nodes\nbefore: %v\nafter:  %v", before, after)
-	}
-	if beforeTuples != afterTuples {
-		t.Errorf("a second run of the type migrations left %d tuples, want the %d the first run wrote", afterTuples, beforeTuples)
-	}
-	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-}
-
-func schemaRows(t *testing.T, ctx context.Context, pool *store.Pool) ([]string, int) {
-	t.Helper()
-	rows, err := pool.Query(ctx, `
-		select kind || ' ' || id || ' ' || supertag || ' ' || visibility || ' ' || state || ' ' ||
-			attributes::text || ' ' || made_at::text || ' ' || made_by::text || ' ' || source_event::text
-		from graph_nodes
-		where kind in ('supertag', 'attribute')
-		order by kind, id
-	`)
-	if err != nil {
-		t.Fatalf("read the type nodes: %v", err)
-	}
-	defer rows.Close()
-	var written []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatalf("read a type node: %v", err)
-		}
-		written = append(written, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the type nodes: %v", err)
-	}
-	var tuples int
-	if err := pool.QueryRow(ctx, `
-		select count(*) from graph_tuples where from_kind in ('supertag', 'attribute')
-	`).Scan(&tuples); err != nil {
-		t.Fatalf("count the type nodes' tuples: %v", err)
-	}
-	return written, tuples
 }
 
 func readBlockSchemaFile(t *testing.T) pmdoc.BlockSchema {

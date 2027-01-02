@@ -63,10 +63,10 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    if (pathname === "/api/v1/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       const sent = body as { question: string };
       return Response.json(
         {
@@ -81,11 +81,11 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/artifacts/artifact-1/blocks" && request.method === "GET") {
-      return Response.json([{ id: "p-1", type: "paragraph", from: 0, to: 12 }]);
+    if (pathname === "/api/v2/artifacts/artifact-1" && request.method === "GET") {
+      return Response.json({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
     }
     if (
-      pathname === "/api/v1/artifacts/artifact-1/approval-requests" &&
+      pathname === "/api/v2/artifacts/artifact-1/approval-requests" &&
       request.method === "POST"
     ) {
       const sent = body as { summary: string };
@@ -116,7 +116,7 @@ const server = Bun.serve({
         { status: approvalRecorded ? 201 : 200 }
       );
     }
-    if (pathname === "/api/v1/projects" && request.method === "POST") {
+    if (pathname === "/api/v2/projects" && request.method === "POST") {
       if (projectRefusal !== null) {
         return Response.json({ code: "INVALID_PROJECT", error: projectRefusal }, { status: 400 });
       }
@@ -299,7 +299,7 @@ test("dispatch project prints the person the new project names", async () => {
   expect(named.stderr).toBe("");
   expect(named.code).toBe(0);
   expect(requests.map((recorded) => `${recorded.method} ${recorded.path}`)).toEqual([
-    "POST /api/v1/projects",
+    "POST /api/v2/projects",
   ]);
   expect(requests[0]?.body).toMatchObject({
     key: "CORE",

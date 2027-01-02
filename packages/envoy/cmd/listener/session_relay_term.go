@@ -15,6 +15,7 @@ type relayTerm struct {
 	ctx        context.Context
 	untilLoss  func() time.Duration
 	handedOver func() time.Duration
+	expired    bool
 }
 
 func (t *relayTerm) handOverLeft() time.Duration {
@@ -78,6 +79,11 @@ func (m *sessionRelays) followLocked(term *relayTerm) bool {
 	m.term = term
 	m.fenceLocked(term)
 	owned := term != nil
+	if owned && !m.owned.Load() {
+		if evidence := m.bindings.evidence(); evidence == nil || evidence.branch() != bindBranchSame {
+			m.looks.forgetAll()
+		}
+	}
 	m.framesMu.Lock()
 	changed := m.owned.Swap(owned) != owned
 	if changed && !owned {
@@ -91,12 +97,12 @@ func (m *sessionRelays) followLocked(term *relayTerm) bool {
 	m.ownershipChanged = true
 	if owned {
 		m.sweep.termGained()
-		m.ownedBind = m.bindings.evidence()
+		m.ownedBind, m.ownedExpired = m.bindings.evidence(), term.expired
 	} else {
 		m.delivery.registrations.clear()
 		m.sweep.termLost()
 		m.ownershipLost = true
-		m.ownedBind = nil
+		m.ownedBind, m.ownedExpired = nil, false
 	}
 	return true
 }
@@ -202,6 +208,26 @@ func (m *sessionRelays) frameBound(fence context.Context) bus.ConsumerBound {
 	}
 }
 
+type termAcker struct {
+	bus.SessionAcker
+	bound bus.ConsumerBound
+}
+
+func (a termAcker) Ack() error { return a.within(a.SessionAcker.Ack) }
+
+func (a termAcker) InProgress() error { return a.within(a.SessionAcker.InProgress) }
+
+func (a termAcker) NakWithDelay(delay time.Duration) error {
+	return a.within(func() error { return a.SessionAcker.NakWithDelay(delay) })
+}
+
+func (a termAcker) within(answer func() error) error {
+	if a.bound != nil && a.bound() <= 0 {
+		return bus.ErrSessionConsumerBound
+	}
+	return answer()
+}
+
 func (m *sessionRelays) handOverLeft() time.Duration {
 	m.eventsMu.Lock()
 	term := m.term
@@ -236,6 +262,9 @@ func (m *sessionRelays) confirmGiveBack() error {
 func (m *sessionRelays) pastTerm(ctx context.Context, sessionID string, pull *bus.SessionPull) relayOutcome {
 	m.logger.Info("session relay sends nothing more: its pull or a frame's publish found this pod's receive term over, or another pod may hold the machine's lease; it waits for the term's end or a new term",
 		slog.String("session_id", sessionID))
+	if m.pastTermBegins != nil {
+		m.pastTermBegins(sessionID)
+	}
 	if pull.Connected() {
 		_ = pull.Detach(ctx)
 	}

@@ -6,7 +6,7 @@ import {
   type WsConnectionOptions,
   wsconnect,
 } from "@nats-io/nats-core";
-import { NatsConnectionImpl, Servers, wsUrlParseFn } from "@nats-io/nats-core/internal";
+import { NatsConnectionImpl, wsUrlParseFn } from "@nats-io/nats-core/internal";
 import {
   LoggableError,
   NATS_NO_ECHO_TEXT,
@@ -138,13 +138,17 @@ export function brokerRedialWaitMs(wait: number, random: () => number): number {
   return Math.round(lowestMs + random() * (highestMs - lowestMs));
 }
 
+function nextBrokerRedialWait(waits: number, listHeld: boolean): number {
+  return listHeld ? 1 : waits + 1;
+}
+
 export type RedialCredential = Pick<
   BrokerNatsCredential,
-  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "file"
+  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "listDiffers" | "file"
 >;
 
 export function brokerRedialDelays(
-  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions">,
+  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions" | "listDiffers">,
   random: () => number = Math.random,
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
@@ -175,6 +179,10 @@ export function brokerRedialDelays(
     const trade = credential.file ? undefined : credential;
     const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
     const session = trade?.tokenSession();
+    if (credential.listDiffers() !== undefined && dueAt - dialedAt > BROKER_REDIAL_FIRST_MS) {
+      waits = 1;
+      dueAt = dialedAt + brokerRedialWaitMs(waits, random);
+    }
     if (at < dueAt - DUE_SLACK_MS) {
       if (trade === undefined) return dueAt - dialedAt;
       const renewal = session === dialedSession;
@@ -190,27 +198,16 @@ export function brokerRedialDelays(
     if (unpresented !== undefined) rushed = unpresented;
     dialedSession = session;
     rushedInWait = false;
-    waits += 1;
+    waits = nextBrokerRedialWait(waits, credential.listDiffers() !== undefined);
     dialedAt = at;
     dueAt = at + brokerRedialWaitMs(waits, random);
     return 0;
   };
 }
 
-export function natsDialedAddress(setting: string): { host: string; port: number } | undefined {
-  const server = setting.trim();
-  try {
-    const websocket = WSS_SERVER.test(server);
-    if (websocket) checkWssServer(server);
-    const list = new Servers({
-      urlParseFn: websocket ? wsUrlParseFn : (entry: string) => entry,
-    });
-    list.setServers([server]);
-    const { hostname, port } = list.getCurrentServer();
-    return { host: hostname.toLowerCase(), port };
-  } catch {
-    return undefined;
-  }
+export interface NatsServers {
+  readonly urls: readonly string[];
+  readonly setting: string;
 }
 
 export function natsServersForLog(setting: string, count: number): string {
@@ -271,10 +268,11 @@ export const NATS_MIN_REDIAL_BOUND_MS = 500;
 
 export class NatsDialBoundError extends LoggableError {}
 
-class NatsListHeldError extends LoggableError {
+/** @internal The hub refuses the token, since another connection of the session holds another list of projects. */
+export class NatsListHeldError extends LoggableError {
   override readonly name = "AuthorizationError";
 
-  constructor(listDiffers: string) {
+  constructor(readonly listDiffers: string) {
     super(`Authorization Violation: ${anotherListHeld(listDiffers)}`);
   }
 }
@@ -366,7 +364,7 @@ function brokerDialRefusals(
         },
         ended: () => {
           if (!refused) return undefined;
-          refusedRounds += 1;
+          refusedRounds = nextBrokerRedialWait(refusedRounds, listHeld !== undefined);
           const waitMs = brokerRedialWaitMs(refusedRounds, random);
           const due = asksAgain && !broker.file ? broker.renewsAt?.() : undefined;
           const dueMs = due === undefined ? 0 : due.getTime() - Date.now();
@@ -468,6 +466,12 @@ function restoreCallerOptions(nc: NatsConnection, timeout: number): void {
   opened.timeout = timeout;
   delete opened.abandonSignal;
   delete opened.dialFailed;
+}
+
+export function onFailedRedial(nc: object, failed: (error: unknown) => void): void {
+  if (!(nc instanceof NatsConnectionImpl)) return;
+  const opened: ConnectionOptions & PatchedOptions = nc.options;
+  opened.dialFailed = failed;
 }
 
 interface PatchedOptions {

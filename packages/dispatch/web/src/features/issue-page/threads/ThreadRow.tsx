@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../../components/list/age";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
@@ -24,10 +24,16 @@ function FirstLine({
 }): ReactNode {
   const ask = record.kind === "ask" ? record.root : undefined;
   const post = record.kind === "ask" ? undefined : record.root;
-  const { line, reads } = useNodeLine(
+  const { reads, rendered } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey, record.root.question_document),
+      source: textSourceOf(
+        record.kind,
+        record.root.id,
+        issueKey,
+        record.root.question_document,
+        record.root.author.kind
+      ),
       text: ask?.question ?? post?.body ?? "",
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
@@ -41,22 +47,26 @@ function FirstLine({
       {...authorText}
     >
       {reads}
-      {line ?? ""}
+      {rendered}
     </span>
   );
 }
 
 export function ThreadRow({
+  checkIn,
   href,
   issueKey,
   mark,
   record,
+  ref,
   text,
 }: {
+  readonly checkIn?: "active" | "paused" | undefined;
   readonly href: string;
   readonly issueKey: string;
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
+  readonly ref?: Ref<HTMLAnchorElement>;
   readonly text: RowText;
 }): ReactNode {
   return (
@@ -64,19 +74,32 @@ export function ThreadRow({
       {}
       <Link
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
+        ref={ref}
         to={href}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
-            <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
-              <KindWords text={text} />
-            </span>
+            {checkIn === undefined ? (
+              <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
+                {text.kind}
+              </span>
+            ) : (
+              <span
+                className={`font-medium ${pageMutedText}`}
+                data-thread-check-in={checkIn}
+                data-thread-kind=""
+                {...pageChrome}
+              >
+                {THREADS_WORDS.kinds.check_in}
+              </span>
+            )}
             {}
             <span className={pageQuietText} data-thread-activity="">
               <Timestamp at={text.activity} />
             </span>
             {mark === undefined ? null : (
               <span
+                // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
                 className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
                 data-thread-mark=""
                 {...authorText}
@@ -101,16 +124,5 @@ export function ThreadRow({
         </span>
       </Link>
     </li>
-  );
-}
-
-export function KindWords({ text }: { readonly text: RowText }): ReactNode {
-  return text.agent === undefined ? (
-    text.kind
-  ) : (
-    <>
-      {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
-    </>
   );
 }

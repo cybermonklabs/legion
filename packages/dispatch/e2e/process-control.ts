@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { logFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
@@ -83,6 +83,8 @@ export async function deleteProcessRegistration(instance: string): Promise<void>
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     ), upkeep as (
       delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), recording as (
+      delete from server_process_session_recording r using removed where r.instance = removed.instance
     ), forms as (
       delete from server_process_version_forms f using removed where f.instance = removed.instance
     ), barriers as (
@@ -98,7 +100,7 @@ export async function deregisterKilledProcess(target: DispatchProcess): Promise<
 function registeredInstance(target: DispatchProcess): string {
   const instance = processLogLines(target)
     .flatMap((line) => {
-      const fields = processLogFields(line);
+      const fields = logFields(line);
       return fields?.message === "dispatch: registered this server process" &&
         typeof fields.instance === "string" &&
         /^[0-9a-f-]{36}$/u.test(fields.instance)
@@ -149,10 +151,12 @@ export function processLogLines(
   }
 }
 
-export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return jsonLogFields(line);
-}
-
 export async function restoreProcesses(): Promise<void> {
   await postControl("/restore");
+}
+
+// For the last case on a stack (DISPATCH_E2E_TERMINAL_CASE=1): restores the stack as
+// restoreProcesses does but leaves `stopped` stopped if the case stopped it, and ends the stack.
+export async function restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void> {
+  await postControl(`/restore-terminal/${stopped}`);
 }

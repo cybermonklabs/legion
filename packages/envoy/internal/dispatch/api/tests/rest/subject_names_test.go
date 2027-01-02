@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -27,14 +27,15 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form. GET /api/v1/agents/{session_id}/answers lists the comment and answers each the
-// same.
+// Dispatch's form. The catch-up pass (store.CatchUpRecipients) writes the row of event_recipients
+// that the answers read finds it by. GET /api/v2/agents/{session_id}/answers lists the comment and
+// answers each the same.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	const session = "s-named"
 	comment := uuid.NewString()
 	now := time.Now().UTC().Truncate(time.Second)
-	since, at := now.Add(-24*time.Hour), now.Add(-time.Hour)
+	from, at := now.Add(-24*time.Hour), now.Add(-time.Hour)
 	var readings []string
 	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
 	for _, form := range forms {
@@ -48,23 +49,26 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				values ('NAMED-1', 'NAMED', 1, 'Both forms', 'todo', '{"kind":"user","id":"alice"}', 'U')`, nil},
 			{"the comment", `insert into comments (id, issue_key, author, body, created_at)
 				values ($1, 'NAMED-1', '{"kind":"user","id":"alice"}', 'Take the flaky test next.', $2)`, []any{comment, at}},
-			{"its event", `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-				values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2,
-				        array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text])`, []any{comment, at, form}},
+			{"its event", `with written as (
+					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+					values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2)
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text] from written`, []any{comment, at, form}},
 		} {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
 			}
 		}
+		if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("catch up the recipients of the comment recorded under %s: %v", form, err)
+		}
 		answers := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/agents/"+session+"/answers?since="+since.Format(time.RFC3339), nil, "alice")
+			"/api/v2/agents/"+session+"/answers?from="+from.Format(time.RFC3339), nil, "alice")
 		if answers.Code != http.StatusOK {
 			t.Fatalf("with the comment recorded under %s: answers %d %s, want 200", form, answers.Code, answers.Body.String())
 		}
-		var listed displaymodel.SessionAnswersResponse
-		if err := json.Unmarshal(answers.Body.Bytes(), &listed); err != nil {
-			t.Fatalf("decode the answers: %v", err)
-		}
+		listed := apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, answers)
 		if len(listed.Items) != 1 || listed.Items[0].ID != comment {
 			t.Errorf("with the comment recorded under %s, the answers of %s list %+v, want comment %s alone", form, session, listed.Items, comment)
 		}
@@ -86,7 +90,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect([]string{url})
+	publisher, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -118,7 +122,8 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the queued copy: %v", err)
 	}
-	want := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey("ghost", message.ID+":steer"), subject)
+	want := envoybustest.ForwardMsgID(contracts.AgentSendDedupeKey("ghost",
+		model.CommentMentionIdempotencyKey(message.ID, "session:ghost", "steer", 1)), subject)
 	if got := stored.Header.Get(natsgo.MsgIdHdr); got != want {
 		t.Errorf("the queued copy is stored under %q, want %q, the id the listener's send route gives the same send", got, want)
 	}

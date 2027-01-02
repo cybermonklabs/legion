@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,7 +208,75 @@ func storeExpiryReadAheadMail(t *testing.T, rig *expiryRig, subjects []string) [
 const (
 	busyMinute    = 4_000
 	readRoundTrip = 5 * time.Millisecond
+	readsAtOnce   = 4
 )
+
+type roundTripClock struct {
+	*clocktest.Fake
+	started *atomic.Uint64
+
+	mu   sync.Mutex
+	seen uint64
+	open []time.Time
+	most int
+	last time.Time
+}
+
+func (c *roundTripClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now, started := c.Fake.Now(), c.started.Load()
+	if started == c.seen {
+		return now
+	}
+	c.last = now.Add(readRoundTrip)
+	for ; c.seen < started; c.seen++ {
+		c.open = append(c.open, c.last)
+	}
+	c.most = max(c.most, len(c.open))
+	if oldest := c.open[0]; oldest.After(now) {
+		c.Set(oldest)
+	}
+	c.open = c.open[1:]
+	return c.Fake.Now()
+}
+
+type pacedWalk struct {
+	reads, most, others int
+	took                time.Duration
+	err                 error
+}
+
+func (r *expiryRig) walkAtReadRoundTrips(t *testing.T, proxy *testnats.Proxy, now time.Time) pacedWalk {
+	t.Helper()
+	r.setClock(now)
+	leader := r.leader()
+	defer r.led(leader)
+	began, started, sent := r.reached(now), &leader.expiry.order, len(proxy.Traffic().APIRequests)
+	before := started.Load()
+	paced := &roundTripClock{Fake: clocktest.New(began), started: started, seen: before, last: began}
+	leader.clock = paced
+	err := leader.walkExpiry(testwait.Context(t), began)
+	reads := int(started.Load() - before)
+	return pacedWalk{reads: reads, most: paced.most, others: len(proxy.Traffic().APIRequests) - sent - reads, took: paced.last.Sub(began), err: err}
+}
+
+func (w pacedWalk) open() float64 {
+	return float64(w.reads) * float64(readRoundTrip) / float64(w.took)
+}
+
+func (w pacedWalk) requireReadsOpen(t *testing.T) {
+	t.Helper()
+	if w.most > bus.StoredReadsAtOnce {
+		t.Fatalf("UNKNOWN: the walk had begun up to %d reads when it looked at its clock, more than the %d that the client sends at once, so its clock does not tell how many were open", w.most, bus.StoredReadsAtOnce)
+	}
+	if math.Round(w.open()) < readsAtOnce {
+		t.Fatalf("the walk kept %.2f reads open at once and took %s for %d reads with %s round trips, want %d open at once", w.open(), w.took, w.reads, readRoundTrip, readsAtOnce)
+	}
+	if w.others >= busyMinute {
+		t.Fatalf("the walk's listener sent %d requests beside the walk's %d reads, want fewer than one for each of the %d messages", w.others, w.reads, busyMinute)
+	}
+}
 
 func TestTheExpiryWalkPassesABusyMinuteEachCycle(t *testing.T) {
 	t.Parallel()
@@ -243,11 +313,7 @@ func TestTheExpiryWalkPassesABusyMinuteEachCycle(t *testing.T) {
 	for cycle := 1; cycle <= 2; cycle++ {
 		messages := storeExpiryReadAheadMail(t, rig, subjects)
 		before, old := rig.readPlace(t).Through, rig.aged(t, walkedAge)
-		proxy.SetLatency(readRoundTrip)
-		began := time.Now()
-		walkErr := rig.walkAt(ctx, old)
-		took := time.Since(began)
-		proxy.SetLatency(0)
+		walk := rig.walkAtReadRoundTrips(t, proxy, old)
 		place := rig.readPlace(t).Through
 		passed := 0
 		for _, sequence := range messages {
@@ -255,13 +321,14 @@ func TestTheExpiryWalkPassesABusyMinuteEachCycle(t *testing.T) {
 				passed++
 			}
 		}
-		t.Logf("cycle %d with %s read round trips took %s, passed %d stored messages and moved from %d to %d: %v", cycle, readRoundTrip, took, passed, before, place, walkErr)
+		t.Logf("cycle %d with %s read round trips took %s of the walk's time with %.2f reads open at once, passed %d stored messages and moved from %d to %d: %v", cycle, readRoundTrip, walk.took, walk.open(), passed, before, place, walk.err)
 		if passed < busyMinute {
-			t.Fatalf("cycle %d passed %d stored messages with %s read round trips, want at least %d; checkpoint %d, last message %d, walk error %v", cycle, passed, readRoundTrip, busyMinute, place, messages[len(messages)-1], walkErr)
+			t.Fatalf("cycle %d passed %d stored messages with %s read round trips, want at least %d; checkpoint %d, last message %d, walk error %v", cycle, passed, readRoundTrip, busyMinute, place, messages[len(messages)-1], walk.err)
 		}
-		if walkErr != nil {
-			t.Fatalf("cycle %d: %v", cycle, walkErr)
+		if walk.err != nil {
+			t.Fatalf("cycle %d: %v", cycle, walk.err)
 		}
+		walk.requireReadsOpen(t)
 		if owed := expirySequences(rig.readExpiry(t, stoppedSession).Owed); !slices.Equal(owed, []uint64{oldest}) {
 			t.Fatalf("cycle %d replaced the stopped session's oldest owed message %d with %v", cycle, oldest, owed)
 		}
@@ -291,16 +358,13 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	if observed, err := rig.deps.known.Observe(ctx, untilGiveUp(t)); err != nil || !observed.CaughtUp {
 		t.Fatalf("the known-session copy did not catch up: %+v, %v", observed, err)
 	}
-	proxy.SetLatency(readRoundTrip)
-	began := time.Now()
-	walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge))
-	took := time.Since(began)
-	proxy.SetLatency(0)
+	walk := rig.walkAtReadRoundTrips(t, proxy, time.Now().Add(walkedAge))
 	place := rig.readPlace(t).Through
-	t.Logf("with %s round trips and %d sessions that had read each message, one cycle took %s and stood at %d of %d: %v", readRoundTrip, readers, took, place, last, walkErr)
-	if walkErr != nil || place < last {
-		t.Fatalf("one cycle stood at %d (%v), want it past the last of the %d messages at %d", place, walkErr, busyMinute, last)
+	t.Logf("with %s round trips and %d sessions that had read each message, one cycle took %s of the walk's time with %.2f reads open at once and stood at %d of %d: %v", readRoundTrip, readers, walk.took, walk.open(), place, last, walk.err)
+	if walk.err != nil || place < last {
+		t.Fatalf("one cycle stood at %d (%v), want it past the last of the %d messages at %d", place, walk.err, busyMinute, last)
 	}
+	walk.requireReadsOpen(t)
 	for i := range readers {
 		if record, held := rig.deps.known.Get(reader(i)); !held || record.Expiry != nil {
 			t.Fatalf("the walk recorded %+v for %s, which had read every message", record.Expiry, reader(i))
@@ -547,6 +611,57 @@ func TestAPositionThatGetsNoAnswerDoesNotCountAsNothingRead(t *testing.T) {
 	}
 }
 
+func TestARefusedReadOfAPositionLeavesTheWalkToAnotherListener(t *testing.T) {
+	t.Parallel()
+	const stopped = "ses_expiry_stopped_reader"
+	ctx := testwait.Context(t)
+	seed, public := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.INFO."+bus.Stream+".>")
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
+	var records storedRecords
+	records.follows(stopped, nil, time.Now())
+	fillBuckets(t, testnats.Connect(t, rig.url), records)
+	read := rig.store(t, contracts.LegacyAgentSubject(stopped))
+	rig.storeRaw(t, bus.SessionResumeSubject(stopped), mustJSON(t, bus.SessionResumeRecord{Floor: read, StreamID: rig.streamID(t)}))
+
+	denied := bus.WithEnvironment(testnats.SeedOnly(seed))
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, rig.url, bus.WithKeepInterval(backgroundReadsHeld), denied), rig.url, rig.url, nil, []bus.ConnectOption{denied})
+	refused := unwalkedExpiryRigOn(t, relayRigOver(t, consumers, rig.url, relayPauseFirst, relayPauseMax, nil))
+	now := time.Now().Add(walkedAge)
+	err := refused.walkAt(ctx, now.Add(expiryWalkLease+presenceInterval))
+	if !errors.Is(err, errExpiryPlaceRefused) || !strings.Contains(err.Error(), fmt.Sprintf(": 1 for the message at %d", read)) {
+		t.Fatalf("the walk that may not read a session's position ends with %v, want %v for one session", err, errExpiryPlaceRefused)
+	}
+	requireUnowed := func(when string) {
+		t.Helper()
+		record, found, err := rig.deps.known.Read(ctx, stopped)
+		if err != nil || !found {
+			t.Fatalf("read the record of %s: found %t, %v", stopped, found, err)
+		}
+		if record.Expiry != nil && len(record.Expiry.Owed) > 0 {
+			t.Fatalf("%s %s is owed %v, and it had read the message at %d", when, stopped, expirySequences(record.Expiry.Owed), read)
+		}
+	}
+	requireUnowed("after the refused walk")
+	place := rig.readPlace(t)
+	if place.Through >= read {
+		t.Fatalf("the refused walk passed the message at %d", read)
+	}
+	if err := refused.walkAt(ctx, now.Add(expiryWalkLease+2*presenceInterval)); !errors.Is(err, errExpiryPlaceRefused) {
+		t.Fatalf("the next refused walk ends with %v, want %v", err, errExpiryPlaceRefused)
+	}
+	if again := rig.readPlace(t); again.StoredAt != place.StoredAt {
+		t.Fatalf("the refused walk renewed its lease from %d to %d", place.StoredAt, again.StoredAt)
+	}
+	if err := rig.walkAt(ctx, now.Add(2*expiryWalkLease+3*presenceInterval)); err != nil {
+		t.Fatalf("the walk of a listener with the right, once the lease has ended: %v", err)
+	}
+	if through := rig.readPlace(t).Through; through < read {
+		t.Fatalf("the listener with the right left the walk at %d, want it past the message at %d", through, read)
+	}
+	requireUnowed("after the walk of the listener with the right")
+}
+
 func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	t.Parallel()
 	const sessions, messages, topic = 20, expiryWalkReadAhead + 6, "notifications.team.expiry-stopped-followers"
@@ -564,7 +679,7 @@ func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	}
 	storeForAll := func(i int) uint64 {
 		project := fmt.Sprintf("P%c%c", 'A'+i/26, 'A'+i%26)
-		return rig.storeRaw(t, topic, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), topic, ""))
+		return rig.storeRaw(t, topic, dispatchComment(t, project, "a comment", topic, ""))
 	}
 	var last uint64
 	for i := range messages {
@@ -764,6 +879,33 @@ func expiryWideTopics(count int) []string {
 	return topics
 }
 
+func (r *expiryRig) comeBackUntilItsConsumerIsMade(t *testing.T, back expiryReturn) expiryAnswer {
+	t.Helper()
+	body := r.registration(t, back)
+	return testwait.Until(t, "a registration of "+r.sessionID+" to be answered with its consumer made", func() (expiryAnswer, bool) {
+		recorder := r.send(t, body)
+		if recorder.Code == http.StatusServiceUnavailable {
+			return expiryAnswer{raw: recorder.Body.String()}, false
+		}
+		answer := expiryAnswerOf(t, recorder)
+		if creating := r.deps.consumers.inFlight(r.sessionID); creating != nil {
+			testwait.Receive(t, "the create of the consumer of "+r.sessionID+" to end", creating.done)
+			return answer, false
+		}
+		return answer, r.entry(t, r.sessionID).PromisedStart() == 0
+	})
+}
+
+func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
+	t.Helper()
+	r.sessionID = sessionID
+	answer := r.comeBackUntilItsConsumerIsMade(t, expiryReturn{topics: topics})
+	if answer.start == 0 {
+		t.Fatalf("the registration's answer names no consumer start: %s", answer.raw)
+	}
+	r.resume = answer.start - 1
+}
+
 func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	t.Parallel()
 	const wide, other, otherTopic = "ses_expiry_wide", "ses_expiry_beside_wide", "notifications.team.expiry-beside-wide"
@@ -777,7 +919,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 			rig.join(t, other, otherTopic)
 			rig.leave(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, wide, topics...)
+			rig.joinUntilItsConsumerIsMade(t, wide, topics...)
 			first := rig.store(t, topics[0])
 			if err := rig.walkAt(ctx, rig.aged(t, walkedAge)); err != nil {
 				t.Fatalf("the walk past the first message: %v", err)
@@ -807,7 +949,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	}
 }
 
-func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.T) {
+func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		topics    int
@@ -816,7 +958,7 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
 			rig, proxy := expiryWideRig(t)
 			topics := expiryWideTopics(row.topics)
-			rig.join(t, "ses_expiry_wide", topics...)
+			rig.joinUntilItsConsumerIsMade(t, "ses_expiry_wide", topics...)
 			rig.leave(t)
 			lost := rig.store(t, topics[0])
 			if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
@@ -825,8 +967,32 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 			rig.ageOut(t, lost)
 			rig.storeBeside(t)
 			proxy.SetLatency(row.roundTrip)
-			rig.requireLoss(t, "at the first registration after the loss", expiryReturn{topics: topics, resume: &rig.resume}, lost)
+			back := expiryReturn{topics: topics, resume: &rig.resume, confirms: true}
+			rig.requireLossIn(t, "at the first answer with its consumer made", rig.comeBackUntilItsConsumerIsMade(t, back), lost)
 			proxy.SetLatency(0)
 		})
+	}
+}
+
+func TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage(t *testing.T) {
+	t.Parallel()
+	reads := testnats.StartUnansweredRelayOn(t, testnats.URL(t), storedReads)
+	rig, fake := expiryRelayOn(t, reads.URL()), clocktest.New(time.Now())
+	rig.relays.clock = fake
+	ctx, streamID := testwait.Context(t), rig.streamID(t)
+	next := rig.store(t, "notifications.team.expiry-next")
+	if storedAt := rig.relays.expiryStoredFrom(ctx, streamID, next); storedAt == 0 {
+		t.Fatalf("UNKNOWN: the server answers and the time of the message at %d is not known", next)
+	}
+	reads.Arm(math.MaxInt)
+	before, ended := len(fake.Armed()), make(chan int64, 1)
+	go func() { ended <- rig.relays.expiryStoredFrom(ctx, streamID, next) }()
+	armed := fake.AwaitArmedWhere(t, "the read of the message's time to have its limit", func(armed []time.Time) bool { return len(armed) > before })
+	if limit := fake.Now().Add(time.Second); !slices.ContainsFunc(armed, limit.Equal) {
+		t.Fatalf("the read of the message's time may take until one of %v, want it to end at %v, a second after it began", armed, limit)
+	}
+	fake.Advance(time.Second)
+	if storedAt := testwait.Receive(t, "the read of the message's time to end at its limit", ended); storedAt != 0 {
+		t.Fatalf("the server answered nothing and the message at %d is stored at %d, want no time", next, storedAt)
 	}
 }

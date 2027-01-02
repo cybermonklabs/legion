@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   type Commits,
@@ -17,16 +18,15 @@ import { realClock } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { bodies } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
+import { stoppedWriteNote } from "../../features/writes/keyed-write";
 import { badgeLow } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import {
@@ -332,7 +332,7 @@ test("PriorityControl shows the issue's priority and offers Unset and P0-P3", as
   }
 });
 
-test("the priority list holds a text box that narrows its options to the typed P1, and a pick writes P1", async () => {
+test("the priority list holds a text box that narrows its options to the typed P, and the key 1 writes P1", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 1 });
   const { unmount, user } = renderControl({ priority: 3 });
   try {
@@ -342,9 +342,9 @@ test("the priority list holds a text box that narrows its options to the typed P
     expect(own, "the priority list holds no text box of its own").toHaveLength(1);
     const list = listOf(own[0] as HTMLElement);
     expect(rows(list)).toEqual(["Unset", "P0", "P1", "P2", "✓P3"]);
-    await user.type(own[0] as HTMLElement, "P1");
-    expect(rows(list), `"P1" leaves other options than P1 in the priority list`).toEqual(["P1"]);
-    await user.click(within(list).getByRole("option", { name: "P1" }));
+    await user.type(own[0] as HTMLElement, "P");
+    expect(rows(list), `"P" leaves Unset in the priority list`).toEqual(["P0", "P1", "P2", "✓P3"]);
+    await user.keyboard("1");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
     );
@@ -678,29 +678,32 @@ test("the host's disabled holds the priority's trigger by aria-disabled: it keep
   }
 });
 
-test("a priority the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount, user } = renderControl();
-  try {
-    const list = await openList(user, PRIORITY);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(within(list).getByRole("option", { name: "P0" }));
-    await stopTheLateWrite(queryClient);
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the priority of CORE-1", "saved", {
-        method: "PATCH",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "a priority %s says what its Retry does, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    unmount();
-    queryClient.clear();
-    patchIssue.mockRestore();
+    const { queryClient, unmount, user } = renderControl();
+    try {
+      const list = await openList(user, PRIORITY);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(within(list).getByRole("option", { name: "P0" }));
+      await end(queryClient, patchIssue);
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the priority of CORE-1", "saved", {
+          method: "PATCH",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      queryClient.clear();
+      patchIssue.mockRestore();
+    }
   }
-});
+);
 
 function renderDesign(
   priority: IssuePriority | null,
@@ -755,15 +758,15 @@ test("P0 draws the bars where its page names them, and no chevron where the cont
   }
 });
 
-test("no priority reads No priority in the muted grey, hidden with the chevron below 768 px in a compact head", () => {
+test("no priority in a compact head draws its bars in the muted grey under the name No priority, with no words at any width, its chevron below 768 px", () => {
   const view = renderDesign(null, { compact: true });
   try {
     const control = trigger();
-    expect(control.textContent).toBe("No priority");
-    const words = within(control).getByText("No priority");
-    expect(words.className).toContain("max-md:hidden");
+    expect(control).toHaveAccessibleName(`${PRIORITY} No priority`);
+    expect(control.textContent).toBe("");
+    expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
     const chevron = control.querySelectorAll("svg")[1];
-    expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
+    expect(chevron?.parentElement?.className).toContain("max-md:hidden");
     expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
   } finally {
     view.unmount();
@@ -821,5 +824,106 @@ test("an unset priority's badge says No priority in the muted grey on no fill, u
     expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));
   } finally {
     none.unmount();
+  }
+});
+
+test("PriorityEditor opens and closes with the page's own state and gives the focus back to the page's element", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 0 });
+  function Page() {
+    const [open, setOpen] = useState(false);
+    const [card, setCard] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} ref={setCard} type="button">
+          Card
+        </button>
+        <PriorityControl
+          issueKey={issue.key}
+          onOpenChange={setOpen}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+          restoreFocusTo={() => card}
+        />
+      </>
+    );
+  }
+  const { unmount } = render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Page />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const user = userEvent.setup();
+  try {
+    const card = screen.getByRole("button", { name: "Card" });
+    await user.click(card);
+    const list = openPriorityList() as HTMLElement;
+    expect(rows(list)).toEqual(["Unset", "P0", "P1", "✓P2", "P3"]);
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.getAttribute("aria-keyshortcuts"))
+    ).toEqual([null, "0", "1", "2", "3"]);
+    await user.keyboard("{Escape}");
+    expect(openPriorityList()).toBeNull();
+    expect(card).toHaveFocus();
+    await user.click(card);
+    await user.keyboard("0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+    expect(card).toHaveFocus();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a held priority control does not open by the page, tells the page so, and an open list stays when the control becomes held", async () => {
+  const asked: boolean[] = [];
+  function Page({ held }: { held: boolean }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} type="button">
+          Open
+        </button>
+        <output>{open ? "open" : "closed"}</output>
+        <PriorityControl
+          disabled={held}
+          issueKey={issue.key}
+          onOpenChange={(next) => {
+            asked.push(next);
+            setOpen(next);
+          }}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+        />
+      </>
+    );
+  }
+  const client = new QueryClient();
+  const page = (held: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Page held={held} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const { rerender, unmount } = render(page(true));
+  const pressOpen = () => act(() => screen.getByRole("button", { name: "Open" }).click());
+  try {
+    pressOpen();
+    expect(openPriorityList()).toBeNull();
+    expect(asked).toEqual([false]);
+    expect(screen.getByRole("status")).toHaveTextContent("closed");
+    rerender(page(false));
+    expect(openPriorityList()).toBeNull();
+    pressOpen();
+    expect(openPriorityList()).not.toBeNull();
+    rerender(page(true));
+    expect(openPriorityList()).not.toBeNull();
+    expect(asked).toEqual([false]);
+  } finally {
+    unmount();
   }
 });

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,7 +70,7 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 				t.Fatalf("UNKNOWN: a follow of %s filters on %v, which does not cover %s", row.follow, filter, row.subject)
 			}
 			rig := expiryRigOn(t, expiryRelay(t))
-			if bus.OnEnvoyLane(row.subject) {
+			if copyrules.OnEnvoyLane(row.subject) {
 				addStreamSubject(t, rig.harness.client.JS(), row.subject)
 			}
 			named, follower := rig.as(expiryNamed), rig.as(expiryFollower)
@@ -116,7 +117,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	follower.join(t, follower.sessionID, follow)
 	elsewhere.join(t, elsewhere.sessionID, other)
 	tokenless.join(t, tokenless.sessionID, follow)
-	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	event := dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, privateRecord, "")
 	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
 	sequence := rig.storeRaw(t, privateRecord, event)
 	rig.pass(t, walkedAge)

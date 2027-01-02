@@ -31,9 +31,6 @@ func TestTaskPullAttributionPreservesACheckedHeadsReadInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		t.Fatal(err)
-	}
 	if err := LockPullRequestHead(ctx, tx, head.Repo, head.Number); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +42,7 @@ func TestTaskPullAttributionPreservesACheckedHeadsReadInputs(t *testing.T) {
 		values ($1, $2, $3, 'produce')`, head.Repo, head.Number, issue); err != nil {
 		t.Fatalf("bind the pull request to its task: %v", err)
 	}
-	if err := RecordTaskPullAttribution(ctx, tx, broker, head.Repo, head.Number, issue); err != nil {
+	if _, err := RecordTaskPullAttribution(ctx, tx, broker, head.Repo, head.Number, issue, []string{issue}); err != nil {
 		t.Fatalf("record the task binding's attribution: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

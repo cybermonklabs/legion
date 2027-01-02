@@ -119,7 +119,7 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 		if err := js.DeleteConsumer(bus.Stream, name); err != nil {
 			t.Errorf("delete the session's consumer under the confirm: %v", err)
 		}
-		held.Store(hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + "."))
+		held.Store(hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.SessionBucket))
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

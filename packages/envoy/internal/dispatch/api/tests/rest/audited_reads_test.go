@@ -8,10 +8,11 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,10 +39,10 @@ var auditedReads = []auditedRead{
 		literals:   []string{"'TEST-1'", "null"},
 	},
 	{
-		name:       "an issue's root messages",
-		query:      api.ListIssueRootMessagesQueryForTest,
-		relation:   "messages",
-		index:      "messages_issue_roots",
+		name:       "an issue's message roots",
+		query:      conversations.ListIssueMessageRootsQueryForTest,
+		relation:   "comments",
+		index:      "comments_issue_created",
 		parameters: []string{"text"},
 		literals:   []string{"'TEST-1'"},
 	},
@@ -55,35 +56,35 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's comment thread page",
-		query:      core.CommentThreadPageQueryForTest,
+		query:      conversationkit.CommentThreadPageQueryForTest,
 		relation:   "comments",
 		index:      "comments_issue_created",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "''", "'in'"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0", "''", "'in'", "'legion-daemon:TEST'"},
 	},
 	{
 		name:       "an issue's message thread page",
-		query:      api.MessageThreadPageQueryForTest,
-		relation:   "messages",
-		index:      "messages_issue_roots",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "'in'", "'legion-daemon:TEST'"},
+		query:      conversations.MessageThreadPageQueryForTest,
+		relation:   "comments",
+		index:      "comments_issue_created",
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0", "'in'", "'legion-daemon:TEST'"},
 	},
 	{
 		name:       "an issue's ask thread page, every state",
 		query:      asks.ThreadPageStatements[asks.StateAll],
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0"},
 	},
 	{
 		name:       "an issue's open ask thread page",
 		query:      asks.ThreadPageStatements[asks.StateOpen],
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0"},
 	},
 }
 

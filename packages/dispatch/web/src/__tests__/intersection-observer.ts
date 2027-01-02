@@ -10,6 +10,7 @@ export interface Placement {
 export interface IntersectionControl {
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
+  readonly frame: (element: Element, placement: Placement) => void;
   readonly hide: (element: Element) => void;
   readonly away: (element: Element, screens: number, scroller: Element) => void;
   readonly late: (element: Element) => () => void;
@@ -24,6 +25,8 @@ export function installIntersectionObserver(
 
   class ObserverStub {
     readonly targets = new Set<Element>();
+    readonly crossed = new Map<Element, number>();
+    readonly thresholds: readonly number[];
     readonly callback: IntersectionObserverCallback;
     readonly reach: number;
     readonly root: Element | null;
@@ -33,6 +36,7 @@ export function installIntersectionObserver(
       const margin = /^(-?\d+(?:\.\d+)?)%/.exec(options?.rootMargin ?? "");
       this.reach = margin === null ? 0 : Number(margin[1]) / 100;
       this.root = options?.root instanceof Element ? options.root : null;
+      this.thresholds = [options?.threshold ?? 0].flat();
       live.add(this);
     }
 
@@ -42,6 +46,7 @@ export function installIntersectionObserver(
     }
 
     observe(target: Element): void {
+      if (!this.targets.has(target)) this.crossed.delete(target);
       this.targets.add(target);
       const placement = initial?.(target);
       if (placement !== undefined) {
@@ -98,6 +103,20 @@ export function installIntersectionObserver(
       report(element, undefined, (observer) =>
         observer.root === scroller ? screens <= observer.reach : screens <= 0
       ),
+    frame: (element, placement) => {
+      const height = placement.height ?? 100;
+      const visible = placement.visible ?? height;
+      for (const observer of [...live]) {
+        if (!observer.targets.has(element)) continue;
+        const crossed =
+          visible === 0
+            ? 0
+            : observer.thresholds.filter((threshold) => threshold <= visible / height).length;
+        if (observer.crossed.get(element) === crossed) continue;
+        observer.crossed.set(element, crossed);
+        delivery(observer, element, placement)();
+      }
+    },
     hide: (element) => report(element, { visible: 0 }),
     late: (element) => {
       const queued = [...live]

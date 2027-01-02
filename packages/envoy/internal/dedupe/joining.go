@@ -1,6 +1,7 @@
 package dedupe
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -29,6 +30,7 @@ import (
 type Joining struct {
 	memory *Memory
 	kv     atomic.Pointer[KV]
+	join   sync.RWMutex
 }
 
 // NewJoining makes the Joining ledger of a listener that starts without the listener state bucket,
@@ -38,28 +40,34 @@ func NewJoining(takeoverAfter time.Duration) *Joining {
 }
 
 // Join hands the ledger kv, the machine's KV ledger under the lease the listener joined: every
-// Attempt from here on is kv's, but for a pair the Memory still holds a record of. It is called
-// once.
+// Attempt from here on is kv's, but for a pair the Memory still holds a record of. It waits for
+// every Attempt the Memory is answering, so a pair one of them wrote is one the Memory holds a
+// record of after the join. It is called once.
 func (j *Joining) Join(kv *KV) {
+	j.join.Lock()
+	defer j.join.Unlock()
 	j.kv.Store(kv)
 }
 
 // Attempt is the Memory's before the join. After it, a pair the Memory still holds a record of is
 // answered from it (Delivered or InFlight), and any other pair is the KV ledger's.
-func (j *Joining) Attempt(dedupeKey, sessionID string) (Attempt, error) {
+func (j *Joining) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
+	j.join.RLock()
 	kv := j.kv.Load()
 	if kv == nil {
-		return j.memory.Attempt(dedupeKey, sessionID)
+		defer j.join.RUnlock()
+		return j.memory.Attempt(dedupeKey, sessionID, intended...)
 	}
+	j.join.RUnlock()
 	if attempt, held := j.memory.held(Key{DedupeKey: dedupeKey, SessionID: sessionID}); held {
 		return attempt, nil
 	}
-	return kv.Attempt(dedupeKey, sessionID)
+	return kv.Attempt(dedupeKey, sessionID, intended...)
 }
 
-// Record marks the pair of a Proceed attempt delivered, in the ledger that made the attempt.
-func (j *Joining) Record(attempt Attempt) error {
-	return j.of(attempt).Record(attempt)
+// Record marks the pair of a Proceed attempt delivered, with forwards, in the ledger that made the attempt.
+func (j *Joining) Record(attempt Attempt, forwards ...Forward) error {
+	return j.of(attempt).Record(attempt, forwards...)
 }
 
 // Clear gives up a Proceed attempt, in the ledger that made it.
@@ -70,6 +78,15 @@ func (j *Joining) Clear(attempt Attempt) error {
 // Keep settles a Proceed attempt whose record is to stand, in the ledger that made it.
 func (j *Joining) Keep(attempt Attempt) {
 	j.of(attempt).Keep(attempt)
+}
+
+func (j *Joining) RecordForward(dedupeKey, sessionID string, forward Forward) error {
+	if kv := j.kv.Load(); kv != nil {
+		if _, held := j.memory.held(Key{DedupeKey: dedupeKey, SessionID: sessionID}); !held {
+			return kv.RecordForward(dedupeKey, sessionID, forward)
+		}
+	}
+	return j.memory.RecordForward(dedupeKey, sessionID, forward)
 }
 
 func (j *Joining) of(attempt Attempt) Ledger {

@@ -23,32 +23,14 @@ const (
 	upkeepRecountRetry    = time.Hour
 )
 
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
-
-func lockCounts(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, countsLock); err != nil {
-		return fmt.Errorf("take the counts lock: %w", err)
-	}
-	return nil
-}
-
-func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
+func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fn func(pgx.Tx) error) error {
 	left := deadline.Sub(c.Now())
-	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+coverageRollbackTimeout)
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + setup})
+	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+store.AbortedStatementBound) + "; " + upkeep.EndWithClient
+	tx, err := database.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, setup)
 	if err != nil {
 		return fmt.Errorf("begin and bound the statements and the idle time: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
-	if locked {
-		if err := lockCounts(ctx, tx); err != nil {
-			return err
-		}
-	}
+	defer store.RollbackDetached(ctx, tx)
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -64,14 +46,13 @@ const upkeepMeasureIdleTimeout = 10 * time.Second
 const coverageRefreshBatch = 10
 
 type CountsDeps struct {
-	Store                                    *store.Store
-	Serving                                  <-chan struct{}
-	Clock                                    clock.Clock
-	Logger                                   *slog.Logger
-	recountBound                             time.Duration
-	foldRandom, recountRandom, backoffRandom func() float64
-	waiting                                  func(until time.Time)
-	measuring                                func()
+	Store                     *store.Store
+	Serving                   <-chan struct{}
+	Clock                     clock.Clock
+	Logger                    *slog.Logger
+	recountBound              time.Duration
+	foldRandom, recountRandom func() float64
+	countsHooks
 }
 
 func (d CountsDeps) clock() clock.Clock {
@@ -96,9 +77,6 @@ func orFloat64(random func() float64) func() float64 {
 }
 
 func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
-	if d.waiting != nil {
-		d.waiting(until)
-	}
 	c := d.clock()
 	err := c.Sleep(ctx, max(until.Sub(c.Now()), 0))
 	return err == nil && ctx.Err() == nil
@@ -113,8 +91,32 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	next := c.Now().Add(time.Duration(orFloat64(deps.recountRandom)() * float64(upkeepRecountInterval)))
-	for deps.wait(ctx, next) {
+	gate, err := upkeep.ReadGate(ctx, deps.Store.Pool)
+	folding := err != nil || gate.KeptTriggers
+	nextFold := c.Now().Add(foldGap(orFloat64(deps.foldRandom)))
+	for {
+		due := next
+		if folding && nextFold.Before(due) {
+			due = nextFold
+		}
+		if !deps.wait(ctx, due) {
+			return
+		}
 		started := c.Now()
+		if folding && !nextFold.After(next) {
+			if gate, err := upkeep.ReadGate(ctx, deps.Store.Pool); err == nil && !gate.KeptTriggers {
+				folding = false
+				continue
+			}
+			if err := deps.fold(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				deps.log().Error("dispatch embedqueue: coverage counts fold failed; it runs again at the next period", "error", err)
+			}
+			nextFold = started.Add(foldGap(orFloat64(deps.foldRandom)))
+			continue
+		}
 		active, err := deps.recountUpkeep(ctx)
 		switch {
 		case ctx.Err() != nil:
@@ -131,13 +133,9 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 }
 
 const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
-	components, check_results, handoffs, embedding_queue in access share mode`
-
-const upkeepRecountInputsNoWait = upkeepRecountInputs + ` nowait`
 
 func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, upkeepRecountInputs)
+	return store.ExecLockWait(ctx, tx, upkeep.LockInputs)
 }
 
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
@@ -154,10 +152,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 
 	var measured upkeepRecount
 	var active, counted bool
-	err = countsTransaction(ctx, c, deadline, d.Store, false, func(guard pgx.Tx) error {
-		if _, err := guard.Exec(ctx, upkeep.EndWithClient); err != nil {
-			return err
-		}
+	err = countsTransaction(ctx, c, deadline, d.Store, func(guard pgx.Tx) error {
 		gate, err := upkeep.ReadGateInTx(ctx, guard)
 		if err != nil || !gate.On {
 			return err
@@ -188,18 +183,35 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	}
 
 	for keys := range slices.Chunk(measured.issues, coverageRefreshBatch) {
-		if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
+		if err := countsTransaction(ctx, c, deadline, d.Store, func(tx pgx.Tx) error {
 			return repairUpkeepIssues(ctx, tx, keys, measured.activatedAt)
 		}); err != nil {
 			return active, fmt.Errorf("repair issue coverage state: %w", err)
 		}
 	}
-	for keys := range slices.Chunk(measured.windows, coverageStatementRows) {
-		if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
-			return repairUpkeepWindowAges(ctx, tx, keys, measured.activatedAt)
-		}); err != nil {
-			return active, fmt.Errorf("repair stored window ages: %w", err)
+	repairWindows := func(windows []upkeep.WindowKey, rows int, repair func(context.Context, pgx.Tx, []upkeep.WindowKey, time.Time) error) error {
+		for keys := range slices.Chunk(windows, rows) {
+			if err := countsTransaction(ctx, c, deadline, d.Store, func(tx pgx.Tx) error {
+				return repair(ctx, tx, keys, measured.activatedAt)
+			}); err != nil {
+				return fmt.Errorf("repair stored window ages: %w", err)
+			}
 		}
+		return nil
+	}
+	var queued, aged []upkeep.WindowKey
+	for _, window := range measured.windows {
+		if window.Queued {
+			queued = append(queued, window)
+		} else {
+			aged = append(aged, window)
+		}
+	}
+	if err := repairWindows(queued, commitChunkRows, settleQueuedWindows); err != nil {
+		return active, err
+	}
+	if err := repairWindows(aged, coverageStatementRows, refreshWindowAges); err != nil {
+		return active, err
 	}
 	d.log().Info("dispatch embedqueue: upkeep recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return active, nil
@@ -221,23 +233,16 @@ type upkeepRecount struct {
 
 func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time, c clock.Clock) (upkeepRecount, error) {
 	var measured upkeepRecount
-	begin := "begin isolation level repeatable read read only; " +
-		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout) + "; " + upkeep.EndWithClient
-	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+	settings := store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout) + "; " + upkeep.EndWithClient
+	tx, err := d.Store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, settings)
 	if err != nil {
 		return measured, err
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
-	if _, err := tx.Exec(ctx, upkeepRecountInputsNoWait); err != nil {
+	defer store.RollbackDetached(ctx, tx)
+	if _, err := tx.Exec(ctx, upkeep.LockInputs+` nowait`); err != nil {
 		return measured, err
 	}
-	if d.measuring != nil {
-		d.measuring()
-	}
+	d.runAfterRecountInputsLocked()
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil || !gate.On {
 		return measured, err
@@ -269,7 +274,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := probe.Exec(ctx, store.PlanByKey); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -326,50 +331,68 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)
 }
 
-func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
-	if err := lockRecountInputs(ctx, tx); err != nil {
+func refreshWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
+	kinds, ids, err := lockRecountedWindows(ctx, tx, keys, at)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
-	kinds, ids := make([]string, len(keys)), make([]string, len(keys))
-	for i, key := range keys {
-		kinds[i], ids[i] = key.Kind, key.ID
-	}
-	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
-	if err != nil || len(kept) == 0 {
+	_, err = tx.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids)
+	return err
+}
+
+func settleQueuedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
+	kinds, ids, err := lockRecountedWindows(ctx, tx, keys, at)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
-	kinds, ids = keepOnly(kinds, kept), keepOnly(ids, kept)
-	same, err := sameUpkeepActivation(ctx, tx, at)
-	if err != nil || !same {
-		return err
-	}
-	if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
-		return err
-	}
-	if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update embeddings e
+	for _, statement := range []string{
+		`update embeddings e
 		set text_snapshot = q.text_snapshot, content_hash = q.content_hash, covers = q.covers,
 			project_key = q.project_key, pending_since = q.pending_since
 		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
 		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
 		and e.embedding is not null and e.embedded_hash = q.content_hash
-		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`, kinds, ids); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from embedding_queue q using embeddings e,
+		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`,
+		`delete from embedding_queue q using embeddings e,
 		unnest($1::text[], $2::text[]) k(kind, id)
 		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash`, kinds, ids); err != nil {
-		return err
+		and e.embedding is not null and e.embedded_hash = q.content_hash`,
+		upkeep.RefreshWindowAges,
+	} {
+		if _, err := tx.Exec(ctx, statement, kinds, ids); err != nil {
+			return err
+		}
 	}
-	_, err = tx.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids)
-	return err
+	return nil
+}
+
+func lockRecountedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) (kinds, ids []string, err error) {
+	if err := lockRecountInputs(ctx, tx); err != nil {
+		return nil, nil, err
+	}
+	kinds, ids = make([]string, len(keys)), make([]string, len(keys))
+	for i, key := range keys {
+		kinds[i], ids[i] = key.Kind, key.ID
+	}
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
+	if err != nil || len(kept) == 0 {
+		return nil, nil, err
+	}
+	kinds, ids = keepOnly(kinds, kept), keepOnly(ids, kept)
+	if same, err := sameUpkeepActivation(ctx, tx, at); err != nil || !same {
+		return nil, nil, err
+	}
+	if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
+		return nil, nil, err
+	}
+	if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
+		return nil, nil, err
+	}
+	return kinds, ids, nil
 }

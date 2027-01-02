@@ -1,7 +1,8 @@
 import { type MouseEvent, useCallback, useContext } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { dispatchOrigins } from "../../api/origins";
-import { isPlainClick, opensInThisTab } from "./picture-lightbox";
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
+import { downloadsFile } from "./file-address";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
 
 const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;
@@ -16,7 +17,7 @@ export function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
-      if (!opensInThisTab(anchor)) return;
+      if (!opensInThisTab(anchor) || downloadsFile(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();

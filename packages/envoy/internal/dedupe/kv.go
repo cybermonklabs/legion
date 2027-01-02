@@ -16,12 +16,49 @@ import (
 const (
 	stateAttempted = "attempted"
 	stateDelivered = "delivered"
+	stateCleared   = "cleared"
 )
 
 type kvRecord struct {
-	State string `json:"state"`
-	Boot  string `json:"boot"`
-	At    int64  `json:"at"`
+	State    string      `json:"state"`
+	Boot     string      `json:"boot"`
+	At       int64       `json:"at"`
+	Forwards []kvForward `json:"forwards,omitempty"`
+	Intended []kvForward `json:"intended,omitempty"`
+}
+
+type kvForward struct {
+	Digest   []byte `json:"digest"`
+	Holder   string `json:"holder"`
+	Sequence uint64 `json:"sequence"`
+	MsgID    string `json:"msg_id,omitempty"`
+}
+
+func (r kvRecord) forwards() []Forward {
+	return readForwards(r.Forwards)
+}
+
+func (r kvRecord) intended() []Forward {
+	if len(r.Intended) == 0 {
+		return nil
+	}
+	return readForwards(r.Intended)
+}
+
+func readForwards(stored []kvForward) []Forward {
+	forwards := make([]Forward, 0, len(stored))
+	for _, forward := range stored {
+		forwards = append(forwards, Forward{Digest: string(forward.Digest), Holder: forward.Holder, Sequence: forward.Sequence, MsgID: forward.MsgID})
+	}
+	return forwards
+}
+
+func kvForwards(forwards []Forward) []kvForward {
+	stored := make([]kvForward, 0, len(forwards))
+	for _, forward := range forwards {
+		stored = append(stored, kvForward{Digest: []byte(forward.Digest), Holder: forward.Holder, Sequence: forward.Sequence, MsgID: forward.MsgID})
+	}
+	return stored
 }
 
 const kvAttemptRaces = 4
@@ -83,8 +120,8 @@ func (l *KV) Key(dedupeKey, sessionID string) string {
 	return l.prefix + digest(dedupeKey) + "." + bus.SessionKeyToken(sessionID)
 }
 
-func (l *KV) value(state string) []byte {
-	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli()})
+func (l *KV) value(state string, intended ...Forward) []byte {
+	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Intended: kvForwards(intended)})
 	return value
 }
 
@@ -94,22 +131,22 @@ func (l *KV) value(state string) []byte {
 // kept and younger than AttemptedAge), and taken over otherwise; attempted by a boot GoneBoot
 // reports gone is taken over at once when that boot can settle nothing more, and Deferred for as
 // long as GoneBoot says it is still settling; attempted by another boot (or a record this build
-// cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older
-// is taken over with Update at its revision, which is Proceed. Two Attempts of this process for
-// one pair run one after the other.
-func (l *KV) Attempt(dedupeKey, sessionID string) (Attempt, error) {
+// cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older, or cleared, is taken over
+// with Update at its revision, which is Proceed. An attempted record names the forwards intended for the pair, and a take-over
+// answers those of the record it took over as InDoubt. Two Attempts of this process for one pair run one after the other.
+func (l *KV) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	writing := l.claim(pair)
-	attempt, err := l.attempt(pair, l.Key(dedupeKey, sessionID))
+	attempt, err := l.attempt(pair, l.Key(dedupeKey, sessionID), intended)
 	l.release(pair, attempt, writing)
 	return attempt, err
 }
 
-func (l *KV) attempt(pair Key, key string) (Attempt, error) {
+func (l *KV) attempt(pair Key, key string, intended []Forward) (Attempt, error) {
 	for range kvAttemptRaces {
-		revision, err := l.bucket().Create(key, l.value(stateAttempted))
+		revision, err := l.bucket().Create(key, l.value(stateAttempted, intended...))
 		if err == nil {
-			return Attempt{Verdict: Proceed, pair: pair, key: key, revision: revision}, nil
+			return Attempt{Verdict: Proceed, pair: pair, key: key, revision: revision, intended: intended}, nil
 		}
 		if !bus.IsCASConflict(err) {
 			return Attempt{}, fmt.Errorf("create delivery record %s: %w", key, err)
@@ -121,12 +158,14 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 		if err != nil {
 			return Attempt{}, fmt.Errorf("read delivery record %s: %w", key, err)
 		}
-		if verdict, retryIn, holds := l.judge(pair, entry); holds {
-			return Attempt{Verdict: verdict, RetryIn: retryIn, pair: pair, key: key}, nil
+		verdict, retryIn, forwards, inDoubt, holds := l.judge(pair, entry)
+		if holds {
+			return Attempt{Verdict: verdict, RetryIn: retryIn, Forwards: forwards, pair: pair, key: key}, nil
 		}
-		revision, err = l.bucket().Update(key, l.value(stateAttempted), entry.Revision())
+		named := withIntended(inDoubt, intended...)
+		revision, err = l.bucket().Update(key, l.value(stateAttempted, named...), entry.Revision())
 		if err == nil {
-			return Attempt{Verdict: Proceed, pair: pair, key: key, revision: revision}, nil
+			return Attempt{Verdict: Proceed, InDoubt: inDoubt, pair: pair, key: key, revision: revision, intended: named}, nil
 		}
 		if !bus.IsCASConflict(err) {
 			return Attempt{}, fmt.Errorf("take over delivery record %s: %w", key, err)
@@ -135,7 +174,7 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 	return Attempt{}, fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
 }
 
-func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, holds bool) {
+func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, forwards, inDoubt []Forward, holds bool) {
 	age := l.cfg.Now().Sub(entry.Created())
 	var record kvRecord
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
@@ -143,16 +182,21 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	}
 	switch {
 	case record.State == stateDelivered:
-		return Delivered, 0, deliveredStops(age)
+		if record.At != 0 {
+			age = l.cfg.Now().Sub(time.UnixMilli(record.At))
+		}
+		return Delivered, 0, record.forwards(), nil, deliveredStops(age)
+	case record.State == stateCleared:
+		return Deferred, 0, nil, record.intended(), false
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
-		return InFlight, 0, l.holds(pair, entry.Revision())
+		return InFlight, 0, nil, record.intended(), l.holds(pair, entry.Revision())
 	}
 	if record.State == stateAttempted && record.Boot != "" && l.cfg.GoneBoot != nil {
 		if gone, settling := l.cfg.GoneBoot(record.Boot); gone {
-			return Deferred, settling, settling > 0
+			return Deferred, settling, nil, record.intended(), settling > 0
 		}
 	}
-	return Deferred, l.cfg.TakeoverAfter - age, age < l.cfg.TakeoverAfter
+	return Deferred, l.cfg.TakeoverAfter - age, nil, record.intended(), age < l.cfg.TakeoverAfter
 }
 
 func (l *KV) claim(pair Key) chan struct{} {
@@ -210,14 +254,16 @@ func (l *KV) sweepLocked(now time.Time) {
 	}
 }
 
-// Record writes the pair's delivered record with Put, over whatever the key holds. A record the
-// bucket does not take keeps the attempt (Keep): the pair was delivered, and a repeat of the
-// message within AttemptedAge is not delivered again.
-func (l *KV) Record(attempt Attempt) error {
+// Record writes the pair's delivered record with forwards in one write, at attempt's revision or,
+// when another writer has written the key since, at that writer's revision, keeping the forwards of
+// a delivered record it finds there, so a late Record drops no forward another pod recorded. A
+// record the bucket does not take keeps the attempt (Keep): the pair was delivered, and a repeat
+// within AttemptedAge is not delivered again.
+func (l *KV) Record(attempt Attempt, forwards ...Forward) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
-	if _, err := l.bucket().Put(attempt.key, l.value(stateDelivered)); err != nil {
+	if err := l.recordDelivered(attempt, forwards); err != nil {
 		l.Keep(attempt)
 		return fmt.Errorf("record delivery %s: %w", attempt.key, err)
 	}
@@ -225,16 +271,81 @@ func (l *KV) Record(attempt Attempt) error {
 	return nil
 }
 
-// Clear gives the attempt up in this process and deletes the pair's record at the revision
-// attempt wrote, so a record another process has written since (a take-over, a delivery) stays. A
-// delete the bucket refuses leaves the record, which this process's next Attempt for the pair
-// takes over.
+func (l *KV) recordDelivered(attempt Attempt, forwards []Forward) error {
+	revision, earlier := attempt.revision, []Forward(nil)
+	for range kvAttemptRaces {
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: kvForwards(withForward(earlier, forwards...))})
+		if err != nil {
+			return err
+		}
+		if revision == 0 {
+			_, err = l.bucket().Create(attempt.key, value)
+		} else {
+			_, err = l.bucket().Update(attempt.key, value, revision)
+		}
+		if !bus.IsCASConflict(err) {
+			return err
+		}
+		entry, err := l.bucket().Get(attempt.key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			revision, earlier = 0, nil
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var record kvRecord
+		revision, earlier = entry.Revision(), nil
+		if json.Unmarshal(entry.Value(), &record) == nil && record.State == stateDelivered {
+			earlier = record.forwards()
+		}
+	}
+	return fmt.Errorf("changed by another writer at each of %d tries", kvAttemptRaces)
+}
+
+func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {
+	key := l.Key(dedupeKey, sessionID)
+	for range kvAttemptRaces {
+		entry, err := l.bucket().Get(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read delivery record %s: %w", key, err)
+		}
+		var record kvRecord
+		if json.Unmarshal(entry.Value(), &record) != nil || record.State != stateDelivered {
+			return nil
+		}
+		record.Forwards, record.At = kvForwards(withForward(record.forwards(), forward)), l.cfg.Now().UnixMilli()
+		value, err := json.Marshal(record)
+		if err != nil {
+			return fmt.Errorf("encode delivery record %s: %w", key, err)
+		}
+		if _, err = l.bucket().Update(key, value, entry.Revision()); err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record a forward in delivery record %s: %w", key, err)
+		}
+	}
+	return fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
+}
+
+// Clear gives the attempt up in this process and deletes the pair's record at the revision attempt wrote, or marks it cleared with its forwards
+// when it took forwards over in doubt, so any boot's next Attempt takes them over at once; a record another process has written since (a
+// take-over, a delivery) stays, and one the bucket refuses to change is one this process's next Attempt for the pair takes over.
 func (l *KV) Clear(attempt Attempt) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
 	l.forget(attempt)
-	err := l.bucket().Delete(attempt.key, nats.LastRevision(attempt.revision))
+	var err error
+	if len(attempt.InDoubt) > 0 {
+		_, err = l.bucket().Update(attempt.key, l.value(stateCleared, attempt.intended...), attempt.revision)
+	} else {
+		err = l.bucket().Delete(attempt.key, nats.LastRevision(attempt.revision))
+	}
 	if err == nil || bus.IsCASConflict(err) {
 		return nil
 	}

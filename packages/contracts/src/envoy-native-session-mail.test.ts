@@ -113,6 +113,21 @@ describe("live_copies", () => {
       expect(mail.encodeSessionLiveCopy(decoded.mailbox_id, sent)).toEqual(vector.written as never);
     });
   }
+  test("the headers for fan-out and the read service are passed over", () => {
+    const read = liveCopies.filter((vector) => !vector.refused);
+    expect(read.length).toBeGreaterThan(0);
+    for (const { name, session = "", headers = [], body } of read) {
+      const more: typeof headers = [
+        ...headers,
+        ["Envoy-Log-Time", "1"],
+        ["Envoy-Change", "2"],
+        ["Envoy-First-Subject", "notifications.agent.ses_b"],
+      ];
+      expect(mail.decodeSessionLiveCopy(session, more, body), name).toEqual(
+        mail.decodeSessionLiveCopy(session, headers, body)
+      );
+    }
+  });
 });
 
 const request_id = "0123456789abcdef0123456789abcdef";
@@ -152,6 +167,7 @@ test("an encoder refuses what its decoder refuses", () => {
   expect(refused({ request_id: "x" })).toContain("request_id");
   expect(refused({ log_id: "" })).toContain("log_id");
   expect(refused({ places: new Map([["a.b", place]]) })).toContain("session id");
+  expect(refused({ places: new Map([["ses_\ud800", place]]) })).toContain("lone surrogate");
   expect(refused({ places: new Map([["ses_a", { ...place, log_seq: 0n }]]) })).toBeUndefined();
   expect(refused({ places: new Map([["ses_a", { ...place, seq: 0n }]]) })).toContain("seq of 0");
   expect(refused({ places: new Map([["ses_a", { ...place, seq: 2n ** 53n }]]) })).toBeDefined();

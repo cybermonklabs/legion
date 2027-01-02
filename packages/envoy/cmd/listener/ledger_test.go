@@ -93,7 +93,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 
 	var podAForwards int
 	podA := forwardOn(harness.config, &podAForwards)
-	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Data: data})
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: item.Topic, Data: data})
 	podA.roleForwards.settled(t)
 	if podAForwards != 1 {
 		t.Fatalf("pod A forwarded %d times, want 1", podAForwards)
@@ -106,7 +106,7 @@ func TestAPodTakingOverDoesNotForwardARoleMessageTheOldPodDelivered(t *testing.T
 	podBConfig.ledger = testDeliveryLedger(t, harness.client.Conn, "test-machine", "boot-pod-b")
 	var podBForwards int
 	podB := forwardOn(podBConfig, &podBForwards)
-	coreNATSDeliveryHandler(podB)(&natsgo.Msg{Data: data})
+	coreNATSDeliveryHandler(podB)(&natsgo.Msg{Subject: item.Topic, Data: data})
 	podB.roleForwards.settled(t)
 	if podBForwards != 0 {
 		t.Fatalf("pod B forwarded the role message %d times, want none: pod A's delivered record is the machine's", podBForwards)
@@ -146,15 +146,20 @@ type unavailableLedger struct{}
 
 var errLedgerDown = errors.New("nats: timeout")
 
-func (unavailableLedger) Attempt(string, string) (dedupe.Attempt, error) {
+func (unavailableLedger) Attempt(string, string, ...dedupe.Forward) (dedupe.Attempt, error) {
 	return dedupe.Attempt{}, errLedgerDown
 }
 
 // Record and Clear of an attempt that holds nothing touch no bucket, as dedupe.KV's do; Keep
 // touches no bucket at all.
-func (unavailableLedger) Record(attempt dedupe.Attempt) error { return heldOnly(attempt) }
-func (unavailableLedger) Clear(attempt dedupe.Attempt) error  { return heldOnly(attempt) }
-func (unavailableLedger) Keep(dedupe.Attempt)                 {}
+func (unavailableLedger) Record(attempt dedupe.Attempt, _ ...dedupe.Forward) error {
+	return heldOnly(attempt)
+}
+func (unavailableLedger) Clear(attempt dedupe.Attempt) error { return heldOnly(attempt) }
+func (unavailableLedger) Keep(dedupe.Attempt)                {}
+func (unavailableLedger) RecordForward(string, string, dedupe.Forward) error {
+	return errLedgerDown
+}
 
 func heldOnly(attempt dedupe.Attempt) error {
 	if attempt.Verdict != dedupe.Proceed {
@@ -235,7 +240,7 @@ func TestAFanoutRefusalIsReportedAtTheStreamsLastDeliveryWhateverTheLedgerAnswer
 	deliver := func(t *testing.T, r *rig, delivered uint64) string {
 		t.Helper()
 		msg, settlement := ledgerTestMessage(t, r.harness.client.Conn, marshalListenerEnvelope(t, r.item))
-		listenerDeliveryHandler(r.cfg)(deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: context.Background(),
+		listenerDeliveryHandler(r.cfg)(deliveryMessage{frame: checkedStoredFrame(t, msg.Subject, msg.Data), mode: durableDelivery, msg: msg, ctx: context.Background(),
 			metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Sequence: natsgo.SequencePair{Stream: 1, Consumer: delivered}}})
 		return settlement(t)
 	}
@@ -345,6 +350,37 @@ func TestAnUnavailableLedgerLetsTheRoleLaneForwardToTheHolder(t *testing.T) {
 	noException(t, probe)
 }
 
+type unwritableLedger struct{ dedupe.Ledger }
+
+func (unwritableLedger) Record(dedupe.Attempt, ...dedupe.Forward) error { return errLedgerDown }
+
+func (unwritableLedger) RecordForward(string, string, dedupe.Forward) error { return errLedgerDown }
+
+func TestARoleForwardWhoseDeliveredRecordCouldNotBeWrittenLogsOneWarn(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role, holder = "ledger-unwritable", "ses_ledger_unwritable_holder"
+	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
+	cfg := harness.config
+	cfg.ledger = unwritableLedger{Ledger: dedupe.NewMemory(testLedgerTakeoverAfter)}
+	cfg = wireTestRoleForwarder(t, cfg)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "ledger-unwritable-"+id.New())
+	item.Payload = `{"type":"worker-queued"}`
+
+	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+	cfg.roleForwards.settled(t)
+	if count := storedForwards(t, harness.client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("UNKNOWN: the stream holds %d messages for the holder, want the one forward", count)
+	}
+	logs := harness.logs.String()
+	if got := strings.Count(logs, `"operation":"record"`); got != 1 {
+		t.Fatalf("UNKNOWN: logged %d failed records of the forward's attempt, want 1:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, `"msg":"`+ledgerUnavailableLine+`"`); got != 1 {
+		t.Fatalf("logged %d %q WARNs for one forward whose delivered record could not be written, want 1:\n%s", got, ledgerUnavailableLine, logs)
+	}
+}
+
 // A role message another pod of the machine is attempting for its holder, an attempt younger than
 // its takeover age whose forward may still land, is skipped on the role lane, which retries nothing
 // (ledgerAttempt): a forward from this pod as well would send the holder a second copy. Nothing is
@@ -392,11 +428,11 @@ type failingOnceLedger struct {
 	failed atomic.Bool
 }
 
-func (l *failingOnceLedger) Attempt(dedupeKey, sessionID string) (dedupe.Attempt, error) {
+func (l *failingOnceLedger) Attempt(dedupeKey, sessionID string, intended ...dedupe.Forward) (dedupe.Attempt, error) {
 	if l.failed.CompareAndSwap(false, true) {
 		return dedupe.Attempt{}, errLedgerDown
 	}
-	return l.Ledger.Attempt(dedupeKey, sessionID)
+	return l.Ledger.Attempt(dedupeKey, sessionID, intended...)
 }
 
 // A durable message whose ledger call failed while the ledger's connection was reconnecting is
@@ -473,7 +509,7 @@ func TestAnAgentMessageThisListenerHandsToNobodyIsAckedWithoutAskingTheLedger(t 
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(recipient.sessionID), "unasked-"+recipient.sessionID)
 		msg, settlement := ledgerTestMessage(t, harness.client.Conn, marshalListenerEnvelope(t, item))
 		warned := strings.Count(harness.logs.String(), ledgerUnavailableLine)
-		deliver(deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, ctx: context.Background()})
+		deliver(deliveryMessage{frame: checkedStoredFrame(t, msg.Subject, msg.Data), mode: durableDelivery, msg: msg, ctx: context.Background()})
 		if got := settlement(t); got != "+ACK" {
 			t.Errorf("%s: settlement = %q, want an ack with no %s retry", recipient.sessionID, got, durableRetryDelay)
 		}

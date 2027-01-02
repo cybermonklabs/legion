@@ -1,0 +1,25 @@
+-- pgmigrate:non-transactional
+-- 20261231091854_merge_bot_stagings_members.up.sql
+--
+-- The index behind the merge bot's read of each pull request's retry deadline at its head
+-- (mergebotstore.stagingMemberCooldownsQuery), which runs for every open pull request each time
+-- the bot records a group, and for the members of each staging it starts. The read finds the
+-- stagings that held a pull request at a head with members @> '[{"number":…,"head":…}]', which
+-- without this index walks every ended staging of the repository: 18 s for 1,200 pull requests
+-- at 5,000 stagings, against the role's 30 s statement bound. With it the read took 16 ms at
+-- 20,000 stagings. The test of a split's result (mergebotstore.stagingResult) uses it too.
+--
+-- It is a performance index: no constraint or later migration depends on it, and the reads stay
+-- right without it, only slower. On a database whose merge_bot_stagings is larger than the run
+-- builds in place, the run records the build as owed, and the background job of a process whose
+-- roles include `worker` builds it once the process serves (store/background-index-builds.md).
+--
+-- It is built `concurrently`, outside the runner's transaction, because every staging the bot
+-- starts or ends writes merge_bot_stagings: a concurrent build takes SHARE UPDATE EXCLUSIVE, which
+-- no ordinary read or write waits on.
+--
+-- fastupdate is off, so each write puts its entries in the index at once. With it on, rows written
+-- since the last vacuum wait in the index's pending list, which every read scans in full, and the
+-- planner then reads the whole table instead of the index, as it did for 20,000 such rows.
+create index concurrently if not exists merge_bot_stagings_members
+    on merge_bot_stagings using gin (members jsonb_path_ops) with (fastupdate = off);

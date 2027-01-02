@@ -5,11 +5,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
+build_files=(build patch-sha256 module-sum reverted)
+build_vars=(ENVOY_FORCED_ORDER_BUILD ENVOY_FORCED_ORDER_PATCH_SHA256 ENVOY_FORCED_ORDER_MODULE_SUM ENVOY_FORCED_ORDER_REVERTED)
 
 die() {
   echo "forced-order.sh: $*" >&2
   exit 1
 }
+
+plan=""
+plan_value() { sed -n "s/^$1: //p" <<<"$plan"; }
 
 go_seconds() {
   local rest=$1 seconds=0
@@ -26,7 +31,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-run <pattern> | -tests <prefix> | -tests <test>/<subtest path>] [-count <n>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29 | -build linked|without-fix] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <empty dir>" >&2
   exit 2
 }
@@ -35,14 +40,13 @@ module="$envoy"
 server=""
 output=""
 drops=()
-run=""
-count=1
 preparing=""
 prepare=""
-tests=""
+tests=TestForcedOrder
 race=-race
 build_only=""
 binaries=""
+which_build=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -57,6 +61,15 @@ while [ $# -gt 0 ]; do
       server="$2"
       shift 2
       ;;
+    -build)
+      [ $# -ge 2 ] || usage
+      case "$2" in
+        linked | without-fix) ;;
+        *) die "-build '$2' names neither build of the two-build window: give linked or without-fix" ;;
+      esac
+      which_build="$2"
+      shift 2
+      ;;
     -drop)
       [ $# -ge 2 ] || usage
       drops+=("$2")
@@ -66,24 +79,6 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
-      shift 2
-      ;;
-    -run)
-      [ $# -ge 2 ] || usage
-      [ -n "$2" ] || die "-run '' selects no test: give a pattern that starts with ^TestForcedOrder, or leave -run out for every forced-order test"
-      case "$2" in
-        '^TestForcedOrder'*) ;;
-        *) die "-run $2 does not start with ^TestForcedOrder, so it could select a test that holds nothing" ;;
-      esac
-      run="$2"
-      shift 2
-      ;;
-    -count)
-      [ $# -ge 2 ] || usage
-      case "$2" in
-        '' | *[!0-9]* | 0*) die "-count '$2' is no whole number of 1 or more" ;;
-      esac
-      count="$2"
       shift 2
       ;;
     -prepare)
@@ -129,18 +124,6 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ -n "$run" ] && [ -n "$tests" ]; then
-  die "-run and -tests both select tests: give one of them"
-fi
-tests="${tests:-TestForcedOrder}"
-ran_test="^$tests"'[^/]*$'
-not_ran="no $tests test of the package ran: each skipped, or none matched"
-if [ -n "$run" ] && [ "$run" != "^$tests" ]; then
-  not_ran="-run $run selected no test of the package that ran"
-  case "$run" in
-    */*) ran_test="^$tests"'[^/]*/' ;;
-  esac
-fi
 if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
@@ -159,9 +142,14 @@ fi
   die "-compile, -build-only and -binaries are three runs: give one of them"
 [ -z "$build_only" ] || [ -z "$binaries" ] ||
   die "-build-only and -binaries are two runs: build the test binaries with one and run them with the other"
+[ -z "$which_build" ] || [ -z "$server" ] ||
+  die "-server $server runs a stock release, outside the two-build window, so it takes no -build"
+[ -z "$which_build" ] || { [ -z "$output" ] && [ -z "$preparing" ]; } ||
+  die "-build hands its build to the run, or to the -build-only directory -binaries runs, so -compile and -prepare take none"
+unset "${build_vars[@]}"
 if [ -n "$binaries" ]; then
-  [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
-    die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
+  [ -z "$server" ] && [ -z "$which_build" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
+    die "-binaries runs test binaries built already: -server, -build, -drop and -norace belong to the -build-only run that built them"
   if [ -n "${TEST_SRCDIR:-}" ]; then
     if [[ $binaries != /* ]]; then
       binaries="$TEST_SRCDIR/_main/$binaries"
@@ -171,8 +159,29 @@ if [ -n "$binaries" ]; then
     unset RUNNER_TEMP
   fi
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
+  if [ -f "$binaries/plan" ]; then plan="$(cat "$binaries/plan")"; fi
+  [ -f "$binaries/manifest" ] || [ "$(plan_value window)" != closed ] ||
+    die "-binaries $binaries holds no build: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs"
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
+  [ -n "$plan" ] || [ ! -f "$binaries/build" ] ||
+    die "-binaries $binaries holds a build value and no plan, which says what identity its build records: build it again with -build-only"
+  recorded=()
+  if [ "$(plan_value window)" = open ]; then
+    recorded=(build)
+    if grep -qx without-fix "$binaries/build" 2>/dev/null; then
+      case "$(plan_value without-fix)" in
+        reverse-member) recorded+=(patch-sha256) ;;
+        last-release) recorded+=(module-sum) ;;
+        reverted-release) recorded+=(module-sum reverted) ;;
+        *) die "-binaries $binaries holds a build without the fix made by $(plan_value without-fix), which forced-order.sh does not make" ;;
+      esac
+    fi
+  fi
+  for file in ${recorded[@]+"${recorded[@]}"}; do
+    [ -s "$binaries/$file" ] ||
+      die "-binaries $binaries holds no $file, which the build its plan decides records: build it again with -build-only"
+  done
 fi
 top_pattern="^$tests"
 run_pattern="^$tests"
@@ -184,10 +193,6 @@ if [[ $tests == */* ]]; then
     run_pattern+="/^$subtest\$"
   done
 fi
-if [[ $tests == */* ]]; then
-  ran_test="^$tests(/.*)?\$"
-fi
-run="${run:-$run_pattern}"
 timeout="${GO_TEST_TIMEOUT:-10m}"
 deadline_margin=60
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
@@ -244,7 +249,11 @@ follow() {
   {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
-      jq --unbuffered -nRj --arg tests "$tests" --arg ran_test "$ran_test" --arg not_ran "$not_ran" '
+      jq --unbuffered -nRj --arg tests "$tests" '
+        def selected($name):
+          if $tests | contains("/") then $name == $tests or ($name | startswith($tests + "/"))
+          else $name | test("^" + $tests + "[^/]*$") end;
+
         def start_line: if .open_source == null then "" else "\n" end;
 
         # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -269,12 +278,12 @@ follow() {
                 | ($event.Output // "") as $output
                 | if $package == "" then emit($output; $package)
                   elif ($event.Action == "pass" or $event.Action == "fail")
-                    and ($event.Test // "" | test($ran_test)) then
+                    and selected($event.Test // "") then
                     .ran[$package] = true | emit($output; $package)
                   elif $event.Action == "output" and $event.Test == null
                     and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                     .refused += [$package]
-                    | emit("FAIL\t\($package)\t(forced-order.sh: \($not_ran))\n"; null)
+                    | emit("FAIL\t\($package)\t(forced-order.sh: no \($tests) test of the package ran: each skipped, or none matched)\n"; null)
                   else emit($output; $package) end
               end
           end;
@@ -311,7 +320,12 @@ if [ -n "$binaries" ]; then
   done
   ENVOY_FORCED_ORDER_NATS_VERSION="$(cat "$binaries/nats-version")"
   export ENVOY_FORCED_ORDER_NATS_VERSION
-  echo "forced-order.sh: test binaries of nats-server $ENVOY_FORCED_ORDER_NATS_VERSION, hooked, from $binaries, in $module" >&2
+  for i in "${!build_files[@]}"; do
+    if [ -f "$binaries/${build_files[$i]}" ]; then
+      export "${build_vars[$i]}=$(cat "$binaries/${build_files[$i]}")"
+    fi
+  done
+  echo "forced-order.sh: test binaries of nats-server $ENVOY_FORCED_ORDER_NATS_VERSION, hooked${ENVOY_FORCED_ORDER_BUILD:+, build $ENVOY_FORCED_ORDER_BUILD}, from $binaries, in $module" >&2
 
   undeclared=()
   for i in "${!given_binaries[@]}"; do
@@ -356,7 +370,7 @@ if [ -n "$binaries" ]; then
           code=0
           (cd "${given_dirs[$i]}" &&
             exec "$binaries/test2json" -t -p "${given_imports[$i]}" ${launch[@]+"${launch[@]}"} "${given_binaries[$i]}" \
-              -test.v=test2json -test.paniconexit0 -test.count="$count" -test.timeout="$timeout" -test.run "$run") ||
+              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "$run_pattern") ||
             code=$?
           printf '{"ForcedOrderExit":%d}\n' "$code"
           exit "$code"
@@ -430,17 +444,194 @@ listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
 read -r linked replaced_version replaced_path <<<"$listed"
 [ "$replaced_version" != - ] ||
   die "$module's build replaces $nats_server with the directory $replaced_path: the hooks patch a released module, so a nats-server replaced by a directory is refused"
+
+fetch() {
+  local listing gomod
+  fetched_dir=""
+  fetched_sum=""
+  listing="$(cd "$work" && GOWORK=off go list -m -json "$1" 2>/dev/null)" || listing=""
+  if [ -n "$listing" ]; then
+    fetched_dir="$(jq -r '.Dir // empty' <<<"$listing")"
+    gomod="$(jq -r '.GoMod // empty' <<<"$listing")"
+    if [ -n "$gomod" ] && [ -f "${gomod%.mod}.ziphash" ]; then
+      fetched_sum="$(cat "${gomod%.mod}.ziphash")"
+    fi
+  fi
+  if [ -z "$fetched_dir" ] || [ ! -d "$fetched_dir" ]; then
+    (cd "$work" && GOWORK=off go mod download -json "$1") >"$work/download.json" ||
+      die "go mod download could not fetch $1"
+    fetched_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
+    fetched_sum="$(jq -r '.Sum // empty' "$work/download.json")"
+  fi
+  [ -n "$fetched_dir" ] && [ -d "$fetched_dir" ] || die "neither go list -m nor go mod download found a source for $1"
+}
+
+release_of() {
+  local release
+  release="$(sed -n '/^\(const[[:space:]]\{1,\}\)\{0,1\}[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
+  [ -n "$release" ] && echo "$release"
+}
+
+run_plan() {
+  local root
+  root="$(cd "$envoy/../.." && pwd)"
+  if [ -n "${FORCED_ORDER_PLAN:-}" ]; then
+    "$FORCED_ORDER_PLAN" -root "$root" "$@" 2>"$work/plan.err"
+  else
+    (cd "$envoy" && go run ./internal/lastseqfault/window/cmd/plan -root "$root" "$@") 2>"$work/plan.err"
+  fi
+}
+
+applies() {
+  patch --dry-run --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
+}
+
+reverse() {
+  patch "${@:2}" --batch --forward --reverse --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$1" >/dev/null 2>&1
+}
+
+select_set() {
+  local set sets=() fits=() misfits=()
+  [ -d "$hooks_dir" ] || die "no hooks for nats-server $base: $hooks_dir does not exist"
+  for set in "$hooks_dir" "$hooks_dir"/*/; do
+    set="${set%/}"
+    if [ -f "$set/server.patch" ]; then sets+=("$set"); fi
+  done
+  [ ${#sets[@]} -gt 0 ] || die "no hooks for nats-server $base: $hooks_dir holds no server.patch, at its top or in a subdirectory"
+  for set in "${sets[@]}"; do
+    if [ ! -f "$set/zz_measure_write.go" ]; then
+      misfits+=("$set holds no zz_measure_write.go")
+      continue
+    fi
+    if grep -q lastSeqLocked "$set/server.patch"; then
+      if ! grep -qxF '/*lastSeqLocked' "$set/zz_measure_write.go"; then
+        misfits+=("$set hooks lastSeqLocked, and its zz_measure_write.go holds no copy of it")
+        continue
+      fi
+      sed -n '/^\/\*lastSeqLocked$/,/^lastSeqLocked\*\/$/{/^\/\*lastSeqLocked$/d;/^lastSeqLocked\*\/$/d;p;}' \
+        "$set/zz_measure_write.go" >"$work/lastSeqLocked.copy"
+      awk '/^func \([^)]*\) lastSeqLocked\(/ { found = 1 } found { print } found && /^}$/ { exit }' \
+        "$copy/server/filestore.go" >"$work/lastSeqLocked"
+      if [ "$(sha256sum <"$work/lastSeqLocked.copy")" != "$(sha256sum <"$work/lastSeqLocked")" ]; then
+        misfits+=("$set: its lastSeqLocked copy differs from the lastSeqLocked of $copy_module")
+        continue
+      fi
+    fi
+    if ! applies "$set/server.patch"; then
+      misfits+=("$set: its server.patch does not apply to $copy_module with --fuzz=0")
+      continue
+    fi
+    fits+=("$set")
+  done
+  case ${#fits[@]} in
+    1) patch_dir="${fits[0]}" ;;
+    0) die "no hook set of nats-server $base fits $copy_module, and a module with no hooks that apply is never run unhooked: $(printf '%s; ' "${misfits[@]}")" ;;
+    *) die "more than one hook set of nats-server $base fits $copy_module: ${fits[*]}" ;;
+  esac
+}
+
 if [ -n "$server" ]; then
   source_module="$nats_server@v$server"
 else
-  server="${linked#v}"
   source_module="$nats_server@$linked"
   [ -z "$replaced_version" ] || source_module="$replaced_path@$replaced_version"
 fi
-export ENVOY_FORCED_ORDER_NATS_VERSION="${source_module##*@}"
-patch_dir="$hooked/v$server"
-[ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
-  die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
+fetch "$source_module"
+source_dir="$fetched_dir"
+copy_module="$source_module"
+copy_dir="$fetched_dir"
+copy_sum="$fetched_sum"
+
+plan_window=""
+without_fix=""
+if [ -n "$which_build" ]; then
+  plan="$(run_plan -source "$source_dir")" || die "the head's files decide no plan of its two builds: $(cat "$work/plan.err")"
+  plan_window="$(plan_value window)"
+  [ "$plan_window" = open ] || [ "$plan_window" = closed ] || die "the planner printed no window: $plan"
+  [ "$(plan_value linked)" = "$source_module" ] ||
+    die "the plan reads $(plan_value linked) as the module build (1) copies, and $module's build links $source_module"
+  release="$(release_of "$source_dir")" || die "$source_module's server/const.go declares no VERSION"
+  [ "$(plan_value release)" = "$release" ] ||
+    die "the plan reads $(plan_value release) as the release Envoy links, and $source_module's server/const.go declares $release"
+  if [ "$which_build" = without-fix ]; then
+    if [ "$plan_window" = closed ]; then
+      echo "forced-order.sh: the head is outside the two-build window ($(plan_value why)), so no build without the fix runs" >&2
+      if [ -n "$build_only" ]; then
+        rm -f -- "$build_only/manifest" "$build_only/nats-version" "$build_only/source-digest" "${build_files[@]/#/$build_only/}"
+        printf '%s\n' "$plan" >"$build_only/plan"
+      fi
+      exit 0
+    fi
+    without_fix="$(plan_value without-fix)"
+    copy_module="$(plan_value without-fix-module)"
+    run_plan -source "$source_dir" -without-fix "$copy_module" >/dev/null ||
+      die "the plan refuses $copy_module as its build without the fix: $(cat "$work/plan.err")"
+    if [ "$copy_module" != "$source_module" ]; then
+      fetch "$copy_module"
+      copy_dir="$fetched_dir"
+      copy_sum="$fetched_sum"
+    fi
+  fi
+fi
+
+copy="$work/nats-server"
+cp -R "$copy_dir" "$copy"
+chmod -R u+w "$copy"
+base="$(release_of "$copy")" || die "$copy_dir ($copy_module) declares no VERSION in its server/const.go"
+[ -z "$server" ] || [ "$base" = "$server" ] ||
+  die "$copy_dir ($copy_module) is not nats-server $server: its server/const.go declares VERSION $base"
+hooks_dir="$hooked/v$base"
+member_patch="$hooks_dir/loadlastseq-fix.patch"
+
+case "$without_fix" in
+  "") ;;
+  reverse-member)
+    [ -s "$member_patch" ] ||
+      die "build (2) of the cut $(plan_value cut) is the cut with the fix's member reversed, and $member_patch, the member's own diff, is missing or empty"
+    reverse "$member_patch" ||
+      die "the reverse of $member_patch does not apply with --fuzz=0 to $copy_module, so the cut is refused until its pull request updates the patch"
+    ENVOY_FORCED_ORDER_PATCH_SHA256="$(sha256sum <"$member_patch")"
+    export ENVOY_FORCED_ORDER_PATCH_SHA256="${ENVOY_FORCED_ORDER_PATCH_SHA256%% *}"
+    ;;
+  last-release | reverted-release)
+    [ -n "$copy_sum" ] || die "neither the module cache nor go mod download gives the module sum of $copy_module, which build (2) records"
+    export ENVOY_FORCED_ORDER_MODULE_SUM="$copy_sum"
+    if [ "$without_fix" = reverted-release ]; then
+      [ -s "$hooks_dir/revert.patch" ] && [ -s "$hooks_dir/revert.commits" ] ||
+        die "build (2) of nats-server $base reverts the commits its tag brings the fix in, and $hooks_dir holds no revert.patch and revert.commits, or an empty one"
+      ! grep -qvxE '[0-9a-f]{40}' "$hooks_dir/revert.commits" ||
+        die "$hooks_dir/revert.commits holds a line that is no commit's 40 hex digits"
+      reverse "$hooks_dir/revert.patch" ||
+        die "the reverse of $hooks_dir/revert.patch does not apply with --fuzz=0 to $copy_module"
+      ENVOY_FORCED_ORDER_REVERTED="$(paste -sd , "$hooks_dir/revert.commits")"
+      export ENVOY_FORCED_ORDER_REVERTED
+    fi
+    ;;
+  *) die "the plan makes its build without the fix by $without_fix, which forced-order.sh does not make" ;;
+esac
+
+if [ "$which_build" = linked ] && [ "$(plan_value source-read)" = yes ]; then
+  [ -s "$member_patch" ] ||
+    die "the record of the cut $(plan_value cut) is read against the source of $copy_module, and $member_patch, the fix member's own diff that reads it, is missing or empty"
+  reversed=0
+  reverse "$member_patch" --dry-run || reversed=$?
+  case "$(plan_value member):$reversed" in
+    yes:0) ;;
+    no:1)
+      applies "$member_patch" ||
+        die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and nothing shows that $copy_module lacks it: neither $member_patch nor its reverse applies with --fuzz=0, so the cut is refused until its pull request updates the patch"
+      ;;
+    no:0) die "the record of the cut $(plan_value cut) says that it does not carry the fix's member, and $copy_module carries it: the reverse of $member_patch applies with --fuzz=0" ;;
+    yes:1) die "the record of the cut $(plan_value cut) says that it carries the fix's member, and $copy_module does not: the reverse of $member_patch, the member's own diff, does not apply with --fuzz=0" ;;
+    *) die "patch could not read $member_patch (exit $reversed), so nothing holds the record of the cut $(plan_value cut) to the source of $copy_module" ;;
+  esac
+fi
+
+select_set
+patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
+  die "$patch_dir/server.patch does not apply to $copy_module's own files"
+cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
+cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
 points="$({
   sed -n 's/^+\([^+].*\)$/\1/p' "$patch_dir/server.patch"
@@ -449,26 +640,8 @@ points="$({
   die "$patch_dir names no hook point"
 for point in ${drops[@]+"${drops[@]}"}; do
   grep -qxF -- "$point" <<<"$points" ||
-    die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
+    die "-drop $point: no hook of nats-server $base reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
-
-source_dir="$(cd "$work" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
-  source_dir=""
-if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
-  (cd "$work" && GOWORK=off go mod download -json "$source_module") >"$work/download.json" ||
-    die "go mod download could not fetch $source_module"
-  source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
-fi
-[ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $source_module"
-copy="$work/nats-server"
-cp -R "$source_dir" "$copy"
-chmod -R u+w "$copy"
-grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
-  die "$source_dir ($source_module) is not nats-server $server: its server/const.go declares another VERSION"
-patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
-  die "$patch_dir/server.patch does not apply to $source_module's own files"
-cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
-cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
 hooked_files=()
 while IFS= read -r file; do
@@ -488,16 +661,23 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
-# Go writes a replace's path into each binary as the file gives it, so the workspace names the copy
-# beside it by a relative path: one tree then builds to one binary wherever $work is. Go reads a
-# go.mod's relative path from the module's own directory, not from $work, so that build keeps the
-# copy's absolute path, and its binary differs each time.
+digest="$(cd "$copy" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)" ||
+  die "the hooked source tree of $copy_module could not be read for its digest"
+digest="${digest%% *}"
+printf '// Code generated by forced-order.sh. DO NOT EDIT.\n\npackage server\n\nconst measureSourceDigest = "%s"\n' \
+  "$digest" >"$copy/server/zz_measure_digest.go"
+
+export ENVOY_FORCED_ORDER_NATS_VERSION="${copy_module##*@}"
+if [ "$plan_window" = open ]; then
+  export ENVOY_FORCED_ORDER_BUILD="$which_build"
+fi
+
 if [ -n "$in_workspace" ]; then
   go work edit -replace="$nats_server=./nats-server" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
-echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
+echo "forced-order.sh: nats-server v$base ($copy_module), hooked by $patch_dir, source digest $digest${ENVOY_FORCED_ORDER_BUILD:+, build $ENVOY_FORCED_ORDER_BUILD}, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0
@@ -510,6 +690,7 @@ if [ -n "$output" ]; then
 fi
 
 if [ -n "$build_only" ]; then
+  rm -f -- "$build_only/plan" "$build_only/source-digest" "${build_files[@]/#/$build_only/}"
   "${go_cmd[@]}" test "${flags[@]}" -c -o "$build_only/" "$@" || die "go test -c could not build the test binaries"
   : >"$build_only/manifest"
   for package in "$@"; do
@@ -521,6 +702,12 @@ if [ -n "$build_only" ]; then
     printf '%s\t%s\t%s\n' "$binary" "$import_path" "$dir" >>"$build_only/manifest"
   done
   printf '%s\n' "$ENVOY_FORCED_ORDER_NATS_VERSION" >"$build_only/nats-version"
+  printf '%s\n' "$digest" >"$build_only/source-digest"
+  [ -z "$plan" ] || printf '%s\n' "$plan" >"$build_only/plan"
+  for i in "${!build_files[@]}"; do
+    value="${!build_vars[$i]:-}"
+    [ -z "$value" ] || printf '%s\n' "$value" >"$build_only/${build_files[$i]}"
+  done
   "${go_cmd[@]}" build -trimpath -o "$build_only/test2json" cmd/test2json || die "go build could not build test2json"
   echo "forced-order.sh: the test binaries of $# package(s) are in $build_only" >&2
   exit 0
@@ -537,7 +724,7 @@ empty="$(awk -v prefix="$top_pattern" '
 [ -z "$empty" ] || die "no $tests test in: $empty"
 
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count="$count" -v -timeout "$timeout" -run "$run" "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "$run_pattern" "$@"
 }
 
 follow run_forced_order_tests "$@"

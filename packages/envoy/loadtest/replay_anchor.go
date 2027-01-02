@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -200,7 +201,7 @@ var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 func sectionStarts(text string) []int {
 	starts := []int{0}
-	code := dispatchtext.CodeBlockLines(text)
+	code, _ := dispatchtext.CodeBlockLines(text)
 	directive, pos, prevBlank := 0, 0, true
 	for i, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)
@@ -416,10 +417,33 @@ func rewriteAskDirectives(text string, rewrite func(kind, id string, attrs *pmdo
 		}
 		if rewrite(kind, id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
-			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
+			lines[i] = line[:start+brace+1] + renderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func renderTypedDirectiveAttributes(blockType string, attrs pmdoc.BlockValues) string {
+	parts := make([]string, 0, len(attrs))
+	if id, _ := attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		parts = append(parts, pmdoc.TypedBlockIDAttribute(id))
+	}
+	attributes, _ := pmdoc.BlockTypeAttributes(blockType)
+	for _, attribute := range attributes {
+		if value, ok := attrs[attribute.Name].(string); ok {
+			parts = append(parts, pmdoc.TypedBlockAttribute(attribute.Name, value))
+		}
+	}
+	if len(parts) != len(attrs) {
+		for _, name := range slices.Sorted(maps.Keys(attrs)) {
+			if name != pmdoc.BlockIDAttr && !attributes.Has(name) {
+				if value, ok := attrs[name].(string); ok {
+					parts = append(parts, pmdoc.TypedBlockAttribute(name, value))
+				}
+			}
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func padText(n int, salt int) string {

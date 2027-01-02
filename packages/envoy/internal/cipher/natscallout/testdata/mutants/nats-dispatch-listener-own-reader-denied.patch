@@ -1,0 +1,14 @@
+# nats-dispatch-listener-own-reader-denied: the auth service names no owner for the entry of the listener beside Dispatch, so it is refused its own reader.
+# package: ./internal/cipher/natscallout/
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-listeners-own-reader
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -234,7 +234,7 @@
+ 		return natsgrant.SessionListenerOwner(entry.MachineID)
+ 	case config.NATSWebhookListener:
+ 		return natsgrant.WebhookListenerOwner(entry.MachineID)
+-	case config.NATSEdgeListener, config.NATSDispatchListener:
++	case config.NATSEdgeListener:
+ 		return natsgrant.ListenerPairOwner(entry.MachineID)
+ 	case config.NATSDispatch:
+ 		return natsgrant.DispatchOwner(entry.MachineID)

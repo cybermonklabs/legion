@@ -1,4 +1,4 @@
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {
@@ -197,7 +197,6 @@ async function recordSeededResults(
         failed: state === "failed" ? 2 : 0,
         negative_control: "Removed the row's state and the run failed.",
         observed: state === "failed" ? "2 failed" : "1 passed",
-        role: "tester",
         run: "bun run e2e -- e2e/issue-layout.e2e.ts",
         surface: "browser",
         verdict: state === "failed" ? "fail" : "pass",

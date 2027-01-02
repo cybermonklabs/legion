@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errEndedHandlerWait = errors.New("waiting for the ended term's handler to finish")
@@ -19,6 +21,12 @@ func (r *durableReceiver) end(ctx context.Context) {
 	r.state = receiveStandby
 	r.subscribed.Store(nil)
 	r.mu.Unlock()
+	relayWrites := handBackRelayWritesWait
+	if ctx.Err() != nil && r.holds(t) {
+		began := time.Now()
+		r.relays.settleAnsweredProbes(r.stopTime(), handBackProbesWait)
+		relayWrites = max(relayWrites-time.Since(began), 0)
+	}
 	r.relays.clearOwned(nil)
 	if t.stopObserving != nil {
 		t.stopObserving()
@@ -39,12 +47,21 @@ func (r *durableReceiver) end(ctx context.Context) {
 	case l == nil:
 		r.endWithoutLease(t)
 	case status.Holding && status.Term == t.leaseTerm.Load():
-		r.handBack(t)
+		r.handBack(t, relayWrites)
 	default:
 		r.endLost(ctx, t)
 	}
 	t.cancel(nil)
 	close(t.stopped)
+}
+
+func (r *durableReceiver) stopTime() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopBudget == nil {
+		return context.Background()
+	}
+	return r.stopBudget
 }
 
 func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
@@ -121,24 +138,17 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 	r.logger.Info("stopped receiving the durable", slog.String("consumer", r.consumer), slog.Int("naked", len(queued)))
 }
 
-func (r *durableReceiver) handBack(t *receiveTerm) {
+func (r *durableReceiver) handBack(t *receiveTerm, relayWrites time.Duration) {
 	t.stopHandling()
 	handled := r.settleInHand(t, handBackCancel{delay: r.timing.handBackDelay})
-	r.mu.Lock()
-	budget := r.stopBudget
-	r.mu.Unlock()
-	if budget == nil {
-		budget = context.Background()
-	}
+	budget := r.stopTime()
 	deadline := time.Now().Add(r.timing.lingerMax)
 	t.handBack(r.timing.handBackDelay)
 	l := r.lease.Load()
 	l.Unsettle(t.leaseTerm.Load())
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
-	writesCtx, cancel := context.WithTimeout(budget, handBackRelayWritesWait)
-	r.relays.waitCleanStopWrites(writesCtx)
-	cancel()
+	r.relays.waitCleanStopWrites(budget, relayWrites)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := l.Release(releaseCtx)
 	cancel()
@@ -151,14 +161,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.mu.Unlock()
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, handBackReadWait)
-		info, readErr := listenerDurable(readCtx, r.client, r.consumer)
-		cancel()
-		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if err := l.Drained(clearCtx, readErr == nil && (info == nil || !info.PushBound)); err != nil {
-			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
-		}
-		cancel()
+		r.clearAfterDrain(budget, l)
 	}
 	t.close()
 	marked, why := r.markHandBack(end, subscribed && drained, handled)
@@ -243,6 +246,32 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 			return time.Since(start), lingerEndUntaken
 		}
 		<-poll.C
+	}
+}
+
+func (r *durableReceiver) clearAfterDrain(budget context.Context, l *lease) {
+	readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+	unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
+	cancel()
+	clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
+	defer cancel()
+	if err := l.Drained(clearCtx, unbound); err != nil {
+		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+	}
+}
+
+func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
+	for {
+		info, err := listenerDurable(ctx, r.client, r.consumer)
+		if err != nil {
+			return false
+		}
+		if info == nil || !info.PushBound {
+			return true
+		}
+		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
+			return false
+		}
 	}
 }
 

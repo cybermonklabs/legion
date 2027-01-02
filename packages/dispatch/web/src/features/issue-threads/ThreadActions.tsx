@@ -1,15 +1,29 @@
-import { Button } from "@legion/design/ui";
+import type { Comment, MyReplyRow } from "@legion/contracts";
+import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
-
+import {
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { useFailedRead } from "../../api/query-client";
+import { armHeldClick } from "../../components/held-press";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
+import { PinButton } from "../../components/PinButton";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
-import { TurnPin } from "../conversation/ConversationCards";
+import { ComposerHeader } from "../conversation/ComposerHeader";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
+import { PaneCard } from "../inbox/ThreadPane";
 import { writePin } from "../issue/pin-write";
 import {
   type ConversationPinKind,
@@ -17,10 +31,39 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
-import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
+import {
+  type CommentAction,
+  type CommentActionFailure,
+  offeredActions,
+  useCommentActionQueue,
+} from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
+import { DISCARD_LABEL } from "../writes/write-words";
+import { MESSAGE_WORDS } from "./message-words";
+import { NewMessageThread } from "./NewMessageThread";
 
-function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
+const ACTION_BUTTONS: Record<
+  CommentAction,
+  { readonly "aria-label"?: string; readonly children: string }
+> = {
+  accept: { "aria-label": "Accept suggestion", children: "Accept" },
+  reject: { "aria-label": "Reject suggestion", children: "Reject" },
+  reopen: { children: "Reopen" },
+  resolve: { children: "Resolve" },
+};
+
+const RETRY_NAMES: Record<CommentAction, string> = {
+  accept: "Retry accepting the suggestion",
+  reject: "Retry rejecting the suggestion",
+  reopen: "Retry reopening the thread",
+  resolve: "Retry resolving the thread",
+};
+
+export function usePin(
+  issueKey: string,
+  pinId: string | undefined
+): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
   const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
   const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
@@ -34,6 +77,16 @@ function usePin(issueKey: string, pinId: string | undefined): readonly [boolean,
   return [pinned, toggle];
 }
 
+function CardPin({
+  onPin,
+  pinned,
+}: {
+  readonly onPin: () => void;
+  readonly pinned: boolean;
+}): ReactNode {
+  return <PinButton inCard label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} />;
+}
+
 export function ConversationPin({
   id,
   issueKey,
@@ -43,8 +96,52 @@ export function ConversationPin({
   readonly issueKey: string;
   readonly kind: ConversationPinKind;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
-  return <TurnPin onPin={toggle} pinned={pinned} />;
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readHeld = useCardReadHold();
+  const toggle = () => {
+    if (!readHeld()) togglePin();
+  };
+  return <CardPin onPin={toggle} pinned={pinned} />;
+}
+
+function RefusedAct({
+  failure,
+  noteRef,
+  onDiscard,
+  onRetry,
+}: {
+  readonly failure: CommentActionFailure;
+  readonly noteRef: Ref<HTMLSpanElement>;
+  readonly onDiscard: (discard: HTMLElement) => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <span
+      // biome-ignore lint/plugin/literal-style: a refused act's note lies over the first words of its turn, never in flow, so nothing moves with it; z-10 keeps it over those words and under the head's notes (z-20)
+      className={`absolute top-full right-0 z-10 flex w-max max-w-64 flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 md:max-w-96 ${pageHairBorder} ${pagePaperBg}`}
+      data-inbox-turn-refusal=""
+      ref={noteRef}
+    >
+      <span className={`text-xs wrap-anywhere ${dangerText}`} role="alert">
+        {failure.message}
+      </span>
+      {failure.retryable ? (
+        <Button
+          aria-label={RETRY_NAMES[failure.kind]}
+          onClick={(event) => {
+            armHeldClick(event);
+            onRetry();
+          }}
+          variant="link"
+        >
+          Retry
+        </Button>
+      ) : null}
+      <Button onClick={(event) => onDiscard(event.currentTarget)} variant="link">
+        {DISCARD_LABEL}
+      </Button>
+    </span>
+  );
 }
 
 export function useThreadActions(
@@ -52,96 +149,96 @@ export function useThreadActions(
   thread: MyReplyRow | undefined
 ): TurnActions | undefined {
   const queryClient = useQueryClient();
-  const id = thread?.kind === "comment" ? thread.thread_id : undefined;
-  const pinKind =
-    thread?.kind === "comment" || thread?.kind === "message" ? thread.kind : undefined;
-  const pinId =
-    pinKind === undefined || thread === undefined
-      ? undefined
-      : conversationItemId(pinKind, thread.thread_id);
+  const id =
+    thread?.kind === "comment" || thread?.kind === "message" ? thread.thread_id : undefined;
+  const pinId = id === undefined ? undefined : conversationItemId("comment", id);
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const unread = useFailedRead(commentQuery(id).queryKey) !== undefined;
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const root = read.data?.comment;
+  const reread = async (acted: string) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+      queryClient.invalidateQueries({ queryKey: commentQuery(acted).queryKey }),
+      queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+    ]);
+  };
   const queue = useCommentActionQueue({
+    comments: root === undefined ? undefined : [root],
     issue: issueKey,
-    onSuccess: async ({ id: done }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: commentQuery(done).queryKey }),
-        queryClient.invalidateQueries({ queryKey: myRepliesKey }),
-      ]);
-    },
+    onError: (_error, { id: refused }) => void reread(refused),
+    onSuccess: ({ id: done }) => reread(done),
   });
   const latest = useRef(queue);
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
-  const actions = useCallback(
-    (turn: ThreadTurn): ReactNode => {
-      if (pinId === undefined || turn.id !== thread?.thread_id) return null;
-      const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
-      if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
-      const suggestion = root.suggestion;
-      const decided = suggestion !== null && suggestion.accepted !== null;
-      const actionable =
-        suggestion !== null &&
-        suggestion.accepted === null &&
-        !root.resolved &&
-        root.anchor?.orphaned !== true;
+  const [discarded, setDiscarded] = useState<CommentActionFailure>();
+  const box = useRef<HTMLSpanElement>(null);
+  const controlLeft = useFocusHandOff((left) =>
+    stopUnlessPressed(left, box.current?.closest<HTMLElement>("[data-inbox-thread-turn]"))
+  );
+  const threadActs = useCallback(
+    (root: Comment): ReactNode => {
+      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
+        armHeldClick(event);
+        latest.current.mutateItem({ id: root.id, kind });
+      };
+      const buttons = (unread ? [] : offeredActions(root, failure)).map((kind) => (
+        <Button
+          {...ACTION_BUTTONS[kind]}
+          data-thread-act={kind}
+          key={kind}
+          onClick={act(kind)}
+          pending={pending}
+          ref={controlLeft}
+          variant="link"
+        />
+      ));
       return (
         <>
-          {pin}
-          {actionable ? (
-            <>
-              {root.anchor === null ? null : (
-                <Button
-                  aria-label="Accept suggestion"
-                  onClick={() => act("accept")}
-                  pending={pending}
-                  variant="link"
-                >
-                  Accept
-                </Button>
-              )}
-              <Button
-                aria-label="Reject suggestion"
-                onClick={() => act("reject")}
-                pending={pending}
-                variant="link"
-              >
-                Reject
-              </Button>
-            </>
-          ) : root.resolved ? (
-            decided ? null : (
-              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
-                Reopen
-              </Button>
-            )
+          {buttons.length > 1 ? (
+            <span className="flex items-center gap-3">{buttons}</span>
           ) : (
-            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
-              Resolve
-            </Button>
+            buttons
           )}
-          {failure === undefined ? null : (
-            <span className={`text-xs ${dangerText}`} role="alert">
-              {failure.message}
-            </span>
+          {failure === undefined || failure === discarded ? null : (
+            <RefusedAct
+              failure={failure}
+              noteRef={controlLeft}
+              onDiscard={(discard) => {
+                const acts = box.current;
+                const present =
+                  acts?.querySelector<HTMLElement>(`[data-thread-act="${failure.kind}"]`) ??
+                  acts?.querySelector<HTMLElement>("[data-thread-act]") ??
+                  discard.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
+                present?.focus();
+                setDiscarded(failure);
+              }}
+              onRetry={() => latest.current.retryItem()}
+            />
           )}
-          {failure?.retryable === true ? (
-            <Button onClick={() => latest.current.retryItem()} variant="link">
-              Retry
-            </Button>
-          ) : null}
         </>
       );
     },
-    [closed, failure, pending, pinId, pinned, root, thread?.thread_id, togglePin]
+    [controlLeft, discarded, failure, pending, unread]
+  );
+  const actions = useCallback(
+    (turn: ThreadTurn): ReactNode => {
+      if (pinId === undefined || turn.id !== thread?.thread_id) return null;
+      const pin = <CardPin onPin={togglePin} pinned={pinned} />;
+      return (
+        <span className="contents" ref={box}>
+          {pin}
+          {root === undefined || closed || turn.id !== root.id ? null : threadActs(root)}
+        </span>
+      );
+    },
+    [closed, pinId, pinned, root, thread?.thread_id, threadActs, togglePin]
   );
   return pinId === undefined ? undefined : actions;
 }
@@ -159,26 +256,63 @@ export function NewThreadPane({
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
+  const [kind, setKind] = useState<"comment" | "message">("comment");
+  const [messageOpened, setMessageOpened] = useState(false);
+  const closeComment = useRef<() => void>(null);
   return (
-    <PaneFrame head={null} label="New thread">
-      <div className="flex min-w-0 flex-col gap-3" data-issue-threads-new="">
-        <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`}>New thread</h2>
-        <MentionComposer
-          autoFocus
-          box="conversation-composer"
-          closed={issue.data !== undefined && issue.data.closed_at !== null}
-          mutationKey={mutationKey}
-          onClose={onClose}
-          onSent={(answer) => {
-            void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-            void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            onSent(sentId(answer));
-          }}
-          owner={owner}
-          replyTo={null}
-          standing
-        />
-      </div>
+    <PaneFrame label="New thread">
+      <PaneCard>
+        <div className="flex min-w-0 flex-col gap-3 p-4" data-issue-threads-new="">
+          <ComposerHeader
+            heading
+            onClose={() => (kind === "comment" ? (closeComment.current ?? onClose) : onClose)()}
+            title="New thread"
+          />
+          <SegmentedControl
+            label="Kind of thread"
+            onChange={(next) => {
+              setKind(next);
+              if (next === "message") setMessageOpened(true);
+            }}
+            parts={[
+              { label: MESSAGE_WORDS.comment, value: "comment" },
+              { label: MESSAGE_WORDS.message, value: "message" },
+            ]}
+            size="page"
+            value={kind}
+          />
+          {messageOpened ? (
+            <div hidden={kind !== "message"}>
+              <NewMessageThread
+                issueKey={issueKey}
+                onSent={(comment) => {
+                  void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+                  void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+                  onSent(comment.id);
+                }}
+              />
+            </div>
+          ) : null}
+          <div hidden={kind !== "comment"}>
+            <MentionComposer
+              autoFocus
+              box="conversation-composer"
+              closeAsk={closeComment}
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              mutationKey={mutationKey}
+              onClose={onClose}
+              onSent={(answer) => {
+                void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+                void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+                onSent(sentId(answer));
+              }}
+              owner={owner}
+              replyTo={null}
+              standing
+            />
+          </div>
+        </div>
+      </PaneCard>
     </PaneFrame>
   );
 }

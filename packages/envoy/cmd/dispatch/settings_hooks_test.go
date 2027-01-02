@@ -3,7 +3,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,13 +17,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,6 +94,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
+	"DISPATCH_TEST_TABLE_COPY_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_TABLE_COPY_INTERVAL"
+		production := graphstore.StoreCopyWaits{First: 30 * time.Second, Busy: 2 * time.Second, Failed: time.Minute, Difference: time.Hour, Older: 5 * time.Second}
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{})); waits != production {
+			t.Errorf("%s unset: the copy into the graph waits %+v, want %+v", name, waits, production)
+		}
+		const short = 100 * time.Millisecond
+		if waits := graphCopyWaitsOf(resolveWith(t, map[string]string{name: "100ms"})); waits != (graphstore.StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short}) {
+			t.Errorf("%s=100ms: the copy into the graph waits %+v, want 100ms each time", name, waits)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL": func(t *testing.T) {
 		const name = "DISPATCH_TEST_VERSION_PASS_INTERVAL"
 		production := versionPassWaits{first: 30 * time.Second, busy: 2 * time.Second, idle: 30 * time.Second}
@@ -143,6 +168,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_INTERVAL": invalid},
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
+		}
+	},
+	"DISPATCH_TEST_CI_OVERDUE_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_OVERDUE_AFTER"
+		if boot := resolveWith(t, nil); boot.CIOverdueAfter != 0 {
+			t.Errorf("%s unset: CIOverdueAfter = %v, want 0 (production's waits)", name, boot.CIOverdueAfter)
+		}
+		if boot := resolveWith(t, map[string]string{name: "2s"}); boot.CIOverdueAfter != 2*time.Second {
+			t.Errorf("%s=2s: CIOverdueAfter = %v, want 2s", name, boot.CIOverdueAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"
+		if boot := resolveWith(t, nil); boot.CIRepairPassLimit != 0 {
+			t.Errorf("%s unset: CIRepairPassLimit = %v, want 0 (a pass ends with its interval)", name, boot.CIRepairPassLimit)
+		}
+		if boot := resolveWith(t, map[string]string{name: "1m"}); boot.CIRepairPassLimit != time.Minute {
+			t.Errorf("%s=1m: CIRepairPassLimit = %v, want 1m", name, boot.CIRepairPassLimit)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
@@ -263,23 +314,46 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.OutageRenewalOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.OutageRenewalOff = %t, want %t", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD"
+		for raw, want := range map[string]time.Duration{"": 0, "1s": time.Second} {
+			if got := resolveWith(t, map[string]string{name: raw}).RoomOutageRenewalPeriod; got != want {
+				t.Errorf("%s=%q: RoomOutageRenewalPeriod = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
-		for raw, want := range map[string][]string{
-			"": nil,
-			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
-		} {
+		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {
 			boot := resolveWith(t, map[string]string{name: raw})
 			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
 				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
 			}
 		}
-		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+		for _, invalid := range []string{
+			"dispatch_events", "dispatch_doc_awareness,",
+			"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed",
+			"dispatch_doc_query", "dispatch_doc_answer", "dispatch_issue_open_changed",
+		} {
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
-		t.Parallel()
 		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
 		}
@@ -311,11 +385,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
 			return response
 		}
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
-		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable ||
-			!strings.Contains(response.Body.String(), "the end "+past.String()) || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 naming the call's end and no read",
+		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 and no read",
 				past, response.Code, response.Body.String(), reads.Load())
+		}
+		if line, want := logged.Lines("dispatch: the Envoy listener did not answer"), fmt.Sprintf("call_window=%q", "the end "+past.String()); !strings.Contains(line, want) {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal's log line is %q, want it to hold %s", past, line, want)
 		}
 		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
 			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
@@ -349,6 +427,70 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
 			refusedWith(t, map[string]string{name: invalid},
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_APPLICATION_NAME": func(t *testing.T) {
+		const name = "DISPATCH_TEST_APPLICATION_NAME"
+		base := storetest.Open(t)
+		dsn := base.Pool.Config().ConnString()
+		before, err := store.PoolConfig(dsn)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DATABASE_URL": dsn}))
+		if err != nil {
+			t.Fatal("resolve the application-name test configuration")
+		}
+		database, err := openServerStore(t.Context(), boot, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, identity := database.Pool.Config().ConnConfig.RuntimeParams, database.Pool.Identity()
+		database.Pool.Close()
+		for param, value := range before.ConnConfig.RuntimeParams {
+			if param == "application_name" {
+				value = store.SessionName(value, identity)
+			}
+			if params[param] != value {
+				t.Errorf("an omitted test identity changed the expanded startup parameter %s", param)
+			}
+		}
+		for _, row := range []struct {
+			env  map[string]string
+			want string
+		}{
+			{map[string]string{"DATABASE_URL": dsn, name: "child-name"}, "child-name"},
+			{map[string]string{"DATABASE_URL": dsn, name: ""}, ""},
+		} {
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if err != nil {
+				t.Fatal("resolve the application-name test configuration")
+			}
+			database, err := openServerStore(t.Context(), boot, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var application string
+			err = database.Pool.QueryRow(t.Context(), `select current_setting('application_name')`).Scan(&application)
+			want := store.SessionName(row.want, database.Pool.Identity())
+			database.Pool.Close()
+			if err != nil {
+				t.Fatal("read the server root backend identity")
+			}
+			if application != want {
+				t.Fatalf("server root backend = %q; want %q", application, want)
+			}
+		}
+		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {
+			application := "child-name"
+			database, err := openServerStore(t.Context(), bootConfig{DatabaseURL: dsn, Roles: dispatchroles.All, bootTestSettings: bootTestSettings{ApplicationName: &application}}, nil, nil)
+			if err == nil {
+				database.Pool.Close()
+				t.Fatal("an identity override bypassed the DSN guard")
+			}
+			if !strings.Contains(err.Error(), store.DSNSetting) {
+				t.Fatalf("DSN guard did not name its setting: %v", err)
+			}
 		}
 	},
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
@@ -413,6 +555,26 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		t.Run("readers", oidcGiveUpEndsEachIssuerRead)
 	},
+	"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP": func(t *testing.T) {
+		const name = "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"
+		if boot := resolveWith(t, nil); !boot.BrokerTokenGiveUp.IsZero() {
+			t.Errorf("%s unset: BrokerTokenGiveUp = %q, want the zero value (each wait's own bound)", name, boot.BrokerTokenGiveUp)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 27, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{name: want.String()})
+			if got := boot.BrokerTokenGiveUp; got.String() != want.String() {
+				t.Errorf("%s=%q: BrokerTokenGiveUp = %q, want %q", name, want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "2s", "2026-12-27"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
+		}
+		t.Run("readers", brokerTokenGiveUpEndsEachWait)
+	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
 		if boot := resolveWith(t, map[string]string{}); boot.SettlementResumePeriod != 0 {
@@ -467,25 +629,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{name: "true"}); boot.MigrateWaitOnce {
 			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
-		}
-	},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
-		if boot := resolveWith(t, map[string]string{}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{name: want.String()})
-			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
@@ -613,13 +756,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", platform.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", platform.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", platform.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
 	},
 	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"
@@ -818,12 +961,12 @@ func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 	}
 }
 
-// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
-// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func init() {
 	taggedIntegerSettingCases["DISPATCH_TEST_LARGE_TABLE_BYTES"] = integerSettingCase{digits: "4096"}
 }
 
+// The document service main builds carries its test hooks switched on in dispatchd-test, whatever
+// the settings say (documentDeps, documentTestHooks): set or not, the old switch changes nothing.
 func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	t.Parallel()
 	for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
@@ -833,9 +976,9 @@ func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	}
 }
 
-func requireDocumentCap(t *testing.T, documents *docs.Service, capOf func(rooms, connections int) int, name, value string, want int) {
+func requireDocumentCap(t *testing.T, documents *docs.Service, name, value string, want int) {
 	t.Helper()
-	if got := capOf(documents.RoomCapsForTest()); got != want {
+	if got := documents.ConnectionCapForTest(); got != want {
 		t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
 	}
 }
@@ -873,3 +1016,67 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 }
 
 func giveUpOIDCAt(boot *bootConfig, at clock.Deadline) { boot.OIDCGiveUp = at }
+
+func giveUpBrokerTokenAt(boot *bootConfig, at clock.Deadline) { boot.BrokerTokenGiveUp = at }
+
+func brokerTokenGiveUpEndsEachWait(t *testing.T) {
+	const (
+		origin = "https://dispatch.example"
+		token  = "a-token-whose-proof-the-store-records"
+	)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: "ses_broker_token_give_up", Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
+		Projects: []string{"INFRA"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
+	})
+	database := storetest.Open(t)
+	accountToken := writeFile(t, "account-token", "dispatchs-own-account-token")
+	verifierFor := func(t *testing.T, giveUp clock.Deadline) *ciphertoken.Verifier {
+		t.Helper()
+		boot := bootConfig{AgentSecretsURL: broker.Server.URL, AgentSecretsTokenFile: accountToken, bootTestSettings: bootTestSettings{BrokerTokenGiveUp: giveUp}}
+		verifier, err := brokerTokenVerifier(boot, database, origin)
+		if err != nil {
+			t.Fatalf("build the broker token verifier: %v", err)
+		}
+		return verifier
+	}
+
+	t.Run("the introspection", func(t *testing.T) {
+		asked := broker.Count()
+		_, err := verifierFor(t, clock.DeadlineAt(time.Now().Add(-time.Minute), true)).
+			Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token))
+		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || broker.Count() != asked {
+			t.Errorf("a check under a give-up already past: err = %v, %d introspections; want the introspection ended at its give-up before it asked", err, broker.Count()-asked)
+		}
+	})
+	t.Run("the proof's spend", func(t *testing.T) {
+		const hold = 2500 * time.Millisecond
+		verifier := verifierFor(t, clock.DeadlineAt(testwait.GiveUpAt(t)))
+		signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
+		ctx := testwait.Context(t)
+		holder, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the transaction that holds the proof table: %v", err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(t.Context(), `lock table dpop_proofs in exclusive mode`); err != nil {
+			t.Fatalf("hold the proof table: %v", err)
+		}
+		verified := make(chan error, 1)
+		go func() {
+			_, err := verifier.Verify(ctx, signed)
+			verified <- err
+		}()
+		storetest.WaitForStatementBehindBeforeAnswer(t, database, holder, dpopreplay.SpendStatement, "the check", verified)
+		testwait.Quiet(t, "the check whose proof's spend waits for the held table", verified, hold,
+			"the spend's own 2 s bound runs on the real clock from the moment the spend queues, so only time passing past it shows that the give-up replaced it")
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("release the proof table after %v: %v", hold, err)
+		}
+		if err := testwait.Receive(t, "the check whose proof's spend waited for the held table", verified); err != nil {
+			t.Errorf("a check under the test's give-up whose spend waited %v behind the held table, past the spend's own 2 s bound: %v, want the spend to wait for the table", hold, err)
+		}
+	})
+}

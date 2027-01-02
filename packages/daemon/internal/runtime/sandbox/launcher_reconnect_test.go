@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -34,7 +35,7 @@ func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = reconnectBoot }))
 			first := g.spawn(workerSpec(t))
 			dropLauncher(t, g, workerToken)
-			if _, connected := g.r.launchers.state(workerToken, first.Sandbox.PodUID); connected {
+			if _, connected := g.r.launchers.State(workerToken, first.Sandbox.PodUID); connected {
 				t.Fatal("the tester's launcher still reads connected after its connection dropped")
 			}
 
@@ -81,7 +82,7 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
 		if armed.CompareAndSwap(true, false) {
 			if session := launcherSessionOf(g, workerToken); session != nil {
-				session.close()
+				session.Close()
 			}
 			close(dropped)
 			select {
@@ -124,12 +125,22 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 
 func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t *testing.T) {
 	t.Parallel()
+	t.Run("ordinary", func(t *testing.T) { checkStartReplyLost(t, false) })
+	t.Run("native_task", func(t *testing.T) { checkStartReplyLost(t, true) })
+}
+
+func checkStartReplyLost(t *testing.T, native bool) {
+	t.Helper()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = reconnectBoot }))
 	first := g.spawn(workerSpec(t))
 	dropLauncher(t, g, workerToken)
 	hangs := redial(t, g, workerToken, 0, true)
 
-	result := spawnAsync(g, nextGeneration(workerSpec(t), 2))
+	spec := nextGeneration(workerSpec(t), 2)
+	if native {
+		spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return nil }
+	}
+	result := spawnAsync(g, spec)
 	select {
 	case <-hangs.hungUp:
 	case early := <-result:
@@ -144,6 +155,9 @@ func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t
 	if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed before its answer") {
 		t.Fatalf("Spawn = %+v, %v; want it failed on the connection that closed before its answer", done.loc.Sandbox, done.err)
 	}
+	if errors.Is(done.err, runtime.ErrTaskPreparation) {
+		t.Fatalf("generation 2 reached the launcher and lost its reply, but was classified as a pre-issue refusal: %v", done.err)
+	}
 	if got := hangs.commands(); got != "start 2" {
 		t.Fatalf("the connection that dropped was sent %q, want generation 2's start", got)
 	}
@@ -154,6 +168,66 @@ func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t
 	retried := retryLaunch(t, g, first, 3)
 	if got := again.commands(); got != "stop 2, start 3" {
 		t.Fatalf("after the next try the reconnected launcher was sent %q, want generation 3 started (%+v)", got, retried.Sandbox)
+	}
+}
+
+func TestALaunchWhoseLauncherDroppedAfterReadingItsStartWaitsToStopItUntilLaunchersCanNoLongerConnect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		shut bool
+	}{
+		{name: "a launcher that reconnects after the daemon's supervision ended gets the stop"},
+		{name: "the launch ends once launchers can no longer connect", shut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			launchersClosed := make(chan struct{})
+			g := newRig(t, nil, withWaitsToTheirSpan(), withOptions(func(o *Options) { o.LaunchersClosed = launchersClosed }))
+			g.spawn(workerSpec(t))
+			dropLauncher(t, g, workerToken)
+			hangs := redial(t, g, workerToken, 0, true)
+
+			result := spawnAsyncIn(t.Context(), g, nextGeneration(workerSpec(t), 2))
+			select {
+			case <-hangs.hungUp:
+			case early := <-result:
+				t.Fatalf("the launch returned before its Start reached the launcher: %+v, %v", early.loc, early.err)
+			case <-time.After(90 * time.Second):
+				t.Fatal("hang guard: the launch never sent its Start")
+			}
+
+			if tc.shut {
+				close(launchersClosed)
+				done := testwait.ReceiveWithin(t, 5*time.Second, "the launch's return once launchers could no longer connect",
+					"no launcher can reconnect for the stop of the unanswered Start, so that stop must not hold the launch for its boot timeout", result)
+				t.Logf("Spawn of generation 2 after launchers could no longer connect: locator %+v, error %v", done.loc.Sandbox, done.err)
+				if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher") ||
+					!strings.Contains(done.err.Error(), "stop generation 2, which its unanswered Start may have begun") ||
+					!strings.Contains(done.err.Error(), "did not connect") {
+					t.Fatalf("Spawn = %+v, %v; want it failed with the stop of generation 2 sent to no launcher", done.loc.Sandbox, done.err)
+				}
+				if got := hangs.commands(); got != "start 2" {
+					t.Fatalf("the connection that dropped was sent %q, want generation 2's start", got)
+				}
+				return
+			}
+
+			testwait.Eventually(t, "the close of the session that hung up, which fails the Start before the rig's lifetime ends", func() bool {
+				return launcherSessionOf(g, workerToken) == nil
+			})
+			g.stop()
+			again := redial(t, g, workerToken, 2, false)
+			done := awaitLaunch(t, result)
+			t.Logf("Spawn of generation 2, its launcher reconnected after the daemon's supervision ended: locator %+v, error %v", done.loc.Sandbox, done.err)
+			if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed before its answer") ||
+				strings.Contains(done.err.Error(), "stop generation 2") {
+				t.Fatalf("Spawn = %+v, %v; want it failed on the connection that closed before its answer, with generation 2 stopped", done.loc.Sandbox, done.err)
+			}
+			if got := again.commands(); got != "stop 2" {
+				t.Fatalf("the launcher that reconnected after the daemon's supervision ended was sent %q, want the stop of generation 2", got)
+			}
+		})
 	}
 }
 
@@ -175,9 +249,13 @@ type launched struct {
 }
 
 func spawnAsync(g *rig, spec runtime.SpawnSpec) <-chan launched {
+	return spawnAsyncIn(g.ctx, g, spec)
+}
+
+func spawnAsyncIn(ctx context.Context, g *rig, spec runtime.SpawnSpec) <-chan launched {
 	result := make(chan launched, 1)
 	go func() {
-		loc, err := g.r.Spawn(g.ctx, spec)
+		loc, err := g.r.Spawn(ctx, spec)
 		result <- launched{loc, err}
 	}()
 	return result
@@ -200,7 +278,7 @@ func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	if session == nil {
 		t.Fatalf("no launcher of %s is connected to drop", token)
 	}
-	session.close()
+	session.Close()
 }
 
 type redialedLauncher struct {

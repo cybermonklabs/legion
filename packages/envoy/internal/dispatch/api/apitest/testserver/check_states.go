@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
@@ -20,7 +20,7 @@ import (
 
 var CheckStatesTestSchedule = *core.NewCheckStatesScheduleForTest(core.CheckStatesScheduleFieldsForTest{
 	MinGap: 50 * time.Millisecond, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
-	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&api.CheckStatesProductionForTest)),
+	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&delivery.CheckStatesProductionForTest)),
 })
 
 func NewSettlerServer(t *testing.T, database *store.Store) (*api.ServerForTest, *apitest.GitHubTrap) {
@@ -48,7 +48,7 @@ type CheckStatesRig struct {
 	Issue        string
 	Verification string
 	Callers      *store.LeaseCallers
-	Settler      *api.CheckStatesSettlerForTest
+	Settler      *delivery.CheckStatesSettlerForTest
 }
 
 func NewCheckStatesRig(t *testing.T, verification string) *CheckStatesRig {
@@ -58,42 +58,90 @@ func NewCheckStatesRig(t *testing.T, verification string) *CheckStatesRig {
 
 func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.CheckStatesRigOptions, settler apitest.SettlerServerOptions, listener *apitest.ListenerCIRig) *CheckStatesRig {
 	t.Helper()
-	ci := apitest.NewCIRecordRig(t)
-	handler, database, _ := NewTestServer(t, TestServerOptions{CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks})
-	served, trap := NewSettlerServerWith(t, database, settler)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
+	var database *store.Store
+	if options.SeededCIProject {
+		if verification != apitest.CheckStatesWithCI || options.DeferBlockIndexBlocks != 0 {
+			t.Fatal("seeded CI project needs the standard CI checks and settled verification")
+		}
+		database = openCheckStatesCIProject(t)
 	}
-	SetDefaultRepository(t, handler, apitest.CiJobProject, apitest.CiJobRepository)
+	ci := apitest.NewCIRecordRig(t)
+	handler, database, _ := NewTestServer(t, TestServerOptions{
+		Store: database, CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks,
+		LeavesOwedSettlements: true,
+	})
+	served, trap := NewSettlerServerWith(t, database, settler)
+	if !options.SeededCIProject {
+		createCheckStatesProject(t, handler)
+	}
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
 	r := &CheckStatesRig{Handler: handler, Database: database, Served: served, Github: trap, Ci: ci, Listener: listener, Callers: callers}
-	r.Issue = r.FileIssue(t, "A change in several pull requests")
-	if verification != "" {
-		r.Verification = r.Upload(t, r.Issue, verification)
+	if options.SeededCIProject {
+		r.Issue = checkStatesSeededIssue
+		r.Verification = apitest.ReadDecisionDocument(t, database, r.Issue, "verification-md").Id
+	} else {
+		r.createFixtureIssue(t, verification)
 	}
 	r.Settler = r.NewSettler(t, "check states")
 	return r
 }
 
-func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *api.CheckStatesSettlerForTest {
+const checkStatesSeededIssue = apitest.CiJobProject + "-1"
+
+func openCheckStatesCIProject(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFilled(t, storetest.Filled{
+		Key: "checks/settler/ci-project",
+		Fill: func(_ context.Context, database *store.Store) error {
+			handler, _, served, stop := NewStoppableTestServer(t, TestServerOptions{Store: database})
+			defer stop()
+			createCheckStatesProject(t, handler)
+			rig := &CheckStatesRig{Handler: handler, Database: database}
+			rig.createFixtureIssue(t, apitest.CheckStatesWithCI)
+			if rig.Issue != checkStatesSeededIssue {
+				t.Fatalf("seeded CI project created issue %s, want %s", rig.Issue, checkStatesSeededIssue)
+			}
+			AwaitBackgroundWrites(t, served)
+			return nil
+		},
+	})
+}
+
+func createCheckStatesProject(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
+	}
+	SetDefaultRepository(t, handler, apitest.CiJobProject, apitest.CiJobRepository)
+}
+
+func (r *CheckStatesRig) createFixtureIssue(t *testing.T, verification string) {
+	t.Helper()
+	r.Issue = r.FileIssue(t, "A change in several pull requests")
+	if verification != "" {
+		r.Verification = r.Upload(t, r.Issue, verification)
+	}
+}
+
+func (r *CheckStatesRig) NewSettler(t *testing.T, caller string) *delivery.CheckStatesSettlerForTest {
 	t.Helper()
 	return r.SettlerOf(t, (*api.ServerDepsForTest(r.Served)), caller, core.CheckStatesHooksForTest{})
 }
 
-func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, hooks core.CheckStatesHooksForTest) *api.CheckStatesSettlerForTest {
+func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, hooks core.CheckStatesHooksForTest) *delivery.CheckStatesSettlerForTest {
 	t.Helper()
 	leases, err := r.Callers.For(caller)
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return api.NewCheckStatesSettlerForTest(deps, leases, CheckStatesTestSchedule, hooks)
+	return delivery.NewCheckStatesSettlerForTest(deps, leases, CheckStatesTestSchedule, hooks)
 }
 
-func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*api.CheckStatesSettlerForTest, *apitest.StatementCounter) {
+func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*delivery.CheckStatesSettlerForTest, *apitest.StatementCounter) {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
 	var options apitest.SettlerServerOptions
@@ -106,12 +154,7 @@ func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*api.Check
 
 func (r *CheckStatesRig) FileIssue(t *testing.T, title string) string {
 	t.Helper()
-	filed := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": apitest.CiJobProject, "title": title, "spec": "A spec\n", "force": true}, "alice")
-	if filed.Code != http.StatusCreated {
-		t.Fatalf("file %q: status=%d body=%s", title, filed.Code, filed.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, filed).Key
+	return apitest.CreateIssue(t, r.Handler, map[string]any{"project": apitest.CiJobProject, "title": title, "spec": "A spec\n", "force": true}, "alice").Key
 }
 
 func (r *CheckStatesRig) Upload(t *testing.T, issue, text string) string {
@@ -138,7 +181,7 @@ func SettleOwed(t *testing.T, rig *CheckStatesRig) []apitest.CheckStatesEvent {
 	return SettleOwedBy(t, rig.Database, rig.Settler)
 }
 
-func SettleOwedBy(t *testing.T, database *store.Store, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
+func SettleOwedBy(t *testing.T, database *store.Store, settler *delivery.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(t.Context())
 	after := apitest.LastEventID(t, database)
@@ -147,7 +190,7 @@ func SettleOwedBy(t *testing.T, database *store.Store, settler *api.CheckStatesS
 			t.Errorf("20 passes of the settler left %d marks due", apitest.DueCheckStateMarks(t, database))
 			break
 		}
-		api.CheckStatesSettlerPassForTest(settler, ctx)
+		delivery.CheckStatesSettlerPassForTest(settler, ctx)
 	}
 	return apitest.CheckStateEventsAfter(t, database, after)
 }

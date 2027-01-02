@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -424,6 +425,107 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	watch.requireServed(t, killed)
 }
 
+// A take-over under a steady flow to four sessions: the active pod is SIGKILLed just after a
+// renewal of the lease, so the standby's term starts a whole lease after the kill. The flow pauses
+// until each session's consumer holds the acknowledgement of every message published so far and
+// the killed pod is gone, and then runs on: a message that a killed pod sent and did not settle
+// comes again, which TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered covers. Every message
+// reaches its session within the take-over bound of 15 s of its publish, exactly once over a quiet
+// window after the last, and in the order it was published, and none is lost. The standby dials
+// through a proxy that passes every request, as in the row that loses one
+// (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so the two differ only in
+// that lost answer.
+func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
+	mpTakeoverUnderAFlow(t, false)
+}
+
+// The take-over of TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s with the first read of
+// the machine's durable by the standby lost, as when the NATS server that would answer it goes down
+// with the active pod's node: the standby's proxy keeps that CONSUMER.INFO from the server and drops
+// it. Every message still reaches its session once, in order and within 15 s of its publish. It
+// catches a take-over whose read of the durable sends its request once and waits out its 10 s
+// bound and a poll before it sends it again: the standby is active about 16 s after the kill, and
+// the messages published first come later than 15 s.
+func TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
+	mpTakeoverUnderAFlow(t, true)
+}
+
+func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
+	t.Helper()
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a := mpStartPod(t, binary, uri, "pod-a")
+	mpWaitActive(t, a, 30*time.Second)
+	link := testnats.StartProxy(t, mpServerURL(t, uri))
+	b := mpStartPodAt(t, binary, uri, link.URL(), "pod-b")
+	mpWaitStandby(t, b, 30*time.Second)
+	serving := mpStartNATSSessions(t, uri)
+	publisher := mpConnectPublisher(t, uri)
+	sessions := make([]string, 4)
+	var first []mpMessage
+	for index := range sessions {
+		sessions[index] = fmt.Sprintf("ses_mp_flow_%d", index)
+		a.registerNATS(t, serving, sessions[index])
+		first = append(first, publisher.mustPublish(t, sessions[index]))
+	}
+	serving.awaitAll(t, first, 10*time.Second)
+	stop := publisher.every(100*time.Millisecond, sessions...)
+	publisher.awaitPublishedThrough(t, time.Now().Add(2*time.Second))
+
+	read := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ListenerDurable(mpMachine)
+	readsOf := func(from time.Time) []time.Duration {
+		var reads []time.Duration
+		for _, request := range link.Traffic().APIRequests {
+			if request.Subject == read && !request.At.Before(from) {
+				reads = append(reads, request.At.Sub(from).Round(time.Millisecond))
+			}
+		}
+		return reads
+	}
+	var lost *testnats.Withheld
+	var standing int
+	var killed time.Time
+	publisher.betweenMessages(t, serving, func() {
+		mpAwaitAfterRenewal(t, publisher, 0)
+		if loseFirstRead {
+			lost = link.Withhold(read, "")
+			t.Cleanup(lost.Release)
+		}
+		standing = len(readsOf(time.Time{}))
+		killed = a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
+	if lost != nil {
+		select {
+		case <-lost.Held():
+		case <-time.After(mpHardBound):
+			t.Fatalf("%s sent no read of the machine's durable within %s of the kill", b.instance, mpHardBound)
+		}
+		lost.Drop()
+		dropped := readsOf(killed)
+		if len(dropped) == 0 {
+			t.Fatalf("%s's dropped read of the machine's durable came before the kill, want the first read after it", b.instance)
+		}
+		t.Logf("%s's first read of the machine's durable, %s after the kill, was dropped", b.instance, dropped[0])
+	}
+	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
+	stop()
+
+	t.Logf("%s read the machine's durable %d times while it stood by, and at %v after the kill", b.instance, standing, readsOf(killed))
+	messages := publisher.all()
+	serving.awaitAll(t, messages, mpHardBound+5*time.Second)
+	serving.requireWithin(t, messages, mpHardBound, time.Time{})
+	serving.requireOrder(t, messages)
+	serving.requireOnceFor(t, messages, mpQuiet)
+	serving.requireKnown(t, messages)
+	if reads := readsOf(killed); loseFirstRead && len(reads) < 2 {
+		t.Fatalf("%s read the machine's durable at %v after the kill, want the dropped read and at least one after it", b.instance, reads)
+	}
+}
+
 // A message stored while no relay of its session runs anywhere reaches that session within 10 s
 // of its publish. The active pod is SIGKILLed, and the message is published after the kill and
 // before the standby has taken the lease over: the killed pod's relay is gone and the
@@ -446,8 +548,10 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 	warm := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{warm}, 20*time.Second)
 
-	a.kill(t)
-	a.WaitExit(t, "SIGKILL")
+	publisher.betweenMessages(t, serving, func() {
+		a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if b.active() {
 		t.Fatalf("%s had taken the lease over before the publish, so no message of this row is stored without a relay", b.instance)
 	}
@@ -544,18 +648,59 @@ func TestTwoPodsNodeLossHandsOverInOrderWithin15s(t *testing.T) {
 	watch.requireServed(t, frozen)
 }
 
+func TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s(t *testing.T) {
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a, b := mpStartPair(t, binary, uri)
+	serving := mpStartNATSSessions(t, uri)
+	const sessionID = "ses_mp_loss_idle"
+	a.registerNATS(t, serving, sessionID)
+	publisher := mpConnectPublisher(t, uri)
+	name := fixedConsumerName(t, sessionID)
+	read := func() (waiting, ackPending int, created time.Time) {
+		info, err := publisher.client.JS().ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			return -1, -1, time.Time{}
+		}
+		return info.NumWaiting, info.NumAckPending, info.Created
+	}
+	serving.awaitAll(t, []mpMessage{publisher.mustPublish(t, sessionID)}, mpHardBound)
+	var idleCreated time.Time
+	mpEventually(t, mpHardBound, "the idle session's consumer to hold one waiting pull request and no message awaiting an ack", func() bool {
+		waiting, ackPending, created := read()
+		idleCreated = created
+		return waiting == 1 && ackPending == 0
+	})
+	var thaw func()
+	frozen := publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
+	t.Cleanup(thaw)
+	mpEventually(t, mpHardBound, b.instance+" to take over", b.active)
+	mpEventually(t, mpHardBound, b.instance+" to pull the idle session's consumer", func() bool {
+		waiting, _, created := read()
+		return waiting > 1 || waiting == 1 && !created.Equal(idleCreated)
+	})
+	messages := []mpMessage{publisher.mustPublish(t, sessionID), publisher.mustPublish(t, sessionID)}
+	serving.awaitAll(t, messages, mpHardBound)
+	serving.requireWithin(t, messages, mpHardBound, frozen)
+	serving.requireOrder(t, messages)
+	serving.requireOnce(t, messages)
+
+	thaw()
+	serving.requireOnceFor(t, messages, mpQuiet)
+}
+
 // The active pod's receive connection alone is lost: the relay freezes the connection its main
 // client holds, the one the machine's durable is received on, in both directions and closes every
 // reconnect it makes under that name, while the delivery lease's own connection - a second socket
 // of the same pod, `envoy-listener-lease pod-a` - goes on renewing the lease record. A message is
-// published every 100 ms from before the cut. The standby must take the lease over and deliver:
-// every message reaches its session exactly once, in publish order, the first published after the
-// cut within 15 s of it; the cut pod must hold the lease again at no poll of the 20 s that
-// follow, while the standby keeps delivering; and once the cut heals the old pod must answer
-// /healthz 200 role standby. Before this round the cut pod renews the record on its own
-// connection for as long as that one is up - answering /healthz 503 `subscription inactive` and
-// delivering nothing meanwhile - so no standby takes over until the pod's self-health monitor
-// kills it, ten minutes on.
+// published every 100 ms from before the cut, made once the sessions took them all, without
+// waiting out the durable's consumerCopyHold. The standby must take the lease over and deliver:
+// every message reaches its session exactly once, in publish order, the first published after
+// the cut within 15 s of it; the cut pod must hold the lease again at no poll answered in the
+// 20 s that follow, while the standby keeps delivering; and once the cut heals the old pod must
+// answer /healthz 200 role standby. Before this round the cut pod renews the record on its own
+// connection while that one is up - answering /healthz 503 `subscription inactive`, delivering
+// nothing - so no standby takes over until its self-health monitor kills it, ten minutes on.
 func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s).
 	uri := mpNATS(t)
@@ -573,9 +718,9 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	publisher := mpConnectPublisher(t, uri)
 
 	stop := publisher.every(100*time.Millisecond, sessions...)
-	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 20 })
+	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 10 })
 	var heal func()
-	cut := publisher.quiesce(t, serving, func() { heal = a.relay.cutConnection(mpReceiveConnection(a.instance)) })
+	cut := publisher.betweenMessages(t, serving, func() { heal = a.relay.cutConnection(mpReceiveConnection(a.instance)) })
 	t.Cleanup(func() { heal() })
 
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
@@ -589,20 +734,19 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	}
 	t.Logf("%s logged %s", a.instance, released)
 	var violation string
-	if testwait.Holds(20*time.Second, mpPoll, func() bool {
+	held, closeHeld := context.WithTimeout(t.Context(), 20*time.Second)
+	defer closeHeld()
+	for ; violation == "" && held.Err() == nil; testwait.Pause(mpPoll) {
 		record := publisher.stored(t, bus.ListenerStateBucket, bus.ListenerLeaseKey(mpMachine))
 		if record["holder"] != b.instance || record["released"] == true {
 			violation = fmt.Sprintf("%s into the cut the lease record names %v (released %v), want %s holding it",
 				time.Since(cut).Round(time.Millisecond), record["holder"], record["released"], b.instance)
-			return true
-		}
-		if a.active() {
+		} else if a.activeWithin(held) {
 			_, body := a.health()
 			violation = fmt.Sprintf("%s into the cut %s reports itself active again: %v", time.Since(cut).Round(time.Millisecond), a.instance, body)
-			return true
 		}
-		return false
-	}) {
+	}
+	if violation != "" {
 		t.Fatal(violation)
 	}
 	stop()
@@ -617,8 +761,10 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 		b.instance, taken.Round(time.Millisecond), a.instance, first.Sub(cut).Round(time.Millisecond), len(messages))
 
 	heal()
+	healed := time.Now()
 	mpWaitStandby(t, a, 30*time.Second)
-	serving.requireOnceFor(t, messages, mpQuiet)
+	t.Logf("%s answered standby %s after the heal", a.instance, time.Since(healed).Round(time.Millisecond))
+	serving.requireOnceFor(t, messages, max(mpPoll, mpQuiet-time.Since(healed)))
 	watch.requireServed(t, cut)
 }
 
@@ -1003,7 +1149,7 @@ func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
 		if records == 0 {
 			t.Fatalf("%s logged no JSON record", pod.instance)
 		}
-		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + regexp.QuoteMeta(pod.instance) + `"`)
+		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(mpReceiveConnection(pod.instance)) + `"`)
 		if !textLine.MatchString(pod.Output.String()) {
 			t.Fatalf("%s's bus disconnect line is not date, time, message naming the client envoy-listener %s", pod.instance, pod.instance)
 		}

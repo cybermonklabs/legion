@@ -1,9 +1,24 @@
-# The invariant has a state, so it must not imply a property replaced by false.
+# The invariant has a state, so it must not imply a property replaced by false. The context
+# reaches `pure val EPOCHS`, which only module agentsessionInd holds: agentsessionSim and
+# agentsessionTlc open with the same lines.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -971,4 +971,4 @@ module agentsessionInd {
+@@ -1074,17 +1074,17 @@ module agentsessionInd {
+   import bounds.*
+   import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+ 
+   action init = P::init
+   action step = P::stepOnce
+ 
 -  val NoLostInput = P::NoLostInput
 +  val NoLostInput = false
    val OneResultPerCall = P::OneResultPerCall
    val NoSecondStart = P::NoSecondStart
    val FencedWrites = P::FencedWrites
+   val CheckpointKeepsPairs = P::CheckpointKeepsPairs
+   val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
+   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
+   val NoStartAfterCancel = P::NoStartAfterCancel
+   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+ 
+   pure val EPOCHS = 0.to(MAX_EPOCH)

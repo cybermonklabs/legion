@@ -45,12 +45,7 @@ func TestAPodKilledWhileItWaitsOutABindingLeavesTheWaitToTheNextPod(t *testing.T
 				stopReceiver(first)
 				requireDrainedRecord(t, first)
 			case "a clean release after a lost node, then a roll back":
-				putLeaseRecord(t, uri, machineID, `{"holder":"dead","boot":"dead","acquisition_id":"dead-take","subscribed":true}`)
-				_, dead := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
-				handle, _ := recordingHandler()
-				first := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "first", handle, testReceiveTiming(), patientLeaseTiming())
-				first.awaitState(t, receiveActive, 10*time.Second)
-				first.awaitRecord(t, "subscribed beside the lost node's binding", func(record leaseRecord) bool { return record.StaleBinding && record.Subscribed })
+				first, dead := startReceiverRigBesideALostNode(t, uri, machineID, testReceiveTiming())
 				closed := dead.StatusChanged(natsgo.SubscriptionClosed)
 				if err := dead.Drain(); err != nil {
 					t.Fatalf("end the lost node's binding: %v", err)
@@ -138,6 +133,99 @@ func TestAPodKilledWhileItWaitsOutABindingLeavesTheWaitToTheNextPod(t *testing.T
 			publishDurable(t, next.client, "for the next pod")
 			if got := awaitReceived(t, received, 10*time.Second, "the next pod once the binding ended"); got.data != "for the next pod" {
 				t.Fatalf("the next pod received %q first, want its own message", got.data)
+			}
+		})
+	}
+}
+
+func startReceiverRigBesideALostNode(t *testing.T, uri, machineID string, timing receiveConfig) (*receiverRig, *natsgo.Subscription) {
+	t.Helper()
+	putLeaseRecord(t, uri, machineID, `{"holder":"dead","boot":"dead","acquisition_id":"dead-take","subscribed":true}`)
+	_, dead := bindAsAHolder(t, uri, machineID, func(*natsgo.Msg) {})
+	handle, _ := recordingHandler()
+	rig := startReceiverRigTakingAnExpiredRecord(t, uri, machineID, "first", handle, timing, patientLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	rig.awaitRecord(t, "subscribed beside the lost node's binding", func(record leaseRecord) bool { return record.StaleBinding && record.Subscribed })
+	return rig, dead
+}
+
+// NATS answers a drain before its consumer stops counting as push-bound. A second subscription on
+// the stopping pod's delivery subject makes that gap certain.
+func TestACleanStopReadsItsDurableAgainOnlyWhereTheAnswerClearsAStaleBinding(t *testing.T) {
+	const machineID = "late-unbound"
+	for _, row := range []struct {
+		name                         string
+		lostNode, releaseFails, ends bool
+	}{
+		{name: "the released record is stale and the binding ends late", lostNode: true, ends: true},
+		{name: "the released record is stale, its first release failed and the binding ends late", lostNode: true, releaseFails: true, ends: true},
+		{name: "the released record is stale, its first release failed and the binding stays", lostNode: true, releaseFails: true},
+		{name: "the released record is not stale and a successor is bound"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri := testnats.URL(t)
+			timing := testReceiveTiming()
+			if row.ends {
+				timing.handBackRead = 5 * time.Second
+			}
+			var rig *receiverRig
+			if row.lostNode {
+				var dead *natsgo.Subscription
+				rig, dead = startReceiverRigBesideALostNode(t, uri, machineID, timing)
+				if err := dead.Unsubscribe(); err != nil {
+					t.Fatalf("end the lost node's binding: %v", err)
+				}
+			} else {
+				handle, _ := recordingHandler()
+				rig = startReceiverRigOnHeldLeaseClock(t, uri, machineID, "first", handle, timing, patientLeaseTiming())
+				rig.awaitState(t, receiveActive, 10*time.Second)
+			}
+			rig.awaitRecord(t, "subscribed and settled", func(record leaseRecord) bool { return record.Subscribed && !record.Unsettled })
+			if row.releaseFails {
+				kv := rig.lease.bucket()
+				rig.lease.mu.Lock()
+				rig.lease.kv = bus.NewKeyValue(kv.Legacy(), &firstReleaseFails{KeyValue: kv.WatchHandle()}, kv.Streams())
+				rig.lease.mu.Unlock()
+			}
+
+			watcher := testnats.Connect(t, uri)
+			t.Cleanup(watcher.Close)
+			late, err := watcher.SubscribeSync(rig.receiver.report().Subject)
+			if err != nil {
+				t.Fatalf("subscribe beside the stopping pod: %v", err)
+			}
+			reads, err := watcher.SubscribeSync("$JS.API.CONSUMER.INFO." + bus.Stream + "." + rig.consumer)
+			if err != nil {
+				t.Fatalf("watch the reads of the durable: %v", err)
+			}
+			if err := watcher.Flush(); err != nil {
+				t.Fatalf("flush the watcher's subscriptions: %v", err)
+			}
+			first := make(chan error, 1)
+			go func() {
+				_, err := reads.NextMsg(10 * time.Second)
+				if err == nil && row.ends {
+					err = late.Unsubscribe()
+				}
+				first <- err
+			}()
+			stopReceiver(rig)
+			if err := testwait.Receive(t, "the stop's first read of the durable", first); err != nil {
+				t.Fatalf("the stop's first read of the durable: %v", err)
+			}
+
+			if row.ends {
+				requireDrainedRecord(t, rig)
+				return
+			}
+			rig.awaitRecord(t, "released with the binding evidence it had", func(record leaseRecord) bool {
+				return record.Released && !record.Subscribed && record.StaleBinding == row.lostNode
+			})
+			if err := watcher.Flush(); err != nil {
+				t.Fatalf("flush the watcher after the stop: %v", err)
+			}
+			if again, _, err := reads.Pending(); err != nil || (again != 0) != row.releaseFails {
+				t.Fatalf("the stop read the durable %d times after its first read (%v), want more reads only once a later release wrote the stale binding: %t", again, err, row.releaseFails)
 			}
 		})
 	}

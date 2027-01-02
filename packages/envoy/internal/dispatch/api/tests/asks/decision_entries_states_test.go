@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -95,7 +95,7 @@ func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *te
 	}
 	entries := testserver.ReadEntries(t, handler, issue.Key)
 	testserver.RequireEntry(t, entries, "the kept d1 after the deferred version", kept)
-	if listed := slices.ContainsFunc(entries, func(entry api.DecisionEntryForTest) bool { return testserver.EntryKey(entry) == dropped }); listed {
+	if listed := slices.ContainsFunc(entries, func(entry nodes.DecisionEntryForTest) bool { return testserver.EntryKey(entry) == dropped }); listed {
 		t.Errorf("the Decisions read still lists %s, which the deferred version dropped", dropped)
 	}
 }

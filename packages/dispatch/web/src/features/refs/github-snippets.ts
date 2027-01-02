@@ -11,7 +11,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { drawCodeHighlights } from "./code-highlighting";
-import { codeLanguage } from "./code-languages";
+import { fileLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
 import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
@@ -162,28 +162,6 @@ export function gitHubSnippetHeader(
   };
 }
 
-const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
-  cc: "cpp",
-  cjs: "javascript",
-  cxx: "cpp",
-  h: "c",
-  hh: "cpp",
-  hpp: "cpp",
-  jsx: "javascript",
-  mjs: "javascript",
-  mts: "typescript",
-  tsx: "typescript",
-};
-
-export function fileLanguage(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return "";
-  const extension = name.slice(dot + 1).toLowerCase();
-  const language = EXTENSION_LANGUAGES[extension] ?? extension;
-  return codeLanguage(language) === undefined ? "" : language;
-}
-
 export function gitHubSnippetFigure(
   link: GitHubLineLink,
   href: string,
@@ -195,7 +173,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
-  caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
+  caption.className = `px-3 py-2 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;
   anchor.target = "_blank";
@@ -220,10 +198,10 @@ export function gitHubSnippetFigure(
   caption.append(anchor);
   const pre = document.createElement("pre");
   const language = fileLanguage(snippet.path);
-  if (language !== "") pre.dataset.language = language;
+  if (language !== undefined) pre.dataset.language = language;
   pre.className = "m-0 rounded-none";
   const code = document.createElement("code");
-  if (language !== "") code.dataset.language = language;
+  if (language !== undefined) code.dataset.language = language;
   code.textContent = snippet.lines.join("\n");
   pre.append(code);
   figure.append(caption, pre);
@@ -323,9 +301,10 @@ function startSnippet(drawing: SnippetDraw): void {
     const started = pending;
     const requestStart = Date.now();
     api
-      .getGitHubSnippet(link.owner, link.repo, {
+      .getGitHubSnippet({
         blob: link.blob,
         from: link.from,
+        repo: `${link.owner}/${link.repo}`,
         ...(link.to === link.from ? {} : { to: link.to }),
       })
       .then(

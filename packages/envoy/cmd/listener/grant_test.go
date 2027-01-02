@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -147,13 +148,13 @@ func hasKeyWithPrefix(keys []string, prefix string) bool {
 
 // One machine's grant writes its own delivery lease as the lease does (Create, a read back by key,
 // Update) and its own clean-hand-back mark, and reads that mark back as the pod taking the record
-// does; it is refused a write to another machine's lease key, hand-back mark or delivery ledger,
-// so no machine's user writes another machine's keys by a key write (what every listener user can
-// still do to the whole bucket is natsgrant.ListenerState's to say). A refused Create draws two
-// refusals, since nats.go reads the key after any failed create (nats.go@v1.55.0 kv.go:729-737):
-// its write, and the direct get of the same key, which the grant refuses too
-// (TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEveryLastSeen). Each
-// row waits for every refusal its write draws, and fails on any other answer.
+// does; it is refused a write to another machine's lease key, hand-back mark, delivery ledger or
+// renewal failure key, so no machine's user writes another machine's keys by a key write (what
+// every listener user can still do to the whole bucket is natsgrant.ListenerState's to say). A
+// refused Create draws two refusals, since nats.go reads the key after any failed create
+// (nats.go@v1.55.0 kv.go:729-737): its write, and the direct get of the same key, which the grant
+// refuses too (TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEveryLastSeen).
+// Each row waits for every refusal its write draws, and fails on any other answer.
 func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -209,6 +210,10 @@ func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 		}, false},
 		{"delivery." + bus.ListenerDurable("box-b") + ".0123456789abcdef0123456789abcdef.ses_x", func(key string) error {
 			_, err := kv.Put(key, []byte(`{"state":"delivered"}`))
+			return err
+		}, false},
+		{bus.ListenerRenewalFailurePrefix(bus.ListenerDurable("box-b")) + store.RenewalFailureDigest("role", "ses_x"), func(key string) error {
+			_, err := kv.Put(key, []byte(`{"role":"role","session_id":"ses_x","at":1,"error":"x"}`))
 			return err
 		}, false},
 	} {
@@ -333,7 +338,7 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 
 // Every call a listener makes on its state bucket and on the last-seen bucket passes under its
 // machine's grant (testnats.ListenerGrant, whose entries for the two buckets are
-// natsgrant.ListenerState's eleven subjects and natsgrant.LastSeen's five), and the server logs no
+// natsgrant.ListenerState's thirteen subjects and natsgrant.LastSeen's five), and the server logs no
 // permission violation, each made by the listener's own code:
 //   - the open of the absent listener state bucket (openListenerState): its lookup, its create,
 //     the wait for its leader and the handle's open;
@@ -353,6 +358,9 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 //     reads it itself, a take-over's update, the record and the clear;
 //   - a session's last-seen record in the last-seen bucket (session.SessionRegistry): written at
 //     its registration and read once the session lapsed.
+//
+// The pods' shared record of failed role renewals passes under the same grant, as
+// TestAMachinesPodsShareTheirRenewalFailuresUnderItsGrant shows.
 func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -517,7 +525,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 		_, err := sessions.Get(sessionID)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	if lastSeen := sessions.LastSeen(t.Context(), sessionID); lastSeen != record.At {
+	if lastSeen := sessions.LastSeenEntry(t.Context(), sessionID).UpdatedAt; lastSeen != record.At {
 		t.Fatalf("the lapsed %s's last seen = %d, want its record's %d", sessionID, lastSeen, record.At)
 	}
 
@@ -528,6 +536,56 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	}
 	if log := granted.Log(); strings.Contains(log, "Violation") {
 		t.Fatalf("the server refused the listener what its grant should allow:\n%s", log)
+	}
+}
+
+// Two listener pods of one machine share the machine's record of failed role renewals
+// (store.WithSharedRenewalFailures) under the machine's grant: one pod's write of the record and the
+// other pod's read of it pass, and the server logs no permission violation.
+func TestAMachinesPodsShareTheirRenewalFailuresUnderItsGrant(t *testing.T) {
+	t.Parallel()
+	const (
+		machineID = "box-a"
+		holder    = "ses_granted_renewal"
+		role      = "granted-renewal-role"
+	)
+	seed, public := testnats.User(t)
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream as the admin: %v", err)
+	}
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket} {
+		if _, err := adminJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Replicas: 1, Storage: natsgo.FileStorage}); err != nil {
+			t.Fatalf("create %s as the admin: %v", bucket, err)
+		}
+	}
+	pod := func() *store.Registry {
+		t.Helper()
+		client := bustest.HeldClient(t, granted.URL(), bus.WithEnvironment(testnats.SeedOnly(seed)))
+		t.Cleanup(func() { bustest.Close(t, client) })
+		conn := client.Connection()
+		if _, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait); err != nil {
+			t.Fatalf("open the listener state bucket under %s's grant: %v", machineID, err)
+		}
+		registry, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithRequestWait(listenerStateRequestWait),
+			store.WithSharedRenewalFailures(bus.ListenerDurable(machineID)))
+		if err != nil {
+			t.Fatalf("open a pod's registry under %s's grant: %v", machineID, err)
+		}
+		t.Cleanup(registry.StopWatch)
+		return registry
+	}
+	a, b := pod(), pod()
+	a.RecordRenewalFailures(holder, errRoleBucketReadFailed, []string{role}, nil)
+	testwait.Until(t, "pod B to read the renewal failure pod A recorded", func() (string, bool) {
+		failure, failed, err := b.RenewalFailedFor(testwait.Context(t), role, holder, contracts.SessionLiveWindow)
+		return fmt.Sprintf("%+v, %v, %v", failure, failed, err), err == nil && failed
+	})
+	if log := granted.Log(); strings.Contains(log, "Violation") {
+		t.Fatalf("the server refused the pods a write or read of the machine's renewal failures:\n%s", log)
 	}
 }
 

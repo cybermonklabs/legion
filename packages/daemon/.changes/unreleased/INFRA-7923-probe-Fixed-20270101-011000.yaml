@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The image probe on Kubernetes no longer reads an Oh My Pi settings overlay from an `.env` file where `pod.env` names no `PI_CONFIG_FILES`. No role reads one from there, so the probe could check settings that no role runs with.
+time: 2027-01-01T01:10:00Z
+custom:
+  Issue: INFRA-7923

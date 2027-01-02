@@ -9,9 +9,9 @@ import {
   handAskOn,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   uploadIssueFile,
 } from "./api";
+import { insertItems } from "./hand-written-rows";
 import { asPlanner, pause } from "./issue-layout-seed-support";
 import { planDocument, specDocument, verificationDocument } from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -104,7 +104,7 @@ export async function writeCommentsWithEvents(
       'artifact_name', '', 'suppress_route', false
     ) || case when w.reply_to is null then '{}'::jsonb
               else jsonb_build_object('thread_root_id', w.reply_to::text) end`;
-  const out = await sql(
+  const out = await insertItems(
     "begin",
     "select pg_current_xact_id()",
     `select setval('events_id_seq', greatest(nextval('events_id_seq'),
@@ -115,17 +115,20 @@ export async function writeCommentsWithEvents(
        returning last_seq - ${count} as before
      ),
      logged as (
-       insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false, now()
+       insert into events (issue_key, seq, type, actor, payload, notify)
+       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false
        from (
          select bumped.before + row_number() over (order by w.created_at, w.id) as seq,
                 w.author, ${payload} as payload
          from written w cross join bumped
          order by 1
        ) ordered
-       returning seq, payload->>'id' as id
+       returning id, seq, payload->>'id' as comment_id
+     ),
+     delivered as (
+       insert into event_delivery_state (id, published_at) select id, now() from logged
      )
-     select seq || '|' || id from logged order by seq`,
+     select seq || '|' || comment_id from logged order by seq`,
     "commit"
   );
   return out.split("\n").flatMap((line) => {
@@ -134,7 +137,7 @@ export async function writeCommentsWithEvents(
   });
 }
 
-async function writeCommentsThroughApi(key: string): Promise<void> {
+async function writeCommentsThroughApi(key: string, messages: readonly string[]): Promise<void> {
   const where = `the copy of ${COPY.census} (${key})`;
   const root = (index: number) => ({ body: `Comment ${index + 1} on the copy of ${COPY.label}.` });
   const first = await createComment(key, root(0));
@@ -151,14 +154,14 @@ async function writeCommentsThroughApi(key: string): Promise<void> {
       asPlanner
     )
   );
-  const written = [first, ...roots, ...replies].map((comment) => comment.id);
+  const written = [...messages, ...[first, ...roots, ...replies].map((comment) => comment.id)];
   const listed = await listComments(key);
   const ids = new Set(listed.map((comment) => comment.id));
   const missing = written.filter((id) => !ids.has(id)).length;
   const repliesListed = listed.filter((comment) => comment.reply_to === first.id).length;
-  if (listed.length !== COPY.comments || missing > 0 || repliesListed !== FLOORS.replies) {
+  if (listed.length !== written.length || missing > 0 || repliesListed !== FLOORS.replies) {
     throw new Error(
-      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${COPY.comments} written missing, and ${repliesListed} replies on the first, where ${FLOORS.replies} were written`
+      `${where}: GET /api/v1/issues/${key}/comments lists ${listed.length} comments, ${missing} of the ${written.length} written missing, and ${repliesListed} replies on the first, where ${FLOORS.replies} were written`
     );
   }
 }
@@ -186,7 +189,7 @@ async function writeCopy(): Promise<string> {
       name: "plan.md",
     }),
   ]);
-  await Promise.all([
+  const [, , , , messages] = await Promise.all([
     tenAtATime(FLOORS.children, (index) =>
       createIssue({
         force: true,
@@ -216,11 +219,19 @@ async function writeCopy(): Promise<string> {
       );
       if (index < FLOORS.waiting) await handAskOn(ask.id, SCALE_READER);
     }),
-    tenAtATime(FLOORS.threads, (index) =>
-      createMessage(key, { body: `Thread ${index + 1} a session opens on ${copyOf}.` }, asPlanner)
+    tenAtATime(
+      FLOORS.threads,
+      async (index) =>
+        (
+          await createMessage(
+            key,
+            { body: `Thread ${index + 1} a session opens on ${copyOf}.` },
+            asPlanner
+          )
+        ).id
     ),
   ]);
-  await writeCommentsThroughApi(key);
+  await writeCommentsThroughApi(key, messages);
   return key;
 }
 
@@ -267,11 +278,7 @@ export async function awaitBlockIndexDrained(keys: readonly string[]): Promise<n
 
 async function expectCopyWritten(key: string): Promise<void> {
   const where = `the copy of ${COPY.census} (${key})`;
-  const [issue, asks, messageList] = await Promise.all([
-    getIssue(key),
-    listIssueAsks(key),
-    listIssueMessages(key),
-  ]);
+  const [issue, asks] = await Promise.all([getIssue(key), listIssueAsks(key)]);
   const artifacts = issue.artifacts ?? [];
   const documents = artifacts.filter((artifact) => artifact.kind === "doc").length;
   const files = artifacts.filter((artifact) => artifact.kind === "image").length;
@@ -283,14 +290,13 @@ async function expectCopyWritten(key: string): Promise<void> {
     );
   }
   const waiting = asks.filter((ask) => ask.waiting_on_person === SCALE_READER).length;
-  const messages = messageList.length;
-  if (asks.length !== COPY.asks || waiting !== FLOORS.waiting || messages !== FLOORS.threads) {
+  if (asks.length !== COPY.asks || waiting !== FLOORS.waiting) {
     throw new Error(
-      `${where} reads ${asks.length} questions, ${waiting} of them waiting on ${SCALE_READER}, and ${messages} messages, where the seed wrote ${COPY.asks}, ${FLOORS.waiting} and ${FLOORS.threads}`
+      `${where} reads ${asks.length} questions, ${waiting} of them waiting on ${SCALE_READER}, where the seed wrote ${COPY.asks} and ${FLOORS.waiting}`
     );
   }
   console.log(
-    `SCALE seed ${COPY.census} as ${key}: ${documents} documents, ${files} files, ${COPY.comments} comments (${FLOORS.replies} replies on one), ${asks.length} questions (${waiting} waiting on ${SCALE_READER}), ${messages} messages, ${children} children`
+    `SCALE seed ${COPY.census} as ${key}: ${documents} documents, ${files} files, ${COPY.comments} comments (${FLOORS.replies} replies on one) beside ${FLOORS.threads} messages, ${asks.length} questions (${waiting} waiting on ${SCALE_READER}), ${children} children`
   );
 }
 

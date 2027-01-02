@@ -42,10 +42,10 @@ func AwaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 				continue
 			}
 			listed = append(listed, *ask.BlockID)
-			if *ask.BlockID != blockID {
+			if *ask.BlockID != blockID || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
 				continue
 			}
-			if ask.Question != question || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
+			if ask.Question != question || ask.State != "open" {
 				t.Fatalf("indexed ask = %#v", ask)
 			}
 			return listed, true
@@ -61,7 +61,7 @@ func AgentText(t *testing.T, handler http.Handler, document string) string {
 	read := DecodeBody[struct {
 		Markdown string          `json:"markdown"`
 		Asks     []model.TextAsk `json:"asks"`
-	}](t, TextRead(t, handler, "/api/v1/artifacts/"+document+"/text", true))
+	}](t, TextRead(t, handler, "/api/v2/artifacts/"+document+"?include=text", true))
 	for _, line := range strings.Split(read.Markdown, "\n") {
 		kind, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, " \t>"))
 		if !opens || kind != "ask" {
@@ -109,18 +109,13 @@ func AskLines(entries []model.TextAsk) string {
 
 func AwaitTextShows(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) string {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	return testwait.Until(t, "the document's text to show "+what, func() (string, bool) {
 		text := AgentText(t, handler, document)
 		if refused != nil && refused(text) {
 			t.Fatalf("the document's text showed what it must not while waiting for %s:\n%s", what, text)
 		}
-		if holds(text) {
-			return text
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's text never showed %s:\n%s", what, text)
-		}
-	}
+		return text, holds(text)
+	})
 }
 
 func Contains(parts ...string) func(string) bool {

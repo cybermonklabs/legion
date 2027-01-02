@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { githubSubject } from "@legion/contracts";
 import { type ConsumerInfo, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
-import { connect } from "@nats-io/transport-node";
 
 import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
@@ -369,13 +368,6 @@ export async function failApplicationUntilReleased(delivery: string): Promise<{
 export function repositoryTopic(fullName: string): string {
   const [owner = "", repo = ""] = fullName.split("/");
   return githubSubject(owner, repo, "repository");
-}
-
-export async function stackBusConnection(): Promise<NatsConnection> {
-  const url = stackValue(process.env, "DISPATCH_E2E_NATS_URLS") ?? "";
-  if (url === "")
-    throw new Error("the stack carries no DISPATCH_E2E_NATS_URLS: run the CACHE command");
-  return connect({ servers: url });
 }
 
 export async function storedEnvelope(nc: NatsConnection, subject: string) {

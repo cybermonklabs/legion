@@ -1,6 +1,10 @@
 package dedupe
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // The ages a record counts for. A delivered record stops repeats for DeliveredAge; an attempt the
 // delivery kept (Keep), which a pair a delivery disposed of for good leaves, for AttemptedAge.
@@ -63,25 +67,61 @@ func (v Verdict) String() string {
 	}
 }
 
-// Attempt is the ledger's answer for one pair. The zero Attempt holds nothing: Record, Clear and
-// Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
+type Forward struct {
+	Digest   string
+	Holder   string
+	Sequence uint64
+	MsgID    string
+}
+
+// Attempt is the ledger's answer for one pair; InDoubt, the forwards an attempt it took over meant to store. The zero Attempt
+// holds nothing: Record, Clear and Keep of it touch nothing, which is how a lane that delivers without the ledger settles its pairs.
 type Attempt struct {
-	Verdict Verdict
-	RetryIn time.Duration
+	Verdict  Verdict
+	RetryIn  time.Duration
+	Forwards []Forward
+	InDoubt  []Forward
 
 	pair     Key
 	key      string
 	revision uint64
+	intended []Forward
+}
+
+func (a Attempt) Clone() Attempt {
+	a.pair = Key{DedupeKey: strings.Clone(a.pair.DedupeKey), SessionID: strings.Clone(a.pair.SessionID)}
+	a.key = strings.Clone(a.key)
+	a.Forwards, a.InDoubt, a.intended = cloneForwards(a.Forwards), cloneForwards(a.InDoubt), cloneForwards(a.intended)
+	return a
+}
+
+func cloneForwards(forwards []Forward) []Forward {
+	forwards = slices.Clone(forwards)
+	for i, forward := range forwards {
+		forwards[i] = Forward{Digest: strings.Clone(forward.Digest), Holder: strings.Clone(forward.Holder), Sequence: forward.Sequence, MsgID: strings.Clone(forward.MsgID)}
+	}
+	return forwards
+}
+
+func withIntended(intended []Forward, added ...Forward) []Forward {
+	intended = slices.Clone(intended)
+	for _, forward := range added {
+		if !slices.ContainsFunc(intended, func(earlier Forward) bool { return earlier.MsgID == forward.MsgID }) {
+			intended = append(intended, forward)
+		}
+	}
+	return intended[max(0, len(intended)-forwardsKept):]
 }
 
 // Ledger is the delivery ledger the listener's delivery paths ask before they forward a role-lane
 // message to a session or record a copy it read itself. KV and Memory are its two implementations,
 // and Joining moves from the one to the other.
 type Ledger interface {
-	Attempt(dedupeKey, sessionID string) (Attempt, error)
-	Record(attempt Attempt) error
+	Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error)
+	Record(attempt Attempt, forwards ...Forward) error
 	Clear(attempt Attempt) error
 	Keep(attempt Attempt)
+	RecordForward(dedupeKey, sessionID string, forward Forward) error
 }
 
 var (

@@ -1,7 +1,7 @@
+import type { DecisionEntry } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
-
-import type { DecisionEntry } from "../../api/types";
+import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { KeptSurfaceWrite, KeyedWriteResult } from "../writes/useKeyedWrite";
 import { type ChangeInput, readChangeAnchor } from "./change-anchor";
 
@@ -62,6 +62,26 @@ export function useChangeField(initial: string): ChangeField {
   }, []);
   const now = useCallback(() => latest.current, []);
   return { now, words, write };
+}
+
+export interface ChangeCancel {
+  readonly cancel: () => void;
+  readonly formLeft: RefCallback<HTMLElement>;
+  readonly opener: RefObject<HTMLButtonElement | null>;
+}
+
+export function useChangeCancel(close: () => void): ChangeCancel {
+  const opener = useRef<HTMLButtonElement>(null);
+  const cancelled = useRef(false);
+  const formLeft = useFocusHandOff(() => opener.current, cancelled);
+  return {
+    cancel: () => {
+      cancelled.current = true;
+      close();
+    },
+    formLeft,
+    opener,
+  };
 }
 
 export function writeKeptWords(field: ChangeField, words: string): (() => boolean) | undefined {

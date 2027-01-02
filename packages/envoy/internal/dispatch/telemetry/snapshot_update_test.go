@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
@@ -65,14 +67,14 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 				return row.current, nil
 			}
 			for range row.refusals {
-				if n, err := stored.Update(t.Context(), read); n != 0 || !IsCode(err, 999) {
+				if n, err := stored.Update(t.Context(), read, false); n != 0 || !eventstoreaccess.IsCode(err, 999) {
 					t.Fatalf("Update of a change ClickHouse refuses = %d, %v; want 0 and refusal code 999", n, err)
 				}
 				fake.mu.Lock()
 				fake.statements = nil
 				fake.mu.Unlock()
 			}
-			n, err := stored.Update(t.Context(), read)
+			n, err := stored.Update(t.Context(), read, false)
 			if err != nil || n != len(row.want) {
 				t.Errorf("Update = %d, %v; want %d", n, err, len(row.want))
 			}
@@ -88,7 +90,7 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 				fake.projects = row.thenHeld
 				fake.statements = nil
 				fake.mu.Unlock()
-				if n, err := stored.Update(t.Context(), read); err != nil || n != 0 {
+				if n, err := stored.Update(t.Context(), read, false); err != nil || n != 0 {
 					t.Errorf("second pass after snapshot = %d, %v; want 0", n, err)
 				}
 				fake.mu.Lock()

@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionmailruns",
+    testonly = True,
+    srcs = [
+        "calls.go",
+        "data.go",
+        "host.go",
+        "judge.go",
+        "judge_end.go",
+        "judge_list.go",
+        "judge_mail.go",
+        "judge_told.go",
+        "play.go",
+        "service.go",
+        "stores.go",
+        "world.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/sessionmailruns",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/listenerwire/native"],
+)
+
+go_test(
+    name = "sessionmailruns_test",
+    size = "small",  # keep
+    srcs = [
+        "bends_test.go",
+        "flaws_test.go",
+        "judge_internal_test.go",
+        "runs_test.go",
+        "sample_client_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/session-mail-runs.json",  # keep
+    ],
+    embed = [":sessionmailruns"],
+    env = {"GOGC": "800"},  # keep
+    deps = [
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

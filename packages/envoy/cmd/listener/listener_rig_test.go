@@ -91,7 +91,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
 		client:                 d.client,
-		forwardRole:            startRoleForward(d.client, clock.Real()),
+		forwardRole:            startRoleForward(d.client, clock.Real(), servesEachRole),
 		registry:               d.registry,
 		sessions:               d.sessions,
 		machineID:              rigMachineID,
@@ -109,7 +109,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
-		publishDeadLetter:      d.client.PublishStoredAs,
+		publishDeadLetter:      d.client.PublishOwnNotice,
 		publishExpiryNotice:    d.client.PublishKeptCopyExpiry,
 		keepPublish:            d.client.PublishStoredAckKeptFor,
 		consumerGrant:          &consumerGrantAnswer{},

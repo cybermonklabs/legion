@@ -61,7 +61,7 @@ func servingRequireOnce(t *testing.T, rig *copiesRig, received copiesReceived, e
 // role messages at once, each pod with its own role guards and its own ledger boot, both passes
 // held until each has reached its first copy: the role's kept lane holds one copy of each message
 // and the new holder receives each exactly once. What makes the two passes one is the copy's own
-// identity: its message id (takenFrameMsgID), which the stream's duplicate window keeps for 72
+// identity: its message id (takenCopyIdentity), which the stream's duplicate window keeps for 72
 // hours, and its minted dedupe key (takenFrameDedupeKey), which names the forward to the holder.
 func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMessageOnce(t *testing.T) {
 	t.Parallel()

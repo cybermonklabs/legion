@@ -1,11 +1,10 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { type RefObject, useRef, useState } from "react";
-
-import type { Agent, MessageDeliveryMode } from "../../api/types";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { newSendKey } from "../../lib/send-key";
-import { broadcastDelivery } from "../conversation/delivery";
+import { broadcastDelivery, deliveryCapabilities } from "../conversation/delivery";
 import type { MentionFieldHandle } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
-import { retriesUnderItsKey } from "../writes/keyed-write";
+import { retriesUnderItsKey, unseenOf, unseenUnderANewKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
@@ -38,7 +37,7 @@ export function compositionDelivery(
     composition.delivery ??
     broadcastDelivery(
       agents.flatMap((agent) =>
-        composition.selected.has(agent.session_id) ? [agent.capabilities ?? []] : []
+        composition.selected.has(agent.session_id) ? [deliveryCapabilities(agent)] : []
       )
     )
   );
@@ -65,7 +64,9 @@ export function useBroadcastComposition(): BroadcastComposition {
         draft: send.input.body,
         restored: {
           input: send.input,
-          key: retriesUnderItsKey(refusal) ? send.key : newSendKey(),
+          ...(retriesUnderItsKey(refusal)
+            ? { key: send.key, unseen: unseenOf(refusal) }
+            : { key: newSendKey(), unseen: unseenUnderANewKey(refusal) }),
         },
         selected: new Set(send.selected),
       }));

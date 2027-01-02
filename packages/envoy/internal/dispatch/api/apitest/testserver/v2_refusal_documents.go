@@ -27,6 +27,7 @@ var HeldV2Refusals = struct {
 
 type HeldV2Refusal struct {
 	Method, Pattern       string
+	document              string
 	status                int
 	contentType, encoding string
 	Body                  string
@@ -39,13 +40,13 @@ func holdV2Answers(w http.ResponseWriter, r *http.Request, route core.ApiRouteFo
 	seen := &apitest.RefusalSeen{ResponseWriter: w}
 	return seen, func() {
 		if seen.Refusal != nil && seen.Code != http.StatusNoContent && seen.Code != http.StatusNotModified {
-			holdV2RefusalBody(route.Method, route.Pattern, seen.Code, seen.Header(), seen.Refusal.Bytes())
+			holdV2RefusalBody(route, seen.Code, seen.Header(), seen.Refusal.Bytes())
 		}
 	}
 }
 
-func holdV2RefusalBody(method, pattern string, status int, header http.Header, body []byte) {
-	refusal := HeldV2Refusal{method, pattern, status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
+func holdV2RefusalBody(route core.ApiRouteForTest, status int, header http.Header, body []byte) {
+	refusal := HeldV2Refusal{route.Method, route.Pattern, OpenAPIPathOf(route), status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
 	HeldV2Refusals.Lock()
 	defer HeldV2Refusals.Unlock()
 	HeldV2Refusals.Bodies[refusal]++
@@ -80,10 +81,11 @@ func (refusal HeldV2Refusal) plain() ([]byte, error) {
 	return body, err
 }
 
+func (refusal HeldV2Refusal) documented(contract *TourContract) bool {
+	return apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) != nil
+}
+
 func (refusal HeldV2Refusal) Holds(contract *TourContract, body []byte) error {
-	if apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
-		return nil
-	}
 	header := http.Header{"Content-Type": {refusal.contentType}}
 	return contract.answerHeld(refusal.Method, refusal.Pattern, refusal.status, header, body, true)
 }
@@ -102,41 +104,52 @@ func takeHeldV2Refusals() (report string, failed bool) {
 	return HeldV2Report(HeldV2Refusals.Bodies, loadTourContract)
 }
 
-func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, error)) (report string, failed bool) {
+func HeldV2Report(bodies map[HeldV2Refusal]int, load func(document string) (*TourContract, error)) (report string, failed bool) {
 	start := time.Now()
-	held := 0
-	for _, count := range bodies {
-		held += count
-	}
+	held, distinct := 0, 0
+	undocumented := map[string]int{}
+	contracts := map[string]*TourContract{}
 	mismatches := map[string]*apitest.V2RefusalMismatch{}
-	if held > 0 {
-		contract, err := load()
-		if err != nil {
-			return fmt.Sprintf("FAIL: the /api/v2 refusal guard held %d refusal bodies and read no document to hold them to: %v\n", held, err), true
+	for _, refusal := range slices.SortedFunc(maps.Keys(bodies), HeldV2Refusal.Compare) {
+		contract := contracts[refusal.document]
+		if contract == nil {
+			read, err := load(refusal.document)
+			if err != nil {
+				return fmt.Sprintf("FAIL: the /api/v2 refusal guard kept %d distinct refusal bodies and could not read %s to hold them to: %v\n",
+					len(bodies), refusal.document, err), true
+			}
+			contract, contracts[refusal.document] = read, read
 		}
-		for _, refusal := range slices.SortedFunc(maps.Keys(bodies), HeldV2Refusal.Compare) {
-			body, err := refusal.plain()
-			if err == nil {
-				err = refusal.Holds(contract, body)
-			}
-			if err == nil {
-				continue
-			}
-			var named struct {
-				Code string `json:"code"`
-			}
-			_ = json.Unmarshal(body, &named)
-			key := fmt.Sprintf("%s %s %d %s", refusal.Method, refusal.Pattern, refusal.status, named.Code)
-			if mismatch := mismatches[key]; mismatch != nil {
-				mismatch.Count += bodies[refusal]
-				continue
-			}
-			mismatches[key] = &apitest.V2RefusalMismatch{Count: bodies[refusal], First: err.Error()}
+		if !refusal.documented(contract) {
+			undocumented[refusal.Method+" "+refusal.Pattern] += bodies[refusal]
+			continue
 		}
+		held += bodies[refusal]
+		distinct++
+		body, err := refusal.plain()
+		if err == nil {
+			err = refusal.Holds(contract, body)
+		}
+		if err == nil {
+			continue
+		}
+		var named struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(body, &named)
+		key := fmt.Sprintf("%s %s %d %s", refusal.Method, refusal.Pattern, refusal.status, named.Code)
+		if mismatch := mismatches[key]; mismatch != nil {
+			mismatch.Count += bodies[refusal]
+			continue
+		}
+		mismatches[key] = &apitest.V2RefusalMismatch{Count: bodies[refusal], First: err.Error()}
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "api: the /api/v2 refusal guard held %d refusal bodies, %d distinct, to their operations' documents in %s\n",
-		held, len(bodies), time.Since(start).Round(time.Millisecond))
+		held, distinct, time.Since(start).Round(time.Millisecond))
+	for _, name := range slices.Sorted(maps.Keys(undocumented)) {
+		fmt.Fprintf(&out, "  not held, since no document has it: %s, %d answer(s)\n", name, undocumented[name])
+	}
 	if len(mismatches) == 0 {
 		return out.String(), false
 	}
@@ -147,6 +160,6 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, erro
 		fmt.Fprintf(&out, "  %s, %d answer(s); the first: %s\n", key, mismatch.Count, strings.ReplaceAll(mismatch.First, "\n", "\n    "))
 	}
 	out.WriteString("A row declares each refusal body its handler answers in its shape (routeShape.Refusals), at each status it answers it;\n")
-	out.WriteString("the documents are regenerated with `go run ./cmd/dispatch openapi` in packages/envoy.\n")
+	out.WriteString("the documents are regenerated with `go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy.\n")
 	return out.String(), true
 }

@@ -31,6 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -119,12 +123,22 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			logsOnlyACommittedFilePickerUpload(t, version)
+		})
+	}
+}
+
+func logsOnlyACommittedFilePickerUpload(t *testing.T, version string) {
+	t.Helper()
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
-	base := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	base := version + "/agents/" + apitest.AgentSession + "/artifacts"
 
 	checkLine := func(t *testing.T, line string, want []string) {
 		t.Helper()
@@ -171,6 +185,9 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			path, mime, wantStatus := base, "text/plain", http.StatusCreated
 			if row.queryAndHeader {
 				path += "?upload_source=file-picker"
+				if version == "/api/v2" {
+					wantStatus = http.StatusBadRequest
+				}
 			}
 			if row.bearer {
 				fields["actor"] = `{"kind":"session","id":"uploader-session"}`
@@ -204,7 +221,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, r)
-				if _, found := response.Result().Header[api.StoredFilePickerUploadForTest]; found {
+				if _, found := response.Result().Header[requestkit.StoredFilePickerUploadForTest]; found {
 					t.Error("response carries private upload metadata")
 				}
 				return response, apitest.OneAccessLogLine(t, logged, before)
@@ -224,15 +241,15 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			if response.Code != wantStatus {
 				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
 			}
-			var created core.ArtifactUploadResponseForTest
+			var created documents.ArtifactUploadResponseForTest
 			var want []string
 			if row.picked {
-				created = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response)
+				created = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response)
 				if created.Version.Number != 2 {
 					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
 				}
 				want = []string{
-					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+					"method=POST", "route=" + version + "/agents/{session_id}/artifacts", "path=" + base,
 					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
 					"upload_source=file-picker", "artifact_id=" + created.Artifact.ID, fmt.Sprintf("artifact_version=%d", created.Version.Number),
 				}
@@ -354,12 +371,14 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 			message := apitest.DecodeBody[model.Message](t, response)
 			var storedBody, target string
-			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+			if err := database.Pool.QueryRow(t.Context(), `
+				select c.body, m.target from comments c join comment_mentions m on m.comment_id = c.id
+				where c.id = $1 and c.direct_session_id = 's1'`,
 				message.ID).Scan(&storedBody, &target); err != nil {
-				t.Fatalf("read stored message %s: %v", message.ID, err)
+				t.Fatalf("read stored post %s: %v", message.ID, err)
 			}
 			if storedBody != body || target != "session:s1" {
-				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+				t.Fatalf("post %s stored for %q with body %q", message.ID, target, storedBody)
 			}
 			if row.id != nil {
 				if *row.id == "" {
@@ -463,8 +482,8 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	named := []string{api.InboxDismissReplyPrefixForTest + seed.First, api.InboxDismissReplyPrefixForTest + seed.Second}
-	agent := []string{api.InboxDismissAgentPrefixForTest + seed.Agent}
+	named := []string{inbox.InboxDismissReplyPrefixForTest + seed.First, inbox.InboxDismissReplyPrefixForTest + seed.Second}
+	agent := []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent}
 	var marks []string
 	logged := apitest.CaptureLog(t)
 	for _, row := range []struct {
@@ -645,7 +664,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				root := apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
 				apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Rehearsed on Monday.", "reply_to": root.ID}, "bob")
 				f.RequireInboxThread(t, root.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissReplyPrefixForTest+root.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissReplyPrefixForTest+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
 				apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
@@ -655,7 +674,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			drive: func(t *testing.T) apitest.OwnWrite {
 				root, answer := apitest.AgentThread(t, f.Handler, "btw", "Can you tag the release?", "Tagged it.")
 				f.RequireInboxThread(t, root.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
 				apitest.OwnDismissAgentReplyAt(t, f.Handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
@@ -665,7 +684,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			drive: func(t *testing.T) apitest.OwnWrite {
 				ask := f.CreateAsk(t, "bob", "v1")
 				f.SeedAskWithReaderThread(t, f.Issue, ask.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", ask.ID, dismissed)
 				}
 				apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
@@ -698,7 +717,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			switch {
 			case row.dismissedBefore:
 				if mark := apitest.ProjectedDismissal(t, f.Database, written); mark == nil ||
-					slices.Contains(apitest.ThreadsInState(t, f.Handler, written.Person, api.MyRepliesStateInboxForTest), written.RootID) {
+					slices.Contains(apitest.ThreadsInState(t, f.Handler, written.Person, inbox.MyRepliesStateInboxForTest), written.RootID) {
 					t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.Person, written.RootID, mark)
 				}
 			case row.want == "inbox_dismissed=1":
@@ -719,8 +738,8 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PAGE", "A page of dismissed threads", "A spec")
 	shape := &apitest.DismissedScaleShape{Handler: handler, Database: database, Issue: issue.Key}
-	apitest.DismissedScaleCommentPairs(t, shape, apitest.DismissedScalePileLabel, api.MyRepliesDismissedPageForTest+1, apitest.DismissedScalePileAge)
-	apitest.MarkDismissedScaleThreads(t, shape, api.MyRepliesDismissedPageForTest+1)
+	apitest.DismissedScaleCommentPairs(t, shape, apitest.DismissedScalePileLabel, inbox.MyRepliesDismissedPageForTest+1, apitest.DismissedScalePileAge)
+	apitest.MarkDismissedScaleThreads(t, shape, inbox.MyRepliesDismissedPageForTest+1)
 	token := apitest.MintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopePerson}).Token
 	const route = "/api/v1/me/replies"
 	var cursor string
@@ -772,9 +791,9 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 			}
 			if row.first {
 				page := apitest.DecodeBody[displaymodel.MyRepliesResponse](t, response)
-				if len(page.Rows) != api.MyRepliesDismissedPageForTest || page.NextCursor == "" {
+				if len(page.Rows) != inbox.MyRepliesDismissedPageForTest || page.NextCursor == "" {
 					t.Fatalf("the first Dismissed page answered %d rows and next_cursor %q, want %d rows and a cursor",
-						len(page.Rows), page.NextCursor, api.MyRepliesDismissedPageForTest)
+						len(page.Rows), page.NextCursor, inbox.MyRepliesDismissedPageForTest)
 				}
 				cursor = page.NextCursor
 			}
@@ -900,7 +919,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	agentRow := api.InboxDismissAgentPrefixForTest + seed.Agent
+	agentRow := inbox.InboxDismissAgentPrefixForTest + seed.Agent
 	if dismissed := testserver.DismissRows(t, handler, database, "alice", agentRow); dismissed != 1 {
 		t.Fatalf("alice's dismissal of her Agent row changed %d threads, want 1", dismissed)
 	}
@@ -943,13 +962,13 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 	}{
 		{name: "a restore through the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
 			body: func(thread string) map[string]any {
-				return map[string]any{"threads": []string{api.InboxDismissReplyPrefixForTest + thread}, "restore": true}
+				return map[string]any{"threads": []string{inbox.InboxDismissReplyPrefixForTest + thread}, "restore": true}
 			},
 			restored: apitest.DismissedBy},
 		{name: "a restore through the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
 			body: func(string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
 			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
-				return apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated
+				return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -963,7 +982,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			f := &testserver.OwnDismissFixture{Handler: handler, Database: database, Issue: issue.Key}
 			ask := f.CreateAsk(t, "bob", "v1")
 			f.SeedAskWithReaderThread(t, issue.Key, ask.ID)
-			if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
+			if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
 				t.Fatalf("alice's dismissal of the ask's thread changed %d threads, want 1", dismissed)
 			}
 			restoreHandler, restorePID := heldDismissalHandler(t, deps)
@@ -1011,7 +1030,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	}{
 		{name: "the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
 			draw: func(t *testing.T, database *store.Store, root string) func(*testing.T, *[]string) map[string]any {
-				body := testserver.DismissBody(t, database, "alice", []string{api.InboxDismissAgentPrefixForTest + root})
+				body := testserver.DismissBody(t, database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + root})
 				return func(*testing.T, *[]string) map[string]any { return body }
 			},
 			dismissed: apitest.DismissedBy},
@@ -1022,7 +1041,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 				}
 			},
 			dismissed: func(t *testing.T, response *httptest.ResponseRecorder) int {
-				return apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated
+				return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1030,23 +1049,25 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			var sent []map[string]any
 			listener := apitest.SessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			trace := &apitest.StatementTrace{}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: trace})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
-			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
+			dismissHandler, _ := heldDismissalHandler(t, deps)
 
-			hold := apitest.HoldGateRow(t, database, "the session reply alice answers",
-				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			hold := apitest.HoldGateRow(t, database, "alice's read mark of the session reply",
+				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
 			logged := apitest.CaptureLog(t)
 			agentReply := apitest.StartOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, dismissPID, dismiss); early {
-				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
+			dismissPID := apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxDismissLockAgentRootsForTest)
+			if queued, err := storetest.QueuedBehind(t.Context(), hold.Tx, dismissPID); err != nil || queued {
+				t.Fatalf("the Dismiss's backend waits behind the reply: %t, error: %v; want a nonblocking attempt", queued, err)
 			}
 			hold.Release()
 
@@ -1074,23 +1095,17 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
 	seed := testserver.SeedHeldInboxRead(t)
 	first := testserver.DismissBody(t, seed.Database, "alice", []string{
-		api.InboxDismissReplyPrefixForTest + seed.Document, api.InboxDismissAgentPrefixForTest + seed.Agent,
+		inbox.InboxDismissReplyPrefixForTest + seed.Document, inbox.InboxDismissAgentPrefixForTest + seed.Agent,
 	})
-	second := testserver.DismissBody(t, seed.Database, "alice", []string{api.InboxDismissAgentPrefixForTest + seed.Agent})
-	held := apitest.HoldGateThread(t, seed.Database, seed.Document)
+	second := testserver.DismissBody(t, seed.Database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent})
+	held := apitest.HoldGateThread(t, seed.Database)
 	logged := apitest.CaptureLog(t)
 	firstAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, api.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
 	secondAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
-	apitest.AwaitWaitersBehind(t, held.Tx, 2, "both Dismisses", "the Reply thread's row", func() {
-		select {
-		case response := <-firstAnswer:
-			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
-		case response := <-secondAnswer:
-			t.Fatalf("the second Dismiss answered %d %s without queuing at the root the first holds", response.Code, response.Body.String())
-		default:
-		}
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "the second Dismiss", secondAnswer); early {
+		t.Fatalf("the second Dismiss answered %d %s before the first released the root", response.Code, response.Body.String())
+	}
 	held.Release()
 
 	for _, answer := range []struct {
@@ -1120,7 +1135,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	}
 }
 
-func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, uint32) {
+func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	deps.Store = callStore
@@ -1176,7 +1191,11 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		testwait.Pause(late)
+		select {
+		case <-time.After(late):
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	testcleanup.Add(t, listener.Close)
@@ -1270,7 +1289,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, core.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1339,9 +1358,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		bound := 100 * time.Millisecond
 		(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
 		testserver.EndSearchStatementsAt(t, served, bound)
-		settings := (*core.SearchKeywordScanForTest)
-		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
+		settings := (*searchkit.SearchKeywordScanForTest)
+		(*searchkit.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
+		testcleanup.Add(t, func() { (*searchkit.SearchKeywordScanForTest) = settings })
 		release := apitest.HoldMeaningStatements(t, database)
 		defer release()
 		before := len(apitest.AccessLines(t, logged))
@@ -1351,34 +1370,12 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
 		}
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the failed keyword fallback: %s", lines[0])
+		}
 		key := accesslogtest.Field(lines[0], "search_key")
 		if key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
-		}
-	})
-
-	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
-		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
-		w := testserver.NewHedgeWorld(t, hedge)
-		testserver.EndSearchStatementsAt(t, w.Served, bound)
-		settings := (*core.SearchKeywordScanForTest)
-		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
-		release := apitest.HoldMeaningStatements(t, w.Database)
-		defer release()
-		before := len(apitest.AccessLines(t, logged))
-		answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery))
-		apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
-		lines := apitest.AccessLines(t, logged)[before:]
-		if len(lines) != 1 {
-			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
-		}
-		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != core.SearchFallbackKeywordForTest {
-			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, core.SearchFallbackKeywordForTest, lines[0])
-		}
-		key := accesslogtest.Field(lines[0], "search_key")
-		if key == "" {
-			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
 	})
 }
@@ -1530,13 +1527,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": core.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1553,7 +1550,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": core.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}

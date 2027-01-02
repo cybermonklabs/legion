@@ -183,13 +183,21 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 144
+const dispatchConnectionsPerPod = 141
+
+const dispatchWorkerLeaseCallers = 51
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
 const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 
 const dispatchIndexBuildConnections = 6
+
+const (
+	dispatchRequestPoolConnections = 4
+	dispatchRequestPoolFloor       = 2
+	dispatchSystemPoolFloor        = 3
+)
 
 type dispatchPoolRow struct {
 	name         string
@@ -202,15 +210,16 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, dispatchRequestPoolFloor + dispatchSystemPoolFloor, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
+	{"event wakes", roles.All, false, "", 1, 0, nil},
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 52, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, dispatchWorkerLeaseCallers, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
@@ -220,21 +229,14 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
-	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
-	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
-	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
 
 func leaseCallersFor(mask roles.Set) int {
-	count := 0
-	if mask.Has(roles.API) {
-		count += 3
-	}
 	if mask.Has(roles.Worker) {
-		count += 49
+		return dispatchWorkerLeaseCallers
 	}
-	return count
+	return 0
 }
 
 func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
@@ -277,7 +279,11 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		if floor := row.floorFor(mask); *size < floor {
+		floor := row.floorFor(mask)
+		if row.setting == dispatchLeasePoolSetting && floor == 0 && *size > 0 {
+			return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
+		}
+		if *size < floor {
 			if share := row.indexBuildsShare(mask); share != 0 {
 				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
 			}
@@ -357,8 +363,9 @@ func (p dispatchPodCounts) terms(connections int) []connectionTerm {
 }
 
 type dispatchWorkload struct {
-	term dispatchRoleConnectionTerm
-	pods dispatchPodCounts
+	term    dispatchRoleConnectionTerm
+	pods    dispatchPodCounts
+	subject string
 }
 
 func (w dispatchWorkload) processes() int {
@@ -385,7 +392,7 @@ func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dis
 			if s.migrateStep {
 				migrateJob = dispatchConnectionsPerPod
 			}
-			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods})
+			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods, fmt.Sprintf("role entry %q", s.hostname)})
 			return
 		}
 		for _, entry := range s.roles {
@@ -399,9 +406,14 @@ func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dis
 			}
 			pods := dispatchRolePods(entry.strategyReplicas, maximum, previous[term.budgetKey(s.hostname)], entry.maxSurge, entry.autoscaler != nil, s.replaceUnderHold)
 			term.PodsAtOneTime = pods.total()
-			if !yield(dispatchWorkload{term, pods}) {
+			if !yield(dispatchWorkload{term, pods, fmt.Sprintf("role entry %q", entry.name)}) {
 				return
 			}
+		}
+		if f := s.signInFrontend; f != nil {
+			pods := dispatchRolePods(f.replicas, f.replicas, previous[f.name], dispatchDefaultMaxSurge, false, s.replaceUnderHold)
+			term := dispatchRoleConnectionTerm{Name: f.name, PodsAtOneTime: pods.total(), ConnectionsPerPod: dispatchRoleDemand(roles.Set(roles.API), nil)}
+			yield(dispatchWorkload{term, pods, fmt.Sprintf("signInFrontend %q", f.name)})
 		}
 	}
 }

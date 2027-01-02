@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -72,12 +73,21 @@ func runTables(args []string) error {
 
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
-	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	path := filepath.Join(dir, "summary.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return st, fmt.Errorf("step %s: %w", dir, err)
 	}
-	if err := json.Unmarshal(b, &st.sum); err != nil {
+	file := struct {
+		*summary
+		CommitOrderLock json.RawMessage `json:"commit_order_lock"`
+	}{summary: &st.sum}
+	if err := json.Unmarshal(b, &file); err != nil {
 		return st, fmt.Errorf("step %s: summary.json: %w", dir, err)
+	}
+	if len(file.CommitOrderLock) > 0 {
+		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. To record them, rerun the step against a Dispatch build that has the advisory-lock registry. A step on an older Dispatch build, or without two working /metrics scrapes or one after a restart, records none.",
+			"file", path, "field", "commit_order_lock", "replacement", "advisory_locks", "would_refuse", true)
 	}
 	if st.sum.Config.Step != "" {
 		st.name = st.sum.Config.Step
@@ -122,6 +132,13 @@ func num(x float64, d int) string {
 		b.WriteString("." + frac)
 	}
 	return b.String()
+}
+
+func plural(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return num(float64(n), 0) + " " + thing + "s"
 }
 
 func numPtr(p *float64, d int) string {
@@ -234,7 +251,7 @@ func renderTables(steps []stepData) string {
 	resourcesTable(&md, steps)
 	poolsTable(&md, steps)
 	sessionDeliveryTable(&md, steps)
-	commitOrderLockTable(&md, steps)
+	advisoryLocksTable(&md, steps)
 	liveTable(&md, steps)
 	ungrantedTable(&md, steps)
 	xidTable(&md, steps)
@@ -609,39 +626,6 @@ func failedReadsNote(md *markdown, marked bool, what, keys string) {
 	}
 }
 
-func commitOrderLockTable(md *markdown, steps []stepData) {
-	md.line("\n## Commit-order lock\n")
-	md.line("Sampled once a second from 20 s into the window to its end.\n")
-	columns := []string{"step", "time held", "waiters p50 / max", "hold ms p50 / p90 / p99", "holds seen", "what the holder was doing (share of held samples)"}
-	md.header(columns...)
-	marked := false
-	for _, s := range steps {
-		l := s.sum.CommitOrderLock
-		marked = marked || l.Errors > 0
-		if l.Samples == 0 {
-			md.emptyRow(withFailedReads(s.label(), l.Errors), len(columns))
-			continue
-		}
-		holds := "-"
-		if l.HoldMs.N > 0 {
-			holds = fmt.Sprintf("%s / %s / %s", num(l.HoldMs.P50, 0), num(l.HoldMs.P90, 0), num(l.HoldMs.P99, 0))
-		}
-		var doing []string
-		for i, d := range l.HolderDoing {
-			if i == 4 {
-				break
-			}
-			what := d.What
-			if len(what) > 70 {
-				what = what[:70]
-			}
-			doing = append(doing, fmt.Sprintf("%s %s%%", mdEscape(what), num(100*d.Share, 0)))
-		}
-		md.row(withFailedReads(s.label(), l.Errors), num(100*l.HeldFraction, 0)+"%", pair(l.Waiters, p50, smax, 0), holds, num(float64(l.HoldsObserved), 0), strings.Join(doing, "; "))
-	}
-	failedReadsNote(md, marked, "the probe's connect or read of pg_locks", "`commit_order_lock.errors`")
-}
-
 func (s stepData) liveTransport() string {
 	if s.sum.Config.Dashboard != "" {
 		return s.sum.Config.Dashboard
@@ -914,7 +898,7 @@ func roomsTable(md *markdown, steps []stepData) {
 
 func routesTable(md *markdown, steps []stepData) {
 	md.line("\n## Requests by route\n")
-	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
+	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any; then, for a row that reads later pages of a list, how many the step had to draw from, and at 0 the row read first pages). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
 	cells := []string{"route"}
 	routes := map[string]bool{}
 	for _, s := range steps {
@@ -941,6 +925,9 @@ func routesTable(md *markdown, steps []stepData) {
 			counts := num(float64(r.Failures), 0) + "/" + num(float64(r.Count), 0)
 			if len(refused) > 0 {
 				counts += "; " + strings.Join(refused, ", ")
+			}
+			if r.LaterPages != nil {
+				counts += "; later pages " + num(float64(*r.LaterPages), 0)
 			}
 			cells = append(cells, fmt.Sprintf("%s (%s)", pair(r.LatencyMs, p50, p99, 0), counts))
 		}
@@ -986,7 +973,7 @@ func keyedPair(m map[string]float64, a, b string, d int) string {
 
 func poolsTable(md *markdown, steps []stepData) {
 	md.line("\n## Pools and admission\n")
-	md.line("From Dispatch's /metrics, scraped with each 5 s sample in the window: maxima over the samples, deltas from the first to the last. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
+	md.line("From Dispatch's /metrics, scraped with each 5 s sample and dated when it answers: maxima over the scrapes that answered in the window, counts summed from each such scrape's increase over the one before, with a restarted Dispatch's counters counted from 0, as in Advisory locks. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
 	columns := []string{"step", "metrics samples scraped / skipped", "pool waiting max", "pool in use max", "pool acquire p99 ms",
 		"checkouts per request", "HTTP queued max read / write", "HTTP in flight max read / write",
 		"HTTP refused queue_full / wait_exceeded", "doc writer queued max", "settlements running / waiting max", "log records dropped"}
@@ -1305,7 +1292,7 @@ func goroutineSummary(step, dump string) string {
 			acq[head(mine, 0, 4)]++
 		case strings.Contains(joined, "events.(*Broker).Append"):
 			lock["["+state+"] "+head(mine, 1, 4)]++
-		case strings.Contains(joined, "api.") || strings.Contains(joined, "docs."):
+		case strings.Contains(joined, "api.") || strings.Contains(joined, "api/") || strings.Contains(joined, "docs."):
 			first := ""
 			if len(frames) > 0 {
 				first = frames[0]

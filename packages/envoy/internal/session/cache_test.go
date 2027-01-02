@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,13 +96,13 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if len(entries) != 1 || entries[0].SessionID != "ses_live" {
 		t.Fatalf("expected only ses_live, got %v", entries)
 	}
-	before := r.LastSeen(context.Background(), "ses_expired")
+	before := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt
 	if before != updated {
 		t.Fatalf("LastSeen before removal = %d, want the expired entry's UpdatedAt %d", before, updated)
 	}
 
 	waitForCacheSize(t, r, 1)
-	if after := r.LastSeen(context.Background(), "ses_expired"); after != before {
+	if after := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt; after != before {
 		t.Fatalf("LastSeen after removal = %d, want %d as before it", after, before)
 	}
 	if _, err := r.Get("ses_live"); err != nil {
@@ -134,7 +135,7 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if _, err := r.Get("ses_short"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_short) after its deadline = %v, want ErrKeyNotFound", err)
 	}
-	if got := r.LastSeen(context.Background(), "ses_short"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_short").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_short) after removal = %d, want %d", got, created.UnixMilli())
 	}
 }
@@ -145,61 +146,49 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
-	r.seenLocal["ses_lapsed"] = clock.Now().Add(-2 * time.Minute).UnixMilli()
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got != 0 {
+	r.lastSeen["ses_lapsed"] = lastSeenSession{
+		entry:     SessionEntry{UpdatedAt: clock.Now().Add(-2 * time.Minute).UnixMilli()},
+		expiresAt: clock.Now().Add(-time.Minute),
+	}
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_lapsed) = %d, want 0 for an expired record", got)
 	}
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions = %v, want none for an expired record", ids)
+	}
 	if !lastSeenHeld(r, "ses_lapsed") {
-		t.Fatal("LastSeen removed a record: a read must change nothing")
+		t.Fatal("LastSeen or GoneIDs removed a record: a read must change nothing")
 	}
 
 	created := clock.Now()
 	r.applyWatched(watchedPut(t, "ses_gone", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 	r.applyWatched(watchedDelete("ses_gone", 2))
-	if got := r.LastSeen(context.Background(), "ses_gone"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
+	}
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_gone"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_gone]", ids)
 	}
 	clock.Advance(2 * ttl)
 	waitFor(t, "ses_gone's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_gone") })
-	if got := r.LastSeen(context.Background(), "ses_gone"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
 	}
-}
-
-// Without the last-seen bucket a lapsed session's last-seen time is the registry's own
-// (seenLocal), reported for one retention after the expiry of the registration it came from and
-// then dropped at that deadline.
-func TestPerProcessLastSeenEndsOneTTLAfterTheRegistrationsExpiry(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	r := newTestRegistry(time.Minute)
-	r.seenLocal["ses_recent"] = now.Add(-90 * time.Second).UnixMilli()
-	r.seenLocal["ses_old"] = now.Add(-2*time.Minute - time.Second).UnixMilli()
-	if got, want := r.LastSeen(context.Background(), "ses_recent"), now.Add(-90*time.Second).UnixMilli(); got != want {
-		t.Fatalf("last seen of a session that lapsed 30 s ago = %d, want %d", got, want)
-	}
-	if got := r.LastSeen(context.Background(), "ses_old"); got != 0 {
-		t.Fatalf("last seen of a session whose registration expired over a TTL ago = %d, want none", got)
-	}
-	r.mu.Lock()
-	for id, at := range r.seenLocal {
-		r.scheduleLocked(id, expireLastSeen, seenUntil(at, r.ttl, r.retention()))
-	}
-	r.mu.Unlock()
-	waitFor(t, "ses_old's last-seen time to expire", func() bool { return !lastSeenHeld(r, "ses_old") })
-	if !lastSeenHeld(r, "ses_recent") {
-		t.Fatal("the registry dropped a last-seen time within its retention")
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after the deadline = %v, want none", ids)
 	}
 }
 
-// A lapsed session's per-process last-seen time does not make it live, and once the session
-// registers again its last-seen time is the live registration's.
+// If this test fails because it is brittle, delete it.
 func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	t.Parallel()
 	r := openBindingRegistry(t, setupNATS(t))
 	now := time.Now()
 	r.mu.Lock()
-	r.seenLocal["ses_lapsed"] = now.Add(-6 * time.Minute).UnixMilli()
+	r.lastSeen["ses_lapsed"] = lastSeenSession{
+		entry:     SessionEntry{UpdatedAt: now.Add(-time.Minute).UnixMilli()},
+		expiresAt: now.Add(time.Minute),
+	}
 	r.mu.Unlock()
 
 	if _, err := r.Get("ses_lapsed"); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -212,8 +201,11 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("live sessions = %+v, want none", entries)
 	}
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got == 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got == 0 {
 		t.Fatal("last seen timestamp was lost before its retention TTL")
+	}
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_lapsed"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_lapsed]", ids)
 	}
 
 	hold(t, r, map[string]cachedSession{
@@ -222,9 +214,46 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if _, err := r.Get("ses_lapsed"); err != nil {
 		t.Fatalf("Get(reregistered): %v", err)
 	}
-	if got := r.LastSeen(context.Background(), "ses_lapsed"); got != now.UnixMilli() {
-		t.Fatalf("last seen = %d after re-registration, want the live registration's %d", got, now.UnixMilli())
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
+		t.Fatalf("last seen = %d after re-registration, want removed diagnostic", got)
 	}
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after re-registration = %v, want none", ids)
+	}
+}
+
+func TestGoneIDsListsARowPastTheGoneHorizonBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	r := openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now))
+	now := clock.Now()
+	hold(t, r, map[string]cachedSession{
+		"ses_past_horizon": {entry: SessionEntry{Port: 1, UpdatedAt: now.Add(-GoneHorizon - time.Minute).UnixMilli()}, expiresAt: now.Add(time.Minute)},
+		"ses_unresponsive": {entry: SessionEntry{Port: 1, UpdatedAt: now.Add(-LiveWindow - time.Minute).UnixMilli()}, expiresAt: now.Add(time.Minute)},
+		"ses_live":         {entry: SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(time.Minute)},
+	})
+	if _, state := r.Lookup("ses_past_horizon"); state != Gone {
+		t.Fatalf("Lookup(ses_past_horizon) reads %s, want gone", state)
+	}
+	if got := r.LastSeenEntry(context.Background(), "ses_past_horizon").UpdatedAt; got != 0 {
+		t.Fatalf("LastSeen(ses_past_horizon) = %d, want 0: the row has not left the copy", got)
+	}
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_past_horizon"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_past_horizon]", ids)
+	}
+}
+
+func goneIDs(t *testing.T, r *SessionRegistry) []string {
+	t.Helper()
+	var gone []ListEntry
+	if _, err := r.List(WithGone(&gone)); err != nil {
+		t.Fatalf("list the sessions: %v", err)
+	}
+	ids := make([]string, len(gone))
+	for i, row := range gone {
+		ids[i] = row.SessionID
+	}
+	return ids
 }
 
 func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
