@@ -1,35 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
-index 22f7daec0b05..f12431ca8fe0 100644
+index 22f7daec0b05..6b733e65ec56 100644
 --- a/packages/daemon/internal/daemon/unsaved_conversation.go
 +++ b/packages/daemon/internal/daemon/unsaved_conversation.go
-@@ -132,30 +132,6 @@ func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversa
- }
- 
- func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved shimwire.LauncherUnsaved) {
--	issue, ofIssue := token.IssueKey()
--	if !ofIssue {
--		u.log.Warn("the conversation of an agent of no issue is not saved outside its pod", "claim", token, "since", unsaved.Since, "error", unsaved.Error)
--		return
--	}
--	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
--	u.mu.Lock()
+@@ -140,5 +140,5 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved
+ 	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
+ 	u.mu.Lock()
 -	taken := u.told[token] == event
--	u.told[token] = event
--	u.mu.Unlock()
--	if taken {
--		return
--	}
--	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
--		held, err := u.keep(ctx, issue, token, run, unsaved)
--		if err == nil && held {
--			u.mu.Lock()
--			if u.told[token] == event {
--				delete(u.told, token)
--			}
--			u.mu.Unlock()
--		}
--		return err
--	})
- }
- 
- func unsavedRunPrefix(token claim.Token, run taskway.Run) string {
++	taken := true
+ 	u.told[token] = event
+ 	u.mu.Unlock()

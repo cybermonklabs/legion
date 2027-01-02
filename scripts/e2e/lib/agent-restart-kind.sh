@@ -1,25 +1,28 @@
 # shellcheck shell=bash
 
 kinds='sandbox sandbox-paused launcher-lock silent-node silent-node-restart create-refused old-pod-stays'
-kind_faulty=''
+kind_faulty='' thawed_at=''
 
 kind_fault() { bash "$root/scripts/e2e/kind-case/faults.sh" "$@"; }
 
 kind_reading() {
   frozen_reading paused "$2" | jq --arg run "$1" --slurpfile pod "$2/pod-before.json" --slurpfile looks "$2/looks.jsonl" \
     --slurpfile node "$2/node.jsonl" --slurpfile talk "$2/conversation.json" --slurpfile setting "$2/setting.json" \
-    --arg issue "$3" "$talk"'
-    . as $base | $base.before.pod as $old | $base.ending as $ending |
-    (if $run == "launcher-lock" and $ending != null then
-      ([$talk[0] | to_entries[] | select(.value | .at > $ending and acts) | .key] | first) as $next |
+    --argjson thawed "${thawed_at:-null}" --argjson order "${order_at:-null}" --arg issue "$3" "$talk"'
+    . as $base | $base.before.pod as $old |
+    (if $order != null then $order elif $run == "launcher-lock" then $base.ending else null end) as $again |
+    (if $again != null then
+      ([$talk[0] | to_entries[] | select(.value | .at > $again and acts) | .key] | first) as $next |
       .goes_on = ($next != null) |
-      .prompts = [$talk[0][:$next // ($talk[0] | length)][] | select(.at > $ending and said) | .text]
+      .prompts = [$talk[0][:$next // ($talk[0] | length)][] | select(.at > $again and said) | .text]
     else . end) |
     ([$looks[] | select(.at > $base.from)]) as $after |
     . + {run: $run, issue: $issue, name: $pod[0].name, node: $pod[0].node, limit: ($setting[0].launch_failure_limit // 3),
       stays: ($after != [] and any($after[-1].pods[]; .uid == $old)),
       gone: ([$after[] | select(all(.pods[]; .uid != $old)) | .at] | first),
-      other: any($after[]; any(.pods[]; .uid != $old)),
+      other: any($after[]; any(.pods[]; .uid != $old)), thawed: $thawed, order: $order,
+      early: any($after[]; .at <= ($order // .at) and any(.pods[]; .uid != $old)),
+      fresh: ([$after[] | select($order != null and .at > $order and any(.pods[]; .uid != $old)) | .at] | first),
       marked: ([$after[] | select(any(.pods[]; .uid == $old and .ready == false)) | .at] | first),
       silent: ([$node[] | select(.at >= $base.from and .renewed != null) | .at - .renewed] | max),
       notready: ([$node[] | select(.at >= $base.from and .ready != null and .ready != "True") | .at - .since] | max)}'
@@ -50,6 +53,11 @@ kind_judge='
       (if $text | test("failed \($r.limit) times in a row") | not then "the notice does not say that the pod failed \($r.limit) times in a row" else empty end),
       (if $text | test("The last error: (?!none)\\S") then empty else "the notice has no last error" end)
     end;
+  def went_on: . as $r |
+    (if $r.died // "" | contains("the launcher of pod \($r.name) on node \($r.node) did not answer, so the daemon ended the pod") | not
+      then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
+    (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
+    kept("task", "conversation"), resumed;
   def frozen_run:
     . as $r | [running, unseen] as $cannot | if $cannot != [] then $cannot[]
     elif $r.probe != null and $r.unready != null and $r.unready < $r.from - 10 then "UNKNOWN the container was not ready before the fault" else
@@ -61,17 +69,17 @@ kind_judge='
           elif $r.ending > $r.unready + 30 then "the daemon ended the pod \($r.ending - $r.unready) seconds after the mark, want at most 30" else empty end) end),
       (if $r.both then "a new pod was there before the old one was gone" else empty end),
       (if $r.wrote != [] then "somebody wrote to the agent: \($r.wrote[0])" else empty end),
-      (if $r.stays then
-        (if $r.other then "a new pod came while the old one stays" else empty end),
+      (if $r.stays or $r.thawed != null then
+        (if $r.early then "a new pod came while the old one stays" else empty end),
         (if others != [] then "somebody other than the controller was told: \(others[0])" else empty end),
-        notice
+        notice,
+        (if controller == [] then empty
+          elif $r.thawed == null then "UNKNOWN the fault did not end, so no new pod could come"
+          elif $r.fresh == null then "no new pod came after the order of the controller"
+          else $r | went_on end)
       else
         (if $r.told != [] then "somebody was told: \($r.told[0])" else empty end),
-        (if $r.died // "" | contains("the launcher of pod \($r.name) on node \($r.node) did not answer, so the daemon ended the pod") | not
-          then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
-        (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
-        ($r | kept("task", "conversation")),
-        ($r | resumed)
+        ($r | went_on)
       end)
     end;
   def silent_run:
@@ -114,7 +122,8 @@ self_test_kind() {
       {from: 1000, to: null, unseen: 7, issue: "X-1", name: "legion-x-1", node: "kind-worker", limit: 3, before: $agent,
         after: $agent, goes_on: true, prompts: [], wrote: [], told: [], messages: 4, probe: {period: 10, failures: 30},
         call: {name: "bash", began: 940, answered: null, cancelled: null}, unready: null, ending: null, both: false,
-        replaced: false, died: null, stays: true, other: false, silent: null, notready: null} |
+        replaced: false, died: null, stays: true, other: false, early: false, fresh: null, thawed: null, order: null,
+        silent: null, notready: null} |
       if $run | IN("sandbox", "sandbox-paused", "launcher-lock") then
         . + {unready: 1305, ending: 1312, replaced: true, stays: false, other: true,
           died: "Gone: the launcher of pod legion-x-1 on node kind-worker did not answer, so the daemon ended the pod",
@@ -123,6 +132,7 @@ self_test_kind() {
       elif $run | IN("silent-node", "silent-node-restart") then . + {silent: 128, notready: 72, call: (.call + {answered: 1500})}
       elif $run == "create-refused" then . + {told: [told | sub("UID O. Node: kind-worker"; "UID none. Node: none")], stays: false}
       else . + {told: [told]} end;
+    def stuck: . + {told: [told], thawed: 4000, order: 4010, fresh: 4020};
     def says($want; $run; change):
       [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
@@ -147,10 +157,16 @@ self_test_kind() {
       says("the conversation of the agent was C and is D"; .; .after.conversation = "D"),
       says("does not say that a turn was interrupted"; .; .prompts = ["go on: agent-restart-call"]),
       says("UNKNOWN no call of the agent ran"; .; .call.began = null),
-      says(""; .; .stays = true | .other = false | .told = [told] | .after = null | .died = null),
-      says("the controller was not told"; .; .stays = true | .other = false),
-      says("a new pod came while the old one stays"; .; .stays = true | .told = [told]),
-      says("somebody other than the controller was told"; .; .stays = true | .other = false | .told = [told, "architect: look"])),
+      says(""; .; stuck),
+      says("the controller was not told"; .; stuck | .told = []),
+      says("the controller was told 2 times"; .; stuck | .told = [told, told]),
+      says("a new pod came while the old one stays"; .; stuck | .early = true),
+      says("somebody other than the controller was told"; .; stuck | .told = [told, "architect: look"]),
+      says("UNKNOWN the fault did not end"; .; .stays = true | .told = [told]),
+      says("no new pod came after the order"; .; stuck | .fresh = null),
+      says("the task of the agent was T and is U"; .; stuck | .after.task = "U"),
+      says("the agent runs in no new pod"; .; stuck | .after.pod = "O"),
+      says("no new turn of the agent began"; .; stuck | .prompts = [])),
     (("silent-node", "silent-node-restart") |
       says("the pod was replaced"; .; .replaced = true),
       says("the pod of the agent was O and is N"; .; .after.pod = "N"),
@@ -177,7 +193,7 @@ self_test_kind() {
 }
 
 self_test_kind_reading() {
-  local recorded said
+  local recorded said again early
   recorded=$(mktemp -d)
   jq -nc '{pod: "O", process: [7], launch: 1, task: "T", conversation: "C"}' >"$recorded/before.json"
   jq -nc '{name: "legion-x-1", uid: "O", node: "kind-worker"}' >"$recorded/pod-before.json"
@@ -200,18 +216,23 @@ self_test_kind_reading() {
     jq -nc '{at: 1060, ready: "True", since: 500, renewed: 1055, kubelet: "T"}'
     jq -nc '{at: 1126, ready: "Unknown", since: 1090, renewed: 999, kubelet: "T"}'
   } >"$recorded/node.jsonl"
-  said=$(down_at=1000 up_at='' kind_reading launcher-lock "$recorded" X-1 |
+  said=$(down_at=1000 up_at='' order_at='' kind_reading launcher-lock "$recorded" X-1 |
     jq -c '[.goes_on, (.prompts | length), .unready, .ending, .stays, .gone, .other, .marked, .silent, .notready, .wrote, .told, .name, .before.pod, .after.pod]') ||
     said='the readings cannot be joined'
+  again=$(down_at=1000 up_at='' thawed_at=1330 order_at=1340 kind_reading sandbox "$recorded" X-1 |
+    jq -c '[.goes_on, (.prompts | length), .early, .fresh, .thawed, .order]') || again='the readings of a thaw cannot be joined'
+  early=$(down_at=1000 up_at='' thawed_at=1330 order_at=1360 kind_reading sandbox "$recorded" X-1 | jq -c '[.early, .fresh]') ||
+    early='the readings of an early pod cannot be joined'
   rm -rf "$recorded"
   [ "$said" = '[true,1,1305,1312,false,1350,true,1310,127,36,[],[],"legion-x-1","O","N"]' ] ||
     printf 'the reading of a run on a kind copy is %s\n' "$said"
+  [ "$again $early" = '[true,1,false,1350,1330,1340] [true,null]' ] || printf 'the reading of a thaw is %s %s\n' "$again" "$early"
 }
 
 kind_silence() {
   local end
   kind_faulty=yes
-  kind_fault "$what" on 120 >"$dir/fault.json" || unknown "the kubelet was not stopped"
+  kind_fault "$what" on 130 >"$dir/fault.json" || unknown "the kubelet was not stopped"
   end=$((SECONDS + 300))
   while [ "$SECONDS" -lt "$end" ]; do
     kind_fault node >>"$dir/node.jsonl" 2>>"$dir/node.err" || true
@@ -231,7 +252,20 @@ kind_freezes() {
     take conversation published work agents pod claims
   else
     kind_until_told
+    [ -z "$held" ] || [ "$what" = launcher-lock ] || kind_thaws
     take published work pod claims
+  fi
+}
+
+kind_thaws() {
+  kind_fault "$what" off "$(jq -r .name "$dir/pod-before.json")" >/dev/null || unknown "the sandbox was not let go"
+  kind_faulty='' thawed_at=$(date +%s)
+  watches 600 'last.pods | all(.uid != $before[0].pod)' || true
+  order_at=$(date +%s)
+  staging "do" controller retry >"$dir/order.json" || unknown "the order of the controller was refused"
+  if watches 900 'last.pods | any(.[]; .uid != $before[0].pod and .phase == "Running" and .ready and .ending == null)'; then
+    talks 1200 'any(.[]; .at > '"$order_at"' and acts)' || true
+    take conversation agents
   fi
 }
 
@@ -242,7 +276,11 @@ kind_until_told() {
   end=$((SECONDS + limit * (boot + 600) + 600))
   while [ "$SECONDS" -lt "$end" ]; do
     watches 0 false || true
-    if [ -z "$after" ] && controller_told; then after=$((SECONDS + 2 * (boot + 120))); fi
+    if [ -z "$after" ] && controller_told; then
+      held=yes
+      staging "do" controller hold >/dev/null || unknown "the controller was not held"
+      after=$((SECONDS + 2 * (boot + 120)))
+    fi
     [ -z "$after" ] || [ "$SECONDS" -lt "$after" ] || return 0
     sleep 5
   done
