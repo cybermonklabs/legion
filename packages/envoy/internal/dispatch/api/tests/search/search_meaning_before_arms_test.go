@@ -171,6 +171,10 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				}
 			})
 			setTableTriggers(t, ctx, database, "embeddings", "enable", "meaning_vectors_insert", "meaning_vectors_update")
+			apitest.FillMeaningVectors(t, ctx, database)
+			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatalf("make the meaning_vectors partitions of the projects: %v", err)
+			}
 			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
 			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
@@ -204,9 +208,10 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 }
 
 type beforeArmsMode struct {
-	handler http.Handler
-	served  *api.ServerForTest
-	tracer  *forcedWalkTracer
+	handler  http.Handler
+	served   *api.ServerForTest
+	tracer   *forcedWalkTracer
+	fillDone bool
 }
 
 func openBeforeArms(t *testing.T) *store.Store {
@@ -223,7 +228,7 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 	t.Helper()
 	apitest.SeedExec(t, database, "whether the meaning vector fill is done", `update meaning_vectors_fill set done = $1`, off)
 	options := hiddenRowsServerOptions(t, database)
-	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
+	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}, fillDone: off}
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, mode.tracer
 	options.MeaningVectorArms = !off
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
@@ -303,7 +308,14 @@ func beforeArmsLines(results []displaymodel.SearchResult, total, reachable int, 
 	return lines
 }
 
-func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string) {
+func (m *beforeArmsMode) mark(target string) string {
+	if strings.Contains(target, "as_of=") && !m.fillDone {
+		return contracts.SearchDegradedEmbedderUnavailable
+	}
+	return ""
+}
+
+func beforeArmsAnswer(t *testing.T, target, body, mark string) (lines, items []string) {
 	t.Helper()
 	var results []displaymodel.SearchResult
 	var total, reachable int
@@ -322,8 +334,8 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 		}
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
 	}
-	if degraded != "" {
-		t.Errorf("%s answered degraded %q, want its meaning half whole", target, degraded)
+	if degraded != mark {
+		t.Errorf("%s answered degraded %q, want %q", target, degraded, mark)
 	}
 	for _, result := range results {
 		items = append(items, result.Kind+" "+result.ID)
@@ -510,7 +522,14 @@ func requireMainsSearches(t *testing.T, past bool) {
 					target, statement = testserver.WithAsOf(t, target, cut), main.statementAt(t, form.main, cut)
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
-				got, _ := beforeArmsAnswer(t, target, body)
+				mark := mode.mark(target)
+				got, items := beforeArmsAnswer(t, target, body, mark)
+				if mark != "" {
+					if len(items) == 0 {
+						t.Errorf("%s answered no item by its words", form.name)
+					}
+					return
+				}
 				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
@@ -560,7 +579,8 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 // main's statement with its arms read exactly: such a search compares every text, so it finds the
 // nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
 // A search at a past time reads on a second connection whichever way the vector arms are set, so it
-// alone may export its snapshot.
+// alone may export its snapshot. While the meaning_vectors fill is not done, a search at a past time
+// answers by its words alone and is marked embedder_unavailable.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
@@ -684,7 +704,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 				t.Run(search.name, func(t *testing.T) {
 					read := func(reader string) (string, []string) {
 						body, _ := mode.send(t, http.MethodGet, search.target, nil, reader)
-						lines, items := beforeArmsAnswer(t, search.target, body)
+						lines, items := beforeArmsAnswer(t, search.target, body, mode.mark(search.target))
 						return lines[0], items
 					}
 					counted, items := read(beforeArmsSmallAlone)

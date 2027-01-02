@@ -384,7 +384,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	pageStarted := clock.Now()
 	var rows pgx.Rows
 	if parameters.Versions != nil {
-		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
+		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments, nil, nil)
 	} else {
 		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	}
@@ -601,11 +601,15 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		left = s.MeaningStatementBound
 	}
 	var rows pgx.Rows
+	var movedAtCut *bool
 	switch {
 	case meaning && shared != nil:
 		rows, err = shared.readPage(ctx, words)
+	case parameters.Versions != nil && meaning:
+		movedAtCut = new(bool)
+		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments, movedAtCut, meaningVectorReadProjects(parameters))
 	case parameters.Versions != nil:
-		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
+		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments, nil, nil)
 	default:
 		var statementLimit time.Duration
 		if meaning {
@@ -634,9 +638,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	if meaning && parameters.Versions != nil {
-		var moved bool
-		if err := tx.QueryRow(ctx, store.MeaningVectorsMovedSQL, meaningVectorReadProjects(parameters)).Scan(&moved); err != nil {
-			return searchPage{}, SearchEndedAt(err, bound)
+		moved := movedAtCut != nil && *movedAtCut
+		if movedAtCut == nil {
+			if err := tx.QueryRow(ctx, store.MeaningVectorsMovedSQL, meaningVectorReadProjects(parameters)).Scan(&moved); err != nil {
+				return searchPage{}, SearchEndedAt(err, bound)
+			}
 		}
 		if moved {
 			degraded = contracts.SearchDegradedMeaningPartial
@@ -655,10 +661,13 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	return response, nil
 }
 
-func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
+func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any, moved *bool, projects []string) (pgx.Rows, error) {
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutSetting(bound))
 	batch.Queue(statement, arguments...)
+	if moved != nil {
+		batch.Queue(store.MeaningVectorsMovedSQL, projects)
+	}
 	results := s.SendInOneTrip(ctx, tx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
@@ -669,7 +678,11 @@ func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration
 		_ = results.Close()
 		return nil, err
 	}
-	return &searchReadRows{Rows: rows, results: results}, nil
+	read := &searchReadRows{Rows: rows, results: results}
+	if moved != nil {
+		read.after = func(results pgx.BatchResults) error { return results.QueryRow().Scan(moved) }
+	}
+	return read, nil
 }
 
 func meaningPageBindings(arguments []any, queue *meaningQueue) []any {

@@ -403,8 +403,9 @@ func TestAPrivateProjectGivesNoNearestQuestion(t *testing.T) {
 	}
 }
 
-// With sequential scans and sorts off, Postgres walks the shared index for each statement that can
-// use it, which the control shows.
+// The nearest read compares the copies in meaning_vectors exactly. With sequential scans and sorts
+// off, Postgres walks a graph of the copies for each statement that can use it, which the control
+// shows on a graph that the test builds over every partition.
 func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
@@ -412,27 +413,33 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 		w.seed(t, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
 		w.seed(t, nearestRow{issue: w.cousin, windows: [][]float32{w.vector()}})
 	}
+	apitest.SeedExec(t, w.database, "a graph of every copy", `create index nearest_walk_control on meaning_vectors using hnsw (embedding halfvec_cosine_ops)`)
+	var graphs []string
+	if err := w.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text), '{}') from pg_class c join pg_am a on a.oid = c.relam
+		where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')`).Scan(&graphs); err != nil {
+		t.Fatal(err)
+	}
 	walksNone := func(t testing.TB, plan json.RawMessage) {
 		t.Helper()
 		read := false
 		for _, scan := range explaintest.Scans(t, plan) {
-			read = read || scan.Relation == "embeddings"
+			read = read || strings.HasPrefix(scan.Relation, "meaning_vectors")
 		}
 		for _, scan := range explaintest.IndexScans(t, plan) {
-			if strings.HasPrefix(scan.Index, "embeddings_cosine") {
+			if slices.Contains(graphs, scan.Index) {
 				t.Errorf("the statement walks %s:\n%s", scan.Index, explaintest.Outline(t, plan))
 			}
 		}
 		if !read {
-			t.Errorf("the statement reads no vector:\n%s", explaintest.Outline(t, plan))
+			t.Errorf("the statement reads no copy:\n%s", explaintest.Outline(t, plan))
 		}
 	}
 	pushed := []string{"set enable_seqscan = off", "set enable_sort = off", "set enable_bitmapscan = off"}
 	control := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, `
-		select id from embeddings where kind = 'ask_part' and embedding is not null order by embedding <=> $1::vector limit 20`,
+		select id from meaning_vectors where kind = 'ask_part' order by embedding <=> $1::vector::halfvec(1536) limit 20`,
 		pushed, embed.Literal(w.windows[0]))
 	explaintest.RequireControlFails(t, "the nearest windows of every project", "the control",
-		"a walk of the shared index from a read of the project's own vectors", control, func(tb testing.TB) { walksNone(tb, control) })
+		"a walk of a graph of the copies", control, func(tb testing.TB) { walksNone(tb, control) })
 	for name, settings := range map[string][]string{"as the server plans it": nil, "with the walk made cheap": pushed} {
 		t.Run(name, func(t *testing.T) {
 			walksNone(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, searchkit.NearestAsksSQLForTest, settings,

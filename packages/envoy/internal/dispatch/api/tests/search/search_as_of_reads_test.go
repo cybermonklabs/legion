@@ -415,8 +415,8 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "v_query", "$5::vector::halfvec(1536)",
 		"v_partitions", "array(select h.inhrelid from pg_catalog.pg_inherits h where h.inhparent = 'public.meaning_vectors'::regclass)", "p_first", "200").Replace(query)
-	const alone = `select x.id from public.embeddings x where x.kind = $1 and x.model = $2 and x.embedded_at <= $3 and ($4::text is null or x.project_key = $4)
-		order by x.embedding <=> $5::vector limit 200`
+	const alone = `select x.id from public.embeddings x where x.kind = $1 and x.embedding is not null and x.model = $2 and x.embedded_at <= $3
+		and ($4::text is null or x.project_key = $4) order by x.embedding <=> $5::vector limit 200`
 	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part", "message_block": "embeddings_cosine_message_block"} {
 		for _, project := range []*string{nil, &built.project} {
 			args := []any{kind, identity, built.cut.Time(), project, embed.Literal(apitest.QueryVector())}

@@ -24,11 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// TestPastTimeSearchAppliesTheConversationFilesOwnerRule holds a search at a past time to the owner
+// rule of a conversation's file: its comment and ask are read by their words by the server and the
+// owning session alone. The file has no project, so its ask has no copy in meaning_vectors, and no
+// reader finds it by its meaning; the control is the project's issue, whose vector has a copy and
+// which the server finds by its meaning.
 func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.").Key
 	const carol = "carol@example.com"
 	testserver.SeedMember(t, database, deps, carol, "restricted", "HOME")
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
@@ -62,6 +67,16 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		values ('ask_part', $1, 'the spare key', md5($1), md5($1), $2, $3::vector, now(), array['b1'])`,
 		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", identity, embed.Literal(apitest.QueryVector()))
+	apitest.SeedExec(t, database, "the vector of the project's issue", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		values ('issue', $1, 'Home notes', md5($1), md5($1), $2, $3::vector, now())
+		on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model,
+			embedded_hash = embeddings.content_hash, embedded_at = excluded.embedded_at`, home, identity, embed.Literal(apitest.QueryVector()))
+	apitest.FillMeaningVectors(t, ctx, database)
+	var copies int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'issue' and id = $1`, home).Scan(&copies); err != nil || copies != 1 {
+		t.Fatalf("the copies of the issue %s: %d, %v; want one", home, copies, err)
+	}
 	apitest.AccessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
@@ -110,8 +125,11 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			}
 			(*searchkit.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
 			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, searchMeaningArgumentsAtACut(t, database, cut, parameters, form.ranksFirst, identity), nil)
-			if found := slices.Contains(near.Items, "ask/"+ask); found != reader.want {
-				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.Items)
+			if slices.Contains(near.Items, "ask/"+ask) {
+				t.Errorf("%s: %s reads by its meaning at the cut the ask of a conversation's file, which has no copy (items %v)", form.name, reader.name, near.Items)
+			}
+			if reader.name == "server" && !slices.Contains(near.Items, "issue/"+home) {
+				t.Errorf("control: %s: the server does not read the issue %s by its meaning at the cut (items %v)", form.name, home, near.Items)
 			}
 		}
 	}
