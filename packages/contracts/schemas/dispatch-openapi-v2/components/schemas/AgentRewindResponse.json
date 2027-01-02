@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "outcome": {
+      "enum": [
+        "taken_back",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "outcome"
+  ],
+  "type": "object"
+}

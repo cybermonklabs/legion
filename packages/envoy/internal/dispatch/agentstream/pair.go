@@ -232,6 +232,14 @@ func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	return frame, nil
 }
 
+// TakeBack answers ErrNoResponder, as NATS.TakeBack does: no plugin does it.
+func (p *Pair) TakeBack(context.Context, string, string, int64, string) ([]string, error) {
+	return nil, ErrNoResponder
+}
+
+// Set answers ErrNoResponder, as NATS.Set does: a session with a plugin takes such a change as a message.
+func (p *Pair) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
 func anyAnswer(Frame) bool { return true }
 
 type setAnswer struct {

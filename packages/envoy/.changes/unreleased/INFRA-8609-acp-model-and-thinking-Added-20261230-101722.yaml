@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a person can change the model and the thinking level. Dispatch asks the agent for the change in that person's name with `PATCH /api/v2/agents/{session_id}/settings` and a body that holds `model` or `thinking`, and the view says when the agent refuses it and why. A session at a terminal still gets `/model` and `/effort` as a message.
+time: 2026-12-30T10:17:22Z
+custom:
+  Issue: INFRA-8609

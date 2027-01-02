@@ -4638,7 +4638,9 @@ test("a withdrawn mention attempt reads withdrawn", async () => {
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
     await waitFor(() =>
-      expect(list).toHaveTextContent("Worker · A stop withdrew this message before it ran.")
+      expect(list).toHaveTextContent(
+        "Worker · This message was withdrawn. The agent does not have it."
+      )
     );
     expect(list).not.toHaveTextContent("sent");
   } finally {

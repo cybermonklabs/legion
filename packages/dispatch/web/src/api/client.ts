@@ -668,6 +668,18 @@ export function agentMessageRequest(
   };
 }
 
+export function agentRewindRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/rewinds", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v2/agents/{session_id}/rewinds",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function issueMessageRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/messages", "post">
@@ -680,6 +692,19 @@ export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "pa
     request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
   );
 }
+
+export function agentSettingRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/settings", "patch">
+) {
+  return writeRequest(
+    "patch",
+    "/api/v2/agents/{session_id}/settings",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}/interrupts", "post">

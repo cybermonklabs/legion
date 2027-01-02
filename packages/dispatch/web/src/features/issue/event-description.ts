@@ -345,11 +345,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "message.accepted":
       return "Message taken as the session's own turn";
     case "message.withdrawn":
-      return "Message withdrawn from the session's queue";
+      return "Message withdrawn from the session";
     case "comment.accepted":
       return "Post taken as the session's own turn";
     case "comment.withdrawn":
-      return "Post withdrawn from the session's queue";
+      return "Post withdrawn from the session";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
