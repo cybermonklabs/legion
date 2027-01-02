@@ -64,9 +64,6 @@ func (w *workflowRuntime) carryImportedChildWait(ctx context.Context, issue stri
 		}})
 	}
 	for _, task := range defaultTaskDefinitions(graph, snapshot.OpeningPullRequest) {
-		if len(task.Needs) == 0 {
-			task.Needs = slices.Clone(held)
-		}
 		plan.Tasks = append(plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task})
 	}
 	input.Plan = &plan
