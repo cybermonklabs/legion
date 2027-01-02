@@ -1283,7 +1283,9 @@ const inAFill = "in a Fill"
 
 func TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "agent_sessions")
+	pool := Open(t).Pool
+	requireJudgedProcesses(t, pool)
+	requirePolicyOn(t, pool, "agent_sessions")
 	for _, sent := range []string{"in a test", inAFill} {
 		t.Run(sent, func(t *testing.T) {
 			t.Parallel()

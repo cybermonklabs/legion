@@ -2413,7 +2413,12 @@ What most of the release passes leave, and how some of them fail:
 
   If a logical replication subscriber receives both source and projection rows, disable the
   workflow step order triggers on the subscriber before applying rows. The triggers also fire in
-  replica sessions and would recreate the projection rows the publisher sends. For a data-only
+  replica sessions and would recreate the projection rows the publisher sends. Disable
+  `zz_row_security_stamp` and `zz_row_security_stamp_unfilled` on `workflow_step_order` as well,
+  so that each row keeps the project that the publisher gave it. A subscriber that receives the
+  source rows alone keeps all of these triggers: they write the projection and give each row its
+  project. The same holds for `comment_list_marks`, `comment_watermarks` and
+  `issues_never_appended`, whose source triggers also fire in replica sessions. For a data-only
   restore that includes the projection, restore the source, projection and `workflow_step_fill`
   singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
   mode before letting the restored database accept writes.
