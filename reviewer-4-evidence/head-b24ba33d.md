@@ -7,3 +7,10 @@
 - So the package rule of this repository applies: the tests of `mergewindow` run again at this head. I started that run at 13:58Z, with `mergebotgithub`, both vets, `store_generated_sql_test` and `store_migration_files_test`.
 - **The description:** read whole. It names the deadlock after a stall of over an hour under "Not proven". Its sentence on the App id is true. The sentences on an open App id case, a follow-up pull request and the one-second lock are gone. The 14 places and the run ids are the ones that I read.
 - implementer-4 merges `main` once more when #22330 lands, at about 14:50Z.
+
+## Tests at this head
+
+- **My run `20270102T135849Z-b24ba33d3430-04a0`, read in its log:** 9 of 10 targets passed: `mergewindow_test` (4 parts), `mergewindow_check_states_test`, `mergebotgithub_test`, `store_migration_files_test` and both vets. `store_generated_sql_test` gave up before its deadline and reported no wrong value.
+- **`ci`, run 53306725458, green:** its event file (artifact 18469997378) holds `store_generated_sql_test` as PASSED, not from a cache. The ten parts of the down files ran there too.
+- **Open:** the larger package tests, which the architect started at 14:21Z by the label `full-ci`, and tester-4's `c-values-kept`.
+- **Agreed with the architect at 14:23Z:** after the second merge of `main`, with #22330, I run `mergewindow` once at the new head, because `running_holder_test.go` is solved by hand there.
