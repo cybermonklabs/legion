@@ -1704,7 +1704,7 @@ test("a Retry on the page while a Retry in Pending changes is out sends nothing,
 
     await act(async () => sent.resolve({ id: "ask-1" } as Ask));
     await tick(0);
-    expect(hook.result.current.data).toEqual({ id: "ask-1" } as Ask);
+    expect<unknown>(hook.result.current.data).toEqual({ id: "ask-1" });
     expect(writes.rows()).toEqual([]);
   } finally {
     hook.unmount();

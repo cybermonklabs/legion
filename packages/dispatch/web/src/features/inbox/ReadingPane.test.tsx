@@ -1987,7 +1987,7 @@ test("a stopped approval says it may have been recorded", async () => {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice."
+      "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change."
     );
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();

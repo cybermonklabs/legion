@@ -48,7 +48,7 @@ async function reloaded({ name, now, request, subject }: EarlierWrite, answer: A
   return { after, before, key };
 }
 
-test.each(EARLIER)(
+test.each([...EARLIER])(
   "$name that the earlier page kept, and that never arrived, is made once, at the new address and under its key",
   async (write) => {
     const made = Promise.withResolvers<unknown>();
@@ -69,7 +69,7 @@ test.each(EARLIER)(
   }
 );
 
-test.each(EARLIER)(
+test.each([...EARLIER])(
   "$name that arrived without its answer is not made again, and the page says that it may have been saved",
   async (write) => {
     const answered = Promise.withResolvers<unknown>();
@@ -93,7 +93,7 @@ test.each(EARLIER)(
   }
 );
 
-test.each(EARLIER)(
+test.each([...EARLIER])(
   "$name that its old address refused as ended is offered again, and its Retry goes to the new address",
   async (write) => {
     const { name: label, now, request, subject } = write;
