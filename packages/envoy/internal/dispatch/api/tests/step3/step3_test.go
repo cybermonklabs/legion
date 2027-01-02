@@ -158,6 +158,9 @@ type step3Bench struct {
 	runs     []step3Run
 	at       string
 	stopped  []string
+	kept     string
+	done     map[step3Unit]bool
+	unsaved  []string
 }
 
 func (b *step3Bench) exec(what, sql string, args ...any) {
@@ -391,8 +394,9 @@ func (b *step3Bench) keep(run step3Run) {
 	if run.crashed {
 		b.stopped = append(b.stopped, fmt.Sprintf("the server's code, at search %d of %s, failed in production %t, in %s", run.n, run.row, run.failed, run.form))
 	}
-	line := fmt.Sprintf("%d,%s,%t,%s,%t,%d,%d,%.2f,%d,%s,%d,%d,%d", run.n, run.row, run.failed, run.form, run.cold, run.together, run.turn, run.ms, run.status, run.same, run.total, run.read, run.group)
+	line := step3Line(run)
 	fmt.Fprintln(b.out, line)
+	b.unsaved = append(b.unsaved, line)
 	b.t.Log("RUN," + line)
 }
 
@@ -503,7 +507,7 @@ func step3Ordered(search step3Search, round int) []step3Form {
 }
 
 // draw writes down which recorded searches the batches hold, and the group of each where eight run at a time.
-func (b *step3Bench) draw(batches [][]step3Search, directory string) {
+func (b *step3Bench) draw(batches [][]step3Search, directory string) string {
 	b.t.Helper()
 	lines := []string{"search,record,row,failed,group"}
 	for _, searches := range batches {
@@ -521,7 +525,9 @@ func (b *step3Bench) draw(batches [][]step3Search, directory string) {
 	if err := os.WriteFile(filepath.Join(directory, "draw.csv"), []byte(text), 0o600); err != nil {
 		b.t.Fatal(step3Told(err))
 	}
-	b.t.Logf("the draw: %d searches, sha256 of its list %x", len(lines)-1, sha256.Sum256([]byte(text)))
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	b.t.Logf("the draw: %d searches, sha256 of its list %s", len(lines)-1, sum)
+	return sum
 }
 
 // groups deals the searches once into groups of about 16, each with searches of all rows, finished and failed. They stay the same in
@@ -585,6 +591,9 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 	b.t.Helper()
 	started := time.Now()
 	for _, search := range searches {
+		if b.done[step3Unit{false, 1, round, search.n}] {
+			continue
+		}
 		for _, form := range step3Ordered(search, round) {
 			b.at = search.in(form)
 			searchkit.UseStep3Form(form.form)
@@ -593,6 +602,7 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 				b.keep(run)
 			}
 		}
+		b.save()
 	}
 	b.t.Logf("one at a time, warm, round %d: %.0f s", round, time.Since(started).Seconds())
 }
@@ -601,6 +611,9 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 	b.t.Helper()
 	started, pages, few := time.Now(), map[string][]float64{}, 0
 	for _, search := range searches {
+		if b.done[step3Unit{true, 1, round, search.n}] {
+			continue
+		}
 		for _, form := range step3Ordered(search, round) {
 			read := b.cold(search, form, round)
 			pages[form.name] = append(pages[form.name], float64(read))
@@ -608,8 +621,12 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 				few++
 			}
 		}
+		b.save()
 	}
 	b.t.Logf("one at a time, cold, round %d: %.0f s", round, time.Since(started).Seconds())
+	if len(pages) == 0 {
+		return
+	}
 	for _, form := range step3Forms {
 		b.t.Logf("  %s: pages read by a search, fewest %.0f, middle %.0f, most %.0f", form.name, slices.Min(pages[form.name]), step3Middle(pages[form.name]), slices.Max(pages[form.name]))
 	}
@@ -628,9 +645,13 @@ func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ..
 		if only != nil && !slices.ContainsFunc(group, func(s step3Search) bool { return slices.Contains(only, s.n) }) {
 			continue
 		}
+		if b.done[step3Unit{cold, 8, round, from + at}] {
+			continue
+		}
 		for _, form := range step3Turned(step3Forms, at+round) {
 			running += b.together(group, form, round, from+at, 8, cold)
 		}
+		b.save()
 	}
 	busy := 0.0
 	for _, run := range b.runs[before:] {
@@ -666,6 +687,13 @@ func (b *step3Bench) again(searches []step3Search, together int, cold bool) {
 		}
 	}
 	b.t.Logf("cold=%t, %d at a time: today's form answers searches %v in every round and another form in none", cold, together, numbers)
+	if len(b.done) > 0 && !cold && len(lost) > 0 {
+		if together > 1 {
+			b.eight(searches, -1, false, numbers...)
+		} else {
+			b.alone(lost, -1)
+		}
+	}
 	for turn := range step3LostRounds - rounds {
 		switch {
 		case len(lost) == 0:
@@ -1653,6 +1681,9 @@ func TestMain(m *testing.M) {
 // then answer from the newest versions, and today's would look right.
 func (b *step3Bench) bound(database *store.Store, searches []step3Search) {
 	b.t.Helper()
+	if len(searches) == 0 {
+		return
+	}
 	moment := step3One[time.Time](b, "the earliest moment", `select min(m::timestamptz) from unnest($1::text[]) m`, step3Moments(searches))
 	later := step3One[bool](b, "versions after the earliest moment", `select exists (select from public.artifact_versions where created_at > $1)`, moment)
 	var seen bool
@@ -1782,12 +1813,41 @@ func TestStep3(t *testing.T) {
 	for n, seconds := range []int{100, 200, 300, 400, 500} {
 		named += fmt.Sprintf("%d:1234.567:%d ", n+1, 3*24*60*60+seconds)
 	}
-	t.Run("as a given database", func(t *testing.T) {
+	t.Run("as a given database, folded and not searched", func(t *testing.T) {
 		t.Setenv("STEP3_DSN", address)
+		t.Setenv("STEP3_BATCHES", "none")
+		t.Setenv("STEP3_REST", "no")
+		t.Setenv("STEP3_OLDER", "0")
+		t.Setenv("STEP3_LAST_COLD", "0")
+		step3Measure(t)
+	})
+	for _, name := range []string{"as a given database, two batches", "as a given database, after a break"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("STEP3_DSN", address)
+			t.Setenv("STEP3_BUILT", "1")
+			t.Setenv("STEP3_NOT_BY", "nobody")
+			t.Setenv("STEP3_BATCHES", "1 2")
+			t.Setenv("STEP3_LEAVE_OUT", named)
+			t.Setenv("STEP3_REST", "no")
+			t.Setenv("STEP3_OLDER", "0")
+			t.Setenv("STEP3_LAST_COLD", "0")
+			t.Setenv("STEP3_KEEP", "timed")
+			if name == "as a given database, two batches" {
+				step3On(t, address, step3BreakRecords)
+				step3Measure(t)
+				return
+			}
+			step3On(t, address, step3BreakTables)
+			step3Measure(t)
+			step3Mended(t, address)
+		})
+	}
+	t.Run("as a given database, the rest", func(t *testing.T) {
+		t.Setenv("STEP3_DSN", address)
+		t.Setenv("STEP3_BUILT", "1")
 		t.Setenv("STEP3_NOT_BY", "nobody")
 		t.Setenv("STEP3_NAMED", named)
-		t.Setenv("STEP3_BATCHES", "1 2")
-		t.Setenv("STEP3_LEAVE_OUT", named)
+		t.Setenv("STEP3_BATCHES", "none")
 		step3Measure(t)
 	})
 	given := filepath.Join(os.Getenv("RT_INPUTS"), "last.sql")
@@ -2201,7 +2261,7 @@ func step3Measure(t *testing.T) (address string) {
 		batches = append(batches, searches)
 	}
 	directory := cmp.Or(os.Getenv("STEP3_OUT"), t.TempDir())
-	b.draw(batches, directory)
+	sum := b.draw(batches, directory)
 	if os.Getenv("STEP3_DRAW") == "only" {
 		return address
 	}
@@ -2212,6 +2272,9 @@ func step3Measure(t *testing.T) (address string) {
 		t.Fatal(step3Told(err))
 	}
 	defer b.out.Close()
+	if name := os.Getenv("STEP3_KEEP"); name != "" {
+		b.goOn(name, sum, batches)
+	}
 	t.Logf("%d searches, %d of them failed in production", len(searches), len(slices.DeleteFunc(slices.Clone(searches), func(s step3Search) bool { return !s.failed })))
 	older := []step3Search{}
 	if os.Getenv("STEP3_DSN") == "" {
@@ -2249,6 +2312,7 @@ func step3Measure(t *testing.T) (address string) {
 			whole = true
 		})
 		b.t = t
+		b.save()
 		if !whole {
 			b.stopped = append(b.stopped, name+", at "+b.at)
 		}
@@ -2366,7 +2430,9 @@ func step3Measure(t *testing.T) (address string) {
 			round(of+"cold, asked again", func() { b.again(cold, 1, true) })
 			round(of+"the second check of the empty cache", func() { b.warmThenCold(searches) })
 		}
-		round(of+"warm, not counted", func() { b.alone(searches, -1) })
+		if b.left(searches, 1, false, setting("STEP3_WARM_ROUNDS", 3)) {
+			round(of+"warm, not counted", func() { b.alone(searches, -1) })
+		}
 		for turn := range setting("STEP3_WARM_ROUNDS", 3) {
 			round(of+fmt.Sprintf("warm, round %d", turn), func() { b.alone(searches, turn) })
 		}
@@ -2377,7 +2443,9 @@ func step3Measure(t *testing.T) (address string) {
 			}
 			round(of+"eight at a time, cold, asked again", func() { b.again(searches, 8, true) })
 		}
-		round(of+"eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
+		if b.left(searches, 8, false, setting("STEP3_EIGHT_WARM_ROUNDS", 4)) {
+			round(of+"eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
+		}
 		for turn := range setting("STEP3_EIGHT_WARM_ROUNDS", 4) {
 			round(of+fmt.Sprintf("eight at a time, warm, round %d", turn), func() { b.eight(searches, turn, false) })
 		}
