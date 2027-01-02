@@ -912,6 +912,10 @@ func spansLines(nodes []*Node) bool {
 	})
 }
 
+func holdsHardBreak(nodes []*Node) bool {
+	return slices.ContainsFunc(nodes, func(node *Node) bool { return node.Type == "hardbreak" })
+}
+
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
 	if !holdsHardBreak(nodes) {
 		return nodes
