@@ -936,6 +936,22 @@ func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact i
 		if checked {
 			ctx = workflow.WithStopNoticeHistory(ctx, fact, recipient.LastDispatchSeq)
 		}
+		// Such a child waits for its tree at a todo of its own, which cleared its stop and started no run.
+		if recipient.StrandedTodo() && recipient.LastDispatchSeq > fact.Seq {
+			log, err := q.work.dispatch.EventsAfter(ctx, fact.Issue, fact.Seq)
+			if err != nil {
+				return false, fmt.Errorf("read the event log of %s after its stop notice at %d: %w", fact.Issue, fact.Seq, err)
+			}
+			own, err := workflow.AfterStopOf(ctx, fact.Issue, log, event)
+			if err != nil {
+				return false, err
+			}
+			passed, err := q.stopPassed(ctx, own)
+			if err != nil {
+				return false, err
+			}
+			ctx = workflow.WithStopPassed(ctx, map[string]workflow.StopPassed{fact.Issue: passed})
+		}
 	}
 	var first []intake.Handler
 	if moved > 0 {
@@ -2614,6 +2630,7 @@ type taskLifecycleApply struct {
 
 type taskLifecycleStop struct {
 	targets, walked, joined []string
+	passed                  map[string]workflow.StopPassed
 	outsideSources          map[string][]string
 }
 
@@ -2625,7 +2642,7 @@ func (q *taskIssueQueue) prepareTaskLifecycleStop(ctx context.Context, issue str
 		prepared.targets = []string{issue}
 	} else {
 		var err error
-		prepared.targets, prepared.walked, prepared.joined, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
+		prepared.targets, prepared.walked, prepared.joined, prepared.passed, err = q.lifecycleIssues(ctx, issue, !change.ParentParked, move)
 		if err != nil {
 			return nil, err
 		}
@@ -2914,7 +2931,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	applyCtx := ctx
 	if stop {
 		// The workflow's stop releases the legacy claims of the issues this custody write marked.
-		applyCtx = workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(changed, key) })
+		applyCtx = workflow.WithTaskStopMarks(workflow.WithStopPassed(ctx, preparedStop.passed), func(key string) bool { return slices.Contains(changed, key) })
 		// Its walk reaches the trees beneath the stopped issue through what this walk of Dispatch's
 		// children read, so an intermediate this daemon does not record hides none of them. It leaves
 		// out each descendant that has already taken this stop from its own notice (stopNotTakenYet):
@@ -2922,7 +2939,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		// This read comes before the apply's transaction; a fence claimed in between keeps its issue
 		// among the walk's seeds, as before this read.
 		var seeds []string
-		if seeds, err = store.ReadOnly(ctx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
+		if seeds, err = store.ReadOnly(applyCtx, q.work.pool, "read which descendants took the stop of "+hint.Issue,
 			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 				notTaken, spared, err := stopNotTakenYet(ctx, tx, preparedStop.walked, hint.Issue, stopAt)
 				return append(notTaken, spared...), err
@@ -3376,15 +3393,43 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // but marks neither: a closed child has nothing a stop holds, and a mark on it would refuse its
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
 // stop, since a new mark would change how it can resume.
-func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, passed map[string]workflow.StopPassed, err error) {
 	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issues this daemon records beneath "+source,
 		func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			return recordedBeneath(ctx, tx, q.work.dispatchProject, source)
 		})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
+	targets, walked, joined, after, err := workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	passed = map[string]workflow.StopPassed{}
+	for key, own := range after {
+		if passed[key], err = q.stopPassed(ctx, own); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+	return targets, walked, joined, passed, nil
+}
+
+func (q *taskIssueQueue) stopPassed(ctx context.Context, own workflow.AfterStop) (workflow.StopPassed, error) {
+	passed := workflow.StopPassed{Unreached: own.Done && len(own.Todos) > 0}
+	for _, todo := range own.Todos {
+		forPerson, err := q.work.todoForPerson(ctx, todo.Change, todo.Issue)
+		if err != nil {
+			return workflow.StopPassed{}, err
+		}
+		if passed.Child == 0 && (todo.Change.Resumed || forPerson) {
+			passed.Child = todo.Hint.Revision
+		}
+		if forPerson {
+			passed.Root = todo.Hint.Revision
+			break
+		}
+	}
+	return passed, nil
 }
 
 // stopNotTakenYet drops from the targets of source's stop at seq, the sequence of source's own move,
@@ -3403,7 +3448,7 @@ func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source st
 			if err != nil {
 				return nil, nil, err
 			}
-			if issue != nil && issue.Readmitted() != nil {
+			if issue != nil && workflow.RunsPastStop(ctx, *issue) {
 				spared = append(spared, key)
 				continue
 			}
