@@ -251,8 +251,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		dropped := droppedRelations(standing, readRelationShapes(t, ctx, runnerConn))
-		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
+		released := droppedRelations(standing, readRelationShapes(t, ctx, runnerConn))
+		for relation := range unlinkedRelations(standing, readStandingRelations(t, ctx, runnerConn)) {
+			released[relation] = true
+		}
+		for _, relation := range heldRelationLockErrors(locks, existing, released, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -303,7 +306,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
-		standing = readStandingRelations(t, ctx, db)
+		standing = readStandingRelations(t, ctx, db.Pool)
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {
