@@ -42,7 +42,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
-	credentials, rig := testserver.NewCredentialRelayRig(t)
+	credentials, rig := testserver.NewCredentialRelayRig(t, apptest.RegisterModules)
 	caller := testserver.NewBrokerCaller(t)
 	tokens := approveTestTokens(caller.Jkt)
 	for _, token := range tokens {
@@ -67,6 +67,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		}
 	}
 	t.Logf("the route table names approve on %d rows: %v", len(rows), names)
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, testserver.NamesApprove)
 
 	for _, route := range rows {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -95,6 +96,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			if refused, why := testserver.AuthRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, apitest.BrokerTestPerson, why, browser.Body.String())
 			}
+			visits.Add(route)
 		})
 	}
 }
@@ -155,9 +157,13 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	for _, token := range tokens {
 		rig.Broker.Says(token.token, token.answer)
 	}
+	needsAPerson := func(route core.ApiRouteForTest) bool {
+		return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson)
+	}
+	visits := apptest.VisitsOfEntries(t, true, needsAPerson)
 	probed, table := 0, testserver.ServedRoutes(rig.Served)
 	for _, route := range core.RoutesAndEntries(table) {
-		if !slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
+		if !needsAPerson(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -180,6 +186,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 						name, token.name, refusal.Error, challenge, model.ScopePerson)
 				}
 			}
+			visits.Add(route)
 		})
 	}
 	if probed == 0 {
