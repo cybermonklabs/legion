@@ -11752,14 +11752,20 @@ describe("envoy OMP extension", () => {
     const role = "legion-acme-controller";
     const id = 804;
     const text = 'ACME-804 "Work" was created.';
-    const bytes = Buffer.from(
-      JSON.stringify({
+    const item = {
+      issue_key: null,
+      id,
+      project: "ACME",
+      type: "controller.feed",
+      actor: { kind: "system", id: "controller-feed" },
+      created_at: "2026-11-30T04:00:00Z",
+      payload: {
         project: "ACME",
         write: { event_type: "issue.created", event_id: 49, actor: { kind: "user", id: "alice" } },
         changes: [{ kind: "created", issue: "ACME-804", title: "Work" }],
         text,
-      })
-    );
+      },
+    };
     const manifest = JSON.stringify({
       event_id: `dispatch-${id}`,
       source: "dispatch",
@@ -11805,9 +11811,11 @@ describe("envoy OMP extension", () => {
           if (url.pathname === `/v1/roles/${role}`) {
             return response({ role, holder: "ses_delivery", last_seen: 1 });
           }
-          if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
-          reads.push(0);
-          return response({ offset: 0, total_bytes: bytes.length, data: bytes.toString("base64") });
+          const feedRead = url.pathname === "/api/v2/events" ? url.searchParams.get("ids") : null;
+          if (feedRead === null) return undefined;
+          reads.push(Number(feedRead));
+          if (feedRead !== String(id)) return undefined;
+          return response({ items: [item], total: null, limit: 1000, offset: 0 });
         },
       }
     );

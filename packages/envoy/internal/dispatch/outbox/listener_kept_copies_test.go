@@ -829,7 +829,9 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 	commit, err := rig.client.LastStoredMessage(ctx, bus.ControllerDeliveryPermits+permit)
 	require.NoError(t, err)
 	require.Equal(t, string(bus.DeliveryPermitCommitted), string(commit.Data))
-	require.Less(t, commit.Sequence, original.Sequence)
+	// The stream takes no atomic batches: the permit's seal precedes the copy, and its commit record
+	// follows the copy (bus commitDeliveryPermitAt).
+	require.Greater(t, commit.Sequence, original.Sequence)
 
 	initial := envelopeOf(t, original)
 	require.Equal(t, envelopeKey(fact.ID), initial.EventID)

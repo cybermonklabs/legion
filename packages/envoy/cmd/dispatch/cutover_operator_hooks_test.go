@@ -22,7 +22,7 @@ func TestAnotherProjectsHandoverDuringTheReleaseWaitsForTheGate(t *testing.T) {
 	rig := startProjectionRig(t, holderA)
 	conn := envoybustest.ConnectFixture(t, rig.url)
 	t.Cleanup(conn.Close)
-	allowAtomicPublish(t, conn)
+	takeNoAtomicBatches(t, conn)
 	streams, err := jetstream.New(conn)
 	require.NoError(t, err)
 	stream, err := streams.Stream(rig.ctx, bus.Stream)

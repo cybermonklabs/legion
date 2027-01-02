@@ -18,8 +18,8 @@ func HistoricalMailReleasePermit(subject, sessionID string, header nats.Header) 
 	if addressed, direct := HistoricalDirectMailboxSession(subject); !direct || addressed != sessionID || header == nil {
 		return "", false
 	}
-	permit := header.Get(batchID)
-	if !strings.HasPrefix(permit, "historical-mail-") || header.Get(batchSequence) != "2" || header.Get(batchCommit) != "1" {
+	permit, held := strings.CutPrefix(header.Get(expectedLastSubjectSequenceSubject), ControllerDeliveryPermits)
+	if !held || !strings.HasPrefix(permit, "historical-mail-") || header.Get(nats.ExpectedLastSubjSeqHdr) == "" {
 		return "", false
 	}
 	return permit, true
