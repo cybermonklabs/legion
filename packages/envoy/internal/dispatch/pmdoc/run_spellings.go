@@ -600,16 +600,26 @@ func delimiterBesidePunctuation(nodes []*Node) bool {
 		if node.Type != "text" || !hasDelimiterMark(node.Marks) {
 			continue
 		}
-		rules := editorRules
-		if isCodeText(node) {
-			rules = letterMarkRules
-		}
-		if index > 0 && nodes[index-1].Type == "text" && rules.neutral(firstRune(node.Text)) ||
-			index+1 < len(nodes) && nodes[index+1].Type == "text" && rules.neutral(lastRune(node.Text)) {
+		if index > 0 && nodes[index-1].Type == "text" && punctuationAtEdge(firstRune(node.Text), node, nodes[index-1]) ||
+			index+1 < len(nodes) && nodes[index+1].Type == "text" && punctuationAtEdge(lastRune(node.Text), node, nodes[index+1]) {
 			return true
 		}
 	}
 	return false
+}
+
+func punctuationAtEdge(char rune, node, beside *Node) bool {
+	return letterMarkRules.neutral(char) || char == byteOrderMark && !isCodeText(node) && !carriesDelimiters(beside, node.Marks)
+}
+
+func carriesDelimiters(beside *Node, marks []Mark) bool {
+	carried := lookupOf(keyedMarks(beside.Marks))
+	for _, mark := range marks {
+		if markDelimiter(mark) != 0 && !carried.has(&keyedMark{Mark: mark}) {
+			return false
+		}
+	}
+	return true
 }
 
 func letterBesideDelimiter(nodes []*Node) bool {
