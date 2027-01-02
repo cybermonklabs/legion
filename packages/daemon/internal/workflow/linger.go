@@ -1263,6 +1263,10 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return nil, nil, err
 	}
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'supervise' and payload->>'op' <> 'start' and attempts = 0
+		and issue in (select key from issues where parent = $1 and status = 'done')`, in.Issue); err != nil {
+		return nil, nil, err
+	}
 	if in.By == in.Issue && in.BySeq > 0 {
 		if _, err := e.store.HoldStopSeq(ctx, tx, in.Issue, in.By, in.BySeq); err != nil {
 			return nil, nil, err
