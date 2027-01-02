@@ -107,7 +107,6 @@ func (s *roleSend) intoLaneBehind() {
 	}
 }
 
-func (s *roleSend) edgeWaitOver(ctx context.Context) bool {
-	deadline, _ := ctx.Deadline()
-	return s.d.delivery.edge != nil && !s.d.clk().Now().Before(deadline.Add(-edgeOlderWait))
+func (s *roleSend) edgeWaitOver() bool {
+	return s.d.delivery.edge != nil && s.d.clk().Now().Sub(s.arrived) >= publishDeliveryWindow-edgeOlderWait
 }

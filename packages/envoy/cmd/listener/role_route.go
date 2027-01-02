@@ -91,8 +91,6 @@ func movedMeanwhile(err error) bool {
 	return errors.Is(err, errRoleSideChanged) || errors.Is(err, store.ErrRoleMoved)
 }
 
-// movedSince is asked where the role service did not do a claim or a release. It says "try again" to both while the
-// listener serves the role.
 func (s *roleSides) movedSince(ctx context.Context, role string, side roleSide, err error) bool {
 	if _, is := awayOf(err); !is {
 		return false

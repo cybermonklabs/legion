@@ -249,8 +249,10 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 				rig.serve(t, onListener(sidesSmall), then)
 			}
 			why := "Dispatch asks the listener for it"
+			cause := roleDispatchLate
 			if then.Side == roles.GroupMoving {
 				why = saysThatItMove
+				cause = roleMoves
 			}
 			before, calls := rig.heldNow(t), rig.watchCalls(t)
 			for what, claim := range map[string][2]string{
@@ -266,8 +268,8 @@ func TestADispatchClaimsNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 			if after := rig.heldNow(t); after != before {
 				t.Errorf("the claims by Dispatch moved the stores from %+v to %+v, want nothing written", before, after)
 			}
-			if counted := rig.triedAgain(); !slices.Equal(counted, []string{`envoy_listener_role_try_again_total{cause="dispatch_through_listener"} 4`}) {
-				t.Errorf("the metrics count %v, want the four claims under Dispatch's own cause", counted)
+			if counted := rig.triedAgain(); !slices.Equal(counted, []string{`envoy_listener_role_try_again_total{cause="` + string(cause) + `"} 4`}) {
+				t.Errorf("the metrics count %v, want four claims under %q", counted, cause)
 			}
 		})
 	}

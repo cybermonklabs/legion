@@ -47,8 +47,6 @@ func (r *sidesRig) awaitWayBack(t *testing.T) {
 	})
 }
 
-// newCameBackRig has a group that went to the role service and came back, a live holder, and one message that the
-// mover put into the role's default lane. The lane is held until the test calls gives.
 func newCameBackRig(t *testing.T) (rig *cameBackRig, gives func()) {
 	t.Helper()
 	rig = &cameBackRig{sidesRig: newSidesRig(t, onListener(sidesSmall), onListener())}
@@ -169,8 +167,10 @@ func TestAfterAWayBackAnEdgeListenerHoldsASendForTheOlderMessageAndSendsBeforeIt
 			edge := rig.edgeBeside(t, "INFRA")
 			edge.awaitWayBack(t)
 			answered := make(chan *httptest.ResponseRecorder, 1)
+			started := edge.harness.sessionClock.Now()
 			go func() { answered <- edge.publish(t, rig.sender, sidesOther, sidesRole, "newer") }()
-			testwait.Idle(t, 5*publishRetryPause, "several looks of the edge listener at the older message")
+			edge.harness.sessionClock.AwaitArmedAt(t, "the edge send's delivery window", started.Add(publishDeliveryWindow))
+			testwait.Span(t, 5*publishRetryPause, "the edge retries its older-message read at publishRetryPause while the lane stays held")
 			rig.requireHolderGets(t, 0)
 			row.ends(t, rig, edge, gives)
 			requireStatus(t, testwait.Receive(t, "the edge listener to answer the send", answered), http.StatusOK, "the newer send at the edge listener")

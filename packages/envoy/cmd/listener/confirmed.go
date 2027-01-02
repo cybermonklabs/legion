@@ -389,9 +389,6 @@ func (s *roleSend) answersKept(kept keptRoleCopy, err error, answer func()) (ans
 	return true
 }
 
-// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
-// list of the roles has them, on whichever side each is served. It leaves out each role and each holder that the sender
-// may not know of.
 func (s *roleSend) heldUnderProjects() []string {
 	asked, _ := contracts.RoleClaimOf(s.role)
 	if asked.Project != contracts.NoProject {
@@ -709,14 +706,22 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	record.writeRoleSend()
-	send.countTooLarge(r)
+	counted := false
 	begin := func(at func()) error {
 		send.ctx, send.item, send.again = ctx, item, nil
 		at()
 		return send.again
 	}
 	err := d.sides.atSide(ctx, rolelease.ActMessage, role, record.handedOver(),
-		func() error { return begin(func() { send.toHolder(ctx, retention, receiptProject) }) },
+		func() error {
+			return begin(func() {
+				if !counted {
+					send.countTooLarge(r)
+					counted = true
+				}
+				send.toHolder(ctx, retention, receiptProject)
+			})
+		},
 		func(side roleSide) error { return begin(func() { send.pass(r, request, side) }) })
 	if err != nil {
 		send.again = err
@@ -799,7 +804,7 @@ func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptP
 					send.intoLaneBehind()
 					return
 				}
-				if !send.edgeWaitOver(ctx) {
+				if !send.edgeWaitOver() {
 					break
 				}
 			}

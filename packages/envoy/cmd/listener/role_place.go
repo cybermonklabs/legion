@@ -45,8 +45,6 @@ func (m *sessionRelays) passOver(sessionID, streamID string, msg bus.SessionMess
 	return roleFrameResult{handled: true, ended: true}
 }
 
-// roleOrderGrace is how long a later message waits past the moment at which the server sends the earlier one again. An
-// earlier one that is gone from the log stops its role no longer than that.
 const roleOrderGrace = 10 * time.Second
 
 type roleLine struct{ session, role string }
