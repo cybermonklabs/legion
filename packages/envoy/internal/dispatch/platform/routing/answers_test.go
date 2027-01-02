@@ -152,6 +152,9 @@ func TestTwoFormsAtOneStatus(t *testing.T) {
 	if err != nil || answer.Output.Body != (versionJSON{Number: 3}) {
 		t.Errorf("a shipped client's read of %s gave %+v, %v, want the operation's own form", unstated, answer.Output, err)
 	}
+	if answer, err := stated.decode(http.StatusOK, header, []byte(`{"number":"bad"}`), false); err == nil {
+		t.Errorf("a shipped client's read of a number that is a text gave %+v, want the error of the operation's own form", answer.Output)
+	}
 }
 
 func TestAStreamDecodesIntoItsFrames(t *testing.T) {
