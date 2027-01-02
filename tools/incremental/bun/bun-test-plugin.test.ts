@@ -698,13 +698,13 @@ test("the directory in which `bun test` runs counts", () => {
   }
 }, 60_000);
 
-test("test files wait for others while the engine talks, but not where all came", async () => {
+test("test files start once the engine says that no more come now, and not before", async () => {
   const project = new Project(PROJECT);
   const plugin = join(import.meta.dir, "bun-test-plugin.ts");
   project.write("bin/bun", '#!/bin/sh\n: > "$STARTED"\n');
   chmodSync(join(project.root, "bin/bun"), 0o755);
   /** Whether `bun test` starts for these test files while the engine goes on with other questions for so long. */
-  const starts = async (names: string[], ms: number) => {
+  const starts = async (isSaid: boolean, ms: number) => {
     const started = join(project.root, "started");
     const child = Bun.spawn([process.execPath, plugin, "--in", "app"], {
       cwd: project.root,
@@ -722,7 +722,8 @@ test("test files wait for others while the engine talks, but not where all came"
     const lines = child.stdout.getReader();
     for (let heard = 0; heard < 2; )
       heard += (await lines.read()).value?.filter((byte) => byte === 10).length ?? 2;
-    say({ run: { id: 1, units: names.map((name) => ({ unit: `app/test/${name}.test.ts` })) } });
+    say({ run: { id: 1, units: ALL.map((name) => ({ unit: `app/test/${name}.test.ts` })) } });
+    if (isSaid) say({ all_out: null });
     for (const end = performance.now() + ms; performance.now() < end && !existsSync(started); ) {
       say({ answer: { questions: [] } });
       await Bun.sleep(50);
@@ -733,9 +734,9 @@ test("test files wait for others while the engine talks, but not where all came"
     rmSync(started, { force: true });
     return is;
   };
-  expect({ all: await starts(ALL, 20_000), some: await starts(ALL.slice(1), 2_000) }).toEqual({
-    all: true,
-    some: false,
+  expect({ said: await starts(true, 20_000), before: await starts(false, 2_000) }).toEqual({
+    said: true,
+    before: false,
   });
   project.remove();
 }, 60_000);

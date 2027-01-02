@@ -36,14 +36,11 @@ type Question =
   | { asks: string }
   | { may_keep: string }
   | { own: [kind: string, of: string] };
-type Message = { answer?: { questions: Question[] }; run?: Request };
+/** `all_out`: no more test files come before some of these have their result. */
+type Message = { answer?: { questions: Question[] }; run?: Request; all_out?: null };
 
 const ROOT = process.cwd();
 const HERE = import.meta.dir;
-/** The engine gives out the first test files while it still decides about others, and nothing says which are the last, except where all came. So
- *  they wait until the engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`,
- *  and no wrong result. */
-const SILENT_MS = 400;
 
 const args = process.argv.slice(2);
 function take(name: string): string | null {
@@ -120,11 +117,11 @@ function answerAll(questions: Question[]): unknown[] {
   const answers = questions.map((question) => {
     if ("units" in question) {
       if (question.units !== null) return { value: [] };
-      const value = sets.flatMap((set) =>
-        set.files().map((path) => ({ unit: set.unit(path), asker: "bun" }))
-      );
-      listed = value.length;
-      return { value };
+      return {
+        value: sets.flatMap((set) =>
+          set.files().map((path) => ({ unit: set.unit(path), asker: "bun" }))
+        ),
+      };
     }
     if ("asks" in question) {
       const file = setOf(question.asks)?.path(question.asks) ?? question.asks;
@@ -467,13 +464,6 @@ async function run(id: number, set: TestSet, paths: string[]) {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-const waiting: Request[] = [];
-/** How many test files the engine heard of last. */
-let listed = 0;
-/** When the engine or this program said something last, and the longest pause between an answer of ours and the engine's next word. */
-let spoke = performance.now();
-let pause = 0;
-let isBusy = false;
 /** Runs these units: one `bun test` for each set, and as many of them side by side as their workers fit on the processors. */
 async function runAll(id: number, units: string[]) {
   let free = availableParallelism();
@@ -496,37 +486,36 @@ async function runAll(id: number, units: string[]) {
   await Promise.all(going);
 }
 
-/** Runs all that waits. */
-async function work() {
-  if (isBusy) return;
-  isBusy = true;
-  const isAll = () => waiting.reduce((sum, { units }) => sum + units.length, 0) === listed;
-  while (waiting.length) {
-    while (
-      !isAll() &&
-      performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS))
-    )
-      await Bun.sleep(SILENT_MS / 4);
-    const requests = waiting.splice(0);
-    await runAll(
-      requests[0]!.id,
-      requests.flatMap(({ units }) => units.map(({ unit }) => unit))
-    );
-    for (const { id } of requests) send({ done: id });
-  }
-  isBusy = false;
+/** Runs all units of these requests at once. */
+async function runRequests(requests: Request[]) {
+  if (!requests.length) return;
+  await runAll(
+    requests[0]!.id,
+    requests.flatMap(({ units }) => units.map(({ unit }) => unit))
+  );
+  for (const { id } of requests) send({ done: id });
 }
 
-send({ plugin: { speaks: 3, takes: 8, name: "bun-test", version: `6 ${FACTS_VERSION}` } });
+send({
+  plugin: {
+    speaks: 3,
+    takes: 8,
+    all_out: true,
+    name: "bun-test",
+    version: `7 ${FACTS_VERSION}`,
+  },
+});
+/** What the engine gave out. It does so while it still decides about other test files, and each start of `bun test` costs time. */
+const waiting: Request[] = [];
+let going = Promise.resolve();
 for await (const line of console) {
   if (!line.trim()) continue;
   const message: Message = JSON.parse(line);
-  if (!running.size) pause = Math.max(pause, performance.now() - spoke);
   if (message.answer) send({ answers: answerAll(message.answer.questions) });
-  spoke = performance.now();
-  if (message.run) {
-    waiting.push(message.run);
-    work().catch(stop);
+  if (message.run) waiting.push(message.run);
+  if (message.all_out !== undefined) {
+    const requests = waiting.splice(0);
+    going = going.then(() => runRequests(requests)).catch(stop);
   }
 }
 // The engine is gone.
