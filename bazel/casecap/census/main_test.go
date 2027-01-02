@@ -127,7 +127,9 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 // case, nor is TestMain, nor a func that returns a value. go test also takes a func with an empty
 // result list, but not a name with a lower-case letter after Test, and a *T with no qualifier where
 // T is testing.T: under a dot import, or through an alias of the package, in any of its files. A
-// qualifier that names no import of testing makes a case only where its type is testing.T.
+// qualifier that names no import of testing makes a case unless the file shows that its type is not
+// testing.T. go build reads no file whose name starts with a dot, or with _ but not _cgo, which the
+// pinned rules_go compiles.
 func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 	dir := t.TempDir()
 	var input, want strings.Builder
@@ -144,12 +146,16 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 		{"f_test.go", "package a\n\nimport \"testing\"\n\ntype T = testing.T\n\nfunc TestAlias(t *T) {}\n\n" +
 			"func Testlower(t *testing.T) () {}\n", "TestAlias"},
 		{"e_test.go", "package a\n\nfunc TestNoImport(t *testing.T) {}\n", ""},
+		{"_scratch_test.go", "package a\n\nfunc (\n", ""},
+		{".scratch_test.go", "package a\n\nfunc (\n", ""},
+		{"_cgo_live_test.go", "package a\n\nimport \"testing\"\n\nfunc TestCgoName(t *testing.T) {}\n", "TestCgoName"},
 		{"other/other_test.go", "package other\n\ntype T struct{}\n\nfunc TestStruct(t *T) {}\n", ""},
 		{"defined/defined_test.go", "package defined\n\nimport \"testing\"\n\ntype T testing.T\n\nfunc TestDefined(t *T) {}\n", ""},
 		{"chain/chain_test.go", "package chain\n\nimport tt \"testing\"\n\ntype T = U\n\ntype U = (tt.T)\n\nfunc TestChain(t *T) {}\n", "TestChain"},
-		// lib/lib.go, which is no input, declares the alias.
+		// lib/lib.go, which is no input, declares the alias. Another file of lib_test, or of a
+		// source set that names it, could declare one too.
 		{"lib/lib_test.go", "package lib\n\nfunc TestLib(t *T) {}\n", "TestLib"},
-		{"lib/ext_test.go", "package lib_test\n\nfunc TestExternal(t *T) {}\n", ""},
+		{"lib/ext_test.go", "package lib_test\n\nfunc TestExternal(t *T) {}\n", "TestExternal"},
 	} {
 		file := filepath.Join(dir, fixture.name)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -178,21 +184,11 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 	if err := os.WriteFile(broken, []byte("package a\n\nfunc TestBroken(t *testing.T) {\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// A file beside a bare *T that does not parse could hold the alias.
-	bare := filepath.Join(dir, "bare", "bare_test.go")
-	for path, text := range map[string]string{bare: "package bare\n\nfunc TestBare(t *T) {}\n", filepath.Join(dir, "bare", "bare.go"): "package bare\n\nfunc (\n"} {
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, tc := range []struct{ name, input, want string }{
 		{"a file that does not parse", input.String() + broken + "\x00", "broken_test.go"},
 		{"a missing file", filepath.Join(dir, "gone_test.go") + "\x00", "gone_test.go"},
 		{"a path with no NUL byte after it", filepath.Join(dir, "a_test.go"), "NUL"},
-		{"a file beside a bare *T that does not parse", bare + "\x00", "bare.go"},
+		{"an empty name", filepath.Join(dir, "a_test.go") + "\x00\x00", "empty name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := declared(strings.NewReader(tc.input), &bytes.Buffer{})
@@ -204,61 +200,63 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 }
 
 // A parameter that does not name testing's type through its file's import of testing makes a case
-// where go test builds the package with it: in some build configuration, the package's types make
-// it testing.T. Each fixture's comment says what the pinned go test -list gives for it.
-func TestDeclaredResolvesAParameterByTheTypesOfItsBuild(t *testing.T) {
+// unless its file alone shows that no build makes it testing's type. The census reads no other
+// file: go test can name any Go file of the directory, whatever its build constraint, and a Bazel
+// target names its own sources and the packages of its imports. A file that a build constraint or
+// its name can leave out holds each such case whatever its declarations.
+func TestDeclaredCountsAnOpenCaseUnlessItsFileShowsItIsNone(t *testing.T) {
 	dir := t.TempDir()
-	write := func(name, text string) string {
-		t.Helper()
-		file := filepath.Join(dir, name)
+	const alias = "import \"testing\"\n\ntype T = testing.T\n"
+	var input, want strings.Builder
+	for _, fixture := range []struct{ name, text, cases string }{
+		// -tags rigalias lists TestGone in tag/, whose test file the tag selects, and in rev/, whose
+		// alias it selects.
+		{"tag/aa_good.go", "//go:build rigalias\n\npackage tag\n\n" + alias, ""},
+		{"tag/zz_other.go", "//go:build !rigalias\n\npackage tag\n\ntype T = int\n", ""},
+		{"tag/extra_test.go", "//go:build rigalias\n\npackage tag\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"rev/zz_good.go", "//go:build rigalias\n\npackage rev\n\n" + alias, ""},
+		{"rev/aa_other.go", "//go:build !rigalias\n\npackage rev\n\ntype T = int\n", ""},
+		{"rev/extra_test.go", "package rev\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		// Each of these files a build can leave out, so its case counts, though T is int in it.
+		{"gobuild/g_test.go", "//go:build !amd64\n\npackage gobuild\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"gobuildtab/g_test.go", "//go:build\t!amd64\n\npackage gobuildtab\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"plus/p_test.go", "// +build ignore\n\npackage plus\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"plusnospace/p_test.go", "//+build ignore\n\npackage plusnospace\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"goos/x_windows_test.go", "package goos\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"goarch/x_linux.x_test.go", "package goarch\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		// Another file, or another package's T, decides: each counts.
+		{"osalias/types_linux.go", "package osalias\n\n" + alias, ""},
+		{"osalias/o_test.go", "package osalias\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"helper/helper.go", "package helper\n\ntype T = int\n", ""},
+		{"cross/x_test.go", "package cross\n\nimport \"example.com/fixture/helper\"\n\ntype T = helper.T\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"named/x_test.go", "package named\n\nimport h \"example.com/fixture/helper\"\n\nfunc TestGone(t *h.T) {}\n", "TestGone"},
+		{"std/s_test.go", "package std\n\nimport \"strings\"\n\ntype T = strings.Builder\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		// A file of the package can declare int as testing.T.
+		{"predeclared/p_test.go", "package predeclared\n\ntype T = int\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		{"generic/g_test.go", "package generic\n\nimport \"testing\"\n\ntype G[P any] = testing.T\n\ntype T = G[int]\n\nfunc TestGone(t *T) {}\n", "TestGone"},
+		// The pinned rules_go test main takes any *X.T after Test and no result list, with no
+		// lower-case rule; go test takes the empty result list.
+		{"rulesgo/r_test.go", "package rulesgo\n\nimport h \"example.com/fixture/helper\"\n\nfunc Testgone(t *h.T) {}\n\n" +
+			"func Testempty(t *h.T) () {}\n\nfunc FuzzEmpty(f *h.F) () {}\n", "Testgone FuzzEmpty"},
+		// The file shows that T is no type of testing in any build that holds it.
+		{"local/l_test.go", "package local\n\ntype T = struct{}\n\nfunc TestGone(t *T) {}\n", ""},
+		{"ptr/p_test.go", "package ptr\n\nimport \"testing\"\n\ntype T = *testing.T\n\nfunc TestGone(t *T) {}\n", ""},
+		{"bench/b_test.go", "package bench\n\nimport \"testing\"\n\ntype T = testing.B\n\nfunc TestGone(t *T) {}\n", ""},
+		{"value/v_test.go", "package value\n\nvar T int\n\nfunc TestGone(t *T) {}\n", ""},
+		{"noimport/n_test.go", "package noimport\n\nimport h \"example.com/fixture/helper\"\n\nvar _ h.T\n\nfunc TestGone(t *x.T) {}\n", ""},
+	} {
+		file := filepath.Join(dir, fixture.name)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+		if err := os.WriteFile(file, []byte(fixture.text), 0600); err != nil {
 			t.Fatal(err)
 		}
-		return file
-	}
-	const alias = "import \"testing\"\n\ntype T = testing.T\n"
-	write("go.mod", "module example.com/fixture\n\ngo 1.22\n")
-	// -tags rigalias lists TestGone, whichever file name sorts first.
-	for _, files := range [][2]string{{"tag/aa_good.go", "tag/zz_other.go"}, {"rev/zz_good.go", "rev/aa_other.go"}} {
-		pkg := filepath.Dir(files[0])
-		write(files[0], "//go:build rigalias\n\npackage "+pkg+"\n\n"+alias)
-		write(files[1], "//go:build !rigalias\n\npackage "+pkg+"\n\ntype T = int\n")
-		write(pkg+"/extra_test.go", "//go:build rigalias\n\npackage "+pkg+"\n\nfunc TestGone(t *T) {}\n")
-	}
-	// Lists TestGone: helper.Alias is testing.T.
-	write("helper/helper.go", "package helper\n\nimport \"testing\"\n\ntype Alias = testing.T\n")
-	write("cross/x_test.go", "package cross\n\nimport \"example.com/fixture/helper\"\n\ntype T = helper.Alias\n\nfunc TestGone(t *T) {}\n")
-	// Lists TestGone: the external test package reads the alias of an internal test file.
-	write("ext/ext.go", "package ext\n")
-	write("ext/export_test.go", "package ext\n\n"+alias)
-	write("ext/x_test.go", "package ext_test\n\nimport \"example.com/fixture/ext\"\n\nfunc TestGone(t *ext.T) {}\n")
-	// Builds no test binary: the type is another package's.
-	write("std/s_test.go", "package std\n\nimport \"strings\"\n\ntype T = strings.Builder\n\nfunc TestGone(t *T) {}\n")
-	write("other/o_test.go", "package other\n\nimport \"example.com/fixture/helper\"\n\nfunc TestGone(t *helper.T) {}\n")
-	// Lists TestBare: go build skips a file whose name starts with _ or a dot.
-	write("ign/types.go", "package ign\n\n"+alias)
-	write("ign/_scratch.go", "package ign\n\nfunc (\n")
-	write("ign/.scratch.go", "package ign\n\nfunc (\n")
-	write("ign/i_test.go", "package ign\n\nfunc TestBare(t *T) {}\n")
-	// No module of this repository gives check.T, so the census cannot say; the case counts.
-	write("third/t_test.go", "package third\n\nimport \"example.org/check\"\n\nfunc TestMaybe(t *check.T) {}\n")
-	var input, want strings.Builder
-	for _, tc := range []struct{ file, cases string }{
-		{"tag/extra_test.go", "TestGone"},
-		{"rev/extra_test.go", "TestGone"},
-		{"cross/x_test.go", "TestGone"},
-		{"ext/x_test.go", "TestGone"},
-		{"std/s_test.go", ""},
-		{"other/o_test.go", ""},
-		{"ign/i_test.go", "TestBare"},
-		{"third/t_test.go", "TestMaybe"},
-	} {
-		file := filepath.Join(dir, tc.file)
+		if !strings.HasSuffix(fixture.name, "_test.go") {
+			continue
+		}
 		input.WriteString(file + "\x00")
-		for _, name := range strings.Fields(tc.cases) {
+		for _, name := range strings.Fields(fixture.cases) {
 			want.WriteString(file + "\t" + name + "\n")
 		}
 	}
@@ -268,22 +266,5 @@ func TestDeclaredResolvesAParameterByTheTypesOfItsBuild(t *testing.T) {
 	}
 	if got := out.String(); got != want.String() {
 		t.Errorf("declared() wrote %q, want %q", got, want.String())
-	}
-
-	// A file that go build reads beside the bare *T is left out by a sparse checkout, or does not parse.
-	sparse := filepath.Join(dir, "ign", "i_test.go") + "\x00\x00" + filepath.Join(dir, "ign", "more.go") + "\x00"
-	write("bad/bad.go", "package bad\n\nfunc (\n")
-	bad := write("bad/b_test.go", "package bad\n\nfunc TestBare(t *T) {}\n") + "\x00"
-	for _, tc := range []struct{ name, input, want string }{
-		{"a Go file beside it outside the sparse checkout", sparse, "more.go is outside the sparse checkout"},
-		{"a Go file beside it that does not parse", bad, "bad.go"},
-		{"two empty names", "\x00\x00", "more than one empty name"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := declared(strings.NewReader(tc.input), &bytes.Buffer{})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("declared() = %v, want an error naming %q", err, tc.want)
-			}
-		})
 	}
 }

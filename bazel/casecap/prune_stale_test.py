@@ -34,6 +34,9 @@ GO_MOD = "module example.com/fixture\n\ngo 1.22\n"
 ALIAS = 'package a\n\nimport "testing"\n\ntype T = testing.T\n'
 BARE_GONE = "package a\n\nfunc TestGone(t *T) {}\n"
 ONLY_B_GONE = 'removed //b:test go ["TestBGone"]\nremoved 1 stale Go rows of 1 targets\n'
+BOTH_GONE = (
+    'removed //a:test go ["TestGone"]\nremoved //b:test go ["TestBGone"]\nremoved 2 stale Go rows of 2 targets\n'
+)
 
 
 def go_file(package, names, extra=""):
@@ -77,6 +80,15 @@ def native_cases(root, package, *flags):
             raise AssertionError(f"go test -list {package} failed before it built: {result.stdout}{result.stderr}")
         return None
     return sorted(line for line in result.stdout.splitlines() if re.fullmatch(r"(Test|Fuzz|Example)\w*", line))
+
+
+def selected_test_files(root, package, **platform):
+    """The test files of a package of the fixture that the pinned go list selects for a platform."""
+    result = subprocess.run(
+        ["go", "list", "-f", '{{join .TestGoFiles " "}}', "."], cwd=root / package, capture_output=True, text=True,
+        check=True, env={**os.environ, "GOWORK": "off", "CGO_ENABLED": "0", **platform},
+    )
+    return result.stdout.split()
 
 
 def snapshot(root):
@@ -191,38 +203,41 @@ class PruneStaleTests(unittest.TestCase):
                     + f"removed {len(removed_lines)} stale Go rows of {len(removed_lines)} targets\n",
                 )
 
-    def test_a_bare_T_is_a_case_only_where_it_names_testing_T(self):
+    def test_a_bare_T_is_a_case_unless_its_file_shows_it_is_no_testing_T(self):
         # go test takes a parameter *T with no qualifier, then fails to build the package unless T is
-        # testing.T: under a dot import of testing, or by a type alias of the package.
+        # testing.T: under a dot import of testing, or by a type alias of the package. The census
+        # reads only the test file, so a T that another file declares counts, whatever it is there.
         kept, removed = [], ['//a:test go ["TestGone"]']
-        for name, tests, gone in (
-            ("a struct of the file", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T struct{}\n\nfunc TestGone(t *T) {}\n")}, removed),
-            ("a defined type, not an alias", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T testing.T\n\nfunc TestGone(t *T) {}\n")}, removed),
+        for name, tests, gone, listed in (
+            ("a struct of the file", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T struct{}\n\nfunc TestGone(t *T) {}\n")}, removed, False),
+            ("a defined type, not an alias", {"a/a_test.go": go_file("a", ["TestKept"], "\ntype T testing.T\n\nfunc TestGone(t *T) {}\n")}, removed, False),
             ("an alias in a file of the package that is no test file", {
                 "a/a.go": 'package a\n\nimport "testing"\n\ntype T = testing.T\n',
                 "a/a_test.go": go_file("a", ["TestKept"], "\nfunc TestGone(t *T) {}\n"),
-            }, kept),
+            }, kept, True),
             ("an alias in another test file of the package", {
                 "a/alias_test.go": 'package a\n\nimport tt "testing"\n\ntype T = tt.T\n',
                 "a/a_test.go": go_file("a", ["TestKept"], "\nfunc TestGone(t *T) {}\n"),
-            }, kept),
+            }, kept, True),
             ("an alias of an alias", {
                 "a/a_test.go": go_file("a", ["TestKept"], "\ntype T = U\n\ntype U = testing.T\n\nfunc TestGone(t *T) {}\n"),
-            }, kept),
+            }, kept, True),
             ("a dot import", {
                 "a/a_test.go": 'package a\n\nimport . "testing"\n\nfunc TestKept(t *T) {}\n\nfunc TestGone(t *T) {}\n',
-            }, kept),
+            }, kept, True),
+            # Another file of the external test package could declare T.
             ("an alias of the package under test, not of the external test package", {
                 "a/a.go": 'package a\n\nimport "testing"\n\ntype T = testing.T\n',
                 "a/a_test.go": go_file("a", ["TestKept"]),
                 "a/x_test.go": "package a_test\n\nfunc TestGone(t *T) {}\n",
-            }, removed),
+            }, kept, False),
+            ("an alias to int in another file", {"a/types.go": "package a\n\ntype T = int\n", "a/gone_test.go": BARE_GONE}, kept, False),
         ):
             with self.subTest(name), TemporaryDirectory() as temp:
                 root = Path(temp)
                 fixture(root, tests=tests)
-                # go test lists TestGone exactly where the row stays.
-                self.assertEqual("TestGone" in (native_cases(root, "a") or ()), not gone)
+                # Whether go test lists TestGone; a row can stay where it does not, never go where it does.
+                self.assertEqual("TestGone" in (native_cases(root, "a") or ()), listed)
                 result = prune(root)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 removed_lines = [*gone, '//b:test go ["TestBGone"]']
@@ -232,25 +247,70 @@ class PruneStaleTests(unittest.TestCase):
                     + f"removed {len(removed_lines)} stale Go rows of {len(removed_lines)} targets\n",
                 )
 
-    def test_an_alias_that_a_build_tag_selects_names_testing_T_in_either_file_order(self):
-        # Under rigalias T is testing.T, and without it T is int and TestGone's file is left out. The
-        # alias of another build configuration cannot hide the one of TestGone's.
-        for good, other in (("aa_good.go", "zz_other.go"), ("zz_good.go", "aa_other.go")):
-            with self.subTest(good=good), TemporaryDirectory() as temp:
+    def test_a_test_file_or_an_alias_that_a_build_tag_selects_keeps_the_row(self):
+        # Under rigalias T is testing.T, and without it T is int. go test lists TestGone under the tag
+        # whether the tag selects TestGone's file or only the alias, in either file order.
+        for name, gone in (("the test file", "//go:build rigalias\n\n" + BARE_GONE), ("only the alias", BARE_GONE)):
+            for good, other in (("aa_good.go", "zz_other.go"), ("zz_good.go", "aa_other.go")):
+                with self.subTest(name, good=good), TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    fixture(root, tests={
+                        "a/extra_test.go": gone,
+                        f"a/{good}": "//go:build rigalias\n\n" + ALIAS,
+                        f"a/{other}": "//go:build !rigalias\n\npackage a\n\ntype T = int\n",
+                    })
+                    self.assertEqual(native_cases(root, "a", "-tags", "rigalias"), ["TestGone", "TestKept"])
+                    result = prune(root)
+                    self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
+                    self.assertEqual(
+                        (root / "bazel/casecap/fragments/a/test.tsv").read_text(),
+                        FRAGMENTS["bazel/casecap/fragments/a/test.tsv"],
+                    )
+
+    def test_a_case_of_a_test_file_that_another_platform_builds_keeps_the_row(self):
+        # The census reads no build configuration of a file that a constraint can leave out: each case
+        # of it counts. go list shows the platform whose go test builds gone_test.go, and there T is
+        # testing.T.
+        for constraint, platform in (
+            ("!amd64", {"GOOS": "linux", "GOARCH": "386"}),
+            ("!linux", {"GOOS": "darwin", "GOARCH": "amd64"}),
+            ("!unix", {"GOOS": "windows", "GOARCH": "amd64"}),
+        ):
+            with self.subTest(constraint), TemporaryDirectory() as temp:
                 root = Path(temp)
-                fixture(root, tests={
-                    "a/extra_test.go": "//go:build rigalias\n\n" + BARE_GONE,
-                    f"a/{good}": "//go:build rigalias\n\n" + ALIAS,
-                    f"a/{other}": "//go:build !rigalias\n\npackage a\n\ntype T = int\n",
-                })
-                self.assertEqual(native_cases(root, "a", "-tags", "rigalias"), ["TestGone", "TestKept"])
-                self.assertEqual(native_cases(root, "a"), ["TestKept"])
+                fixture(root, tests={"a/types.go": ALIAS, "a/gone_test.go": f"//go:build {constraint}\n\n{BARE_GONE}"})
+                self.assertIn("gone_test.go", selected_test_files(root, "a", **platform))
+                self.assertNotIn("gone_test.go", selected_test_files(root, "a", GOOS="linux", GOARCH="amd64"))
                 result = prune(root)
                 self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
-                self.assertEqual(
-                    (root / "bazel/casecap/fragments/a/test.tsv").read_text(),
-                    FRAGMENTS["bazel/casecap/fragments/a/test.tsv"],
-                )
+
+    def test_an_import_that_the_module_requires_or_a_workspace_uses_keeps_the_row(self):
+        # go test reads helper from replacement/, where T is testing.T; the census reads no package of
+        # another module, so it cannot say what T is. go.work's decoy, whose T is int, must not decide.
+        def helper_module(path):
+            return {
+                "go.mod": f"{GO_MOD}\nrequire {path} v0.0.0\n\nreplace {path} => ./replacement\n",
+                "replacement/go.mod": f"module {path}\n\ngo 1.22\n",
+                "replacement/helper.go": 'package helper\n\nimport "testing"\n\ntype T = testing.T\n',
+                "a/types.go": f'package a\n\nimport "{path}"\n\ntype T = helper.T\n',
+                "a/gone_test.go": BARE_GONE,
+            }
+
+        for name, tests in (
+            ("a dotless path that go.mod replaces", helper_module("helper")),
+            ("a path that a go.work decoy also names", {
+                **helper_module("example.net/helper"),
+                "go.work": "go 1.22\n\nuse ./decoy\n",
+                "decoy/go.mod": "module example.net/helper\n\ngo 1.22\n",
+                "decoy/helper.go": "package helper\n\ntype T = int\n",
+            }),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, tests=tests)
+                self.assertEqual(native_cases(root, "a"), ["TestGone", "TestKept"])
+                result = prune(root)
+                self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
 
     def test_an_alias_of_another_packages_alias_names_testing_T(self):
         with TemporaryDirectory() as temp:
@@ -268,35 +328,74 @@ class PruneStaleTests(unittest.TestCase):
                 FRAGMENTS["bazel/casecap/fragments/a/test.tsv"],
             )
 
-    def test_refuses_when_a_go_file_beside_a_bare_T_is_outside_the_sparse_checkout(self):
-        # a/types.go holds the alias that makes TestGone a case; a sparse checkout leaves it out.
+    def test_a_go_file_beside_a_bare_T_that_the_census_cannot_read_keeps_the_row(self):
+        # a/types.go holds the alias that makes TestGone a case. The census reads no file but the test
+        # file, so neither a neighbor outside a sparse checkout nor one that does not parse stops it.
         with TemporaryDirectory() as temp:
             root = Path(temp)
             fixture(root, tests={"a/types.go": ALIAS, "a/gone_test.go": BARE_GONE})
             self.assertEqual(native_cases(root, "a"), ["TestGone", "TestKept"])
             subprocess.run(["git", "-C", root, "update-index", "--skip-worktree", "--", "a/types.go"], check=True)
             (root / "a/types.go").unlink()
-            self.assert_refused(root, snapshot(root), "UNKNOWN", "a/types.go", "outside the sparse checkout")
-
-    def test_a_go_file_that_go_build_ignores_is_not_read(self):
-        # go build skips a file whose name starts with _ or a dot, whatever it holds.
-        with TemporaryDirectory() as temp:
-            root = Path(temp)
-            fixture(root, tests={"a/types.go": ALIAS, "a/gone_test.go": BARE_GONE})
-            for name in ("_scratch.go", ".scratch.go"):
+            for name in ("scratch.go", "_scratch.go", ".scratch.go"):
                 (root / "a" / name).write_text("package a\n\nfunc (\n")
-            self.assertEqual(native_cases(root, "a"), ["TestGone", "TestKept"])
             result = prune(root)
             self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
 
-    def test_refuses_when_a_go_file_beside_a_bare_T_does_not_parse(self):
-        # go build reads scratch.go, so it could hold the alias: no case of the package is known.
+
+    def test_a_test_file_that_go_ignores_declares_nothing(self):
+        # go build skips a file whose name starts with _ or a dot, so neither a malformed one nor one
+        # that declares TestGone stops the prune or keeps the row.
+        for name, text in (("a malformed one", "package a\n\nfunc (\n"), ("one that declares TestGone", go_file("a", ["TestGone"]))):
+            for file in ("a/_scratch_test.go", "a/.scratch_test.go"):
+                with self.subTest(name, file=file), TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    fixture(root, tests={file: text})
+                    self.assertEqual(native_cases(root, "a"), ["TestKept"])
+                    result = prune(root)
+                    self.assertEqual((result.returncode, result.stdout), (0, BOTH_GONE), result.stderr)
+
+    def test_a_file_that_go_ignores_outside_the_sparse_checkout_stops_nothing(self):
+        for name, tests, omitted, removed in (
+            ("a test file", {"a/_x_test.go": go_file("a", ["TestGone"])}, "a/_x_test.go", BOTH_GONE),
+            ("a file beside a bare T", {"a/types.go": ALIAS, "a/gone_test.go": BARE_GONE, "a/_old.go": "package a\n"},
+             "a/_old.go", ONLY_B_GONE),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, tests=tests)
+                subprocess.run(["git", "-C", root, "update-index", "--skip-worktree", "--", omitted], check=True)
+                (root / omitted).unlink()
+                result = prune(root)
+                self.assertEqual((result.returncode, result.stdout), (0, removed), result.stderr)
+
+    def test_a_test_file_whose_name_starts_with_cgo_declares_its_cases(self):
+        # The pinned rules_go compiles a source named _cgo* without reading its name or constraint.
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            fixture(root, tests={"a/types.go": ALIAS, "a/gone_test.go": BARE_GONE})
-            (root / "a/scratch.go").write_text("package a\n\nfunc (\n")
-            self.assertIsNone(native_cases(root, "a"))
-            self.assert_refused(root, snapshot(root), "UNKNOWN", "a/scratch.go")
+            fixture(root, tests={"a/_cgo_gone_test.go": go_file("a", ["TestGone"])})
+            result = prune(root)
+            self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
+
+    def test_a_selector_case_that_the_rules_go_test_main_runs_keeps_the_row(self):
+        # The pinned rules_go test main runs any func after Test with a parameter *X.T and no result
+        # list, with no lower-case rule, where X.T is testing.T through the target's dependencies;
+        # go test does not list Testgone.
+        rows = (
+            '//a:test\tgo\t["TestKept"]\t300\t-\n//a:test\tgo\t["Testgone"]\t300\t-\n'
+            '//b:test\tgo\t["TestB"]\t900\t-\n//b:test\tgo\t["TestBGone"]\t900\t-\n'
+        )
+        fragment = '["TestKept"]\t300\n["Testgone"]\t300\n'
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, rows=rows, fragments={"bazel/casecap/fragments/a/test.tsv": fragment}, tests={
+                "helper/helper.go": 'package helper\n\nimport "testing"\n\ntype T = testing.T\n',
+                "a/gone_test.go": 'package a\n\nimport h "example.com/fixture/helper"\n\nfunc Testgone(t *h.T) {}\n',
+            })
+            self.assertEqual(native_cases(root, "a"), ["TestKept"])
+            result = prune(root)
+            self.assertEqual((result.returncode, result.stdout), (0, ONLY_B_GONE), result.stderr)
+            self.assertEqual((root / "bazel/casecap/fragments/a/test.tsv").read_text(), fragment)
 
     def test_keeps_a_bun_row_whose_title_holds_a_line_break_other_than_a_line_feed(self):
         # The inventory splits the table at line feeds alone, and its JSON leaves U+0085 as it is.
