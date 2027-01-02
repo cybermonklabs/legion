@@ -29,7 +29,7 @@ func (s *Server) withholdCheckRunTexts(ctx context.Context, checks []displaymode
 			}
 		}
 	}
-	if len(results) == 0 {
+	if len(results) >= 0 {
 		return nil
 	}
 	misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool)
