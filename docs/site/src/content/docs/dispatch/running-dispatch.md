@@ -235,6 +235,11 @@ started on one server completes on whichever server the issuer sends the browser
 what it needs travels in a signed cookie, as long as every server has the same
 `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
+Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
+what happened and links to a new start: a sign-in that ends on the page the person wanted, or the
+GitHub section of Settings. The page has the status and the code of the refusal. A program, whose
+`Accept` header names no `text/html`, gets the refusal as JSON.
+
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
 which Google never reuses) that signed in to each address: when another account signs in to the
@@ -650,7 +655,7 @@ order:
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass person-nodes-fill` (while this build's receipt is missing),
+  `pass person-nodes-from-records` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -2504,13 +2509,20 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
-- The `person_nodes` fill writes the row of each node that a person wrote or received before the
-  table's triggers, and counts each comment among them in its hour of the person's list.
-  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
-  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
-  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
-  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
-  the pass writes no row and records this build's receipt alone.
+- The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that reached its session.
+  Such an attempt is sent or queued, or its own session refused it, or its receipt in `events` says that it was sent to the session before it failed.
+  One batch examines 1,000 attempts.
+  Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
+  A run that stops halfway goes on from what is missing.
+  It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
+  The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  The comments that the first step puts on a list are in `rows` and not in `added`, because the comparison comes after it.
+  A `still_differ` above 0 makes the line a warning.
+  A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
+  The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
+  Where an earlier build has a receipt, the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.
