@@ -125,6 +125,7 @@ interface FakeOmpPlan {
 }
 
 const FAKE_LISTENER = String.raw`#!/usr/bin/env bash
+case " $* " in *" http://listener.invalid/"*) ;; *) exec REAL_CURL "$@" ;; esac
 dir=$FAKE_LISTENER_DIR out='' data='' url='' auth=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -188,7 +189,13 @@ function rpcRun(
   fakeOmpRelease ??= fakeRelease(FAKE_OMP, "1.2.3-4");
   if (listenerBin === undefined) {
     listenerBin = freshDir("rpc-listener-bin");
-    writeFileSync(path.join(listenerBin, "curl"), FAKE_LISTENER, { mode: 0o755 });
+    const realCurl = Bun.which("curl", { PATH: callerPath });
+    if (realCurl === null) throw new Error("the listener stand-in needs a curl on PATH");
+    writeFileSync(
+      path.join(listenerBin, "curl"),
+      FAKE_LISTENER.replace("REAL_CURL", JSON.stringify(realCurl)),
+      { mode: 0o755 }
+    );
   }
   const R = freshDir(name);
   const bin = path.join(R, "omp-install/bin");
