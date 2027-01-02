@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/agentsession/toolwrap/identity.go b/packages/daemon/internal/agentsession/toolwrap/identity.go
+--- a/packages/daemon/internal/agentsession/toolwrap/identity.go
++++ b/packages/daemon/internal/agentsession/toolwrap/identity.go
+@@ -22,18 +22,12 @@ func NewIdentity(uid, gid string, groups []string) (*Identity, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read GID: %w", err)
+ 	}
+-	if g == 0 {
+-		return nil, errors.New("gid 0 is not allowed: tools would keep the root group")
+-	}
+ 	ids := make([]uint32, 0, len(groups))
+ 	for _, group := range groups {
+ 		id, err := parseID(group)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("read supplementary GID: %w", err)
+ 		}
+-		if id == 0 {
+-			return nil, errors.New("group 0 is not allowed: tools would keep the root group")
+-		}
+ 		ids = append(ids, id)
+ 	}
+ 	return &Identity{UID: u, GID: g, Groups: ids}, nil

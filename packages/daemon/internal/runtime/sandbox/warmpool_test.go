@@ -165,7 +165,7 @@ func TestPoolReplacesAWarmPodLeftSuspended(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
 	guest := g.awaitReadyGuests(1)[0]
-	if _, err := g.r.mergePatch(g.ctx, guest, modeSuspended, map[string]*string{}); err != nil {
+	if _, err := g.r.mergePatch(g.ctx, guest, modeSuspended, map[string]*string{}, false); err != nil {
 		t.Fatal(err)
 	}
 	g.eventually("the warm pod shown Suspended", func() bool {

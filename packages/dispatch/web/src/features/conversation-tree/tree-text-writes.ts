@@ -1,7 +1,7 @@
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { NEWER_WORDS_IN_ROW } from "../writes/conflicts";
+import { defineWriteKind } from "../writes/write-kind";
 import type { KeptState, KeptWrite } from "../writes/write-storage";
-import { defineWriteKind } from "../writes/write-store";
 import { keepEarlierEdit, rowLineKey } from "./kept-lines";
 import type { Line } from "./tree-lines";
 

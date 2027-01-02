@@ -35,7 +35,7 @@ type totalSearch struct {
 	meaning bool
 }
 
-func (search totalSearch) answer(t *testing.T, lists searchkit.SearchKeywordListsForTest, change func(*searchkit.SearchParametersFieldsForTest)) displaymodel.SearchResponse {
+func (search totalSearch) answer(t *testing.T, lists searchkit.SearchKeywordLists, change func(*searchkit.SearchParametersFieldsForTest)) displaymodel.SearchResponse {
 	t.Helper()
 	fields := search.fields
 	change(&fields)
@@ -61,7 +61,7 @@ func (search totalSearch) requireOldTotal(t *testing.T) displaymodel.SearchRespo
 	if one.Total != old.Total || one.TotalCapped != old.TotalCapped {
 		t.Errorf("%s: the one list totals %d (capped: %t), a list for each kind %d (capped: %t)", search.name, one.Total, one.TotalCapped, old.Total, old.TotalCapped)
 	}
-	if old.Total < searchkit.SearchDefaultLimitForTest && !slices.Equal(resultNames(one), resultNames(old)) {
+	if old.Total < searchkit.SearchDefaultLimit && !slices.Equal(resultNames(one), resultNames(old)) {
 		t.Errorf("%s: the one list holds the rows %v, a list for each kind %v", search.name, resultNames(one), resultNames(old))
 	}
 	return one
@@ -158,7 +158,7 @@ func TestTheScansCountIsTheCountOfEveryReadableMatch(t *testing.T) {
 		search := keywordListSearch{fields: wide}
 		search.fields.Text = "garnet"
 		parameters := search.parameters(t, oneList)
-		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, search.fields.Text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +360,7 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 			sent = strings.ReplaceAll(strings.ReplaceAll(sent, opens, "from (select entry.* from ("+strings.TrimPrefix(opens, "from (")), closes, ")) entry cross join generate_series(1, 2)) ordered) read\n")
 		}
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, keywordListQuery)
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, keywordListQuery)
 			if err != nil {
 				t.Fatal(err)
 			}

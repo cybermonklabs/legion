@@ -1,7 +1,9 @@
 package cievents
 
 import (
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,31 @@ func TestWindowViewDecidesEachNameByItsNewestRunAndLeavesTouchedNamesNotPassed(t
 	trusted.Runs = append(trusted.Runs[:0:0], windowRun(15, "tester", 777, 7, done, cievidence.ConclusionFailure, before))
 	if got := WindowView(trusted, windowTestVerdictApp).Failed; !reflect.DeepEqual(got, map[string]string{"tester": "failure"}) {
 		t.Errorf("a tester run of the verdict App reads Failed %v; want tester failed", got)
+	}
+}
+
+// GitHub sends the check_suite of GitHub Actions at the suite's end alone, so each name of a suite that
+// runs has a gap. A run that has not ended still runs there, and one that has ended reads unread until
+// the suite ends. Another gap leaves a running name unread.
+func TestANameStillRunsWhileItsSuiteRuns(t *testing.T) {
+	t.Parallel()
+	started := contracts.CIOKEvidenceEnd
+	head := Head{
+		Known: true,
+		Runs: []cievidence.CheckRun{
+			windowRun(1, "ci", 15368, 1, cievidence.RunInProgress, "", started),
+			windowRun(2, "lint", 15368, 1, cievidence.RunCompleted, cievidence.ConclusionSuccess, started),
+			windowRun(3, "unit", 15368, 1, cievidence.RunCompleted, cievidence.ConclusionFailure, started),
+			windowRun(4, "e2e", 15368, 2, cievidence.RunInProgress, "", started),
+		},
+		Missing: []Gap{{SuiteID: 1, Reason: GapSuiteRunning}, {SuiteID: 2, Reason: GapSuiteRunning}, {SuiteID: 2, Reason: GapAttemptMissing}},
+	}
+	view := WindowView(head, windowTestVerdictApp)
+	if want := map[string]string{"ci": "in_progress"}; !reflect.DeepEqual(view.Running, want) {
+		t.Errorf("Running = %v, want %v", view.Running, want)
+	}
+	if got, want := slices.Sorted(maps.Keys(view.NotPassed)), []string{"e2e", "lint", "unit"}; !slices.Equal(got, want) || len(view.Passed)+len(view.Failed) != 0 {
+		t.Errorf("NotPassed = %v, Passed = %v, Failed = %v, want %v alone not passed", view.NotPassed, view.Passed, view.Failed, want)
 	}
 }
 

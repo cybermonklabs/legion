@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "anthropicsdk",
@@ -13,4 +13,11 @@ go_library(
         "@com_github_grafana_ai_sdk_providers_azure//:azure",
         "@com_github_grafana_ai_sdk_providers_azure//foundry",
     ],
+)
+
+go_test(
+    name = "anthropicsdk_test",
+    size = "small",
+    srcs = ["anthropicsdk_test.go"],
+    embed = [":anthropicsdk"],
 )

@@ -1428,6 +1428,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
+    `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,

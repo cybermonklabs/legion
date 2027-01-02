@@ -234,8 +234,8 @@ func TestAStepThatPanicsLosesNoConnection(t *testing.T) {
 	}
 	panicking := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { panic("a step that panics") })
 	for name, begin := range map[string]func() (pgx.Tx, error){
-		"Begin":                   func() (pgx.Tx, error) { return pool.Begin(panicking) },
-		"BeginTxWithAcquireBound": func() (pgx.Tx, error) { return pool.BeginTxWithAcquireBound(panicking, ctx, pgx.TxOptions{}) },
+		"Begin":                         func() (pgx.Tx, error) { return pool.Begin(panicking) },
+		"BeginTx with an acquire bound": func() (pgx.Tx, error) { return pool.BeginTx(store.WithAcquireBound(panicking, ctx), pgx.TxOptions{}) },
 	} {
 		tx, err := begin()
 		if err != nil {

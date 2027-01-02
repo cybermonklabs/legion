@@ -1,4 +1,5 @@
 import type { StepRecord } from "@legion/contracts";
+import { CONTROL_GAP, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,6 +14,7 @@ import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
 import { newestRun, planRuns } from "../../plan/plan-runs";
+import { useRunsFold } from "../../plan/runs-fold";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
@@ -216,7 +218,7 @@ export function ViewPlanSlot({
             const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
             if (cards.length === 0 && !showOther) return null;
             return (
-              <div className="mt-2 min-w-0 space-y-2">
+              <div className={`mt-2 flex min-w-0 flex-col ${CONTROL_GAP}`}>
                 {cards}
                 {showOther ? (
                   <RunDetails
@@ -264,38 +266,22 @@ function RunDetails({
   replaced: boolean;
   task?: { id: string; words: string };
 }): ReactNode {
-  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
-    arrival === undefined ? null : "address"
-  );
-  useEffect(() => {
-    if (arrival !== undefined) setOpenedBy((source) => source ?? "address");
-    else if (replaced) setOpenedBy((source) => (source === "address" ? null : source));
-  }, [arrival, replaced]);
-  const open = openedBy !== null && !(openedBy === "address" && replaced);
+  const { expanded, press } = useRunsFold(arrival, replaced);
   return (
-    <details
-      className="min-w-0 space-y-2"
-      data-plan-task={task?.id}
-      onToggle={({ currentTarget }) => {
-        if (currentTarget.open) {
-          setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
-        } else {
-          setOpenedBy(null);
-        }
-      }}
-      open={open}
-    >
-      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
-        {task === undefined ? (
-          label
-        ) : (
-          <>
-            <span>{label}</span> · {task.words}
-          </>
-        )}
-      </summary>
-      {open ? children : null}
-    </details>
+    <div className="min-w-0 space-y-2" data-plan-task={task?.id} data-testid="plan-runs">
+      <div className="flex text-sm font-medium">
+        <DisclosureButton onClick={press} open={expanded} size="page">
+          {task === undefined ? (
+            label
+          ) : (
+            <span className="min-w-0 break-words">
+              <span>{label}</span> · {task.words}
+            </span>
+          )}
+        </DisclosureButton>
+      </div>
+      {expanded ? children : null}
+    </div>
   );
 }
 

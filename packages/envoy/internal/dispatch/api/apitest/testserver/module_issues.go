@@ -4,19 +4,21 @@ package testserver
 
 import (
 	"net/url"
+	"regexp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 var (
 	continuedIssueList = apitest.StatementOf(`\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`)
-	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	continuedNextPage  = []apitest.VolatileMember{{Path: "next", Reason: "each read with continuation=true keeps a list of its own, which its next page names"}}
+	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key,\s*array\[.*\]\s+from\s*\(\s*select\b.*\bfrom\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList,
+	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList, Volatile: continuedNextPage,
 		Plain: &apitest.RowDrive{Target: "/api/v2/issues?project=$project&limit=1", Statement: plainIssueList}},
-	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList,
+	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList, Volatile: continuedNextPage,
 		Plain: &apitest.RowDrive{Target: "/api/v2/projects/$project/issues?limit=1", Statement: plainIssueList}},
 	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
@@ -64,12 +66,19 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/subscribers":   {From: "GET /api/v1/issues/{key}/subscribers"},
 	"GET /api/v2/settings/new-issue":         {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}": {
-		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion",
-		Change: func(drive *apitest.RowDrive) {
-			drive.AlsoStatement = apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)
-		},
+		From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion,timeline,milestones",
+		Change: issueReadWithTimelineAndMilestones,
 	},
 	"GET /api/v2/issues/{key}/events":            {From: "GET /api/v1/issues/{key}/events"},
 	"GET /api/v2/issues/{key}/role-holder-set":   {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
 	"GET /api/v2/issues/{key}/reference-summary": {From: "GET /api/v1/issues/{key}/references", Target: "/api/v2/issues/$issue/reference-summary"},
 })
+
+func issueReadWithTimelineAndMilestones(drive *apitest.RowDrive) {
+	drive.AlsoStatements = []*regexp.Regexp{
+		apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`),
+		apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`),
+		apitest.StatementOf(`\bfrom\s+workflow_tuples\s+member\b`),
+	}
+	drive.Volatile = []apitest.VolatileMember{{Path: "timeline.as_of", Reason: "the timeline dates each read at its database snapshot"}}
+}

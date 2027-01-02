@@ -56,6 +56,7 @@ import {
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
 import { replyRow } from "../features/threads/replies-fixture";
+import { asInboxAnswers } from "./network";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -422,7 +423,9 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([entered]))
+    );
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
@@ -2460,6 +2463,15 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
+test("a milestone record refreshes only its issue reads and requests no reload", () => {
+  const incoming = eventsByType["milestone.recorded"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+  ]);
+});
+
 test.each(["check_in.changed", "check_in.reminded"] as const)(
   "%s refreshes the check-in while the thread is open",
   (type) => {
@@ -2723,6 +2735,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "milestone.recorded": event(
+    "milestone.recorded",
+    { issue: "CORE-1", id: "first-eval", removed: false },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "controller.feed": event(
     "controller.feed",
     {

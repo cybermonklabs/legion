@@ -27,8 +27,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	compared := map[string]bool{
 		"Method": true, "Pattern": true, "Caller": true, "VariesOnAsks": true, "Versions": true,
 		"Undecoded": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
-		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true, "RefusalForm": true,
-		"List": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "FullMembersOnly": true, "Authorities": true, "CreatesCredential": true,
+		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
+		"List": true, "Orders": true, "OwnPage": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "FullMembersOnly": true, "OnRequestPool": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "NoWriteRecipients": true, "NoSession": true,
@@ -67,6 +67,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Entries":                "the mounted entries of Cases and DryRun",
 		"SwitchReads":            "the fields that the switch takes from a request of the entry, which the mount stamps",
 		"WithholdsStoredSuccess": "a keyed hook bound to the server",
+		"KeepsDecision":          "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
@@ -142,8 +143,8 @@ func routeFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
-		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach, FullMembersOnly: p.FullMembersOnly,
+		Query: query, Body: body, Refusals: p.Refusals, List: p.List, Orders: p.Orders, OwnPage: p.OwnPage,
+		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach, FullMembersOnly: p.FullMembersOnly, OnRequestPool: p.OnRequestPool,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,

@@ -107,7 +107,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 		var queued bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid
 			where a.datname=current_database() and a.application_name=$1
-			and l.relation='cut_short'::regclass and not l.granted)`, ApplicationName).Scan(&queued); err != nil {
+			and l.relation='cut_short'::regclass and not l.granted)`, store.IndexBuildApplication).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("queued=%t", queued), queued
@@ -144,7 +144,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	testwait.Until(t, "the cut-short pass's backend to end", func() (string, bool) {
 		var left int
 		if err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname=current_database() and application_name=$1`, ApplicationName).Scan(&left); err != nil {
+			where datname=current_database() and application_name in ($1, $2)`, ApplicationName, store.IndexBuildApplication).Scan(&left); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("freeze sessions left=%d", left), left == 0
@@ -416,7 +416,7 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
 			from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1
-			and l.relation = 'slow_lock'::regclass and not l.granted`, ApplicationName).Scan(&waited); err != nil {
+			and l.relation = 'slow_lock'::regclass and not l.granted`, store.IndexBuildApplication).Scan(&waited); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("the VACUUM has waited %.1f s", waited), waited >= 2

@@ -165,8 +165,19 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, want) {
 				t.Errorf("the reply reached %q, want %q", reached, want)
 			}
-			if answered := sessionsAnswered(t, database, event.ID); !slices.Equal(answered, want) {
+			answers, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID})
+			if err != nil {
+				t.Fatalf("read whom the reply reaches: %v", err)
+			}
+			if answered := sessionsNamed(answers); !slices.Equal(answered, want) {
 				t.Errorf("the reply's writer is told %q, want %q", answered, want)
+			}
+			missed := ""
+			if test.questions > 0 {
+				missed = "TT"
+			}
+			if got := answers[0].MissedProject; got != missed {
+				t.Errorf("the answer says that some person may not see %q, want %q", got, missed)
 			}
 			if readEventRow(t, database, event.ID).publishedAt == nil {
 				t.Error("the reply stays unpublished")
@@ -313,7 +324,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			comments := map[int64]string{}
 			write := func(recorded ...string) int64 {
 				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
-				event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", alice, model.Comment{ID: comment}).ID
+				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
 				var rows []storetest.RecipientRow
 				for index, session := range recorded {
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,

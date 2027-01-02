@@ -117,6 +117,10 @@ export const SPEC_CHECK_OBSERVED_END =
 
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
+export const ASK_COMPARISON_LIMIT_MS = 15_000;
+
+export const ASK_COMPARISON_WAIT_MS = ASK_COMPARISON_LIMIT_MS + 500;
+
 export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
 export type IdempotencyLandedCode =

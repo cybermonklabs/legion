@@ -313,6 +313,31 @@ export const calloutInfoBorder = "border-callout-info-line";
 export const calloutInfoBg = "bg-callout-info";
 export const calloutInfoTitleText = "text-callout-info-title";
 export const inlineWarningText = "text-warning-ink";
+export const askAnswerBand = {
+  main: {
+    approved: {
+      band: "border-callout-success-line bg-callout-success",
+      mark: "bg-success text-callout-success",
+    },
+    changes: {
+      band: "border-callout-warning-line bg-surface-muted",
+      mark: "bg-warning-line text-callout-warning",
+    },
+    ink: "text-ink-primary",
+    neutral: { band: "border-line bg-surface-muted", mark: "bg-ink-secondary text-surface-muted" },
+    quiet: "text-ink-muted-strong",
+  },
+  page: {
+    approved: { band: "border-page-hair bg-page-pane", mark: "bg-page-passed text-page-paper" },
+    changes: {
+      band: "border-page-waiting bg-page-pane",
+      mark: "bg-page-waiting-text text-page-paper",
+    },
+    ink: "text-page-ink",
+    neutral: { band: "border-page-hair bg-page-pane", mark: "bg-page-ink text-page-paper" },
+    quiet: "text-page-quiet",
+  },
+} as const;
 
 registerText("danger callout text", CALLOUT_DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("warning callout text", CALLOUT_WARNING_TEXT, CALLOUT_WARNING_BG);
@@ -341,6 +366,15 @@ registerText("link on callout-info", LINK, CALLOUT_INFO_BG);
 registerText("primary text on selected card", TEXT_PRIMARY, SELECTED_CARD_BG);
 registerText("option description text on selected card", TEXT_OPTION_DESCRIPTION, SELECTED_CARD_BG);
 registerText("link text on selected card", LINK, SELECTED_CARD_BG);
+registerText(
+  "muted text (surface-muted shade) on success callout",
+  TEXT_MUTED_ON_SURFACE_MUTED,
+  CALLOUT_SUCCESS_BG
+);
+registerText("answer mark on success", CALLOUT_SUCCESS_BG, SUCCESS_TEXT, 3);
+registerText("answer mark on warning line", CALLOUT_WARNING_BG, THEME_COLORS["warning-line"], 3);
+registerText("amber answer mark on surface-muted", THEME_COLORS["warning-line"], SURFACE_MUTED, 3);
+registerText("answer mark on secondary text", SURFACE_MUTED, TEXT_SECONDARY, 3);
 registerText(
   "option description text on surface-recessed",
   TEXT_OPTION_DESCRIPTION,
@@ -719,15 +753,10 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
-export const pageSend = `${pageSendBox} bg-page-ink`;
-export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
-
-export const pageComposerControl = "inline-flex items-center justify-center";
+export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 
 export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
@@ -849,6 +878,12 @@ for (const ground of ["page-paper", "page-pane"] as const) {
 
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-muted text on page-hair", pageColor("page-muted"), pageColor("page-hair"));
+registerText(
+  "page answer mark on page-passed",
+  pageColor("page-paper"),
+  pageColor("page-passed"),
+  3
+);
 
 export const iconRailBg = "bg-icon-rail";
 export const iconRailText = "text-icon-rail-text";

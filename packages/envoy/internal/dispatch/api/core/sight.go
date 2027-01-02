@@ -124,8 +124,28 @@ func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.Hand
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), heldForFullMembersKey{}, message)))
 	}
+}
+
+type heldForFullMembersKey struct{}
+
+// CallerAfterWait reads ctx's caller again after a wait and repeats what HoldForFullMembers asked of them. It answers the
+// context to go on with.
+func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
+	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	if err == nil {
+		err = heldMemberRefusal(ctx, viewer)
+	}
+	return ctx, err
+}
+
+// heldMemberRefusal is what HoldForFullMembers answers viewer on the route of ctx, and nil on a route that it does not hold.
+func heldMemberRefusal(ctx context.Context, viewer model.Viewer) error {
+	if message, held := ctx.Value(heldForFullMembersKey{}).(string); held {
+		return FullMemberRefusal(message, viewer)
+	}
+	return nil
 }
 
 // ReadsRow reports whether the request's viewer may read the row that path names. While no project

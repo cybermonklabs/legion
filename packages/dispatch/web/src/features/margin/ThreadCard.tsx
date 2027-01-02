@@ -1,9 +1,9 @@
+import type { Actor } from "@legion/contracts";
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -805,6 +805,7 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "reopen");
                     }}
+                    pending={pendingAction}
                     variant="link"
                   >
                     Reopen

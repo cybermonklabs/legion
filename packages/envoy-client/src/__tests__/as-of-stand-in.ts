@@ -11,6 +11,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -23,7 +24,7 @@ import {
   commentBody,
   coverageBody,
   ISSUE,
-  issueBody,
+  issueReadBody,
   issueResultsBody,
 } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
@@ -44,9 +45,9 @@ const HOUR = 3_600_000;
 export type RouteKind = "answers" | "no history" | "caller now";
 
 const ANSWERS_ROUTES = [
-  "/api/v1/issues/{key}",
+  "/api/v2/issues/{key}",
   "/api/v1/issues",
-  "/api/v1/issues/resolve",
+  "/api/v2/issues",
   "/api/v1/issues/{key}/events",
   "/api/v1/artifacts/{id}/events",
   "/api/v1/events/log",
@@ -80,12 +81,9 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
-  "/api/v1/references",
   "/api/v2/references",
-  "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
-  "/api/v2/issues/{key}",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
@@ -158,24 +156,29 @@ function presentOnly<T extends Record<string, unknown>>(
   return kept as T;
 }
 
-const ISSUE_ABSENT = [
-  "/route_status",
-  "/route_holder",
-  "/route_status_reason",
-  "/holder_state",
-  "/last_seen",
-  "/takeable_at",
-  "/design_gates",
-  "/referenced_by_count",
-  "/components/ids",
-  "/components/unknown",
+const COMPONENTS_ABSENT = ["/components/ids", "/components/unknown"];
+
+const OPEN_ASKS_ABSENT = [
   "/open_asks/*/question",
   "/open_asks/*/options",
   "/open_asks/*/multiple",
   "/open_asks/*/urgency",
 ];
 
-function issueRead(when: When): Answered {
+const HELD_BY_THE_DESIGN_GATE = {
+  start_wait: "approval",
+  start_hold_reason: "design_gate",
+  legion: {
+    issue: ISSUE,
+    project: "DSP",
+    configured: true,
+    state: null,
+    read: null,
+    runs_revision: 0,
+  },
+};
+
+function issueRead(when: When, include: readonly string[]): Answered {
   const openAsk = presentOnly(
     {
       ...askBody(),
@@ -193,29 +196,26 @@ function issueRead(when: When): Answered {
     when,
     ["question", "options", "multiple", "urgency"]
   );
+  const { reach, ...read } = issueReadBody(ISSUE, include);
   const issue = {
-    ...issueBody(ISSUE),
+    ...read,
     claim: { actor: { kind: "session", id: HOLDER }, at: AT },
     route: "role:implementer",
-    route_status: "live",
-    route_holder: HOLDER,
-    holder_state: "live",
     last_seq: 1,
+    ...(reach === undefined
+      ? {}
+      : { reach: { ...reach, route_status: "live", route_holder: HOLDER, holder_state: "live" } }),
     components: presentOnly(
       { mode: "explicit", ids: ["cli"], unknown: [], reason: null, inherited_from: null },
       when,
       ["ids", "unknown"]
     ),
-    open_asks: [openAsk],
+    ...(include.includes("open_asks") ? { open_asks: [openAsk] } : {}),
+    ...(include.includes("legion") ? HELD_BY_THE_DESIGN_GATE : {}),
   };
   return {
-    body: presentOnly(issue, when, [
-      "route_status",
-      "route_holder",
-      "holder_state",
-      "referenced_by_count",
-    ]),
-    absent: ISSUE_ABSENT,
+    body: issue,
+    absent: [...COMPONENTS_ABSENT, ...(include.includes("open_asks") ? OPEN_ASKS_ABSENT : [])],
   };
 }
 
@@ -641,8 +641,8 @@ function answerFor(
   switch (route) {
     case "GET /api/v1/issues":
       return issueListing(when);
-    case "GET /api/v1/issues/{key}":
-      return params["key"] === ISSUE ? issueRead(when) : undefined;
+    case "GET /api/v2/issues/{key}":
+      return params["key"] === ISSUE ? issueRead(when, partsAskedIn(query)) : undefined;
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       return { body: EVENTS.filter((event) => event.seq > after) };
@@ -666,42 +666,20 @@ function answerFor(
       return openAsks(when);
     case "GET /api/v2/me/inbox":
       return inbox(when);
-    case "GET /api/v1/references":
+    case "GET /api/v2/references":
       return {
         body: {
           node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
-          edges: [],
+          items: [],
+          total: 0,
         },
       };
-    case "GET /api/v2/references":
-      return {
-        body: { node: { kind: "issue", id: query.get("to") ?? "" }, items: [], total: 0 },
-      };
-    case "GET /api/v1/issues/{key}/references":
-      return { body: { members: [], truncated: false } };
     case "GET /api/v2/issues/{key}/reference-summary": {
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };
     }
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
-    case "GET /api/v2/issues/{key}":
-      return {
-        body: {
-          key: ISSUE,
-          status: "todo",
-          start_wait: "approval",
-          start_hold_reason: "design_gate",
-          legion: {
-            issue: ISSUE,
-            project: "DSP",
-            configured: true,
-            state: null,
-            read: null,
-            runs_revision: 0,
-          },
-        },
-      };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":
@@ -752,7 +730,8 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       const url = new URL(request.url);
       const held = runs.get(request.headers.get("Authorization") ?? "");
       if (held === undefined) return refusal(401, "UNAUTHORIZED", "the bearer is no run's");
-      const { route, kind, params } = matchRoute(request.method, url.pathname);
+      const { route, params, ...matched } = matchRoute(request.method, url.pathname);
+      const kind = asksForLegion(url.searchParams) ? "no history" : matched.kind;
       const asOf = url.searchParams.getAll("as_of");
       const call: Call = {
         text: `${request.method} ${url.pathname}${url.search}`,
@@ -783,6 +762,12 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       if (acknowledged) {
         const refused = options.refuseAtCut?.();
         if (refused !== undefined) return refused;
+        if (
+          route === "GET /api/v2/issues/{key}" &&
+          partsAskedIn(url.searchParams).includes("reach")
+        ) {
+          return refusal(400, "AS_OF_NOT_SERVED", "include=reach holds no past answer");
+        }
       }
       const when: When = acknowledged
         ? { ms: cutTime(cut), cut }

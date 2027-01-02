@@ -479,6 +479,10 @@ export type DispatchEvent =
       readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "milestone.recorded";
+      readonly payload: { readonly issue: string; readonly id: string; readonly removed: boolean };
+    })
+  | (DispatchEventBase & {
       readonly type: "workflow.report.accepted";
       readonly payload: { readonly run: string; readonly receipt: string };
     })

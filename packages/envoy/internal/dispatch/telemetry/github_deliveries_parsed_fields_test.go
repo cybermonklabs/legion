@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -164,7 +165,7 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the snapshot of PB: %v", err)
 	}
-	insert := func(login telemetry.Login, envelopes []contracts.Envelope) {
+	insert := func(login eventstoreaccess.Login, envelopes []contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+busRows(t, envelopes)); err != nil {
 			t.Fatalf("insert the deliveries as %s: %v", login.User, err)
@@ -174,7 +175,7 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 		t.Helper()
 		var columns strings.Builder
 		for _, read := range []struct {
-			login telemetry.Login
+			login eventstoreaccess.Login
 			table string
 		}{{telemetrytest.Admin, "github_deliveries"}, {telemetrytest.Reader, "github_deliveries_public"}} {
 			answer, err := store.Client(read.login).Query(ctx, "SELECT * FROM events."+read.table+" LIMIT 0 FORMAT TSVWithNamesAndTypes")

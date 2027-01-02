@@ -21,9 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        projectIssuesV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: IssueListPageV2{}},
 		List:         V2IssueList,
+		Orders:       V2IssueOrders,
+		OwnPage:      V2IssueOwnPage,
 		Authorities:  []routing.AuthorityRule{IssuePinnedAuthority, IssueUnreadAuthority},
 		AbsentFields: IssueListAbsentFields(),
 		Refusals:     IssueListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal),
-		RefusalForm:  routing.RefusalProblem,
 	}
 })

@@ -173,6 +173,8 @@ type windowPassCost struct {
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
 	readinessRuleTime                      time.Duration
+	readinessRenewed                       bool
+	readinessInvalidated                   int
 }
 
 type windowUnreadCause struct {
@@ -275,8 +277,10 @@ const (
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, until
 //     every readiness repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on
-//     its own schedule. A complete read renews repository coverage; the first read that lists
-//     every open pull request records it though some of them stay unread.
+//     its own schedule. Each read that comes to the end of its full read renews repository
+//     coverage, also where each confirming list saw the open pull requests move, though some of
+//     them stay unread: each open pull request it did not answer is made unread, and the repair
+//     reads it again.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -955,6 +959,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			failed = append(failed, err)
 		}
+		r.markReviewsSeen(ctx, answered.full, pulls.Nodes)
 		if !pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
@@ -993,6 +998,38 @@ func (r *WindowReconcile) windowRetained(repo windowRepo) string {
 func windowListPassesOver(pull windowGitHubPull) bool {
 	review := windowReviewDecision(pull.ReviewDecision)
 	return review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED"
+}
+
+// markReviewsSeen records, for each of pulls whose read shows an approving, change-requesting or
+// dismissed review, that Dispatch has seen a review of it, on the facts row of each spelling the
+// timeline reads. A read of an approval that leaves the decision at REVIEW_REQUIRED and holds no
+// single opinions shows nothing. Only the timeline reads the mark, so a failure to write it is
+// logged and fails nothing of the pass.
+func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) {
+	var numbers []int
+	for i := range pulls {
+		p := &pulls[i]
+		if p.Refused != "" || p.Number <= 0 {
+			continue
+		}
+		switch windowReviewDecision(p.ReviewDecision) {
+		case "APPROVED", "CHANGES_REQUESTED":
+			numbers = append(numbers, p.Number)
+			continue
+		}
+		if slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+			return v.State == "APPROVED" || v.State == "CHANGES_REQUESTED" || v.State == "DISMISSED"
+		}) {
+			numbers = append(numbers, p.Number)
+		}
+	}
+	if len(numbers) == 0 {
+		return
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set review_seen = true
+		where repo = any(array[$1, lower($1)]) and number = any($2::int[]) and not review_seen`, repo, numbers); err != nil {
+		r.logger.Warn("dispatch: merge window: mark the reviews the read shows", "repo", repo, "numbers", numbers, "error", err)
+	}
 }
 
 func (r *WindowReconcile) passOverOwed(ctx context.Context, repo windowRepo, nodes []windowGitHubPull, repairs *windowRepairBatch) (map[int]bool, error) {
@@ -1071,6 +1108,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 			failed = append(failed, err)
 			continue
 		}
+		read := make([]windowGitHubPull, 0, len(batch))
 		for i, number := range batch {
 			alias := "p" + strconv.Itoa(i)
 			pull := data.Repository.Pulls[alias]
@@ -1095,6 +1133,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
 				return errors.Join(append(failed, err)...)
 			}
+			read = append(read, *pull)
 			if wrote, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
 				failed = append(failed, err)
 				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
@@ -1104,6 +1143,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 				repairs.record(answered, *pull, started)
 			}
 		}
+		r.markReviewsSeen(ctx, answered.full, read)
 	}
 	return errors.Join(failed...)
 }
@@ -1497,6 +1537,7 @@ type windowLinkRead struct {
 	number     int
 	generation int64
 	headRepo   string
+	parentsRow bool
 }
 
 const parkableLinkReads = `
@@ -1565,10 +1606,13 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		return err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select l.repo, l.number, l.generation, case when h.state = 'open' then h.repo else '' end
+		select l.repo, l.number, l.generation, case when h.state = 'open' then h.repo else '' end,
+			h.state = 'open' and h.moves_to is not null
+				and not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = l.number)
 		from pull_request_link_reads l
 		join lateral (
-			select h.repo, h.state from pull_request_heads h
+			select h.repo, h.state, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) as moves_to
+			from pull_request_heads h
 			where lower(h.repo) = l.repo and h.number = l.number and `+linkReadHeadState+`
 			order by (h.state = 'open') desc limit 1
 		) h on true
@@ -1580,7 +1624,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 	}
 	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowLinkRead, error) {
 		var read windowLinkRead
-		err := row.Scan(&read.repo, &read.number, &read.generation, &read.headRepo)
+		err := row.Scan(&read.repo, &read.number, &read.generation, &read.headRepo, &read.parentsRow)
 		return read, err
 	})
 	if err != nil {
@@ -1593,7 +1637,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 			}
 			continue
 		}
-		attributed, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now())
+		attributed, missing, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, read.headRepo, read.number, r.clock.Now())
 		if _, limited := githubapp.AsRateLimit(err); limited {
 			return err
 		}
@@ -1604,6 +1648,9 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		case err != nil:
 			r.logger.Warn("dispatch: merge window reconcile: read a pull request an issue link changed",
 				"repo", read.headRepo, "number", read.number, "error", err)
+		case missing && read.parentsRow:
+			r.logger.Info("dispatch: merge window reconcile: GitHub answered not found for a pull request whose row holds the parent's pull request, where the window holds no facts of that number; the read stays owed",
+				"repo", read.headRepo, "number", read.number)
 		case !attributed:
 			r.logger.Warn("dispatch: merge window reconcile: GitHub answered a pull request an issue link changed with nothing to attribute",
 				"repo", read.headRepo, "number", read.number)

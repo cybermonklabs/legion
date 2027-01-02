@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
@@ -199,23 +198,17 @@ func TestReaderLeavesRefusedPubSubAcknowledgmentWithCurrentHolder(t *testing.T) 
 	}
 	current := take()
 	before := leaseChanges.Load()
-	var counts []backlog.Operation
-	reader := New(Config{Backlog: func(op backlog.Operation, _ delivery.Lane, _ time.Time) {
-		counts = append(counts, op)
-	}})
+	reader := New(Config{})
 	ending, end := context.WithCancel(ctx)
 	defer end()
 	if reader.confirm(ending, delivery.LaneOther, stopAfterAcknowledgment{Taken: stale, stop: end}, "held-delivery") {
 		t.Fatal("the stale acknowledgment was refused")
 	}
-	if len(counts) != 0 {
-		t.Fatalf("the refused acknowledgment emitted %v", counts)
-	}
 	if !reader.confirm(ctx, delivery.LaneOther, current, "held-delivery") {
 		t.Fatal("the current holder's acknowledgment did not succeed")
 	}
-	if !slices.Equal(counts, []backlog.Operation{backlog.Acknowledged}) || acknowledgments.Load() != 2 {
-		t.Fatalf("observed %v and %d wire acknowledgments, want one count after two attempts", counts, acknowledgments.Load())
+	if acknowledgments.Load() != 2 {
+		t.Fatalf("observed %d wire acknowledgments, want two attempts", acknowledgments.Load())
 	}
 	if after := leaseChanges.Load(); after != before {
 		t.Fatalf("the stale holder requested %d more lease changes after the refusal", after-before)

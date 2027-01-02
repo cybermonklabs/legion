@@ -862,6 +862,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_test",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -880,6 +881,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_e2e",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -1783,7 +1785,10 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [
+        _STUB_ENGINE_SPEC,
+        "e2e/done-issues.stub.e2e.ts",
+    ],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -1823,13 +1828,16 @@ filegroup(
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
-        ] + specs + glob([
-            "e2e/__recordings__/%s/%s/**" % (
-                project,
-                spec[4:-len(".stub.e2e.ts")],
-            )
-            for spec in specs
-        ]),
+        ] + specs + glob(
+            [
+                "e2e/__recordings__/%s/%s/**" % (
+                    project,
+                    spec[4:-len(".stub.e2e.ts")],
+                )
+                for spec in specs
+            ],
+            allow_empty = True,
+        ),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",

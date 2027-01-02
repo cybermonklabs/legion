@@ -158,6 +158,8 @@ type ListEntry struct {
 	Successor   string
 	Seq         uint64
 	StoredAt    int64
+	// OwnSeq is the number at which the log holds the entry, where Seq is only the one from which it counts.
+	OwnSeq uint64
 }
 
 // Rights is what route keeps of an entry's rights: their context id, and the projects they hold, of

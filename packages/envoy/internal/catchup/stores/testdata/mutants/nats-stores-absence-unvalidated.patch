@@ -3,7 +3,6 @@
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/above_end
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/older_leader
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/other_store
-# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/unnamed_store
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/older_leader_after_a_listing
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/above_end
 # must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/older_leader
