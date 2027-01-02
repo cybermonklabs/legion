@@ -68,7 +68,7 @@ type AgentHours struct {
 
 // RoleSessions is the answer of GET /api/v2/issues/{key}/activity/sessions?role=…: one page of the
 // sessions that worked on the issue in one role inside the window, by their first recorded event,
-// then by host and session ID; Total over every such session; and the bucket the window is divided
+// then by host reference and session ID; Total over every such session; and the bucket the window is divided
 // into. A role with no session of the issue in the window is refused, not answered empty.
 type RoleSessions struct {
 	ObservedAt   time.Time           `json:"observed_at"`
@@ -89,7 +89,7 @@ type RoleSessions struct {
 // as a role, whether the store is measuring its work again, and why its figures at the cut are
 // approximate, held or unknown, when they are.
 type RoleSession struct {
-	Host                   string                    `json:"host"`
+	HostRef                string                    `json:"host_ref"`
 	SessionID              string                    `json:"session_id"`
 	Title                  *string                   `json:"title"`
 	StartedAt              time.Time                 `json:"started_at"`
@@ -118,8 +118,8 @@ type CutCoverage struct {
 }
 
 // IssueMarks is the answer of GET /api/v2/issues/{key}/activity/marks: one page of every event of
-// the issue inside the window, or of one of its sessions when the request names its host and
-// session ID, by time and then identity, and Total over every such event. A lane of the Timeline
+// the issue inside the window, or of one of its sessions when the request names its host
+// reference and session ID, by time and then identity, and Total over every such event. A lane of the Timeline
 // draws at most one of them in each bucket; a reader opens this list to see the others.
 type IssueMarks struct {
 	ObservedAt time.Time               `json:"observed_at"`
