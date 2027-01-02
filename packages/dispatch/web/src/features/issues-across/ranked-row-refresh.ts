@@ -16,7 +16,9 @@ export function useRankedRowRefreshes(
   listReading: boolean,
   accessEpoch: { readonly current: number },
   isViewer: () => boolean,
-  waitForMoves: () => Promise<void> | undefined
+  waitForMoves: () => Promise<void> | undefined,
+  rowGone: (key: string) => void,
+  rowReadRefused: () => void
 ): void {
   const client = useQueryClient();
   const readers = useRef(new Map<string, { read: () => void; stop: () => void }>());
@@ -108,15 +110,19 @@ export function useRankedRowRefreshes(
             );
             updated = answer.items?.find((row) => row.key === key);
           } catch (cause) {
-            if (!lostListAccess(cause)) throw cause;
+            if (!lostListAccess(cause)) {
+              if (!signal.aborted && epoch === accessEpoch.current && isViewer()) rowReadRefused();
+              throw cause;
+            }
             if (!signal.aborted && epoch === accessEpoch.current && isViewer()) {
               refreshQueries(client, [{ queryKey: listKey, exact: true, discardData: true }]);
             }
             return null;
           }
+          const appending = readOut(client, listKey);
+          if (appending !== undefined) await appending.catch(() => undefined);
           const current = client.getQueryState(listKey);
           if (
-            updated === undefined ||
             current === undefined ||
             signal.aborted ||
             epoch !== accessEpoch.current ||
@@ -125,6 +131,10 @@ export function useRankedRowRefreshes(
               before
           )
             return null;
+          if (updated === undefined) {
+            rowGone(key);
+            return null;
+          }
           client.setQueryData(
             listKey,
             (data) => {
@@ -163,5 +173,16 @@ export function useRankedRowRefreshes(
       for (const key of pending.current) if (!active.has(key)) pending.current.delete(key);
     }
     if (pending.current.size > 0) void flush();
-  }, [accessEpoch, client, flush, heldBack, isViewer, listKey, listReading, rows]);
+  }, [
+    accessEpoch,
+    client,
+    flush,
+    heldBack,
+    isViewer,
+    listKey,
+    listReading,
+    rowGone,
+    rowReadRefused,
+    rows,
+  ]);
 }

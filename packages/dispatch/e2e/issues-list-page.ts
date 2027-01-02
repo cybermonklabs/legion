@@ -256,29 +256,38 @@ export async function watchWords(
   };
 }
 
-export async function reportWords(context: BrowserContext, words: readonly string[]) {
+export async function reportWords(
+  context: BrowserContext,
+  words: readonly string[],
+  { drawn = false }: { drawn?: boolean } = {}
+) {
   const seen: string[] = [];
   let armed = false;
   await context.exposeBinding("issuesListSaw", ({ page }, word: string) => {
     if (armed) seen.push(`${word} at ${page.url()}`);
   });
-  await context.addInitScript((forbidden) => {
-    const report = Reflect.get(window, "issuesListSaw");
-    let last = "";
-    const look = () => {
-      const text = document.documentElement?.textContent ?? "";
-      const present = forbidden.filter((word) => text.includes(word));
-      const now = present.join("\n");
-      if (now === last) return;
-      last = now;
-      if (typeof report === "function") for (const word of present) report(word);
-    };
-    new MutationObserver(look).observe(document, {
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-  }, words);
+  await context.addInitScript(
+    ({ drawn, forbidden }) => {
+      const report = Reflect.get(window, "issuesListSaw");
+      let last = "";
+      const look = () => {
+        const root = document.documentElement;
+        const text = (drawn ? root?.innerText : root?.textContent) ?? "";
+        const present = forbidden.filter((word) => text.includes(word));
+        const now = present.join("\n");
+        if (now === last) return;
+        last = now;
+        if (typeof report === "function") for (const word of present) report(word);
+      };
+      new MutationObserver(look).observe(document, {
+        attributes: drawn,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    },
+    { drawn, forbidden: words }
+  );
   return {
     arm: () => {
       armed = true;

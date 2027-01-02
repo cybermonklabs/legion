@@ -11,7 +11,7 @@ import {
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import type { IssueSummary } from "@legion/contracts";
 import { IconButton } from "@legion/design/ui";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { focusManager, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
@@ -24,6 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { pageShown } from "../../api/background-budget";
 import { ApiError, api, isReadRefusal, isUnauthorized } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
@@ -83,6 +84,7 @@ const TABLE_STATE: DataTableState = {
 };
 const SHOWN_COLUMNS = new Set<string>(COLUMNS);
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
+const NO_KEYS: ReadonlySet<string> = new Set();
 const ignoreTableChange = () => {};
 const MOVE_BINDINGS = [
   { id: "issues-move-down", keys: "Shift+J", label: "Move issue down", step: 1 },
@@ -552,6 +554,22 @@ function IssuesAcross({
     stood.current = true;
     return () => client.removeQueries({ exact: true, queryKey: listKey });
   }, [client, listKey]);
+  const [gone, setGone] = useState<{ readonly at: number; readonly keys: ReadonlySet<string> }>({
+    at: 0,
+    keys: NO_KEYS,
+  });
+  const [refusedAt, setRefusedAt] = useState<number>();
+  const rowGone = useCallback(
+    (key: string) => {
+      const at = client.getQueryState(listKey)?.dataUpdatedAt ?? 0;
+      setGone((kept) => ({ at, keys: new Set([...(kept.at === at ? kept.keys : []), key]) }));
+    },
+    [client, listKey]
+  );
+  const rowReadFailed = useCallback(
+    () => setRefusedAt(client.getQueryState(listKey)?.dataUpdatedAt),
+    [client, listKey]
+  );
   const [pagingMoveStopped, setPagingMoveStopped] = useState(false);
   const watchPageRecovery = useDelayedFocus();
   const region = useRef<HTMLDivElement>(null);
@@ -564,17 +582,23 @@ function IssuesAcross({
     );
   }, [fallbackFocus, watchStay]);
   const tableGone = useRef(true);
+  const recovering = useRef<AbortController | undefined>(undefined);
+  const heldFocus = useRef<Element | null>(null);
   const placeLostFocus = (): boolean => {
     const landing = stay.current;
-    if (landing === undefined || landing.signal.aborted || !tableGone.current || !focusLost()) {
+    const pressed = landing !== undefined && !landing.signal.aborted;
+    const left = heldFocus.current;
+    if (recovering.current?.signal.aborted === false || (!pressed && left?.isConnected !== false)) {
       return false;
     }
+    if (!tableGone.current || !focusLost()) return false;
     const target = retry.current?.isConnected === true ? retry.current : fallbackFocus.current;
     if (target === null) return false;
     target.focus({ preventScroll: true });
     if (target === fallbackFocus.current) {
+      heldFocus.current = null;
       stay.current = undefined;
-      landing.abort();
+      landing?.abort();
     }
     return document.activeElement === target;
   };
@@ -588,6 +612,7 @@ function IssuesAcross({
       if (moving !== undefined) await moving;
       const checking = waitForIdentity();
       if (checking !== undefined) await checking;
+      while (!focusManager.isFocused()) await pageShown(signal);
       if (!isViewer()) throw new Error("The list's sign-in changed.");
       signal.throwIfAborted();
       const page = await read(() =>
@@ -608,7 +633,10 @@ function IssuesAcross({
     },
     refetchOnWindowFocus: false,
     retry: (count, cause) =>
-      !continuationRefused(cause) && !isReadRefusal(cause) && queryRetry(count, cause),
+      client.getQueryData(listKey) === undefined &&
+      !continuationRefused(cause) &&
+      !isReadRefusal(cause) &&
+      queryRetry(count, cause),
     staleTime: 0,
   });
   const shownAt = accessEpoch.current;
@@ -622,6 +650,7 @@ function IssuesAcross({
     async (pressedOn) => {
       const read = sameRead();
       const landing = pressedOn === undefined ? undefined : watchPageRecovery(() => false);
+      if (landing !== undefined) recovering.current = landing;
       const moving = waitForMoves();
       if (moving !== undefined) await moving;
       const state = client.getQueryState(listKey);
@@ -656,8 +685,22 @@ function IssuesAcross({
     [client, fetchNextPage, isViewer, listKey, waitForMoves, watchPageRecovery]
   );
   const keptRows = useMemo(() => listedIssues(issues.data?.pages ?? []), [issues.data]);
-  const rows = useMemo(() => keptRows.filter(({ closed_at }) => closed_at == null), [keptRows]);
-  useRankedRowRefreshes(listKey, rows, issues.isFetching, accessEpoch, isViewer, waitForMoves);
+  const goneKeys = gone.at === issues.dataUpdatedAt ? gone.keys : NO_KEYS;
+  const rows = useMemo(
+    () => keptRows.filter(({ closed_at, key }) => closed_at == null && !goneKeys.has(key)),
+    [goneKeys, keptRows]
+  );
+  const rowReadRefused = refusedAt !== undefined && refusedAt === issues.dataUpdatedAt;
+  useRankedRowRefreshes(
+    listKey,
+    rows,
+    issues.isFetching,
+    accessEpoch,
+    isViewer,
+    waitForMoves,
+    rowGone,
+    rowReadFailed
+  );
   const tokenRefused = continuationRefused(issues.error);
   const callerRefused =
     issues.error instanceof ApiError && issues.error.code === "PAGE_TOKEN_CALLER";
@@ -725,7 +768,17 @@ function IssuesAcross({
       : undefined);
 
   return (
-    <div ref={region}>
+    <div
+      onBlurCapture={({ relatedTarget }) => {
+        if (relatedTarget !== null && region.current?.contains(relatedTarget) !== true) {
+          heldFocus.current = null;
+        }
+      }}
+      onFocusCapture={({ target }) => {
+        heldFocus.current = target;
+      }}
+      ref={region}
+    >
       <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
         {visibleTotal === undefined
           ? null
@@ -752,7 +805,7 @@ function IssuesAcross({
         <LoadingSkeleton label="Loading open issues" />
       ) : (
         <>
-          {refetchError === undefined ? null : (
+          {refetchError === undefined && !rowReadRefused ? null : (
             <QueryError
               error={refetchError}
               message="Could not load open issues."

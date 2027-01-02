@@ -374,6 +374,37 @@ test.each(["rank", "closed_at", "status,closed_at"])(
   }
 );
 
+test("a rank move of a closed issue leaves the open list alone", () => {
+  const client = new QueryClient();
+  const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+  client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+  const closed = eventRefreshTargets(
+    eventOf("issue.updated", {
+      ...PAYLOAD_BASE,
+      changed: ["rank"],
+      closed_at: "2027-01-02T09:00:00Z",
+      status: "done",
+    }),
+    VIEWER
+  );
+  expect(refreshes(client, closed, queryKey)).toBe(false);
+  const open = eventRefreshTargets(
+    eventOf("issue.updated", { ...PAYLOAD_BASE, changed: ["rank"], closed_at: null }),
+    VIEWER
+  );
+  expect(refreshes(client, open, queryKey)).toBe(true);
+  const reopened = eventRefreshTargets(
+    eventOf("issue.updated", {
+      ...PAYLOAD_BASE,
+      changed: ["rank", "closed_at"],
+      closed_at: null,
+    }),
+    VIEWER
+  );
+  expect(refreshes(client, reopened, queryKey)).toBe(true);
+  client.clear();
+});
+
 test("an issue deletion event invalidates the ranked list even for a row that is not loaded", () => {
   const client = new QueryClient();
   const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];

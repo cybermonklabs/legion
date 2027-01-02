@@ -519,6 +519,22 @@ function renameEvent(client: QueryClient, key: string) {
   );
 }
 
+function statusEvent(client: QueryClient, key: string) {
+  refreshQueries(
+    client,
+    eventRefreshTargets(
+      {
+        id: 2,
+        type: "issue.updated",
+        issue_key: key,
+        project: "AA",
+        payload: { changed: ["status"], closed_at: null, status: "in_progress" },
+      } as DispatchEvent,
+      "alice"
+    )
+  );
+}
+
 test("a rename during paging refreshes the changed row in the background when its older page lands", async () => {
   const first = issue("AA-1");
   const later = issue("AA-2");
@@ -564,6 +580,143 @@ test("a rename keeps its key answer when the next page lands while the key read 
     await act(async () => keyReply.resolve());
   }
 });
+
+test("an empty key answer takes the row and its count away with no further read", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  const { client, reads } = renderPage(items, (offset, key) =>
+    pageOf(key === null ? items : [], offset)
+  );
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  act(() => renameEvent(client, "AA-1"));
+  await waitFor(() => expect(shownKeys()).toEqual(["BB-1"]));
+  await screen.findByText(/^1 open issue /);
+  await nextFrame();
+  expect(reads.map((read) => new URLSearchParams(read).get("key"))).toEqual([null, "AA-1"]);
+});
+
+test("a key answer that lands before the next page survives the append", async () => {
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const keyReply = Promise.withResolvers<void>();
+  const nextPage = Promise.withResolvers<void>();
+  const { client, reads } = renderPage(items, async (offset, key) => {
+    if (key !== null) {
+      await keyReply.promise;
+      return pageOf([{ ...items[0], last_seq: 9, title: "Renamed" } as IssueSummary], 0);
+    }
+    if (offset > 0) await nextPage.promise;
+    return pageOf(items, offset);
+  });
+  const more = await screen.findByRole("button", { name: "Show more" });
+  try {
+    act(() => renameEvent(client, "AA-1"));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await userEvent.setup().click(more);
+    await waitFor(() => expect(reads).toHaveLength(3));
+    await act(async () => keyReply.resolve());
+    await act(async () => nextPage.resolve());
+    await screen.findByText(/^101 open issues/);
+    await screen.findByRole("row", { name: "AA-1 Renamed" });
+  } finally {
+    await act(async () => {
+      keyReply.resolve();
+      nextPage.resolve();
+    });
+  }
+});
+
+test("a refresh that began while the tab showed reads no further page while it is hidden", async () => {
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const firstPage = Promise.withResolvers<void>();
+  let refreshing = false;
+  const { client, reads } = renderPage(items, async (offset) => {
+    if (refreshing && offset === 0) await firstPage.promise;
+    return pageOf(items, offset);
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Show more" }));
+  await screen.findByText(/^101 open issues/);
+  try {
+    refreshing = true;
+    act(() => refreshRank(client, "issue.updated"));
+    await waitFor(() => expect(reads).toHaveLength(3));
+    act(() => focusManager.setFocused(false));
+    await act(async () => firstPage.resolve());
+    await act(() => Bun.sleep(50));
+    expect(reads).toHaveLength(3);
+    act(() => focusManager.setFocused(true));
+    await waitFor(() => expect(reads).toHaveLength(4));
+  } finally {
+    act(() => focusManager.setFocused(undefined));
+    await act(async () => firstPage.resolve());
+  }
+});
+
+test("a refused event refresh of the list reads once and offers Retry", async () => {
+  const items = [issue("AA-1")];
+  let failing = false;
+  const { client, reads } = renderPage(items, (offset) =>
+    failing
+      ? Response.json({ code: "BUSY", error: "Try again" }, { status: 503 })
+      : pageOf(items, offset)
+  );
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  failing = true;
+  act(() => refreshRank(client, "issue.updated"));
+  await screen.findByRole("button", { name: "Retry" });
+  expect(reads).toHaveLength(2);
+});
+
+test("a refused key read offers Retry that rereads the list and shows the new status", async () => {
+  const items = [issue("AA-1")];
+  let keyRefused = true;
+  const { client, reads } = renderPage(items, (offset, key) => {
+    if (key !== null && keyRefused) {
+      return Response.json({ code: "BUSY", error: "Try again" }, { status: 503 });
+    }
+    return pageOf(items, offset);
+  });
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  act(() => statusEvent(client, "AA-1"));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(reads).toHaveLength(2);
+  items[0] = { ...issue("AA-1"), status: "in_progress" };
+  keyRefused = false;
+  await userEvent.setup().click(retry);
+  await screen.findByText("In progress");
+  expect(reads).toHaveLength(3);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test.each(["stays", "moves on"] as const)(
+  "focus on a row that an access refresh takes away goes to the heading when the reader %s",
+  async (reader) => {
+    const items = [issue("AA-1"), issue("BB-1")];
+    const reread = Promise.withResolvers<void>();
+    let refreshed = false;
+    const { client } = renderPage(items, async (offset) => {
+      if (refreshed) await reread.promise;
+      return pageOf(items, offset);
+    });
+    render(<button type="button">Outside the ranked list</button>);
+    await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    focusIssue("AA-1");
+    const outside = screen.getByRole("button", { name: "Outside the ranked list" });
+    try {
+      refreshed = true;
+      if (reader === "moves on") act(() => outside.focus());
+      act(() =>
+        refreshQueries(client, [
+          { discardData: true, exact: true, queryKey: issuesAcrossListKey("alice") },
+        ])
+      );
+      await waitFor(() => expect(shownKeys()).toEqual([]));
+      expect(
+        reader === "stays" ? screen.getByRole("heading", { name: "Issues" }) : outside
+      ).toHaveFocus();
+    } finally {
+      await act(async () => reread.resolve());
+    }
+  }
+);
 
 test("renames while a page read is out and the tab is hidden take one key read once it shows", async () => {
   const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));

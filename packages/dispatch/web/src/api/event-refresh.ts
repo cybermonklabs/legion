@@ -962,7 +962,13 @@ function issueWriteTargets(
   ) {
     targets.push(documentIssueQueries);
   }
-  if (created || closed || ["rank", "closed_at"].some(moved)) {
+  const staysClosed =
+    !created &&
+    !closed &&
+    typeof payloadValue(event, "closed_at") === "string" &&
+    !moved("closed_at") &&
+    !moved("status");
+  if (!staysClosed && (created || closed || ["rank", "closed_at"].some(moved))) {
     targets.push({ queryKey: issuesAcrossKey });
   } else if (["parent", "title", "labels", "assignee", "claim", "route", "status"].some(moved)) {
     targets.push(acrossRowsOf(key));

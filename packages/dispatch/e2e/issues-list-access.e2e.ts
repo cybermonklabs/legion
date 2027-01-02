@@ -11,6 +11,7 @@ import {
 import { afterPress, holdRequests } from "./held-press";
 import {
   boardOrder,
+  described,
   dragOnto,
   expectContinued,
   holdLiveEvents,
@@ -18,6 +19,7 @@ import {
   isMoveOf,
   itemKeys,
   listReads,
+  listRequests,
   readToTheEnd,
   reportWords,
   rowsOf,
@@ -33,7 +35,7 @@ import {
 } from "./issues-list-page";
 import { sql } from "./psql";
 import { openSignOut } from "./shell";
-import { expect, test } from "./test";
+import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
 test.use({ signedIn: "bob" });
@@ -108,10 +110,7 @@ test("a project the reader loses leaves the open page, and an answer read before
   }
 });
 
-// SLOW(>=2s): it opens an issue from the Issues page, takes the reader's access to a private project away, and comes back with Back while the access event and the new list read are held.
-test("a reader who comes back with Back after losing a private project sees no key, title or count of it, before or after the new list read answers", async ({
-  browser,
-}) => {
+async function backAfterLosingAccess(browser: Browser, holdDetail: boolean): Promise<void> {
   await createProject({ key: "PUB", name: "Public" });
   await createProject({ key: "PRIV", name: "Private" });
   const pubFirst = await createIssue({ project: "PUB", title: "Public first issue" });
@@ -131,19 +130,30 @@ test("a reader who comes back with Back after losing a private project sees no k
 
   const context = await asUser(browser, reader, { viewport });
   try {
-    const watch = await reportWords(context, privateWords);
+    const watch = await reportWords(context, privateWords, { drawn: holdDetail });
     const page = await context.newPage();
     const events = await holdLiveEvents(page);
+    const listSent = listRequests(page);
     await page.goto("/issues");
     const shown = shownOn(page);
     await expect.poll(shown).toEqual([pubFirst.key, privFirst.key, pubLast.key, privLast.key]);
     await expect(summary(page)).toHaveText(/^4 open issues in board order/);
 
+    const detail = holdDetail
+      ? await holdRequests(page, "GET", new RegExp(`/api/v[12]/issues/${pubFirst.key}(?:[/?]|$)`))
+      : undefined;
     await page.locator(`tr[data-issue-row="${pubFirst.key}"] [data-issue-link]`).click();
     await expect(page).toHaveURL(new RegExp(`/${pubFirst.key}(?:[?#].*)?$`));
     const body = page.locator("body");
-    await expect(body).toContainText(pubFirst.title);
-    for (const word of privateWords) await expect(body).not.toContainText(word);
+    if (detail === undefined) {
+      await expect(body).toContainText(pubFirst.title);
+      for (const word of privateWords) await expect(body).not.toContainText(word);
+    } else {
+      await expect
+        .poll(() => detail.count(), { message: "the held detail read" })
+        .toBeGreaterThan(0);
+      await afterPress(page);
+    }
 
     events.hold();
     const revoked = await fetch(
@@ -152,25 +162,44 @@ test("a reader who comes back with Back after losing a private project sees no k
     );
     expect(revoked.ok, await revoked.text()).toBe(true);
     const reads = await holdRequests(page, "GET", /\/api\/v2\/issues\?/);
+    const sentBefore = listSent.length;
     watch.arm();
     await page.goBack();
     await expect(page).toHaveURL(/\/issues$/);
-    await expect.poll(() => reads.count(), { message: "the new list read" }).toBeGreaterThan(0);
     await afterPress(page);
     await page.waitForTimeout(300);
+    expect(watch.seen, "private words drawn after Back").toEqual([]);
+    await expect.poll(() => reads.count(), { message: "the new list read" }).toBeGreaterThan(0);
+    await afterPress(page);
     expect(watch.seen, "private words drawn while the new list read is held").toEqual([]);
 
     await reads.release();
     await expect.poll(shown).toEqual([pubFirst.key, pubLast.key]);
     await expect(summary(page)).toHaveText(/^2 open issues in board order/);
+    expect(described(listSent.slice(sentBefore)), "the list reads after Back").toHaveLength(1);
     events.release();
     await patchIssue(pubLast.key, { title: "Public last issue, renamed" });
     await expect(rowsOf(page).nth(1)).toContainText("Public last issue, renamed");
     expect(watch.seen, "private words drawn after Back").toEqual([]);
     await expect.poll(shown).toEqual([pubFirst.key, pubLast.key]);
+    await detail?.release();
   } finally {
     await context.close();
   }
+}
+
+// SLOW(>=2s): it opens an issue from the Issues page, takes the reader's access to a private project away, and comes back with Back while the access event and the new list read are held.
+test("a reader who comes back with Back after losing a private project sees no key, title or count of it, before or after the new list read answers", async ({
+  browser,
+}) => {
+  await backAfterLosingAccess(browser, false);
+});
+
+// SLOW(>=2s): the same steps while the issue's detail reads are held, so the Issues page stays hidden behind the loading detail view.
+test("a reader who comes back with Back from an issue whose detail never loaded, after losing a private project, sees no key, title or count of it", async ({
+  browser,
+}) => {
+  await backAfterLosingAccess(browser, true);
 });
 
 // SLOW(>=2s): it signs Alice out and Bob in while a second tab holds the Issues page, in one browser.
