@@ -1809,7 +1809,7 @@ test("one line under the switches says when the issue is expected to finish, wit
       return {
         late: line?.querySelector(".text-page-failed")?.textContent ?? null,
         unbroken:
-          line?.querySelector(".text-page-failed")?.classList.contains("whitespace-nowrap") ?? null,
+          line?.querySelector(".text-page-failed")?.classList.contains("inline-block") ?? null,
         place: [
           lines?.previousElementSibling?.querySelector('[role="group"], button') !== null &&
             (lines?.firstElementChild?.hasAttribute("data-timeline-counts") ?? false),

@@ -41,6 +41,7 @@ import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { useMilestonesShown } from "./milestone-due-write";
+import { useMilestoneForecasts } from "./milestone-forecast";
 import {
   type AgentsKnown,
   agentsStrip,
@@ -286,7 +287,9 @@ export function TimelineLate({ read }: { readonly read: IssueTimeline }): ReactN
 
 function LateWords({ day }: { readonly day: string }): ReactNode {
   return (
-    <span className="whitespace-nowrap text-page-failed">{TIMELINE_WORDS.finish_late(day)}</span>
+    <span className="inline-block max-w-full text-page-failed">
+      {TIMELINE_WORDS.finish_late(day)}
+    </span>
   );
 }
 
@@ -312,6 +315,8 @@ const SINCE_PARTS = [
   { label: TIMELINE_WORDS.since.three_days, value: "three_days" },
   { label: TIMELINE_WORDS.since.week, value: "week" },
 ] as const satisfies readonly { label: string; short?: string; value: Since }[];
+const SWITCH =
+  "flex max-w-full flex-wrap items-center gap-2 [&>fieldset]:max-w-full [&>fieldset]:flex-wrap";
 function keyOf(
   tasks: readonly TimelineTask[],
   outputs: readonly TimelineOutput[],
@@ -550,19 +555,25 @@ function TimelineChart({
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
   const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
+  const chartMilestones = useMemo(
+    () => (only === undefined ? (milestones ?? []) : []),
+    [milestones, only]
+  );
+  const milestoneForecasts = useMilestoneForecasts(read.issue_key, chartMilestones, now);
   const milestoneRows = useMemo(
     () =>
       milestoneItems(
-        only === undefined ? (milestones ?? []) : [],
+        chartMilestones,
         counted.tasks,
         own,
         planned,
         now,
         clock,
         ratio,
-        counted.leftOut
+        counted.leftOut,
+        milestoneForecasts
       ),
-    [clock, counted, milestones, now, only, own, planned, ratio]
+    [chartMilestones, clock, counted, milestoneForecasts, now, own, planned, ratio]
   );
   const unmilestoned = useMemo(() => outsideMilestones(own, milestoneRows), [milestoneRows, own]);
   const firstOpen = useMemo(() => firstOpenMilestone(milestoneRows), [milestoneRows]);
@@ -1161,7 +1172,7 @@ function TimelineChart({
   return (
     <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
-        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+        <span className={SWITCH} {...pageChrome}>
           {TIMELINE_WORDS.time_shown}
           <SegmentedControl
             label={TIMELINE_WORDS.time_shown}
@@ -1171,7 +1182,7 @@ function TimelineChart({
             value={zoom}
           />
         </span>
-        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+        <span className={SWITCH} {...pageChrome}>
           {narrowest
             ? TIMELINE_WORDS.changed_shortest
             : narrow

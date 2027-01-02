@@ -6,6 +6,7 @@ import type {
 
 import type { WallClock } from "../plan-filter/gantt-time";
 import { type MilestoneAsk, waitedAsks } from "./milestone-asks";
+import type { MilestoneForecast } from "./milestone-forecast";
 import { type MilestoneSign, milestoneSign, waitsToStart } from "./milestone-sign";
 import { type MilestoneStanding, milestoneStanding } from "./milestone-standing";
 import { instant, isDone, runSpan, type Span } from "./timeline-arithmetic";
@@ -30,6 +31,7 @@ export interface MilestoneItem {
   readonly asks: readonly MilestoneAsk[];
   readonly asksMore: number;
   readonly estimate: MilestoneEstimate | undefined;
+  readonly forecast: MilestoneForecast | undefined;
   readonly key: string;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
@@ -155,7 +157,8 @@ export function milestoneItems(
   now: number,
   clock: WallClock,
   ratio: TimelineEstimateRatio | null,
-  leftOut = false
+  leftOut = false,
+  forecasts: ReadonlyMap<string, MilestoneForecast> = new Map()
 ): readonly MilestoneItem[] {
   const items = milestones
     .map((milestone) => {
@@ -166,6 +169,7 @@ export function milestoneItems(
         asks: waitedAsks(milestone),
         asksMore: waitsOf(milestone).moreAsks,
         estimate: milestoneEstimate(milestone),
+        forecast: forecasts.get(milestone.id),
         key: milestoneRowKey(milestone.id),
         members: read.issue_details ?? [],
         membersMore: read.omitted_issues ?? 0,
@@ -202,6 +206,37 @@ export function milestoneItems(
       waitsMore: waits.more,
     };
   });
+}
+
+export interface MilestoneRed {
+  readonly expected: boolean;
+  readonly forecast: boolean;
+  readonly late: boolean;
+}
+
+export type MilestoneLateness = "late" | "likely_late";
+
+export function stillToDeliver(standing: MilestoneStanding): boolean {
+  return standing.state.kind === "open" || standing.state.kind === "empty";
+}
+
+export function milestoneRed(item: MilestoneItem, now: number): MilestoneRed {
+  const open = stillToDeliver(item.standing);
+  const due = item.standing.due;
+  const at = item.estimate?.at;
+  const forecast = item.forecast;
+  return {
+    expected: open && at !== undefined && (due === undefined ? at <= now : at >= due),
+    forecast:
+      open && due !== undefined && forecast !== undefined && "at" in forecast && forecast.late,
+    late: open && due !== undefined && now >= due,
+  };
+}
+
+export function milestoneLateness(item: MilestoneItem, now: number): MilestoneLateness | undefined {
+  const red = milestoneRed(item, now);
+  if (red.late || (red.expected && item.standing.due === undefined)) return "late";
+  return red.expected || red.forecast ? "likely_late" : undefined;
 }
 
 export function milestoneRanks(

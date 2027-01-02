@@ -776,14 +776,17 @@ A plan can group the issue's tasks into milestones.
 Each milestone is a row on top, with its tasks a step in under it; **Tasks in no milestone** heads the rest.
 Its sign says whether it is done, under way, not started or blocked, and its words give its due day and its owner's estimate,
 such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, or **No estimate.**
-**Late: due 5 Jan.** is red once the due day has passed or when the estimate comes after it, and **Expected 1 Jan, not done.** is red once that day has passed.
+After them comes the forecast at the speed recorded so far, such as **At the speed so far: Wed 7 Jan.**, or why there is none, such as **No forecast: 1 linked issue unavailable.**
+**Late: due 5 Jan.** is red only once the due day is over, for a milestone that is not done.
+Before that, an estimate on or after the due day is red, and so is a forecast after it, unless that forecast may come sooner.
+An estimate whose day has passed, **Expected 1 Jan, not done.**, is red only when the milestone has no due day.
 A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
 A milestone marked done is done. Otherwise the sign shows the status its owner set, if any (`dispatch milestone set --status`).
 With no status, the sign follows its tasks, or, for a milestone with no tasks, its issues: it is done when all of them are closed, and under way once one of them is closed or at work.
 A blocked milestone's words start with **Blocked:** and its owner's reason, in amber; red stays for late.
 Open, it says who set the status and when, and what its tasks show where they say otherwise.
 The first milestone that is under way is open. Press a milestone to open or close it:
-it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, its issues,
+it gives how many of its tasks finished, their hours, what it waits for, who set its estimate and due day, its issues,
 and the questions it waits for, each with whether it is answered; an answered or closed question no longer holds it.
 While a milestone is still to deliver and waits for an open question asked of you, its words start with **needs you**, which opens the question.
 On an open issue, whoever may set the issue's due date can set or clear a milestone's due day there, under **Due day**.
