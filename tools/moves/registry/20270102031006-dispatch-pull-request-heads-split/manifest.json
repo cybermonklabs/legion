@@ -35,8 +35,7 @@
   "reads": [
     "packages/envoy/internal/dispatch/delivery/pull_request_heads.go",
     "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
-    "packages/envoy/internal/dispatch/delivery/attribution.go",
-    "packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json"
+    "packages/envoy/internal/dispatch/delivery/attribution.go"
   ],
   "writes": [
     "packages/envoy/internal/dispatch/delivery/pull_request_heads.go",
@@ -49,8 +48,7 @@
     "packages/envoy/internal/dispatch/delivery/stale_heads.go",
     "packages/envoy/internal/dispatch/delivery/stored_heads.go",
     "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
-    "packages/envoy/internal/dispatch/delivery/attribution.go",
-    "packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json"
+    "packages/envoy/internal/dispatch/delivery/attribution.go"
   ],
   "patches": ["diffs/build.diff", "diffs/references.diff"],
   "patches_base": "e63bc97123e41a2a82655ef97043c61b65ae3933"
