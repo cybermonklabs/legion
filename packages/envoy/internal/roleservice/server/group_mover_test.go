@@ -508,7 +508,7 @@ func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last
 		require.NoError(t, err)
 		place, err := message.Metadata()
 		require.NoError(t, err)
-		read = append(read, readMessage{message, place.Sequence.Stream, place.Timestamp.Truncate(time.Millisecond)})
+		read = append(read, readMessage{message, place.Sequence.Stream, place.Timestamp})
 		if last(message, place.Sequence.Stream, place.NumPending) {
 			slices.SortFunc(read, func(a, b readMessage) int { return cmp.Compare(a.at, b.at) })
 			return read

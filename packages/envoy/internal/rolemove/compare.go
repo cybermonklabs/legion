@@ -405,7 +405,7 @@ func (m *mover) holdersToWrite() []Action {
 	here := map[rolelease.Role]bool{}
 	for _, h := range m.side(m.Leaving).Holders {
 		here[h.Lease.Role] = true
-		if old := there[h.Lease.Role]; !sameHolder(h, old) {
+		if old := there[h.Lease.Role]; !sameHolder(h, old) || m.hasNewPerson(h, old) {
 			plan = append(plan, m.writeHolder(m.receiving(), m.carried(h, old, m.receiving())))
 		}
 	}
@@ -427,6 +427,14 @@ func sameHolder(a, b Holder) bool {
 	}
 	return x.Session == y.Session && x.Process == y.Process && x.ClaimedAt.Equal(y.ClaimedAt) && a.Lease.Epoch == b.Lease.Epoch &&
 		a.isHandedBack() == b.isHandedBack()
+}
+
+// hasNewPerson says that the listeners name another person for the holder that both sides have. They can record the person
+// after the copy. On a way back the two can differ for good, since the listeners take the person from their own records
+// and not from what a mover writes.
+func (m *mover) hasNewPerson(h, old Holder) bool {
+	return m.receiving() == rolelease.SideService && h.Lease.Holder != nil && h.Lease.Holder.Principal != "" &&
+		h.Lease.Holder.Principal != old.Lease.Holder.Principal
 }
 
 // carried is the record of h for the side to, where old stands.

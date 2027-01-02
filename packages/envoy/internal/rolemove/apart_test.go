@@ -100,6 +100,68 @@ func TestTwoDifferentRecordsAreMendedByAMove(t *testing.T) {
 	}
 }
 
+// TestNobodyHoldsARoleThatOneSideReleased has one epoch on both sides, and the holder at the service has released the role.
+// Nobody can say what came last, so the session at the listener keeps nothing. It hears that at its next call, and can
+// claim the role again under a higher epoch.
+func TestNobodyHoldsARoleThatOneSideReleased(t *testing.T) {
+	t.Parallel()
+	for _, to := range sides {
+		s := apart(t, 5, 5)
+		_, revision := s.w.Service.Holder(builder)
+		s.w.Service.SetHolder(rolemove.Holder{Lease: rolelease.Lease{Role: builder, Epoch: 5, ReleasedAt: s.now}}, revision)
+		if d := s.runs(s.start(to)); d.End != rolemove.EndDone {
+			s.fail("to the %s: %q, %s", to, d.End, d.Cause)
+		}
+		s.isWhole(to, "")
+		for _, side := range sides {
+			if h, _ := s.w.Side(side).Holder(builder); holderOf(h) != "" {
+				s.fail("after the move to the %s, %q holds the role at the %s", to, holderOf(h), side)
+			}
+		}
+		s.observe()
+		s.claim(sessionA, to)
+		if h, _ := s.w.Side(to).Holder(builder); holderOf(h) != sessionA || h.Lease.Epoch <= 5 {
+			s.fail("after its claim at the %s, %q holds the role under the epoch %d", to, holderOf(h), h.Lease.Epoch)
+		}
+	}
+}
+
+// TestTwoRecordsOfTheSmallGroupHoldNoMoveBack has two different records of the small group under one number. As long as
+// both name the same roles, each group moves to either side.
+func TestTwoRecordsOfTheSmallGroupHoldNoMoveBack(t *testing.T) {
+	t.Parallel()
+	small := rolelease.Role{Project: "ACME", Name: "of-the-small-group"}
+	for group, moves := range map[string]rolelease.Role{bus.RoleGroupRest: builder, bus.RoleGroupSmall: small} {
+		for _, to := range sides {
+			for _, second := range [][]string{{small.Key()}, {}} {
+				s := newStage(t)
+				s.w.Group = group
+				for store := range 2 {
+					s.w.Notes.Put(store, bus.RoleGroupRest, roles.Group{Side: roles.GroupSide(other(to)), Number: 1})
+				}
+				s.w.Notes.Put(0, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 9, Roles: []string{small.Key()}})
+				s.w.Notes.Put(1, bus.RoleGroupSmall, roles.Group{
+					Side: roles.GroupService, Number: 9, Roles: second, StartedAt: start, Goal: roles.GroupService, Read: []uint64{1},
+				})
+				s.put(other(to), moves, "one")
+				d := s.runs(s.start(to))
+				if len(second) == 0 {
+					if d.End != rolemove.EndBlocked || !strings.Contains(d.Cause, fmt.Sprintf("%q and []", []string{small.Key()})) {
+						s.fail("the group %s to the %s with two lists: %q, %s", group, to, d.End, d.Cause)
+					}
+					continue
+				}
+				if got := s.w.Notes.Group(group); d.End != rolemove.EndDone || got.Side != roles.GroupSide(to) {
+					s.fail("the group %s to the %s: %q, %s, and the record says %+v", group, to, d.End, d.Cause, got)
+				}
+				if got := s.waiting(to); !slices.Equal(got, []string{"one"}) {
+					s.fail("the group %s is at the %s, and there wait %v", group, to, got)
+				}
+			}
+		}
+	}
+}
+
 func TestAMoverIsKilledWhileItMendsTwoDifferentRecords(t *testing.T) {
 	t.Parallel()
 	for _, to := range sides {
@@ -245,6 +307,24 @@ func TestWhatASideTookBeforeTheFirstStoreWasLostStays(t *testing.T) {
 	got := s.waiting(rolelease.SideService)
 	if slices.Sort(got); !slices.Equal(got, []string{"m2", "new"}) {
 		s.fail("at the service wait %v", got)
+	}
+}
+
+// TestThePersonOfANewerHolderStaysAtTheService has the newer holder at the service. Its record goes to the listener first,
+// which does not learn the person from it.
+func TestThePersonOfANewerHolderStaysAtTheService(t *testing.T) {
+	t.Parallel()
+	s := apart(t, 4, 5)
+	h, revision := s.w.Service.Holder(builder)
+	holder := *h.Lease.Holder
+	holder.Principal = "digest"
+	h.Lease.Holder = &holder
+	s.w.Service.SetHolder(h, revision)
+	if d := s.runs(s.start(rolelease.SideService)); d.End != rolemove.EndDone {
+		s.fail("%q: %s", d.End, d.Cause)
+	}
+	if got, _ := s.w.Service.Holder(builder); holderOf(got) != sessionB || got.Lease.Holder.Principal != "digest" {
+		s.fail("there stands %+v", got.Lease.Holder)
 	}
 }
 

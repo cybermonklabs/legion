@@ -127,6 +127,9 @@ func (m *mover) noStart() (EndReason, string) {
 		return EndUnanswered, "the second store of the groups' records gives no answer"
 	case first.At.Before(m.in.Now.Add(-clockLimit)) || first.At.After(m.in.Now.Add(clockLimit)):
 		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.Now.UTC(), first.At.UTC())
+	case !known && m.twoLists():
+		small := m.in.Notes.Small
+		return EndBlocked, fmt.Sprintf("the two stores name different roles for the small group: %q and %q", small[0].Answer.Group.Roles, small[1].Answer.Group.Roles)
 	case !known:
 		return EndBlocked, "nobody can say which roles the small group has"
 	case !m.FirstGone && contradict(notes) && a.StartedAt.IsZero() && b.StartedAt.IsZero():
@@ -258,9 +261,16 @@ func (m *mover) counts(notes [2]NoteRead) (roles.Group, bool) {
 	return newest, found
 }
 
+// smallRoles is the list of the small group, if it is known. Two records that contradict each other about the side can
+// still name the same roles.
 func (m *mover) smallRoles() ([]string, bool) {
 	g, ok := m.counts(m.in.Notes.Small)
-	return g.Roles, ok && (m.FirstGone || !contradict(m.in.Notes.Small))
+	return g.Roles, ok && (m.FirstGone || !m.twoLists())
+}
+
+func (m *mover) twoLists() bool {
+	small := m.in.Notes.Small
+	return contradict(small) && !slices.Equal(small[0].Answer.Group.Roles, small[1].Answer.Group.Roles)
 }
 
 // mended is the record from which step 1 goes on after two that contradict each other. The side that the goal is not
@@ -279,8 +289,10 @@ func withoutMove(g roles.Group) roles.Group {
 	return g
 }
 
-// write puts a record with the next number into both stores.
+// write puts a record with the next number into both stores. A record keeps whole milliseconds, and the stores of the
+// messages give finer times. What the mover compares with the record that it reads back has to be what the record keeps.
 func (m *mover) write(record roles.Group) Decision {
+	record.Place.At = record.Place.At.UTC().Truncate(time.Millisecond)
 	m.Wants = &record
 	return m.plans(m.noteWrites(record, func(int) bool { return true }))
 }

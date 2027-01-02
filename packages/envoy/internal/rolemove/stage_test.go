@@ -47,13 +47,13 @@ type stage struct {
 
 // letter is one message as its sender and its holder know it.
 type letter struct {
-	id                   string
-	older                []string
-	begun, accepted      bool
-	seen, read           bool
-	from                 rolelease.Side
-	storedID             string
-	name, noticeID, text string
+	id              string
+	older           []string
+	begun, accepted bool
+	seen, read      bool
+	from            rolelease.Side
+	storedID        string
+	noticeID        string
 }
 
 type act struct {
@@ -135,16 +135,14 @@ func (s *stage) goesOn(kind rolelease.Act, side rolelease.Side, cutoff uint64) (
 	return rolelease.GroupSight{}, roles.Group{}, false
 }
 
-func (s *stage) letterOf(name string) *letter {
+func (s *stage) letterOf(id string) *letter {
 	for _, l := range s.mail {
-		if l.name == name {
+		if l.id == id {
 			return l
 		}
 	}
 	return nil
 }
-
-func nameOf(e rolemove.Message) string { return rolelease.CopyID(e.Record.From, e.ID, e.Role) }
 
 func (s *stage) ended(l *letter) bool {
 	return slices.ContainsFunc(s.w.Listener.Told(), func(n rolelease.Notice) bool { return n.ID == l.noticeID })
@@ -154,7 +152,7 @@ func (s *stage) newLetter() *letter {
 	id := fmt.Sprintf("m%d", len(s.mail)+1)
 	e := rolemovetest.NewMessage(builder, sender, id, s.now)
 	notice, _ := rolelease.NoticeOf(e.Record, rolelease.EndExpired)
-	l := &letter{id: id, name: nameOf(e), noticeID: notice.ID}
+	l := &letter{id: id, noticeID: notice.ID}
 	s.mail = append(s.mail, l)
 	return l
 }
@@ -203,7 +201,7 @@ func (s *stage) give(side rolelease.Side) {
 		if s.heard[side] && who != s.told {
 			s.fail("%s lies open at %s for the former holder %s", e.ID, side, who)
 		}
-		l := s.letterOf(nameOf(e))
+		l := s.letterOf(e.ID)
 		if l.seen {
 			continue
 		}
@@ -276,7 +274,7 @@ func (s *stage) tellEnd(side rolelease.Side, which func(rolemove.Message) bool) 
 			notice, _ := rolelease.NoticeOf(e.Record, rolelease.EndExpired)
 			s.w.Listener.Tell(notice)
 			s.tell("the sender hears that %s has ended", e.ID)
-			s.w.Side(side).Take(func(x rolemove.Message) bool { return nameOf(x) == nameOf(e) })
+			s.w.Side(side).Take(func(x rolemove.Message) bool { return x.ID == e.ID })
 		}
 	}
 }
@@ -389,7 +387,7 @@ func (s *stage) check() {
 	for _, l := range s.mail {
 		ended, stands, open := s.ended(l), false, false
 		for _, e := range mail {
-			if nameOf(e) != l.name || side == rolelease.SideListener && s.note.Place.Done(e.Sequence, e.At, e.StoredID) {
+			if e.ID != l.id || side == rolelease.SideListener && s.note.Place.Done(e.Sequence, e.At, e.StoredID) {
 				continue
 			}
 			stands = true
