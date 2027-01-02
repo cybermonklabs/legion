@@ -1,6 +1,7 @@
 import type { CheckBlock } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { canReadAgain } from "../../api/client";
 import { standingResultsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
@@ -141,12 +142,13 @@ export default function TreeViewTab({
   const tree = assembledOnce(nodes);
   const children = useChildStanding(tree, issueKey, readsResults, visible && readsResults);
   const ownError = readsResults && results.isError ? (results.error ?? undefined) : undefined;
-  const resultsError = ownError ?? children.error;
+  const failures = ownError === undefined ? children.errors : [ownError, ...children.errors];
+  const resultsError = failures.find(canReadAgain) ?? failures[0];
   const ownWaits = readsResults && results.data === undefined && ownError === undefined;
   const [childrenRead, setChildrenRead] = useState<string>();
   if (!ownWaits && !children.pending && childrenRead !== issueKey) setChildrenRead(issueKey);
-  const loading = ownWaits || (children.pending && childrenRead !== issueKey);
-  const resultsAnswered = view !== "verification" || !loading;
+  const resultsAnswered =
+    view !== "verification" || (!ownWaits && (!children.pending || childrenRead === issueKey));
   const titles = useTreeTitles(issueKey, nodes);
   const drawn = read.first !== undefined && resultsAnswered;
   useLayoutEffect(() => {
@@ -165,15 +167,15 @@ export default function TreeViewTab({
   if (read.first === undefined || !resultsAnswered) return null;
   return (
     <DrawnView
-      checks={ownError === undefined && !loading ? (results.data?.checks ?? undefined) : undefined}
+      checks={ownError === undefined ? (results.data?.checks ?? undefined) : undefined}
       childChecks={children.checks}
       hrefOf={hrefOf}
       issueKey={issueKey}
-      loading={loading}
+      loading={ownWaits}
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
       onResultsRetry={() => {
-        if (ownError !== undefined) void results.refetch();
+        if (ownError !== undefined && canReadAgain(ownError)) void results.refetch();
         children.retry();
       }}
       onRetry={read.retry}

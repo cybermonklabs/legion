@@ -232,6 +232,7 @@ export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
   const count = (servingChecks(tree).get(row.id) ?? []).length;
   const reading =
     checks === undefined ? undefined : statementReadingOf(tree, checks, row.id, childChecks);
+  const waits = loading === true || reading?.pending === true;
   const words = VIEW_WORDS.checkCount(count);
   return (
     <div className="mt-1 text-xs text-page-quiet" data-view-check-count={String(count)}>
@@ -247,13 +248,13 @@ export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
           {words}
         </PressLink>
       )}
-      {reading === undefined ? null : (
+      {reading === undefined || waits ? null : (
         <>
           {" · "}
           <StatementMark checked={count > 0} state={reading.state} />
         </>
       )}
-      {row.state === "proposed" && loading !== true ? (
+      {row.state === "proposed" && !waits ? (
         <>
           {" · "}
           <WaitMark row={row} />

@@ -136,6 +136,7 @@ export interface VerificationEntry {
   readonly requirement: string;
   readonly checks: readonly string[];
   readonly state: StatementState;
+  readonly pending: boolean;
 }
 
 export interface CheckReading {
@@ -183,7 +184,7 @@ export function servingChecks(tree: AssembledTree): ReadonlyMap<string, readonly
   return checksOf;
 }
 
-export type ChildChecks = ReadonlyMap<string, readonly CheckBlock[] | "unread">;
+export type ChildChecks = ReadonlyMap<string, readonly CheckBlock[] | "unread" | "pending">;
 
 const NO_RESULT: CheckReading = { count: 0, results: [], state: "no-result" };
 
@@ -218,20 +219,22 @@ function readVerification(
   children: ChildChecks | undefined
 ): VerificationReading {
   const own = standingOf(blocks);
-  const standings = new Map<string, Standing | "unread">();
+  const standings = new Map<string, Standing | "unread" | "pending">();
   for (const [issue, read] of children ?? []) {
-    standings.set(issue, read === "unread" ? read : standingOf(read));
+    standings.set(issue, typeof read === "string" ? read : standingOf(read));
   }
   const checks = new Map<string, CheckReading>();
-  for (const row of rowsOf(tree, "check")) {
+  const pending = new Set<string>();
+  const checkRows = rowsOf(tree, "check");
+  for (const row of checkRows) {
     const issue = row.node.issue;
     const standing = (issue === undefined ? undefined : standings.get(issue)) ?? own;
-    if (standing === "unread") {
-      checks.set(row.id, UNREAD);
-      continue;
+    if (standing === "unread") checks.set(row.id, UNREAD);
+    else if (standing === "pending") pending.add(row.id);
+    else {
+      const block = row.address === undefined ? undefined : standing.byRef.get(row.address);
+      checks.set(row.id, readingOf(block, standing.commit));
     }
-    const block = row.address === undefined ? undefined : standing.byRef.get(row.address);
-    checks.set(row.id, readingOf(block, standing.commit));
   }
   const serving = servingChecks(tree);
   const served = new Set<string>();
@@ -239,11 +242,16 @@ function readVerification(
     const ids = serving.get(row.id) ?? [];
     for (const id of ids) served.add(id);
     const states = ids.map((id) => ({ atCommit: (checks.get(id) ?? NO_RESULT).state }));
-    return { checks: ids, requirement: row.id, state: statementState(states) };
+    return {
+      checks: ids,
+      pending: ids.some((id) => pending.has(id)),
+      requirement: row.id,
+      state: statementState(states),
+    };
   });
   const elsewhere = new Map<string, string[]>();
   const loose: string[] = [];
-  for (const id of checks.keys()) {
+  for (const { id } of checkRows) {
     const outside = (tree.rows.get(id)?.node.serves ?? []).filter(
       (address) => !tree.byAddress.has(address)
     );

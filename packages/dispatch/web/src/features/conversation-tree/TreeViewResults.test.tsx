@@ -250,32 +250,36 @@ const CHILD_CHECK = "6b1e4d27-9c35-4a80-b2f6-3d8e1c5a7f94";
 
 const CHILD_ROW = rowIdOf("check", CHILD_CHECK);
 
-function withChildCheck(): ConversationNode[] {
-  const nodes = viewNodes();
-  const served = nodes.find((node) => node.id === VIEW_IDS.r3) ?? null;
-  return [
-    ...nodes,
-    treeNode(
-      {
-        attributes: { negative_control: "the rows stand at the root.", when: "before_merge" },
-        id: CHILD_CHECK,
-        issue: CHILD,
-        kind: "check",
-        made_at: "2026-12-22T11:00:00Z",
-        serves: [`dispatch://requirement/${VIEW_IDS.r3}`],
-        state: "settled",
-        text: "The child issue's row test reads the outline at 800 px.",
-      },
-      served
-    ),
-  ];
+function childCheckNode(issue: string, id: string): ConversationNode {
+  const served = viewNodes().find((node) => node.id === VIEW_IDS.r3) ?? null;
+  return treeNode(
+    {
+      attributes: { negative_control: "the rows stand at the root.", when: "before_merge" },
+      id,
+      issue,
+      kind: "check",
+      made_at: "2026-12-22T11:00:00Z",
+      serves: [`dispatch://requirement/${VIEW_IDS.r3}`],
+      state: "settled",
+      text: "The child issue's row test reads the outline at 800 px.",
+    },
+    served
+  );
 }
 
-function childAnswer(results: readonly CheckResult[]): IssueCheckResults {
-  const ref = `dispatch://check/${CHILD_CHECK}`;
+function withChildCheck(): ConversationNode[] {
+  return [...viewNodes(), childCheckNode(CHILD, CHILD_CHECK)];
+}
+
+function childAnswer(
+  results: readonly CheckResult[],
+  issue = CHILD,
+  id = CHILD_CHECK
+): IssueCheckResults {
+  const ref = `dispatch://check/${id}`;
   return {
-    checks: [{ ...checkBlock(results), block_id: ref, issue_key: CHILD, ref }],
-    issue: CHILD,
+    checks: [{ ...checkBlock(results), artifact_id: "", block_id: ref, issue_key: issue, ref }],
+    issue,
     verification_artifact_id: "",
   };
 }
@@ -347,6 +351,136 @@ test("Spec reads the standing of a child issue's check too, and the statement it
       ).toBe("met")
     );
     expect(keysRead(drawn.read)).toEqual([KEY, CHILD].sort());
+  } finally {
+    drawn.restore();
+  }
+});
+
+const LATER = "CORE-3";
+
+const LATER_CHECK = "0d7c2f9a-41e8-4b6d-9a35-c8e27f1b4d60";
+
+test("once Verification is drawn, a new read of a child issue's standing keeps the view and the check's state while it is out, and a check of another child issue takes its state when that issue answers", async () => {
+  let child = Promise.resolve(childAnswer([PASSED]));
+  const later = Promise.withResolvers<IssueCheckResults>();
+  const drawn = drawTab(
+    (key) => (key === LATER ? later.promise : answers(() => child)(key)),
+    undefined,
+    "verification",
+    withChildCheck()
+  );
+  const statementState = () =>
+    drawn
+      .view()
+      ?.querySelector(`[data-view-requirement="${VIEW_ROWS.r3}"]`)
+      ?.getAttribute("data-view-statement-state");
+  try {
+    await waitFor(() => expect(checkStateIn(drawn.view(), CHILD_ROW)).toBe("passed"));
+    const view = drawn.view();
+    const again = Promise.withResolvers<IssueCheckResults>();
+    child = again.promise;
+    await act(async () => {
+      void drawn.client.refetchQueries({ queryKey: ["issue", CHILD] });
+    });
+    await waitFor(() =>
+      expect(keysRead(drawn.read).filter((key) => key === CHILD)).toHaveLength(2)
+    );
+    expect(drawn.view(), "the view was drawn again for a read of what it shows").toBe(view);
+    expect(checkStateIn(view, CHILD_ROW)).toBe("passed");
+    await act(async () => {
+      again.resolve(childAnswer([PASSED]));
+    });
+    await act(async () => {
+      drawn.client.setQueryData(conversationTreeKey(KEY), {
+        pageParams: [null],
+        pages: [conversationPage([...withChildCheck(), childCheckNode(LATER, LATER_CHECK)])],
+      });
+    });
+    const laterRow = rowIdOf("check", LATER_CHECK);
+    await waitFor(() => expect(keysRead(drawn.read)).toContain(LATER));
+    expect(drawn.view(), "a check of another child issue blanked the view").toBe(view);
+    expect(view?.querySelector(`[data-view-check="${laterRow}"]`)).not.toBeNull();
+    expect(checkStateIn(view, laterRow), "a state before its issue answered").toBeUndefined();
+    expect(checkStateIn(view, CHILD_ROW)).toBe("passed");
+    expect(statementState(), "the statement took a state before every check was read").toBe("");
+    await act(async () => {
+      later.resolve(childAnswer([PASSED], LATER, LATER_CHECK));
+    });
+    await waitFor(() => expect(checkStateIn(view, laterRow)).toBe("passed"));
+    expect(statementState()).toBe("met");
+    expect(drawn.view()).toBe(view);
+  } finally {
+    drawn.restore();
+  }
+});
+
+test("Spec draws every statement and its state while a child issue's standing is out; only the statement the child's check serves holds back its state, in the same line, until that read answers", async () => {
+  const { promise, resolve: answer } = Promise.withResolvers<IssueCheckResults>();
+  const drawn = drawTab(
+    answers(() => promise),
+    undefined,
+    "spec",
+    withChildCheck()
+  );
+  const count = (row: string) =>
+    drawn.view()?.querySelector(`[data-view-requirement="${row}"] [data-view-check-count]`);
+  try {
+    await waitFor(() =>
+      expect(count(VIEW_ROWS.r1)?.textContent).toBe(
+        `${VIEW_WORDS.checkCount(1)} · ${VIEW_WORDS.statementStates.met} · ${TREE_WORDS.waits}`
+      )
+    );
+    expect(keysRead(drawn.read)).toEqual([KEY, CHILD].sort());
+    expect(count(VIEW_ROWS.r2)?.textContent).toBe(
+      `${VIEW_WORDS.checkCount(1)} · ${VIEW_WORDS.statementStates.met}`
+    );
+    const held = count(VIEW_ROWS.r3);
+    expect(held?.textContent, "the statement the child's check serves told a state").toBe(
+      VIEW_WORDS.checkCount(1)
+    );
+    await act(async () => {
+      answer(childAnswer([PASSED]));
+    });
+    await waitFor(() =>
+      expect(count(VIEW_ROWS.r3)?.textContent).toStartWith(
+        `${VIEW_WORDS.checkCount(1)} · ${VIEW_WORDS.statementStates.met}`
+      )
+    );
+    expect(count(VIEW_ROWS.r3), "the count line moved").toBe(held);
+  } finally {
+    drawn.restore();
+  }
+});
+
+test("when one results read is refused and another fails, the line offers Retry, and Retry reads again only the read a second try can help", async () => {
+  const refused = new ApiError(403, { code: "FORBIDDEN", error: "no reads of this issue" });
+  let fail = true;
+  const drawn = drawTab(
+    async (key) => {
+      if (key === KEY) throw refused;
+      if (fail) throw new Error("the child issue's results read failed");
+      return childAnswer([PASSED]);
+    },
+    { ...APP_QUERY_DEFAULTS, retry: false },
+    "verification",
+    withChildCheck()
+  );
+  try {
+    await waitFor(() =>
+      expect(drawn.view()?.querySelector("[data-view-results-failed]")?.textContent).toContain(
+        VIEW_WORDS.resultsFailed
+      )
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fail = false;
+    await userEvent.setup().click(retry);
+    await waitFor(() =>
+      expect(keysRead(drawn.read).filter((key) => key === CHILD)).toHaveLength(2)
+    );
+    expect(
+      keysRead(drawn.read).filter((key) => key === KEY),
+      "Retry read the refused issue again"
+    ).toHaveLength(1);
   } finally {
     drawn.restore();
   }

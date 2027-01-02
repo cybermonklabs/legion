@@ -623,8 +623,18 @@ test("a check of a child issue reads its state and results from that issue's rea
       ],
     ],
   ]);
+  const childPass = result("child", "pass", OTHER, "2026-12-23T10:00:00Z", {
+    commit_stands: { answer: "at_basis" },
+  } as Partial<CheckResult>);
   const history = spyOn(api, "getIssueResults").mockResolvedValue({
-    checks: [],
+    checks: [
+      block(
+        12,
+        [childPass, result("child-earlier", "fail", OTHER, "2026-12-22T10:00:00Z")],
+        { answer: "yes" },
+        { issue_key: CHILD }
+      ),
+    ],
     issue: CHILD,
     verification_artifact_id: "",
   });
@@ -644,6 +654,13 @@ test("a check of a child issue reads its state and results from that issue's rea
     await userEvent.setup().click(view.part(`${inRow("check", 12)} [data-view-earlier]`));
     await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
     expect(history.mock.calls[0]?.[0], "the issue read for the earlier results").toBe(CHILD);
+    await waitFor(() =>
+      expect(
+        view.page.container.querySelector(
+          `${inRow("check", 12)} [data-view-result="child-earlier"]`
+        )
+      ).not.toBeNull()
+    );
   } finally {
     view.page.unmount();
     history.mockRestore();

@@ -1,6 +1,7 @@
 import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { type QueryObserverResult, useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { canReadAgain } from "../../api/client";
 import { standingResultsQuery } from "../../api/queries";
 import type { AssembledTree } from "./assemble";
 import { type ChildChecks, stands } from "./views/tree-views";
@@ -8,7 +9,7 @@ import { type ChildChecks, stands } from "./views/tree-views";
 export interface ChildStanding {
   readonly checks: ChildChecks | undefined;
   readonly pending: boolean;
-  readonly error: Error | undefined;
+  readonly errors: readonly Error[];
   readonly retry: () => void;
 }
 
@@ -56,24 +57,22 @@ export function useChildStanding(
     queries: issues.map((issue) => ({ ...standingResultsQuery(issue, true), enabled })),
   });
   return useMemo(() => {
-    const checks = new Map<string, readonly CheckBlock[] | "unread">();
-    const failed: ChildRead[] = [];
-    let pending = false;
+    const checks = new Map<string, readonly CheckBlock[] | "unread" | "pending">();
+    const failed: (ChildRead & { readonly error: Error })[] = [];
     for (const [at, read] of results.entries()) {
       const issue = issues[at];
       if (issue === undefined) continue;
       if (read.error !== null) {
         checks.set(issue, "unread");
-        failed.push(read);
-      } else if (read.checks === undefined) pending = true;
-      else checks.set(issue, read.checks);
+        failed.push({ ...read, error: read.error });
+      } else checks.set(issue, read.checks ?? "pending");
     }
     return {
       checks: issues.length === 0 ? undefined : checks,
-      error: failed[0]?.error ?? undefined,
-      pending,
+      errors: failed.map((read) => read.error),
+      pending: [...checks.values()].includes("pending"),
       retry: () => {
-        for (const read of failed) void read.refetch();
+        for (const read of failed) if (canReadAgain(read.error)) void read.refetch();
       },
     };
   }, [issues, results]);
