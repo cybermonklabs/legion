@@ -45,6 +45,7 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
+        "body_arms_test.go",
         "call_test.go",
         "declared_test.go",
         "document_members_test.go",

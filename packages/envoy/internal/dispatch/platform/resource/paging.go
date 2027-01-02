@@ -71,6 +71,8 @@ func (paging Paging) Open(page *keyset.Page, members ...string) (PlacePage, erro
 		return PlacePage{}, errors.New("the list names no order: PagedBy makes its paging")
 	case page == nil:
 		return PlacePage{}, errors.New("the server opened no page for the request: the policy of the list states the Orders of its paging")
+	case !page.OpenedIn(paging.order):
+		return PlacePage{}, fmt.Errorf("the server opened the page in another order than %s: the policy of the list states the Orders of another paging", paging.order.Name)
 	}
 	opened := *page
 	switch {
