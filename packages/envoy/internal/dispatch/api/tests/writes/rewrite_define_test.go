@@ -2890,10 +2890,10 @@ func TestARewriteThatConflictsRecordsOnlyTheRequestThatStarts(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{TestHooks: true})
 			askID := rig.Ask(apitest.RewriteQuestion)
-			path := "/api/v2/asks/" + askID + "/rewrites"
-			apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, conflict.attempts, store.BeforeStatement, "insert into ask_rewrites")
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice")
-			if attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path); response.Code != conflict.status || len(attempts) != conflict.runs {
+			path := "/api/v2/asks/" + askID + "/rewrite"
+			apitest.ArmConflict(t, rig.Handler, http.MethodPut, path, conflict.attempts, store.BeforeStatement, "insert into ask_rewrites")
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, path, nil, "alice")
+			if attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPut, path); response.Code != conflict.status || len(attempts) != conflict.runs {
 				t.Fatalf("the Rewrite answered %d %s after %+v, want %d from attempt %d", response.Code, response.Body.String(), attempts, conflict.status, conflict.runs)
 			}
 			if conflict.recorded == 1 {
@@ -3685,45 +3685,6 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 	}
 	if response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "agent-token"); response.Code != http.StatusForbidden {
 		t.Fatalf("an agent's read of the definitions: %d, want 403", response.Code)
-	}
-}
-
-// GET /me/definitions pages the caller's definitions, the newest first: limit of them from offset,
-// total counting every one, and a page past the last one empty with the total still counted.
-func TestTheCallersDefinitionsArePaged(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewRewriteRig(t, []string{"btw"})
-	var document string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select id::text from artifacts where issue_key = $1 and is_primary`, rig.Issue).Scan(&document); err != nil {
-		t.Fatal(err)
-	}
-	var newestFirst []string
-	for _, words := range []string{"store", "held", "texts"} {
-		newestFirst = append([]string{rig.Define("alice", map[string]any{"document": document, "words": []string{words}}).ID}, newestFirst...)
-	}
-	list := func(query string) core.PageForTest[graphkit.DefinitionReadForTest] {
-		t.Helper()
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions?"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("alice's definitions ?%s: %d %s", query, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[core.PageForTest[graphkit.DefinitionReadForTest]](t, response)
-	}
-	ids := func(p core.PageForTest[graphkit.DefinitionReadForTest]) []string {
-		var listed []string
-		for _, read := range p.Items {
-			listed = append(listed, read.ID)
-		}
-		return listed
-	}
-	if first := list("limit=2"); !slices.Equal(ids(first), newestFirst[:2]) || first.Total != 3 || first.Limit != 2 || first.Offset != 0 {
-		t.Errorf("the first page = %v total %d limit %d offset %d, want %v of 3 at limit 2 offset 0", ids(first), first.Total, first.Limit, first.Offset, newestFirst[:2])
-	}
-	if second := list("limit=2&offset=2"); !slices.Equal(ids(second), newestFirst[2:]) || second.Total != 3 || second.Offset != 2 {
-		t.Errorf("the second page = %v total %d offset %d, want %v of 3 at offset 2", ids(second), second.Total, second.Offset, newestFirst[2:])
-	}
-	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Offset != 5 {
-		t.Errorf("a page past the last = %+v, want no item, total 3 and offset 5", past)
 	}
 }
 

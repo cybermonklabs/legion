@@ -301,7 +301,6 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 				"/api/v1/asks/a0000002/followers",
 				"/api/v2/asks/a0000002",
 				"/api/v2/asks/a0000002/rewrite",
-				"/api/v2/asks/a0000002/rewrites/stream",
 				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
 				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
 				"/api/v1/references/questions?kind=ask&id=a0000002",

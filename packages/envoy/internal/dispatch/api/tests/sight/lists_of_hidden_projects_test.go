@@ -671,7 +671,6 @@ func TestAReadOfDefinitionsDoesNotMixOldAccessWithNewRows(t *testing.T) {
 	}{
 		{"/api/v2/definitions", http.StatusOK, `{"items":[],"total":0}`},
 		{"/api/v2/definitions?limit=0", http.StatusOK, `{"items":[],"total":0}`},
-		{"/api/v2/me/definitions", http.StatusOK, `"total":0`},
 		{"/api/v2/definitions/" + id, http.StatusNotFound, `"DEFINITION_NOT_FOUND"`},
 	} {
 		t.Run(read.path, func(t *testing.T) {
@@ -702,55 +701,50 @@ func TestAReadOfDefinitionsDoesNotMixOldAccessWithNewRows(t *testing.T) {
 func TestAStreamOfADefinitionDoesNotMixOldAccessWithANewDraft(t *testing.T) {
 	t.Parallel()
 	const project = "WORDS"
-	for _, suffix := range []string{"", "/stream"} {
-		t.Run("/api/v2/definitions/{id}"+suffix, func(t *testing.T) {
-			t.Parallel()
-			id := uuid.NewString()
-			database := storetest.Open(t)
-			commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
-			reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
-			writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-			apitest.CreateTestProject(t, writer, project)
-			document := apitest.UploadDocument(t, writer, "/api/v1/projects/"+project, "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
-			apitest.SeedExec(t, database, "bob's running definition", `
-				insert into definitions (id, person, artifact_id, project, words, attempts, started_at, heartbeat_at, draft)
-				values ($1, 'bob', $2, $3, array['handbook'], 1, now(), now() + interval '1 hour', '{"definitions": ["before"]}')`,
-				id, document, project)
-			server := httptest.NewServer(reader)
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-			defer cancel()
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/definitions/"+id+suffix, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			request.Header.Set("X-Dispatch-User", "bob")
-			request.Header.Set("Accept", "text/event-stream")
-			response, err := server.Client().Do(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			sent, armed := "", false
-			lines := bufio.NewScanner(response.Body)
-			for lines.Scan() {
-				sent += lines.Text() + "\n"
-				if armed || !strings.Contains(sent, "before") {
-					continue
-				}
-				armed = true
-				commits.Arm(func() {
-					makePrivate(t, database, deps, project)
-					apitest.SeedExec(t, database, "a draft written once the project is private",
-						`update definitions set draft = '{"definitions": ["afterwards"]}' where id = $1`, id)
-				})
-			}
-			if err := lines.Err(); err != nil || !commits.Fired() {
-				t.Fatalf("the stream did not end once the project became private between its reads: %v, %d %q", err, response.StatusCode, sent)
-			}
-			if strings.Contains(sent, "afterwards") {
-				t.Errorf("the stream sent its reader a draft that was written after they lost the project: %q", sent)
-			}
+	id := uuid.NewString()
+	database := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+	reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
+	writer, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.CreateTestProject(t, writer, project)
+	document := apitest.UploadDocument(t, writer, "/api/v1/projects/"+project, "brief.md", "# Brief\n\nThe handbook holds the rules.\n").Artifact.ID
+	apitest.SeedExec(t, database, "bob's running definition", `
+		insert into definitions (id, person, artifact_id, project, words, attempts, started_at, heartbeat_at, draft)
+		values ($1, 'bob', $2, $3, array['handbook'], 1, now(), now() + interval '1 hour', '{"definitions": ["before"]}')`,
+		id, document, project)
+	server := httptest.NewServer(reader)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/definitions/"+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", "bob")
+	request.Header.Set("Accept", "text/event-stream")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	sent, armed := "", false
+	lines := bufio.NewScanner(response.Body)
+	for lines.Scan() {
+		sent += lines.Text() + "\n"
+		if armed || !strings.Contains(sent, "before") {
+			continue
+		}
+		armed = true
+		commits.Arm(func() {
+			makePrivate(t, database, deps, project)
+			apitest.SeedExec(t, database, "a draft written once the project is private",
+				`update definitions set draft = '{"definitions": ["afterwards"]}' where id = $1`, id)
 		})
+	}
+	if err := lines.Err(); err != nil || !commits.Fired() {
+		t.Fatalf("the stream did not end once the project became private between its reads: %v, %d %q", err, response.StatusCode, sent)
+	}
+	if strings.Contains(sent, "afterwards") {
+		t.Errorf("the stream sent its reader a draft that was written after they lost the project: %q", sent)
 	}
 }

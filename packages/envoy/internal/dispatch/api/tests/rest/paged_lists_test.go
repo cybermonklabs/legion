@@ -115,7 +115,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/machine-logins",
 	"/api/v2/me/agent-tokens",
 	"/api/v2/me/answers",
-	"/api/v2/me/definitions",
 	"/api/v2/me/marks",
 	"/api/v2/me/reviews",
 	"/api/v2/me/signins",

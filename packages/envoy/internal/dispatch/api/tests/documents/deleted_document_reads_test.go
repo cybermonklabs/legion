@@ -215,9 +215,8 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	}
 	for _, tt := range subjects {
 		t.Run(tt.name, func(t *testing.T) {
-			const definitions = "/api/v2/definitions"
 			id := rig.Define("alice", tt.input).ID
-			path := definitions + "/" + id + "/stream"
+			path := "/api/v2/definitions/" + id
 			writeDraft := func(meaning string) {
 				t.Helper()
 				_, err := rig.Database.Pool.Exec(t.Context(), `update definitions set finished_at = null, heartbeat_at = now(),
@@ -236,13 +235,14 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 			defer cancel()
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
+			apitest.Accepting(apitest.EventStream, request)
 			rig.Handler.ServeHTTP(stream, request)
 			if body := stream.Body.String(); !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after soft deletion") {
 				t.Errorf("the open stream must stop showing drafts after soft deletion, got %q", body)
 			}
 			apitest.RequireDeletedAnswer(t, "the text route refuses the document",
 				apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+tt.document+"?include=text", nil, "alice"))
-			fresh := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
+			fresh := apitest.StreamRequest(t, rig.Handler, path, "alice")
 			apitest.WantStatus(t, "a new stream refuses the deleted document", fresh, http.StatusNotFound)
 		})
 		apitest.UnmarkDeleted(t, rig.Database, tt.document)
