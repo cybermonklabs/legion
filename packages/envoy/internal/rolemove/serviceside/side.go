@@ -2,6 +2,8 @@
 // sends. It also has the two stores of the groups' records.
 //
 // It asks the leader of each stream, and keeps no watch and no consumer. A reading goes on from where the last one ended.
+// "No message found" is what a former leader says too, and a leader passes over a message that it cannot read. So a
+// reading looks for what the mover wrote last, and compares the rest with the leader's list.
 package serviceside
 
 import (
@@ -93,6 +95,10 @@ func ofSide(at rolemove.Store) bool {
 }
 
 // Read says what role mail and the leases hold of the group. A reading that its time cuts off goes on in the next.
+//
+// A copy that nobody can read has the number 1, since its own is unknown: an end that names a lower number still counts
+// for the copy (rolelease.Outcome.EndFor). An outcome that nobody can read counts as none. Its message goes along then
+// and can come twice, and else the group would stand still until the value is gone.
 func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	s.mu.Lock()
 	defer s.mu.Unlock()

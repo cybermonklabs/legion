@@ -31,7 +31,7 @@ var (
 	number   = topology.RoleMailStreamOf(reviewer.Project, reviewer.Name)
 	mailAt   = rolemove.Store{Kind: rolemove.StoreMailbox, Number: uint8(number)}
 	leasesAt = rolemove.Store{Kind: rolemove.StoreLeases}
-	noon     = time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	noon     = time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	moved    = rolelease.CopyRecord{
 		Origin: "notifications.role.ACME.reviewer", Digest: strings.Repeat("ab", 32), Mentions: rolelease.Mentions{Projects: []string{"ACME"}, Placed: true},
 		From: rolelease.Sender{Kind: rolelease.CallerSession, Session: "ses_sender"}, NoticeTo: "notifications.envoy.notice.ACME.ses_sender",
@@ -39,7 +39,6 @@ var (
 	}
 )
 
-// leaderFault changes what one question to a leader is answered.
 type leaderFault func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error)
 
 type fixture struct {
@@ -440,10 +439,11 @@ func TestAReadingWaitsForTheCutoffsThatItIsAskedFor(t *testing.T) {
 			own := f.cut(at, 7, 0)
 			f.copies(f.cut(mailAt, 8, map[rolemove.Store]uint64{mailAt: own.Revision}[at]), "a")
 			own.Revision = map[rolemove.Store]uint64{mailAt: own.Revision + 1, leasesAt: own.Revision}[at]
+			asks := "$JS.API.STREAM.MSG.GET." + map[rolemove.Store]string{mailAt: number.Name(), leasesAt: "KV_" + bus.RoleLeasesBucket}[at]
 			var former atomic.Int64
 			former.Store(1 << 30)
 			var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
-				if strings.Contains(message.Subject, "MSG.GET") && former.Add(-1) >= 0 {
+				if message.Subject == asks && former.Add(-1) >= 0 {
 					return noMessageFound(), nil
 				}
 				return ask(ctx, message)
@@ -456,7 +456,6 @@ func TestAReadingWaitsForTheCutoffsThatItIsAskedFor(t *testing.T) {
 	}
 }
 
-// hides has a leader that lists the message on subject and cannot read it.
 func (f *fixture) hides(subject string) {
 	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
 		var question struct {

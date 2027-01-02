@@ -24,7 +24,6 @@ func wrongSide(what string) rolemove.WriteResult {
 	return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureWrongSide, Cause: "the role service's side takes no " + what}
 }
 
-// condition is the subject under which at keeps the last value of this group's cutoff.
 func (s *Side) condition(at rolemove.Store, revision uint64) bus.LastOn {
 	if at.Kind == rolemove.StoreLeases {
 		return bus.LastOn{Subject: leaseSubjects + contracts.CutoffKey(s.group), Sequence: revision}
@@ -51,7 +50,8 @@ func (s *Side) WriteCutoff(ctx context.Context, write rolemove.CutoffWrite) role
 }
 
 // WriteCopy stores a copy in the role's mail. A stream of role mail takes one message for each subject, so it refuses a
-// copy that stands there already.
+// copy that stands there already. The id that the sender gave goes into a header, since the text of a message that was
+// never an envelope names another id, or none.
 func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove.WriteResult {
 	m := write.Message
 	number := topology.RoleMailStreamOf(m.Role.Project, m.Role.Name)

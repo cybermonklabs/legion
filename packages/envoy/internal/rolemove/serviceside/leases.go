@@ -25,7 +25,6 @@ func isRecord(value []byte) bool {
 	return json.Unmarshal(value, &record) == nil && record.V != nil
 }
 
-// leaseOf is the lease in the newest good value, as the role service reads it. It is false if nobody has a record there.
 func leaseOf(role rolelease.Role, values []atleader.Found) (rolelease.Lease, bool, error) {
 	for _, f := range slices.Backward(values) {
 		switch {

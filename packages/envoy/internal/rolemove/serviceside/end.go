@@ -28,6 +28,10 @@ const (
 // then: an outcome that names the end is not ended again, so nobody would hear of it after a stop in between. What it
 // tells has fixed ids, so a repeat tells nobody twice. The first end stands, since the write is conditional on the outcome
 // that was read.
+//
+// The holder's letter names the role, so for a project that is not public it lies under the project, as a sender's notice
+// does. The letter to a session that sent the message has words of its own, since the one for an expiry says that the
+// message waited for 72 hours.
 func (s *Side) EndUnread(ctx context.Context, unread rolemove.Unreadable) rolemove.WriteResult {
 	notSent := func(err error) rolemove.WriteResult { return atleader.Refused("nothing was written: " + err.Error()) }
 	if unread.Store.Kind != rolemove.StoreMailbox || !ofSide(unread.Store) || unread.StoredID == "" || unread.Sequence == 0 {
@@ -128,8 +132,6 @@ func (s *Side) letters(unread rolemove.Unreadable, noted noted, holder string, n
 	return letters, nil
 }
 
-// holdersSubject is where the holder hears. The letter names the role, so for a project that is not public it lies under
-// the project, as the notice of a sender does.
 func (s *Side) holdersSubject(role rolelease.Role, holder string) string {
 	if role.Project == contracts.NoProject || s.public(role.Project) == rolelease.Yes {
 		return contracts.AgentTopicPrefix + holder
@@ -137,8 +139,6 @@ func (s *Side) holdersSubject(role rolelease.Role, holder string) string {
 	return strings.Replace(bus.RoleNoticeSubjects, "*.*", role.Project+"."+holder, 1)
 }
 
-// sendersLetter tells the sender. Dispatch and a daemon read the same form as for each other end. The letter of a session
-// has words of its own, since the one for an expiry says that the message waited for 72 hours.
 func sendersLetter(unread rolemove.Unreadable, noted noted, notice rolelease.Notice, now time.Time) ([]byte, error) {
 	sent := noted.outcome.Sent
 	eventID := noted.outcome.Answer.EventID

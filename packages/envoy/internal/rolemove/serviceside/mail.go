@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// idHeader has the id that the sender gave to a message that a mover copied. The text of one that was never an envelope
-// names another id, or none.
 const idHeader = "Envoy-Role-Message-Id"
 
-// lowestSequence is the number of a copy that nobody can read, since its own is unknown. An end that names a lower
-// number still counts for the copy (rolelease.Outcome.EndFor).
 const lowestSequence = 1
 
 type mailRead struct {
@@ -43,8 +39,9 @@ func cutoffsIn(number topology.RoleMailStream, group contracts.CutoffGroup) stri
 }
 
 func copyIn(number topology.RoleMailStream, subject string) (role rolelease.Role, id string, ok bool) {
-	parts := strings.Split(strings.TrimPrefix(subject, number.Prefix()), ".")
-	if len(parts) != 3 || contracts.IsRoleMailboxCutoff(subject) {
+	name, under := strings.CutPrefix(subject, number.Prefix())
+	parts := strings.Split(name, ".")
+	if !under || len(parts) != 3 || contracts.IsRoleMailboxCutoff(subject) {
 		return role, "", false
 	}
 	role, err := rolelease.NewRole(parts[0], parts[1])
@@ -111,8 +108,6 @@ func (s *Side) readMail(ctx context.Context, number topology.RoleMailStream, q q
 	return read, s.outcomes(ctx, mailbox, read)
 }
 
-// cutoffValue reads a cutoff as the role service does: each one of a mover was written on a condition, and a text of the
-// server that somebody aimed at the subject was not.
 func cutoffValue(f atleader.Found) rolemove.CutoffValue {
 	said := contracts.ReadCutoff(f.Data)
 	if f.Header.Get(nats.ExpectedLastSubjSeqHdr) == "" {
@@ -155,7 +150,6 @@ func (s *Side) message(f atleader.Found, role rolelease.Role, id string) (m role
 	return m, true, nil
 }
 
-// outcomes asks for the outcome of each message, since the service can end one at any moment before the stop.
 func (s *Side) outcomes(ctx context.Context, mailbox string, read mailRead) error {
 	asks, ctx := errgroup.WithContext(ctx)
 	asks.SetLimit(atOnce)
@@ -187,8 +181,6 @@ type noted struct {
 	spoiled  bool
 }
 
-// outcome is what the service noted of a send. One that nobody can read counts as none: its message goes along then and
-// can come twice, and else the group would stand still until the value is gone.
 func (s *Side) outcome(ctx context.Context, id string) (noted, error) {
 	subject := outcomeSubjects + id
 	f, err := s.ended.Last(ctx, subject)

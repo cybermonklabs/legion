@@ -22,7 +22,8 @@ var (
 	noteKeys   = [2]string{bus.RoleGroupSmall, bus.RoleGroupRest}
 )
 
-// Notes are the two stores of the groups' records.
+// Notes are the two stores of the groups' records. The values of a record are judged as the role service judges them
+// (rolestore), so a record that was deleted is a spoiled one.
 type Notes struct {
 	request atleader.Request
 
@@ -90,8 +91,6 @@ func (n *Notes) saw(store, group int, revision uint64) {
 	n.seen[store][group] = max(n.seen[store][group], revision)
 }
 
-// noteOf judges the values of a record as the role service does (rolestore): the newest good one counts, and a record that
-// was deleted is a spoiled one.
 func noteOf(key string, values []atleader.Found) rolemove.NoteRead {
 	read := rolemove.NoteRead{State: rolemove.ReadFound}
 	if len(values) == 0 {

@@ -12,7 +12,6 @@ import (
 
 const comparisons = 20
 
-// shelf is what the side has read of one stream. Each reading goes on from there.
 type shelf struct {
 	from   atleader.Stream
 	prefix string
@@ -35,11 +34,6 @@ func (s *shelf) newest(subject string) (atleader.Found, bool) {
 	return values[len(values)-1], true
 }
 
-// catchUp reads on until shows is true, and compares what is held with what the leader lists. It returns that list, and
-// the subjects of which the leader gives no message although it lists one.
-//
-// "No message found" ends a reading, but a former leader says it too, and a leader passes over a message that it cannot
-// read. So shows looks for what the mover wrote last, and the list for the rest.
 func (s *shelf) catchUp(ctx context.Context, shows func() bool) (listed atleader.State, lost []string, err error) {
 	for compared := 0; ; {
 		if err := s.readOn(ctx); err != nil {
@@ -93,7 +87,6 @@ func (s *shelf) hold(f atleader.Found) {
 	s.held[f.Subject] = values[max(0, len(values)-s.keeps):]
 }
 
-// differs says why the list cannot be one of the store that was read. It lets go of what the store no longer has.
 func (s *shelf) differs(listed atleader.State) error {
 	if listed.Last < s.last {
 		return fmt.Errorf("the leader of %s ends at message %d, and %d was read", s.from.Name, listed.Last, s.last)
@@ -118,7 +111,6 @@ func (s *shelf) differs(listed atleader.State) error {
 
 var errChanges = errors.New("the store changes while it is read")
 
-// lacking asks once more for each message that is listed and not held. One that came after the reading leaves the list.
 func (s *shelf) lacking(ctx context.Context, listed atleader.State) (lost []string, err error) {
 	for subject, count := range listed.Subjects {
 		if uint64(len(s.held[subject])) == count {

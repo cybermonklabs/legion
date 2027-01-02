@@ -21,7 +21,6 @@ import (
 
 const mailState = "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_"
 
-// before runs act ahead of the first question that asks admits.
 func (f *fixture) before(asks func(message *nats.Msg) bool, act func()) {
 	var done atomic.Bool
 	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {

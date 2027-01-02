@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// answersTo has a server that answers a request on subject with body, and does not carry it out.
 func (f *fixture) answersTo(subject, body string) {
 	before := f.fault.Load()
 	var fault leaderFault = func(ask atleader.Request, ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
