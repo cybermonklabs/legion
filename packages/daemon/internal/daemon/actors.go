@@ -28,8 +28,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
-const actorReplayBound = time.Minute
+const (
+	// actorReplayBound bounds the finish of each create, delete and transition an earlier daemon recorded. It is
+	// longer than the actor runtime's launch bound (2 minutes), within which the launcher of an actor whose resume
+	// Agent Substrate refused may still connect: the refusal counts only once that bound ends.
+	actorReplayBound = 3 * time.Minute
+	// actorReplayRetryFirst is the wait before the replay runs again after a pass that left something, and
+	// actorReplayRetryLongest the longest such wait; each wait doubles the one before.
+	actorReplayRetryFirst   = time.Minute
+	actorReplayRetryLongest = 15 * time.Minute
+)
+
+// actorReplayer is a runtime that finishes what an earlier daemon recorded of its actors and did not end: the actor
+// runtime's ReplayTransitions.
+type actorReplayer interface {
+	ReplayTransitions(ctx context.Context, bound time.Duration) error
+}
+
+// replayActors runs the actor runtime's replay beside the daemon's other work. Its caller starts it once the daemon's
+// API serves, since the worker endpoint that each actor's launcher dials is there and a resume ends only once the
+// actor's launcher connects. Each actor's replay holds only that actor's key lock, and every other step of the actor
+// (a spawn, an operator's request, a delete) finishes the actor's recorded transition first. A pass that leaves a
+// create, a delete or a transition, each of which stays in its record, runs again after a wait that starts at first
+// and doubles up to actorReplayRetryLongest, until a pass leaves none or ctx ends.
+func replayActors(ctx context.Context, rt actorReplayer, bound, first time.Duration, log *slog.Logger) {
+	wait := first
+	for {
+		err := rt.ReplayTransitions(ctx, bound)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		log.Warn("actor runtime: the replay left what an earlier daemon recorded; it runs again", "in", wait, "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, actorReplayRetryLongest)
+	}
+}
 
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
@@ -219,9 +256,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		return nil, err
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
-	// transition left is logged, and the actor's next step finishes it.
-	_ = rt.ReplayTransitions(ctx, actorReplayBound)
+	// serve replays what an earlier daemon recorded once its API, the worker endpoint among it, serves (replayActors).
 	return rt, nil
 }
 

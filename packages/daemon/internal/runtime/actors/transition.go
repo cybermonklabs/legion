@@ -394,13 +394,14 @@ func (r *Runtime) dropLinks(uid string) {
 	}
 }
 
-// ReplayTransitions finishes, at the daemon's start, each create, delete and transition that an earlier daemon
-// recorded and did not end: a create that got no response is sent again, with its recorded request ID, until Agent
-// Substrate answers (createRecorded); the delete of a record intended deleted is sent again, guarded by the record's
-// UID, until Agent Substrate answers, and the record closes once it succeeded or answered NotFound for that UID; a
-// suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once its pod's removal is
-// confirmed. Each record takes its actor's lock and at most bound. A create, delete or transition left is logged and
-// returned; every later step of its actor settles it first.
+// ReplayTransitions finishes, once the daemon serves its worker endpoint and beside its other work, each create,
+// delete and transition that an earlier daemon recorded and did not end: a create that got no response is sent
+// again, with its recorded request ID, until Agent Substrate answers (createRecorded); the delete of a record
+// intended deleted is sent again, guarded by the record's UID, until Agent Substrate answers, and the record closes
+// once it succeeded or answered NotFound for that UID; a suspend or a resume is sent again until Agent Substrate
+// answers; and a rescue ends once its pod's removal is confirmed. Each record takes its actor's lock and at most
+// bound. A create, delete or transition left stays in its record, and is logged and returned; every later step of
+// its actor settles it first.
 func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) error {
 	records, err := r.sleepRecords()
 	if err != nil {

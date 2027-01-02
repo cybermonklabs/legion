@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,10 +31,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	authn "k8s.io/api/authentication/v1"
 	authz "k8s.io/api/authorization/v1"
@@ -782,5 +787,101 @@ func TestAClosedTaskGrantWaitsForAnActorsNativeTaskScope(t *testing.T) {
 	}
 	if waiting, err := check(&scopeEnds{end: true}); waiting != "" || err != nil {
 		t.Fatalf("the check once the launcher says the scope drained = %q, %v; want no wait", waiting, err)
+	}
+}
+
+// heldReplayRuntime is a runtime whose replay holds one actor's resume: it ends only once the actor's
+// launcher reaches the daemon's API server, where the worker endpoint that an actor's launcher dials is
+// served, and the test then releases it.
+type heldReplayRuntime struct {
+	*fake.Runtime
+	endpoint  string
+	reach     time.Duration
+	connected chan struct{}
+	release   chan struct{}
+	replayed  chan error
+	once      sync.Once
+}
+
+func (r *heldReplayRuntime) ReplayTransitions(ctx context.Context, _ time.Duration) error {
+	err := r.resume(ctx)
+	select {
+	case r.replayed <- err:
+	default:
+	}
+	return err
+}
+
+func (r *heldReplayRuntime) resume(ctx context.Context) error {
+	reaching, cancel := context.WithTimeout(ctx, r.reach)
+	defer cancel()
+	for {
+		request, err := http.NewRequestWithContext(reaching, http.MethodGet, r.endpoint, nil)
+		if err != nil {
+			return err
+		}
+		answer, err := http.DefaultClient.Do(request)
+		if err == nil {
+			answer.Body.Close()
+			break
+		}
+		select {
+		case <-reaching.Done():
+			return fmt.Errorf("the held resume's launcher did not reach the daemon's worker endpoint %s within %s: %w", r.endpoint, r.reach, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	r.once.Do(func() { close(r.connected) })
+	select {
+	case <-r.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// The daemon replays what an earlier daemon recorded of its actors in the background, once its API,
+// where the worker endpoint that each actor's launcher dials is served, serves. One actor's resume is
+// held until its launcher connects there, and then held on: meanwhile the daemon serves its API and
+// launches a claim of another issue. Control: the replay called at the runtime's build, before the
+// API serves, as before. Its held resume's launcher never reaches the endpoint, so the replay ends
+// with that error.
+func TestTheDaemonReplaysItsActorsOnceItsWorkerEndpointServesAndServesMeanwhile(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	rt := &heldReplayRuntime{
+		Runtime: fake.NewRuntime(), endpoint: "http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz", reach: 10 * time.Second,
+		connected: make(chan struct{}), release: make(chan struct{}), replayed: make(chan error, 4),
+	}
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+	wait := testwait.Context(t)
+	select {
+	case <-rt.connected:
+	case err := <-rt.replayed:
+		t.Fatalf("the replay ended with %v before its held resume's launcher connected, want it held", err)
+	case <-wait.Done():
+		t.Fatal("the daemon did not start the replay of its actors, or the held resume's launcher did not connect, before testwait.Context ended")
+	}
+
+	token := d.spawn(architect())
+	testwait.Eventually(t, "the launch of a claim of another issue while the replay holds a resume", func() bool {
+		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
+	select {
+	case err := <-rt.replayed:
+		t.Fatalf("the replay ended with %v while the test held its resume, want it still held", err)
+	default:
+	}
+
+	close(rt.release)
+	select {
+	case err := <-rt.replayed:
+		if err != nil {
+			t.Errorf("the released replay = %v, want nil", err)
+		}
+	case <-wait.Done():
+		t.Fatal("the released replay did not end before testwait.Context ended")
 	}
 }
