@@ -194,6 +194,13 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 // it.
 func IsUnnamed(name string) bool { return strings.HasPrefix(name, "struct {") }
 
+// NoComponent reports whether the document holds no component named name of r: that of a struct with no
+// name of its own, or of a type that states its schema in place.
+func NoComponent(r huma.Registry, name string) bool {
+	built := r.TypeFromRef(SchemaPrefix + name)
+	return IsUnnamed(name) || built != nil && inlineSchemaType(built)
+}
+
 // InPlace is schema with each struct that has no name stated where schema holds it, since the
 // document holds no component of one. FinishSchemas has finished r.
 func InPlace(r huma.Registry, schema *huma.Schema) *huma.Schema {

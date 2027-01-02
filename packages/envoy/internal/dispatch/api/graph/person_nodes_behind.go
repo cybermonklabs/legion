@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
@@ -14,7 +15,8 @@ import (
 )
 
 // PersonNodeList is one page of a person's nodes, with their names and how the person is tied to each.
-// Total counts the whole list, and Next is the place behind the page where another one follows.
+// Total counts the whole list, and Next is the place behind the page where another one follows. A comment
+// that stands on no issue and in no project has no page to open at, and is left out of Targets.
 type PersonNodeList struct {
 	Targets   []refs.Target
 	Names     map[refs.Target]refs.TargetName
@@ -30,9 +32,7 @@ type listedPersonNode struct {
 }
 
 func (node listedPersonNode) place() keyset.Place {
-	return keyset.Place{
-		keyset.IntegerValue(node.createdAt.UnixMicro()), keyset.TextValue(node.kind), keyset.TextValue(node.id), keyset.IntegerValue(0),
-	}
+	return ops.PlaceOf(&node.createdAt, node.kind, node.id, 0)
 }
 
 func (node listedPersonNode) target() refs.Target {
@@ -83,7 +83,7 @@ func personNodesKeptBehind(behind, order string) string {
 }
 
 func personNodesHidingBehind(behind, order string) string {
-	return personNodesHidingSources + `, chosen as (
+	return personNodesHidingSources(true) + `, chosen as (
 		select * from (
 			(select * from (
 				select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at
@@ -116,7 +116,7 @@ func personNodesHidingBehind(behind, order string) string {
 
 // ListPersonNodes reads the nodes of a person that page asks for, or those behind the first offset ones where
 // offset is not nil. The list of a person whom the reader credential does not see is empty.
-func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
+func (s *Server) ListPersonNodes(ctx context.Context, credential model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
 	read, err := s.openPersonRead(ctx, credential, login)
 	if err != nil {
 		return PersonNodeList{}, err
@@ -141,8 +141,14 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Acto
 		list.Targets = append(list.Targets, node.target())
 		list.Relations[node.target()] = node.relations
 	}
-	list.Names, err = refs.TargetNamesInScope(ctx, read.tx, who, list.Targets, s.Deps.Origins)
-	return list, err
+	if list.Names, err = refs.TargetNamesInScope(ctx, read.tx, read.reader, list.Targets, s.Deps.Origins); err != nil {
+		return PersonNodeList{}, err
+	}
+	list.Targets = slices.DeleteFunc(list.Targets, func(target refs.Target) bool {
+		node := list.Names[target].Node
+		return target.Kind == graphstore.KindComment && node.IssueKey == nil && node.Project == ""
+	})
+	return list, nil
 }
 
 func (s *Server) personNodesBehind(ctx context.Context, read personRead, projects []string, page resource.PlacePage) (nodes []listedPersonNode, total int, err error) {
@@ -173,7 +179,7 @@ func (s *Server) personNodesBehind(ctx context.Context, read personRead, project
 }
 
 func (s *Server) personNodesFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]listedPersonNode, int, error) {
-	rows, total, err := s.personRowsFrom(ctx, read, projects, limit, offset)
+	rows, total, err := s.personRowsFrom(ctx, read, true, projects, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}

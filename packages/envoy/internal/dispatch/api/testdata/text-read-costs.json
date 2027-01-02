@@ -1961,12 +1961,12 @@
   },
   "GET /api/v2/nodes [a person] trees": {
     "cold": {
-      "statements": 6,
-      "round_trips": 10
+      "statements": 8,
+      "round_trips": 14
     },
     "warm": {
-      "statements": 6,
-      "round_trips": 6
+      "statements": 8,
+      "round_trips": 8
     }
   },
   "GET /api/v2/reference-targets trees": {

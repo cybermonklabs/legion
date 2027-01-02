@@ -66,7 +66,7 @@ func TestANodeListPagesPastTheNodesThatItsReaderMayNotSee(t *testing.T) {
 	rig := testserver.NewReasoningRig(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
-	testserver.SeedMember(t, rig.Database, rig.Deps, "erin", "restricted", "RSN")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", "RSN")
 
 	type node struct{ kind, id string }
 	var constraints, lenses, findings, risks, comments, decisions [3]node
@@ -106,12 +106,12 @@ func TestANodeListPagesPastTheNodesThatItsReaderMayNotSee(t *testing.T) {
 		readers             []string
 		nodes               [3]node
 	}{
-		{"constraints", issue + "&kind=constraint", "alice", []string{"bob", "erin"}, constraints},
-		{"lenses", issue + "&kind=lens", "alice", []string{"bob", "erin"}, lenses},
-		{"findings", issue + "&kind=finding", "alice", []string{"bob", "erin"}, findings},
-		{"risks", issue + "&kind=risk", "alice", []string{"bob", "erin"}, risks},
-		{"decisions", issue + "&kind=decision", "alice", []string{"bob", "erin"}, decisions},
-		{"proposed nodes", issue + "&state=proposed", "alice", []string{"bob", "erin"}, constraints},
+		{"constraints", issue + "&kind=constraint", "alice", []string{"bob", apitest.AccessRestricted}, constraints},
+		{"lenses", issue + "&kind=lens", "alice", []string{"bob", apitest.AccessRestricted}, lenses},
+		{"findings", issue + "&kind=finding", "alice", []string{"bob", apitest.AccessRestricted}, findings},
+		{"risks", issue + "&kind=risk", "alice", []string{"bob", apitest.AccessRestricted}, risks},
+		{"decisions", issue + "&kind=decision", "alice", []string{"bob", apitest.AccessRestricted}, decisions},
+		{"proposed nodes", issue + "&state=proposed", "alice", []string{"bob", apitest.AccessRestricted}, constraints},
 		{"lenses on a block", "on=" + url.QueryEscape(rig.Paragraph), "alice", []string{"bob"}, lenses},
 		{"a person's nodes", "person=dave", "dave", []string{"bob"}, comments},
 	} {
@@ -201,18 +201,18 @@ func TestALimitedMemberAsksForNodesByAnIssueAlone(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "full", "")
-	testserver.SeedMember(t, rig.Database, rig.Deps, "erin", "restricted", "RSN")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", "RSN")
 	spec, nothing := url.QueryEscape(rig.Spec), url.QueryEscape("dispatch://RSN-404/spec")
 	for _, asked := range []struct{ query, today string }{
 		{"ref=" + spec, "/api/v2/reference-targets?ref=" + spec},
 		{"ref=" + nothing, "/api/v2/reference-targets?ref=" + nothing},
 		{"on=" + spec, "/api/v2/lenses?on=" + spec},
 		{"on=" + nothing, "/api/v2/lenses?on=" + nothing},
-		{"person=erin", "/api/v1/people/erin/nodes"},
+		{"person=" + apitest.AccessRestricted, "/api/v1/people/" + apitest.AccessRestricted + "/nodes"},
 		{"person=nobody-at-all", "/api/v1/people/nobody-at-all/nodes"},
 	} {
-		today := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, asked.today, nil, "erin")
-		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+asked.query, nil, "erin")
+		today := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, asked.today, nil, apitest.AccessRestricted)
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+asked.query, nil, apitest.AccessRestricted)
 		if answer.Code != http.StatusForbidden || apitest.ResponseCode(t, answer) != "RESTRICTED_MEMBER" ||
 			today.Code != answer.Code || apitest.ResponseCode(t, today) != "RESTRICTED_MEMBER" {
 			t.Errorf("a limited member reads /api/v2/nodes?%s as %d %s, and %s as %d %s; want 403 RESTRICTED_MEMBER of both",
@@ -220,7 +220,7 @@ func TestALimitedMemberAsksForNodesByAnIssueAlone(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"kind=constraint", "kind=decision", "kind=risk", "kind=finding", "kind=lens", "state=proposed"} {
-		nodeListAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?issue="+rig.Issue+"&"+query, nil, "erin"))
+		nodeListAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?issue="+rig.Issue+"&"+query, nil, apitest.AccessRestricted))
 	}
 }
 
@@ -245,7 +245,7 @@ func TestAHiddenIssuesNodesAnswerAsThoseOfNoIssue(t *testing.T) {
 	apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "The issue that everyone sees", "# Spec\n\nA passage.\n")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
-	testserver.SeedMember(t, rig.Database, rig.Deps, "erin", "restricted", "OPEN")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", "OPEN")
 	apitest.SeedExec(t, rig.Database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 	const missing, token = "HIDE-404", "a-token-for-another-project"
 	caller := testserver.NewBrokerCaller(t)
@@ -268,7 +268,7 @@ func TestAHiddenIssuesNodesAnswerAsThoseOfNoIssue(t *testing.T) {
 			name string
 			send func(address string) *httptest.ResponseRecorder
 		}{
-			{"a full member", as("bob")}, {"a limited member", as("erin")},
+			{"a full member", as("bob")}, {"a limited member", as(apitest.AccessRestricted)},
 			{"a token for another project", func(address string) *httptest.ResponseRecorder {
 				return rig.Serve(caller.Presenting(t, http.MethodGet, address, token, nil))
 			}},

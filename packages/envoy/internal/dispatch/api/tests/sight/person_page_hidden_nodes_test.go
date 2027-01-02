@@ -168,7 +168,8 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 		{"frank", "alice", map[string]personPageRow{inPrivate.ID: {kind: "comment", visibility: "project"}}},
 		{"heidi", "alice", nil},
 		{"ivan", "carol", nil},
-		{"ruth", "carol", map[string]personPageRow{unplaced: {kind: "lens", visibility: "project"}}},
+		{"ruth", "carol", nil},
+		{"ruth", "alice", map[string]personPageRow{unplaced: {kind: "lens", visibility: "project"}}},
 	} {
 		if answer := page(shown.person, shown.reader); answer.Code != http.StatusOK {
 			t.Errorf("%s reads the page of %s as %d %s, want 200", shown.reader, shown.person, answer.Code, answer.Body.String())

@@ -24,6 +24,7 @@ type row struct {
 	name   refs.TargetName
 	at     int64
 	asked  *graphkit.NamedTarget
+	holder *ops.Document
 	answer displaymodel.ReferenceTarget
 }
 
@@ -36,13 +37,7 @@ func rowOf(target refs.Target, name refs.TargetName) row {
 
 func (r row) resolved() bool { return r.name.Node.Kind != "" }
 
-func (r row) place() keyset.Place {
-	var created keyset.Value
-	if made := r.name.Node.MadeAt; made != nil {
-		created = keyset.IntegerValue(made.UnixMicro())
-	}
-	return keyset.Place{created, keyset.TextValue(r.kind()), keyset.TextValue(r.id()), keyset.IntegerValue(r.at)}
-}
+func (r row) place() keyset.Place { return ops.PlaceOf(r.name.Node.MadeAt, r.kind(), r.id(), r.at) }
 
 func (r row) kind() string {
 	if r.target.Kind == "" && r.asked != nil {

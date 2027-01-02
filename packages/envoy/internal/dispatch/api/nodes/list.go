@@ -64,7 +64,7 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 		return nil, err
 	}
 	if way != ofIssue {
-		if err := core.FullMemberRefusal("GET /api/v2/nodes is served to no restricted member", *who.Viewer); err != nil {
+		if err := core.FullMemberRefusal("GET /api/v2/nodes answers a restricted member the nodes of an issue alone: ask with issue, not with "+way, *who.Viewer); err != nil {
 			return nil, err
 		}
 	}

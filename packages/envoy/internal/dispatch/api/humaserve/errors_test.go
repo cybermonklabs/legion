@@ -139,6 +139,34 @@ func TestATypedHandlersErrorAnswersAsItsOwnWriterDoes(t *testing.T) {
 	}
 }
 
+// TestATypedRefusalNamesItsInputInAProblem refuses one parameter. The problem form of /api/v2 names it
+// beside the code, and the plain form is the one that the server's own writer writes.
+func TestATypedRefusalNamesItsInputInAProblem(t *testing.T) {
+	t.Parallel()
+	server := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}}
+	refusal := core.InputErrorf("color", apicode.InvalidInput, "color is red or blue")
+	for _, served := range []struct {
+		name, path string
+		mount      *core.Mount
+		input      string
+	}{
+		{"/api/v1", "/api/v1/things", &core.Mount{Version: core.ApiV1}, ""},
+		{"/api/v2", "/api/v2/things", &core.Mount{Version: core.ApiV2}, ""},
+		{"/api/v2 in the problem form", "/api/v2/things", problemMount(), "color"},
+	} {
+		answer := httptest.NewRecorder()
+		mount(t, server, func(_ routing.OperationFacts, next http.Handler) http.Handler { return atMount(served.mount, next) },
+			typedThings(func() error { return refusal })).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, served.path, nil))
+		var got struct{ Code, Error, Input string }
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: decode %q: %v", served.name, answer.Body, err)
+		}
+		if answer.Code != http.StatusBadRequest || got.Error != "color is red or blue" || got.Input != served.input {
+			t.Errorf("%s answered %d %s, want 400 with the input %q", served.name, answer.Code, answer.Body, served.input)
+		}
+	}
+}
+
 // TestAProblemKeepsItsFormFromEachKindOfHandler answers a refusal that states its body whole. The
 // request's line names its code, as it does the code of a refusal that the server's writers write.
 func TestAProblemKeepsItsFormFromEachKindOfHandler(t *testing.T) {

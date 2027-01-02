@@ -171,7 +171,14 @@ func personNodesPageTexts(body string) string {
 
 const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
 
-var personNodesHidingSources = personNodeTies("$7") + `, unlike as (
+// personNodesHidingSources reads the nodes that the reader sees. The list of nodes sets addressed: it leaves out a node
+// whose own address answers the reader nothing.
+func personNodesHidingSources(addressed bool) string {
+	placed := ""
+	if addressed {
+		placed = ` and ` + refs.PlacedClause("n", "$6")
+	}
+	return personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
 	), written as (
 		select c.id::text as id, c.created_at, c.issue_key, c.artifact_id
@@ -197,7 +204,7 @@ var personNodesHidingSources = personNodeTies("$7") + `, unlike as (
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 			where n.state <> '` + graphstore.StateGone + `'
 			  and ` + refs.VisibleRow("n", "$2") + `
-			  and ` + access.StoreNodeClause("n", "$6") + `
+			  and ` + access.StoreNodeClause("n", "$6") + placed + `
 			offset 0
 		) stored
 		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null and ` + access.IssueProjectClause("stored.issue_key", "$6") + `))
@@ -209,8 +216,10 @@ var personNodesHidingSources = personNodeTies("$7") + `, unlike as (
 		left join issues i on i.key = place.issue_key
 		left join artifacts a on a.id = place.artifact_id
 	)`
+}
 
-var personNodesHidingQuery = personNodesHidingSources + `, chosen as (
+func personNodesHidingQuery(addressed bool) string {
+	return personNodesHidingSources(addressed) + `, chosen as (
 		select * from (
 			(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
 			        null::text as stored_state, null::text as stored_visibility, null::text as issue_key
@@ -241,10 +250,12 @@ var personNodesHidingQuery = personNodesHidingSources + `, chosen as (
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
 	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesPageOrder
+}
 
 type personRead struct {
 	tx           pgx.Tx
 	login        string
+	reader       model.Actor
 	seen, viewer any
 	hides        bool
 	sessions     []string
@@ -253,11 +264,10 @@ type personRead struct {
 
 func (s *Server) openPersonRead(ctx context.Context, credential model.Actor, rawLogin string) (read personRead, err error) {
 	read = personRead{login: model.CanonicalLogin(rawLogin), seen: refs.VisibilityArg(credential)}
-	reader, err := s.GraphReader(ctx, credential)
-	if err != nil {
+	if read.reader, err = s.GraphReader(ctx, credential); err != nil {
 		return read, err
 	}
-	viewer, err := refs.ViewerArg(reader)
+	viewer, err := refs.ViewerArg(read.reader)
 	if err != nil {
 		return read, err
 	}
@@ -271,8 +281,8 @@ func (s *Server) openPersonRead(ctx context.Context, credential model.Actor, raw
 		}
 	}()
 	isShown, asked := personPageShownKeptQuery, []any{read.login, read.seen}
-	if read.hides = !access.SeesEveryRow(*reader.Viewer); read.hides {
-		if read.sessions, err = s.seenSessionsOfPerson(ctx, read.tx, read.login, *reader.Viewer); err != nil {
+	if read.hides = !access.SeesEveryRow(*read.reader.Viewer); read.hides {
+		if read.sessions, err = s.seenSessionsOfPerson(ctx, read.tx, read.login, *read.reader.Viewer); err != nil {
 			return read, err
 		}
 		isShown, asked = personPageShownHidingQuery, append(asked, read.viewer, read.sessions)
@@ -294,14 +304,14 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !read.shown {
 		return response, read.login == caller.ID, nil
 	}
-	response.Rows, response.Total, err = s.personRowsFrom(ctx, read, projects, limit, offset)
+	response.Rows, response.Total, err = s.personRowsFrom(ctx, read, false, projects, limit, offset)
 	return response, true, err
 }
 
-func (s *Server) personRowsFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]PersonNode, int, error) {
+func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed bool, projects []string, limit, offset int) ([]PersonNode, int, error) {
 	query, listed := personNodesKeptQuery, []any{read.login, read.seen, limit, offset, projects, read.viewer}
 	if read.hides {
-		query, listed = personNodesHidingQuery, append(listed, read.sessions)
+		query, listed = personNodesHidingQuery(addressed), append(listed, read.sessions)
 	}
 	s.Hooks.BeforePersonPageRows()
 	rows, err := read.tx.Query(ctx, query, listed...)

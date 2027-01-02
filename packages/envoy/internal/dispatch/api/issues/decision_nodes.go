@@ -2,84 +2,117 @@ package issues
 
 import (
 	"context"
+	"strings"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// IssueDecisions are the decisions of one issue, open questions among them, before any of their trees is
-// built.
+// IssueDecisions is one page of the decisions of one issue, open questions among them, before any of their
+// trees is built.
 type IssueDecisions struct {
-	key     string
-	entries []decisionEntry
+	// Nodes is the node of each decision, and the document that holds it.
+	Nodes []DecisionNode
+	// Total counts the whole list, with a decision whose stored words do not parse, which no page holds.
+	Total int
+	Next  *string
+
+	key      string
+	byTarget map[refs.Target]decisionEntry
 }
 
-// ReadIssueDecisions reads every decision of the issue key, or with specMarks those that shaped a block of
-// its spec.
-func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key string, specMarks bool) (IssueDecisions, error) {
-	decisions := IssueDecisions{key: key}
+// DecisionNode is a decision as the graph knows it: Node, and the document that it stands in as the
+// decision says it, nil where no document holds it now.
+type DecisionNode struct {
+	Target   refs.Target
+	Node     model.GraphNode
+	Document *ops.Document
+}
+
+// ReadIssueDecisions reads page of the decisions of the issue key, or with specMarks of those that shaped a
+// block of its spec.
+func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key string, specMarks bool, page keyset.Page) (IssueDecisions, error) {
 	var spec string
 	var err error
 	if specMarks {
 		if spec, err = s.specRefKey(ctx, key); err != nil || spec == "" {
-			return decisions, err
+			return IssueDecisions{}, err
 		}
 	}
-	decisions.entries, _, err = s.readDecisionEntries(ctx, who, key, spec)
-	return decisions, err
-}
-
-// Targets names the node of each decision.
-func (decisions IssueDecisions) Targets() []refs.Target {
-	targets := make([]refs.Target, len(decisions.entries))
-	for index, entry := range decisions.entries {
-		targets[index] = entry.target()
+	decisions := IssueDecisions{key: key, byTarget: map[refs.Target]decisionEntry{}}
+	cut := func(entries []decisionEntry) []decisionEntry {
+		decisions.Total = len(entries)
+		entries, decisions.Next = keyset.Sort(page, entries, decisionEntry.place)
+		return entries
 	}
-	return targets
-}
-
-// NameUnindexed adds to names each decision that they lack, from its own text. It is a block of a document
-// that no block index holds yet, so nothing says when it was made or by whom.
-func (decisions IssueDecisions) NameUnindexed(names map[refs.Target]refs.TargetName, origins text.Origins) {
-	for _, entry := range decisions.entries {
-		target := entry.target()
-		if _, named := names[target]; named {
-			continue
-		}
-		line, _ := refs.Title(entry.Text, origins)
-		names[target] = refs.TargetName{Name: refs.BlockExcerpt(entry.Text, origins), Piece: true, Line: line, LinePiece: true, Node: model.GraphNode{
-			Kind: entry.Node.Kind, ID: entry.Node.ID, Ref: entry.Ref, IssueKey: &decisions.key, State: entry.State,
-		}}
+	chosen := cut
+	if specMarks {
+		chosen = func(entries []decisionEntry) []decisionEntry { return entries }
 	}
+	entries, _, err := s.readDecisionEntries(ctx, who, key, spec, chosen)
+	if err != nil {
+		return IssueDecisions{}, err
+	}
+	if specMarks {
+		entries = cut(entries)
+	}
+	project, _, _ := strings.Cut(key, "-")
+	for _, entry := range entries {
+		decisions.byTarget[entry.target()] = entry
+		decisions.Nodes = append(decisions.Nodes, entry.graphNode(key, project))
+	}
+	return decisions, nil
 }
 
-// FillDecisions writes into each of items, which are nodes of decisions, what it decided, and the block of
-// the document that it stands in. It resolves reader.
+func (entry decisionEntry) place() keyset.Place {
+	return ops.PlaceOf(entry.made.at, entry.Node.Kind, entry.Node.ID, 0)
+}
+
+func (entry decisionEntry) graphNode(issue, project string) DecisionNode {
+	read := DecisionNode{Target: entry.target(), Node: model.GraphNode{
+		Kind: entry.Node.Kind, ID: entry.Node.ID, Ref: entry.Ref, IssueKey: &issue, Project: project,
+		State: entry.State, Visibility: entry.made.visibility, MadeAt: entry.made.at,
+	}}
+	if entry.made.by != nil {
+		read.Node.MadeBy = []model.Actor{*entry.made.by}
+	}
+	if entry.made.document != nil {
+		read.Node.Parent = &model.NodeParent{Kind: graphstore.KindArtifact, ID: *entry.made.document}
+	}
+	if place := entry.Document; place != nil {
+		read.Document = &ops.Document{ArtifactID: place.ArtifactID, Address: place.Ref, Name: entry.made.documentName, BlockID: place.BlockID}
+	}
+	return read
+}
+
+// Title is the title of the decision target, as a read of its address answers it, and whether it starts
+// inside the decision's text.
+func (decisions IssueDecisions) Title(target refs.Target, origins text.Origins) (title string, piece bool) {
+	entry := decisions.byTarget[target]
+	if entry.Question != nil {
+		return refs.Title(*entry.Question, origins)
+	}
+	return refs.Title(refs.BlockExcerpt(entry.Text, origins), origins)
+}
+
+// FillDecisions writes into each of items, which are nodes of decisions, what it decided. It resolves
+// reader.
 func (s *Server) FillDecisions(ctx context.Context, decisions IssueDecisions, items []ops.Node, reader *texttrees.Reader) error {
-	byTarget := make(map[refs.Target]decisionEntry, len(decisions.entries))
-	for _, entry := range decisions.entries {
-		byTarget[entry.target()] = entry
-	}
 	chosen := make([]decisionEntry, len(items))
 	for index, item := range items {
-		chosen[index] = byTarget[refs.Target{Kind: item.Kind, ID: item.ID}]
+		chosen[index] = decisions.byTarget[refs.Target{Kind: item.Kind, ID: item.ID}]
 	}
 	if _, err := s.shapeDecisionEntries(ctx, decisions.key, chosen, reader); err != nil {
 		return err
 	}
 	reader.Resolve()
 	for index, entry := range chosen {
-		item := &items[index]
-		item.Decision = entry.node()
-		if place := entry.Document; place != nil {
-			if item.Document == nil {
-				item.Document = &ops.Document{ArtifactID: place.ArtifactID, Address: place.Ref}
-			}
-			item.Document.BlockID = place.BlockID
-		}
+		items[index].Decision = entry.node()
 	}
 	return nil
 }

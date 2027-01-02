@@ -1,6 +1,8 @@
 package nodes
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -19,6 +21,16 @@ var Paging = resource.PagedBy(keyset.Order{
 		{SQL: "0::bigint", Type: keyset.Integer},
 	},
 })
+
+// PlaceOf is the place in Paging of the node id of kind, made at created, or nil where its record names no
+// time. at is its place among the addresses of ref.
+func PlaceOf(created *time.Time, kind, id string, at int64) keyset.Place {
+	var made keyset.Value
+	if created != nil {
+		made = keyset.IntegerValue(created.UnixMicro())
+	}
+	return keyset.Place{made, keyset.TextValue(kind), keyset.TextValue(id), keyset.IntegerValue(at)}
+}
 
 // ListInput asks for nodes in one of four ways: by ref, by issue, by on or by person. The handler refuses
 // a request that names none of them or more than one.

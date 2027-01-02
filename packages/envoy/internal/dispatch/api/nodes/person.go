@@ -32,7 +32,7 @@ func (read reading) ofPerson(ctx context.Context) (ops.NodeList, error) {
 	if read.in.Address().Query().Has("offset") {
 		offset = &read.in.Offset
 	}
-	listed, err := (&graph.Server{Server: read.Server}).ListPersonNodes(ctx, read.caller, read.who, read.in.Person, projects, read.page, offset)
+	listed, err := (&graph.Server{Server: read.Server}).ListPersonNodes(ctx, read.caller, read.in.Person, projects, read.page, offset)
 	if err != nil {
 		return ops.NodeList{}, err
 	}

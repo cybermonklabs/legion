@@ -16,6 +16,9 @@
     "hint": {
       "type": "string"
     },
+    "input": {
+      "type": "string"
+    },
     "invocation_steps": {
       "items": {
         "$ref": "#/components/schemas/InvocationStep"
