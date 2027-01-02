@@ -144,6 +144,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		writers:  make(map[part]written),
 		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
+		warned:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
 		poked:    make(chan struct{}, 1),
@@ -254,6 +255,7 @@ type runner struct {
 	saved        map[string]bool
 	played       part
 	times        Times // what Dater.Times gave, which only the program's updates read
+	warned       map[string]bool
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
