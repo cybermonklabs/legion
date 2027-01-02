@@ -1333,8 +1333,6 @@ test("while the panel follows a reply, the browser's scroll anchoring cannot mov
     await answered(shell, "run-1", "Two are open.");
     await followUp(shell, "which waits longest");
     const view = within(panel()).getByTestId("plan-run");
-    // Chrome moves a view with anchoring on when text above its anchor grows, and the panel read
-    // that move as the person's scroll: following stopped and New reply showed at the end.
     expect(view.style.overflowAnchor).toBe("none");
     view.scrollTop = 200;
     await act(async () => {
@@ -1374,7 +1372,6 @@ test("a person who scrolls back to the end after the view changed size while the
       resizes.grow();
     });
     expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
-    // The window widens, or the box grows with the person's words: the view changes size.
     shape.wide = 700;
     shape.high = 900;
     shape.reach = 1700;
@@ -1774,6 +1771,20 @@ test("the panel's title is the conversation's first question, also after a follo
   }
 });
 
+test("the panel's title stands on one line, cut at its end, and shows the whole question on hover", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    const title = within(panel()).getAllByRole("heading", { level: 2 })[0];
+    expect(title?.className.split(" ")).toContain("truncate");
+    expect(title?.className).not.toContain("line-clamp");
+    expect(title?.getAttribute("title")).toBe(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("a question given to the panel before Dispatch has said who is signed in runs once that is known", async () => {
   const shell = openShell({ signedIn: false });
   try {
@@ -1850,12 +1861,13 @@ test("the panel's head draws History with the same border as New", async () => {
 test("the panel covers the page below the same width its classes set it beside the page from", () => {
   const limit = /^\(width < ([\d.]+rem)\)$/u.exec(PANEL_COVERS_QUERY)?.[1];
   expect(limit).toBe("56rem");
-  const variants = `${PANEL_AT_SIDE} ${SHELL_BESIDE_PANEL}`.split(" ").filter((one) => one.includes(":"));
+  const variants = `${PANEL_AT_SIDE} ${SHELL_BESIDE_PANEL}`
+    .split(" ")
+    .filter((one) => one.includes(":"));
   expect(variants.length).toBeGreaterThan(0);
   for (const one of variants) expect(one.startsWith(`min-[${limit}]:`)).toBe(true);
 });
 
-// The window of the given width: the app's width queries answer as they would on that screen.
 function onScreenOf(width: number): () => void {
   const view = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
