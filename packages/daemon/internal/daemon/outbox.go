@@ -4697,7 +4697,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable && held.State != supervise.StateQueued {
+		if !stoppable && held.State != supervise.StateQueued && !held.SessionRun.OwesTurn() {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
@@ -4705,7 +4705,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart,
+			CutsTurn: payload.CutsTurn, TaskStopped: payload.Op == "step_stop", Release: payload.Release}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
