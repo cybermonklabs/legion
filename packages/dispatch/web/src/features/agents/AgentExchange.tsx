@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { api } from "../../api/client";
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
@@ -68,6 +68,44 @@ function useAgentDeliveryRetry(
   });
 }
 
+function AgentMessageWords({
+  agent,
+  message,
+  onQuoteReply,
+  read,
+  surface,
+}: Pick<AgentExchangeProps, "agent" | "onQuoteReply" | "read"> &
+  Pick<ComponentProps<typeof PostBody>, "surface"> & { message: MessageWithTrees }): ReactNode {
+  const deleted = postDeletion(message);
+  return (
+    <QuotableText
+      onQuote={
+        onQuoteReply === undefined || deleted !== null
+          ? undefined
+          : (blocks) => onQuoteReply(agentReplyTo(agent, read, message), blocks)
+      }
+    >
+      <div className={textPrimaryOnCanvas}>
+        <PostBody
+          taskComments={WHOLE_TEXT}
+          deleted={deleted}
+          markdown={message.body}
+          source={textSourceOf(
+            "message",
+            message.id,
+            message.issue_key,
+            message.question_document,
+            message.author.kind
+          )}
+          surface={surface}
+          tree={message.body_tree}
+          wholeText
+        />
+      </div>
+    </QuotableText>
+  );
+}
+
 function AgentExchangeReply({
   agent,
   holdThroughRead,
@@ -129,31 +167,13 @@ function AgentExchangeReply({
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
     >
-      <QuotableText
-        onQuote={
-          onQuoteReply === undefined || postDeletion(reply) !== null
-            ? undefined
-            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-        }
-      >
-        <div className={textPrimaryOnCanvas}>
-          <PostBody
-            taskComments={WHOLE_TEXT}
-            deleted={postDeletion(reply)}
-            markdown={reply.body}
-            source={textSourceOf(
-              "message",
-              reply.id,
-              reply.issue_key,
-              reply.question_document,
-              reply.author.kind
-            )}
-            surface="agents-row-reply"
-            tree={reply.body_tree}
-            wholeText
-          />
-        </div>
-      </QuotableText>
+      <AgentMessageWords
+        agent={agent}
+        message={reply}
+        onQuoteReply={onQuoteReply}
+        read={read}
+        surface="agents-row-reply"
+      />
     </ReplyTurn>
   );
 }
@@ -195,31 +215,13 @@ export function AgentTargetedMessage({
             <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
           </span>
         </p>
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(read.message) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(read.message)}
-              markdown={read.message.body}
-              source={textSourceOf(
-                "message",
-                read.message.id,
-                read.message.issue_key,
-                read.message.question_document,
-                read.message.author.kind
-              )}
-              surface="agents-row-message"
-              tree={read.message.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
+        <AgentMessageWords
+          agent={agent}
+          message={read.message}
+          onQuoteReply={onQuoteReply}
+          read={read}
+          surface="agents-row-message"
+        />
       </TargetedMessage>
       {replies.length === 0 ? null : (
         <ThreadReplies>

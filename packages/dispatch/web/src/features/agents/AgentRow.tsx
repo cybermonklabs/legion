@@ -19,9 +19,9 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  focusVisibleRing,
   linkHoverText,
   linkText,
+  listFocusRing,
   pressClearanceAroundMore,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -47,7 +47,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline ${listFocusRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -153,7 +153,7 @@ export function AgentRow({
   return (
     <article
       // biome-ignore lint/plugin/literal-style: the 12 px corner that the card of a question has too; rounded-lg would draw it at 8 px
-      className={`rounded-xl border outline-none focus-visible:ring-2 ${card} ${borderDefault} ${focusVisibleRing}`}
+      className={`rounded-xl border ${card} ${borderDefault} ${listFocusRing}`}
       data-agent-row={agent.session_id}
       data-agent-section={section}
       // The issue picker renders only while this row is not answering a message, and a collapsed
