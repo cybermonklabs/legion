@@ -466,7 +466,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+		r.headingInline(onOneLine(n.Children), prefix)
 	}
 }
 
@@ -912,14 +912,20 @@ func spansLines(nodes []*Node) bool {
 	})
 }
 
-func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	if !holdsHardBreak(nodes) {
+func onOneLine(nodes []*Node) []*Node {
+	if !spansLines(nodes) {
 		return nodes
 	}
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
-		if n.Type == "hardbreak" {
+		switch {
+		case n.Type == "hardbreak":
 			n = &Node{Type: "text", Text: " "}
+		case n.Type == "html":
+			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
+			n = &Node{Type: n.Type, Attrs: Attrs{Core: HTMLAttrs{Value: Some(strings.ReplaceAll(value, "\n", " "))}}}
+		case strings.Contains(n.Text, "\n"):
+			n = &Node{Type: n.Type, Attrs: n.Attrs, Marks: n.Marks, Text: strings.ReplaceAll(n.Text, "\n", " ")}
 		}
 		out[index] = n
 	}
