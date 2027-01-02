@@ -18,14 +18,15 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
   return keys;
 }
 
-export function useProjectKeys(): ReadonlySet<string> | undefined {
+export function useProjectKeys(fetchProjects = false): ReadonlySet<string> | undefined {
   const projects = useQuery({
     ...projectsQuery(),
-    enabled: false,
+    enabled: fetchProjects,
     select: projectKeys,
     subscribed: !useContext(ReferenceReadsHeld),
   });
-  return projects.data ?? (projects.fetchStatus === "fetching" ? PROJECTS_PENDING : undefined);
+  const pending = projects.fetchStatus === "fetching" || (fetchProjects && projects.isPending);
+  return projects.data ?? (pending ? PROJECTS_PENDING : undefined);
 }
 
 /** Holds the project list where a check-in's report stands: a phone's shut drawer and a hidden

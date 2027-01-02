@@ -5,8 +5,6 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { EMPTY_CUT } from "../refs/task-comments";
 import { keptNote } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
@@ -32,7 +30,7 @@ import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { AskReplyWritesContext } from "./outstanding-answers";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import type { InboxSection } from "./sections";
-import { ThreadTitle, UnreadDot } from "./ThreadTitle";
+import { CheckInReportPreview, ThreadTitle, UnreadDot } from "./ThreadTitle";
 
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
 export interface InboxRowProps {
@@ -245,14 +243,7 @@ export function ThreadShortRow({
             // On a phone a check-in row reads as a question's does: who reports over the report.
             return phone && report !== undefined ? (
               <div data-inbox-check-in-report="">
-                <MarkdownPreview
-                  fullTitle={report.line}
-                  lines={2}
-                  linkLook="text"
-                  markdown={report.line}
-                  surface="inbox-thread-title"
-                  taskComments={EMPTY_CUT}
-                />
+                <CheckInReportPreview fullTitle={report.line} lines={2} markdown={report.line} />
               </div>
             ) : phone && thread.kind !== "agent" ? (
               <p className="truncate">

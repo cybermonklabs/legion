@@ -1,5 +1,5 @@
 import type { MyReplyRow } from "@legion/contracts";
-import type { MouseEvent, ReactNode } from "react";
+import type { ComponentProps, MouseEvent, ReactNode } from "react";
 import { isPlainClick } from "../../lib/plain-click";
 import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -57,6 +57,23 @@ export function UnreadDot(): ReactNode {
   );
 }
 
+export function CheckInReportPreview(
+  props: Pick<
+    ComponentProps<typeof MarkdownPreview>,
+    "className" | "fullTitle" | "lines" | "markdown"
+  >
+): ReactNode {
+  return (
+    <MarkdownPreview
+      {...props}
+      fetchProjectKeys
+      linkLook="text"
+      surface="inbox-thread-title"
+      taskComments={EMPTY_CUT}
+    />
+  );
+}
+
 export function ThreadTitle({
   className,
   href,
@@ -93,14 +110,11 @@ export function ThreadTitle({
     deletedWords === undefined && report !== undefined ? (
       <span className="block min-w-0 truncate" data-inbox-check-in-report="">
         <span className="sr-only">{`${agentText.author(report.author)}: `}</span>
-        <MarkdownPreview
+        <CheckInReportPreview
           className="inline"
           fullTitle={agentText.author(report.author)}
           lines={1}
-          linkLook="text"
           markdown={report.line}
-          surface="inbox-thread-title"
-          taskComments={EMPTY_CUT}
         />
       </span>
     ) : deletedWords === undefined ? (

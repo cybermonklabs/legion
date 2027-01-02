@@ -832,6 +832,10 @@ export function IssueTree({
       openingRow.current = key;
       row.focus({ preventScroll: true });
       openingRow.current = undefined;
+      if (held.from === body.current && row.contains(document.activeElement)) {
+        bringOnScreen(row);
+        holdInPlaceOf(row, onScreenHold);
+      }
     });
     held.next = { frame, row };
   }, [
@@ -1013,9 +1017,17 @@ export function IssueTree({
         className="@container/issue-tree flex min-w-0 flex-col [&>[data-text-margin-row]]:grid [&>[data-text-margin-row]]:gap-3 @min-[56rem]/issue-tree:[&>[data-text-margin-row]]:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
         data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
+        onFocus={
+          rootRow
+            ? (event) => {
+                if (event.target === event.currentTarget) arrive(event.currentTarget);
+              }
+            : undefined
+        }
         onMouseDown={press.onMouseDown}
         ref={body}
         role="tree"
+        tabIndex={rootRow ? -1 : undefined}
       >
         {}
         <ChangeDraftsProvider>

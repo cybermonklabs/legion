@@ -27,6 +27,7 @@ import type {
   Agent,
   InboxRow,
   IssueDetails,
+  MyReplyRow,
   UserAgentState,
   UserAgentStates,
 } from "@legion/contracts";
@@ -39,7 +40,7 @@ import {
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
-import { keyMayNameIssue } from "../features/refs/project-keys";
+import { replyRow } from "../features/threads/replies-fixture";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 import { userPreferenceStorageKey } from "../hooks/userPreference";
 
@@ -146,7 +147,8 @@ function renderShellAt(
   unreadThreads = 0,
   listedAgents: Agent[] = [],
   at = "/issues/CORE-1/children",
-  readIssue: () => Promise<IssueDetails> = async () => issue
+  readIssue: () => Promise<IssueDetails> = async () => issue,
+  inboxThreads: MyReplyRow[] = []
 ): QueryClient {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -154,7 +156,7 @@ function renderShellAt(
     as_of: "2026-10-12T00:00:00Z",
     limit: query.limit ?? 0,
     offset: 0,
-    rows: [],
+    rows: query.state === "inbox" ? inboxThreads : [],
     total: unreadThreads,
   });
   api.getCredentialPending = async () => null;
@@ -292,18 +294,49 @@ test("with the new page stored, a link to a row of the tree draws today's page w
   }
 });
 
-test("the phone's Inbox holds the project list with the drawer shut, so a key-shaped word such as SHA-256 whose prefix is no project is not read as an issue", async () => {
+test("the phone's Inbox holds the project list with the drawer shut, so a check-in report keeps SHA-256 as text and links a known issue", async () => {
   answerInboxAndSettings();
-  const client = renderShellAt(390, 0, 0, [], "/");
+  const checkIn = replyRow("check-in-thread", {
+    check_in: {
+      id: "check-in-1",
+      mark: { kind: "", since: null },
+      next_due_at: null,
+      state: "active",
+    },
+    issue_status: "done",
+    reply: {
+      author: { id: "s1", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      first_line: "**Overall:** Verified SHA-256 and tracked in CORE-2.",
+      id: "check-in-reply",
+      kind: "reply",
+    },
+  });
+  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    if (key !== "CORE-2") throw new ApiError(404, { code: "NOT_FOUND" });
+    return { documents: [], key, project: "CORE", status: "todo", title: "Track the check" };
+  });
 
-  await waitFor(() =>
-    expect(
-      document.querySelector("[data-inbox-phone-bar] [aria-label='Open navigation']")
-    ).not.toBeNull()
-  );
-  expect(screen.queryByRole("navigation", { name: "Navigation" })).not.toBeInTheDocument();
-  await waitFor(() => expect(client.getQueryData(["projects"])).toHaveLength(1));
-  expect(keyMayNameIssue("SHA-256", new Set(["CORE"]))).toBe(false);
+  try {
+    const client = renderShellAt(390, 0, 1, [], "/", undefined, [checkIn]);
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-inbox-phone-bar] [aria-label='Open navigation']")
+      ).not.toBeNull()
+    );
+    expect(screen.queryByRole("navigation", { name: "Navigation" })).not.toBeInTheDocument();
+    await waitFor(() => expect(client.getQueryData(["projects"])).toHaveLength(1));
+    await waitFor(() => {
+      const report = document.querySelector("[data-inbox-row-text] [data-inbox-check-in-report]");
+      expect(report).toHaveTextContent("Verified SHA-256 and tracked in");
+      expect(report?.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).not.toBeNull();
+      expect(report?.querySelector('[data-dispatch-ref="dispatch://SHA-256"]')).toBeNull();
+    });
+    expect(getSummary).not.toHaveBeenCalledWith("SHA-256");
+  } finally {
+    cleanup();
+    getSummary.mockRestore();
+  }
 });
 
 test("compact top bar draws the count read's number", async () => {
