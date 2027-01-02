@@ -5,14 +5,27 @@ package roleservice
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Stores are the records of the role service over one connection. A connection that ends takes them with it: a
-// write under an old revision must not land in a store that was made again.
+// ErrAway is the error of each call to a store whose servers are away. Whoever opens the stores logs that once, so the
+// engine logs no call and no pass that ends with it.
+var ErrAway = errors.New("the servers of the store are away")
+
+// Stores are the records of the role service over the connections of which Stands says whether each of them still
+// stands. One that ends takes them all with it: a write under an old revision must not land in a store that was made
+// again, and nobody may act on what was read before. Stores without a connection leave Stands nil.
+//
+// LeasesCutoff reads the last cutoff of a group among the leases at the leader, and changes nothing. It is an error
+// while nobody can say which one stands.
+//
+// LeasesTime asks for the clock of the servers of the leases, which date the mail too. It is nil where these are the
+// servers of the groups, whose records come with their clock.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
 // the place of which, under rolelease.Link.Key. Held is a copy of Leases that finds work and fills lists, and
@@ -28,6 +41,10 @@ type Stores struct {
 	Presence  Presence
 	Projects  Projects
 	Notices   Notices
+	Stands    func() bool
+
+	LeasesCutoff func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error)
+	LeasesTime   func(ctx context.Context) (time.Time, error)
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
@@ -100,6 +117,8 @@ type Group struct {
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 	Number       uint64
+
+	name contracts.CutoffGroup
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,8 @@ type scene struct {
 	engine *roleservice.Engine
 	faults *storetest.Faults
 
+	listener roleservice.AtListener
+
 	sent     map[string]sent
 	tries    int
 	holders  []holder
@@ -59,8 +62,12 @@ type scene struct {
 	receipts map[string]bool
 }
 
+func noListener(context.Context, native.RoleLeaseReadRequest) native.RoleLeaseRead {
+	return native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1}
+}
+
 func newScene(t *testing.T, what string) *scene {
-	s := &scene{T: t, what: what, world: storetest.NewWorld(start), sent: map[string]sent{}, receipts: map[string]bool{}}
+	s := &scene{T: t, what: what, world: storetest.NewWorld(start), listener: noListener, sent: map[string]sent{}, receipts: map[string]bool{}}
 	s.engine = s.world.Engine()
 	return s
 }
@@ -199,7 +206,7 @@ func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {
 }
 
 func (s *scene) receipt(by rolelease.Caller) native.RoleEndAnswer {
-	answer := s.engine.Receipt(s.Context(), by, s.ref(by))
+	answer := s.engine.Receipt(s.Context(), by, s.ref(by), s.listener)
 	if answer.Result == native.RoleEndResultDone && len(s.copies) > 0 && !s.dead() {
 		s.receipts[eventOf(s.T, s.copies[0].Body)] = true
 	}
@@ -207,7 +214,7 @@ func (s *scene) receipt(by rolelease.Caller) native.RoleEndAnswer {
 }
 
 func (s *scene) refuse(by rolelease.Caller) native.RoleEndAnswer {
-	return s.engine.Refuse(s.Context(), by, native.RoleRefuseRequest{RoleReceiptRequest: s.ref(by), Reason: native.DeadLetterReason{Kind: "unreadable"}})
+	return s.engine.Refuse(s.Context(), by, native.RoleRefuseRequest{RoleReceiptRequest: s.ref(by), Reason: native.DeadLetterReason{Kind: "unreadable"}}, s.listener)
 }
 
 func eventOf(t *testing.T, body string) string {
@@ -233,9 +240,9 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-func refuses(what string) storetest.Hook {
+func refuses(what ...string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Name == what {
+		if slices.Contains(what, call.Name) {
 			return rolemailbox.ErrTryAgain
 		}
 		return do()

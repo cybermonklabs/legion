@@ -153,7 +153,7 @@ func (r *reader) private(ctx context.Context) visible.PrivateList {
 
 // Page gives the holder of a role its unread messages in stored order.
 func (e *Engine) Page(ctx context.Context, by rolelease.Caller, ask native.RoleCatchupRequest) native.RoleCatchupAnswer {
-	answer, err := e.page(ctx, by, ask)
+	answer, err := afterStop(ctx, e, func() (native.RoleCatchupAnswer, error) { return e.page(ctx, by, ask) })
 	if refusal, ok := errors.AsType[refused](err); ok {
 		return native.RoleCatchupAnswer{Result: string(refusal)}
 	}
@@ -173,12 +173,12 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, _, err := e.read(ctx, group, role)
+	f, _, seen, err := e.read(ctx, rolelease.ActGiveOut, group, role)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
 	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), ask.After)
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, seen.group.leads()), ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

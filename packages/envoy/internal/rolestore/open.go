@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -32,7 +33,7 @@ func Open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	stores.MaxAnswer = int(conn.MaxPayload())
+	stores.MaxAnswer, stores.Stands = int(conn.MaxPayload()), standing(conn)
 	return stores, end, nil
 }
 
@@ -51,11 +52,17 @@ func OpenSets(ctx context.Context, ofLog, ofNative Connections, seen *Seen, sign
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	stores.MaxAnswer = int(ofLog.Calls.MaxPayload())
+	stores.MaxAnswer, stores.Stands = int(ofLog.Calls.MaxPayload()), standing(ofLog.Stores, ofNative.Stores)
 	if ofNative.Calls != nil {
 		stores.MaxAnswer = min(stores.MaxAnswer, int(ofNative.Calls.MaxPayload()))
 	}
 	return stores, end, nil
+}
+
+func standing(conns ...*nats.Conn) func() bool {
+	return func() bool {
+		return !slices.ContainsFunc(conns, func(conn *nats.Conn) bool { return conn != nil && conn.IsClosed() })
+	}
 }
 
 // Unfit says whether err, an error of OpenSets, is the word of the native servers that a store is missing or cannot keep
@@ -92,7 +99,7 @@ func (s servers) open(ctx context.Context, calls *nats.Conn, seen *Seen, signals
 
 func (s servers) openHalves(ctx context.Context, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	if s[topology.NativeServers].conn == nil {
-		stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}}
+		stores := roleservice.Stores{Leases: away{}, Links: away{}, Outcomes: away{}, Held: away{}, Mail: mailAway{}, LeasesTime: away{}.time, LeasesCutoff: away{}.cutoff}
 		err := s.openLog(ctx, &stores, calls, seen, signals, logger)
 		return stores, func() {}, err
 	}
@@ -102,6 +109,9 @@ func (s servers) openHalves(ctx context.Context, calls *nats.Conn, seen *Seen, s
 	}
 	if err := s.openLog(ctx, &stores, calls, seen, signals, logger); err != nil {
 		return roleservice.Stores{}, nil, err
+	}
+	if s[topology.NativeServers].conn != s[topology.LogServers].conn {
+		stores.LeasesTime = leases.time
 	}
 	leases.memory = seen
 	held, err := follow(ctx, leases, seen, logger)
@@ -114,8 +124,9 @@ func (s servers) openHalves(ctx context.Context, calls *nats.Conn, seen *Seen, s
 
 func (s servers) openNative(ctx context.Context, signals *roleservice.Signals, logger *slog.Logger) (stores roleservice.Stores, leases *Bucket, err error) {
 	buckets := map[string]*Bucket{}
+	var missing []error
 	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket} {
-		if buckets[name], err = on(s, "KV_"+name, func(conn *nats.Conn) (*Bucket, error) {
+		buckets[name], err = on(s, "KV_"+name, func(conn *nats.Conn) (*Bucket, error) {
 			bucket, err := openBucket(ctx, conn, name, signals, logger)
 			if err != nil {
 				return nil, err
@@ -128,7 +139,11 @@ func (s servers) openNative(ctx context.Context, signals *roleservice.Signals, l
 				return nil, fmt.Errorf("%w: %w", errUnfit, err)
 			}
 			return bucket, nil
-		}); err != nil {
+		})
+		switch {
+		case bus.BucketMissing(err):
+			missing = append(missing, err)
+		case err != nil:
 			return roleservice.Stores{}, nil, err
 		}
 	}
@@ -136,11 +151,13 @@ func (s servers) openNative(ctx context.Context, signals *roleservice.Signals, l
 		mail := jsstore.New(conn)
 		return mail, mail.Check(ctx)
 	})
-	if err != nil {
+	if err := errors.Join(append(missing, err)...); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
 	leases = buckets[bus.RoleLeasesBucket]
-	return roleservice.Stores{Leases: leases, Links: buckets[bus.RoleSuccessionBucket], Outcomes: buckets[bus.RoleOutcomesBucket], Mail: mail}, leases, nil
+	return roleservice.Stores{
+		Leases: leases, Links: buckets[bus.RoleSuccessionBucket], Outcomes: buckets[bus.RoleOutcomesBucket], Mail: mail, LeasesCutoff: leases.cutoff,
+	}, leases, nil
 }
 
 func (s servers) openLog(ctx context.Context, stores *roleservice.Stores, calls *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) error {
