@@ -92,6 +92,19 @@ func TestALargeBodyWhoseRequestEndsStopsWaiting(t *testing.T) {
 	})
 }
 
+func TestALargeBodyWhoseRequestHasEndedTakesNoFreeRoom(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var bodies LargeBodies
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := bodies.Enter(ctx, MaxJSONRequestBytes); !errors.Is(err, context.Canceled) || errors.Is(err, ErrRequestBodiesBusy) {
+			t.Errorf("a request that had ended before it asked for free room: %v, want its own end", err)
+		}
+		enterLargeBody(t, &bodies, LargeBodyRoom)()
+	})
+}
+
 func TestTheBytesOfLargeBodiesHaveALimit(t *testing.T) {
 	t.Parallel()
 	var bodies LargeBodies

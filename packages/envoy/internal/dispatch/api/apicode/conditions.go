@@ -146,12 +146,13 @@ var (
 	PositionMalformed = shared("position malformed", PositionInvalid)
 )
 
-// The conditions of the lists of issues' continuations (GET /api/v2/issues and GET
-// /api/v2/projects/{key}/issues).
+// The conditions of a request for a page of a list that names its next page. ContinuationExpired and
+// ContinuationOfAnotherCaller are met at the two lists of issues alone (GET /api/v2/issues and GET
+// /api/v2/projects/{key}/issues), whose page_token can name a continuation that the server holds.
 var (
 	// OffsetBesideContinuation is a query that holds the key offset, whatever its value, beside
 	// page_token or beside continuation=true.
-	OffsetBesideContinuation = Condition{"offset beside a continuation"}
+	OffsetBesideContinuation = shared("offset beside a continuation", PageTokenOffset)
 	// PageTokenUnreadable is a page_token that does not decode or whose version is not this
 	// server's, that names no continuation, or whose continuation is of another expiry, another
 	// route or another project path, or a place that is not above 0 and below the list's total.
