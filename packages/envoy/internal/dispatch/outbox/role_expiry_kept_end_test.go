@@ -33,6 +33,8 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 		{"the base's record carries forward_unconfirmed", true, "", "", model.KeptDeliveryFailure(role, 0, true, "", "")},
 		{"the base's record carries no forward_unconfirmed", false, "", "", model.KeptDeliveryFailure(role, 0, false, "", "")},
 		{"the record names the copy's cause and keep time", false, listenerwire.KeptExpiryCauseExpired, "1h0m0s", hourEndedFailure(role)},
+		{"the record names the role service's keep time", false, listenerwire.KeptExpiryCauseExpired, model.RoleServiceKeepFor.String(),
+			model.KeptDeliveryFailureBy(model.DeferredByRoleService, role, 0, false, listenerwire.KeptExpiryCauseExpired, "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)

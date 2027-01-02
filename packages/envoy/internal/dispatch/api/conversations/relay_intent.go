@@ -674,10 +674,14 @@ func keptDeliveryEnded(
 		mode = intent.Delivery
 	}
 	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
+	by := core.Deref(deferredBy)
+	if by == "" && end.KeepFor == model.RoleServiceKeepFor.String() {
+		by = model.DeferredByRoleService
+	}
 	earlier := rolesend.EarlierCause(intent)
 	told := rolesend.KeptEnd{
 		Sent: sent, Role: role, KeptFor: keptFor, ForwardUnconfirmed: end.ForwardUnconfirmed, Cause: end.Cause, Mode: mode,
-		By: core.Deref(deferredBy),
+		By: by,
 	}
 	failed := cmp.Or(rolesend.LastingCause(earlier), told.Failure())
 	return keptDeliveryEnd{
