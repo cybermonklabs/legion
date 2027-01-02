@@ -1,12 +1,14 @@
 package documents
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -18,13 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-type renameArtifactInput struct {
-	Name  string       `json:"name" required:"true"`
-	Actor *model.Actor `json:"actor,omitempty"`
-}
-
 func (s *Server) renameArtifact(w http.ResponseWriter, r *http.Request) {
-	var input renameArtifactInput
+	var input documents.RenameArtifactInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -33,80 +30,69 @@ func (s *Server) renameArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, input)
-	if !ok {
+	renamed, err := s.renameArtifactTo(r.Context(), r.PathValue("id"), actor, input.Name)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, core.VisibleArtifactAttribution(r.Context(), renamed))
 }
 
-func (s *Server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor model.Actor, input renameArtifactInput) (model.Artifact, bool) {
-	name := strings.TrimSpace(input.Name)
-	tx, artifact, target, ok := s.beginArtifactWrite(w, r)
-	if !ok {
-		return model.Artifact{}, false
+func (s *Server) renameArtifactTo(ctx context.Context, id string, actor model.Actor, sent string) (model.Artifact, error) {
+	name := strings.TrimSpace(sent)
+	tx, artifact, target, err := s.beginArtifactWrite(ctx, id)
+	if err != nil {
+		return model.Artifact{}, err
 	}
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
 	if artifact.Kind != "doc" {
-		s.WriteHandlerError(w, r, artifactIsNoDocumentRefusal(artifact))
-		return model.Artifact{}, false
+		return model.Artifact{}, artifactIsNoDocumentRefusal(artifact)
 	}
 	if core.IsSpecDocument(artifact) {
-		s.WriteHandlerError(w, r, specNameRefusal())
-		return model.Artifact{}, false
+		return model.Artifact{}, specNameRefusal()
 	}
 	if name == "" {
-		core.WriteError(w, r, apicode.InvalidArtifact, "artifact name is required")
-		return model.Artifact{}, false
+		return model.Artifact{}, apicode.Refuse(apicode.InvalidArtifact, "artifact name is required")
 	}
-	apiform.WarnLoneCR(r.Context(), "name", input.Name)
+	apiform.WarnLoneCR(ctx, "name", sent)
 	if refusal := documentkit.NewArtifactNameRefusal(name); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return model.Artifact{}, false
+		return model.Artifact{}, refusal
 	}
-	held, err := documentkit.LookupArtifactByNameOrSlug(r.Context(), tx, target, name)
+	held, err := documentkit.LookupArtifactByNameOrSlug(ctx, tx, target, name)
 	switch {
 	case err == nil && held.ID != artifact.ID:
-		s.WriteHandlerError(w, r, artifactNameTakenRefusal(name, held))
-		return model.Artifact{}, false
+		return model.Artifact{}, artifactNameTakenRefusal(name, held)
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
+		return model.Artifact{}, err
 	}
 	slug := model.ArtifactSlug(name)
 	if role := documentkit.DocumentRole(target, artifact.Kind, slug); role != nil && !core.DocumentPlays(artifact, *role) {
-		s.WriteHandlerError(w, r, renameRoleNameRefusal(name, slug, *role))
-		return model.Artifact{}, false
+		return model.Artifact{}, renameRoleNameRefusal(name, slug, *role)
 	}
 	if refusal := core.DecisionsAreNodes(target, name); refusal != nil && artifact.Slug != refs.RetiredDecisionsSlug {
-		s.WriteHandlerError(w, r, refusal)
-		return model.Artifact{}, false
+		return model.Artifact{}, refusal
 	}
-	renamed, err := docs.ScanArtifact(tx.QueryRow(r.Context(), `
+	renamed, err := docs.ScanArtifact(tx.QueryRow(ctx, `
 		with renamed as (update artifacts set name = $2 where id = $1 returning *)
 		select `+docs.ArtifactColumns+` from renamed artifacts`+docs.ArtifactDeletionJoin, artifact.ID, name))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
+		return model.Artifact{}, err
 	}
-	if err := core.LoadArtifactDetails(r.Context(), tx, []*model.Artifact{&renamed}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
+	if err := core.LoadArtifactDetails(ctx, tx, []*model.Artifact{&renamed}); err != nil {
+		return model.Artifact{}, err
 	}
-	event, err := s.AppendEvent(r.Context(), tx, model.ArtifactRenamed.New(
+	event, err := s.AppendEvent(ctx, tx, model.ArtifactRenamed.New(
 		core.OwnerForArtifact(artifact).Event(actor), actor,
 		model.ArtifactRenamedEventPayload{Artifact: renamed, PreviousName: artifact.Name},
 	))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
+		return model.Artifact{}, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
+	if err := tx.Commit(ctx); err != nil {
+		return model.Artifact{}, err
 	}
-	s.Publish(r.Context(), event)
-	return renamed, true
+	s.Publish(ctx, event)
+	return renamed, nil
 }
 
 func artifactNameTakenRefusal(name string, artifact model.Artifact) error {

@@ -117,17 +117,15 @@ func resolveDocumentReference[T any](
 	})
 }
 
-func (s *Server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool) {
-	tx, artifact, target, _, ok := s.openArtifactWrite(w, r, false)
-	return tx, artifact, target, ok
+func (s *Server) beginArtifactWrite(ctx context.Context, id string) (pgx.Tx, model.Artifact, core.ArtifactTarget, error) {
+	tx, artifact, target, _, err := s.openArtifactWrite(ctx, id, false)
+	return tx, artifact, target, err
 }
 
-func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
-	ctx := r.Context()
-	artifact, err := core.LoadArtifactRowByID(ctx, s.Deps.Store.Pool, r.PathValue("id"))
+func (s *Server) openArtifactWrite(ctx context.Context, id string, markWrite bool) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, error) {
+	artifact, err := core.LoadArtifactRowByID(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
+		return nil, model.Artifact{}, core.ArtifactTarget{}, false, err
 	}
 	var target core.ArtifactTarget
 	switch {
@@ -156,10 +154,9 @@ func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
+		return nil, model.Artifact{}, core.ArtifactTarget{}, false, err
 	}
-	return tx, locked, target, open, true
+	return tx, locked, target, open, nil
 }
 
 func IssueArtifactWriteOpen(ctx context.Context, issueKey string, read core.OwnerRead, markWrite bool) (bool, error) {

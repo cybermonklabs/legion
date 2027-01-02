@@ -495,8 +495,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.WriteHandlerError(w, r, RetiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	if refusal := transactionTimeoutError(r, err); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
+	var stopped *wirekit.StoppedAtBoundError
+	if errors.As(err, &stopped) {
+		s.WriteHandlerError(w, r, stopped.Refusal)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
