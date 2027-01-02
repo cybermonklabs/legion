@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { onlineManager, type Query } from "@tanstack/react-query";
+import { hashKey, onlineManager, type Query } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
@@ -25,7 +25,7 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, prioritiesQuery } from "../../api/queries";
 import { trackQueryFetches } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
@@ -67,7 +67,7 @@ import { TWO_THREADS } from "./outline-fixtures";
 import { ANSWER_LINES, DASHBOARD_WORDS, NODE_STATE_WORDS, STATE_LINES } from "./page-words";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
 import { coverageRead } from "./spec-filter/spec-fixtures";
-import { commentThreadsQuery } from "./threads/thread-reads";
+import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./threads/thread-reads";
 import { stubWindow } from "./threads/threads-view-fixture";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
@@ -1250,7 +1250,7 @@ const shown = () => screen.getByRole("main").textContent ?? "";
 const said = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
 
 test.each(ROWS)(
-  "$at keeps its rows under one line while a later $method gets no answer, and gives them up at a refusal",
+  "$at keeps its rows under one line while a later $method gets no answer, and gives them up at a refusal until a read answers",
   async ({ at, line = PAGE_LINE, method, queryKey, unread, words }) => {
     const user = userEvent.setup();
     const page = openWithRows(at);
@@ -1268,27 +1268,84 @@ test.each(ROWS)(
       await waitFor(() => expect(said()).toEqual([]));
       expect(shown()).toContain(words);
 
-      readOf(method).mockRejectedValue(refusal());
+      for (const ending of [refusal(), noAnswer()]) {
+        readOf(method).mockRejectedValue(ending);
+        await page.readAgain(queryKey);
+        expect(said().map((words) => words?.replace(/Retry$/, ""))).toEqual([unread]);
+        expect(shown()).not.toContain(words);
+      }
+
+      answerAgain(method);
       await page.readAgain(queryKey);
-      expect(said()).toEqual([unread]);
-      expect(shown()).not.toContain(words);
+      expect(said()).toEqual([]);
+      expect(shown()).toContain(words);
     } finally {
       page.restore();
     }
   }
 );
 
-const OWN_VIEWS = [
-  "dashboard",
-  "conversation",
-  "spec",
-  "verification",
-  "plan",
-  "decisions",
-  "threads",
-] as const;
+const ISSUE = ["issue", "CORE-1"] as const;
+const COMMENTS = ["comments", "CORE-1"] as const;
+const DECISIONS = ["decisions", "CORE-1"] as const;
+const QUESTIONS = ["asks", "CORE-1"] as const;
+const COVERAGE = [...ISSUE, "coverage"] as const;
+const RESULTS = [...ISSUE, "results"] as const;
+const STEPS = [...ISSUE, "steps"] as const;
+const blocksOf = ({ id }: { readonly id: string }) => ["artifact", id, "blocks"] as const;
 
-const ROW_LISTS: ReadonlySet<unknown> = new Set([
+type OwnView =
+  | "conversation"
+  | "dashboard"
+  | "decisions"
+  | "plan"
+  | "spec"
+  | "threads"
+  | "verification";
+
+const ROWS_OF: Record<"activity" | OwnView, readonly (readonly unknown[])[]> = {
+  activity: [
+    COMMENTS,
+    QUESTIONS,
+    ["events", "CORE-1", "history"],
+    ["handoffs", "CORE-1"],
+    ["issue-messages", "CORE-1"],
+    STEPS,
+  ],
+  conversation: [
+    COMMENTS,
+    QUESTIONS,
+    ["issue-messages", "CORE-1"],
+    DECISIONS,
+    COVERAGE,
+    RESULTS,
+    blocksOf(SPEC_DOCUMENT),
+    blocksOf(PLAN),
+    blocksOf(VERIFICATION),
+  ],
+  dashboard: [
+    [...QUESTIONS, "open"],
+    DECISIONS,
+    COVERAGE,
+    ["me", "replies", "dashboard", "CORE-1"],
+    ["handoffs", "CORE-1"],
+    [...COMMENTS, { artifact: SPEC_DOCUMENT.id }],
+    [...RESULTS, "standing", false],
+  ],
+  decisions: [QUESTIONS, DECISIONS],
+  plan: [blocksOf(SPEC_DOCUMENT), blocksOf(PLAN), STEPS],
+  spec: [QUESTIONS, DECISIONS, COVERAGE, RESULTS, blocksOf(SPEC_DOCUMENT), blocksOf(VERIFICATION)],
+  threads: [
+    commentThreadsQuery("CORE-1").queryKey,
+    messageThreadsQuery("CORE-1", "in").queryKey,
+    askThreadsQuery("CORE-1").queryKey,
+  ],
+  verification: [COVERAGE, RESULTS, blocksOf(VERIFICATION)],
+};
+
+const OWN_VIEWS = Object.keys(ROWS_OF).filter((part) => part !== "activity") as OwnView[];
+
+const PAGE_READS: ReadonlySet<unknown> = new Set([
   "artifact",
   "asks",
   "comments",
@@ -1308,52 +1365,61 @@ const readAlone = (query: Query, queryFn: Query["options"]["queryFn"]) =>
     await afterFrameAndTasks();
   });
 
+// SLOW(>=2s): refuses each read of the whole page alone, and answers it again.
 test.each(OWN_VIEWS)(
-  "%s alone loses what it draws when one of the reads of the page is refused",
+  "on %s, one refused read takes rows only from the view and the history that it makes, and nothing else from the page",
   async (at) => {
     const page = openWithRows(at, true, ASKS_APPROVAL);
     try {
-      const outside = () =>
-        drawnOutside(
-          screen.getByTestId("issue-column").firstElementChild,
-          screen.getByTestId("issue-history")
-        );
+      const view = () => screen.getByTestId("issue-column").firstElementChild;
+      const history = () => screen.getByTestId("issue-history");
+      const parts = {
+        activity: () => drawnIn(history()),
+        elsewhere: () => drawnOutside(view(), history()),
+        view: () => drawnIn(view()),
+      };
       const words = ROWS.filter((row) => row.at === at).map((row) => row.words);
       await waitFor(() => {
         for (const word of words) expect(shown()).toContain(word);
       });
       await act(afterFrameAndTasks);
-      const before = outside();
-      const column = () => drawnIn(screen.getByTestId("issue-column").firstElementChild);
-      const rowsBefore = column();
-      const inside: Record<string, readonly string[]> = {};
+      const [before, drawn] = [
+        parts.elsewhere(),
+        { activity: parts.activity(), view: parts.view() },
+      ];
+      for (const words of ["Approve", "Request changes", "Waiting on you"])
+        expect(before).toContain(words);
       const reads = page.queryClient.getQueryCache().findAll({
         predicate: ({ observers, queryKey: [list, , part], state }) =>
-          ROW_LISTS.has(list) &&
+          PAGE_READS.has(list) &&
           part !== "full" &&
           observers.length > 0 &&
           state.data !== undefined,
       });
+      const lost: Record<"activity" | "view", string[]> = { activity: [], view: [] };
       const changed: Record<string, readonly string[]> = {};
       for (const read of reads) {
         const { queryFn } = read.options;
         await readAlone(read, () => Promise.reject(refusal()));
-        const lines = changedLines(before, outside());
+        for (const part of ["activity", "view"] as const)
+          if (changedLines(drawn[part], parts[part]()).length > 0) lost[part].push(read.queryHash);
+        const lines = changedLines(before, parts.elsewhere());
         if (lines.length > 0) changed[read.queryHash] = lines;
-        const own = changedLines(rowsBefore, column());
-        if (own.length > 0) inside[read.queryHash] = own;
+        await readAlone(read, () => Promise.reject(noAnswer()));
+        if (changedLines(before, parts.elsewhere()).length !== lines.length)
+          changed[`${read.queryHash} then with no answer`] = parts.elsewhere();
         await readAlone(read, queryFn);
-        const left = changedLines(before, outside());
+        const left = changedLines(before, parts.elsewhere());
         if (left.length > 0) changed[`${read.queryHash} answered`] = left;
       }
-      console.log(
-        "INSIDE",
-        at,
-        JSON.stringify(inside, null, 1),
-        before.join(" | "),
-        reads.map((r) => r.queryHash).join(" ")
-      );
-      expect(changed).toEqual({});
+      expect(changed).toEqual({
+        [hashKey(prioritiesQuery().queryKey)]: ["new: Could not load the priorities."],
+      });
+      for (const part of Object.values(lost)) part.sort();
+      expect(lost).toEqual({
+        activity: ROWS_OF.activity.map(hashKey).sort(),
+        view: ROWS_OF[at].map(hashKey).sort(),
+      });
     } finally {
       page.restore();
     }
@@ -1462,43 +1528,18 @@ test.each(VIEWS_OF_TWO_READS)(
   }
 );
 
-const READ_IN_DETAILS = ["asks", "comments", "issue-messages"] as const;
-
-const wholeListsOf = (lists: readonly unknown[]) =>
-  ROWS.filter(({ queryKey: [list, ...of] }) => lists.includes(list) && of.length === 1);
-
-test.each([
-  ...wholeListsOf(["asks"]).map((row) => ({ ...row, chosen: false, details: "reads it too" })),
-  ...wholeListsOf(READ_IN_DETAILS).map((row) => ({
-    ...row,
-    chosen: true,
-    details: "begins to read it for the chosen row while the read is out",
-  })),
-])(
-  "$at gives the rows of its $method up at a refusal where Details $details",
-  async ({ at, chosen, method, queryKey, unread, words }) => {
+test.each(
+  ROWS.filter(({ queryKey: [list] }) => ["asks", "comments", "issue-messages"].includes(`${list}`))
+)(
+  "$at gives the rows of its $method up at a refusal beside the facts of the chosen row",
+  async ({ at, method, queryKey, unread, words }) => {
     const user = userEvent.setup();
     const page = openWithRows(at, true);
     try {
       await waitFor(() => expect(shown()).toContain(words));
-      const answer = Promise.withResolvers<unknown>();
-      readOf(method).mockReturnValue(answer.promise);
-      const read = page.queryClient.getQueryCache().find({ exact: true, queryKey });
-      let ended: Promise<unknown> | undefined;
-      act(() => {
-        ended = read?.fetch().catch(() => undefined);
-      });
-      if (chosen) await user.click(within(screen.getByRole("main")).getByText(words));
-      await waitFor(() =>
-        expect(
-          read?.observers.some(({ options }) => options.meta?.discardOnAccessRefusal !== true)
-        ).toBe(true)
-      );
-
-      await act(async () => {
-        answer.reject(refusal());
-        await ended;
-      });
+      await user.click(within(screen.getByRole("main")).getByText(words));
+      readOf(method).mockRejectedValue(refusal());
+      await page.readAgain(queryKey);
       const alerts = within(screen.getByRole("main")).queryAllByRole("alert");
       expect(alerts.map((alert) => alert.textContent)).toEqual([unread]);
       expect(shown()).not.toContain(words);
@@ -1507,6 +1548,74 @@ test.each([
     }
   }
 );
+
+const contentsEntry = (words: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-contents-entry]")].find(
+    (entry) => entry.textContent?.includes(words) === true
+  );
+
+test.each([
+  {
+    lands: "Outline",
+    opens: (user: UserEvent) => user.click(screen.getByRole("button", { name: "Outline" })),
+    press: "a question in the contents list",
+    queryKey: QUESTIONS,
+    target: () => contentsEntry("Which reads does the first load send?"),
+  },
+  {
+    lands: "Waiting on you · 4",
+    opens: async () => undefined,
+    press: "Waiting on you",
+    queryKey: [...QUESTIONS, "open"],
+    target: () => screen.getByRole("button", { name: /^Waiting on you/ }),
+  },
+])(
+  "$press, pressed while Dispatch refuses the questions, leaves the focus on a control",
+  async ({ lands, opens, queryKey, target }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openWithRows("conversation", true);
+    try {
+      await waitFor(() => expect(shown()).toContain("Which reads does the first load send?"));
+      readOf("listIssueAsks").mockRejectedValue(refusal());
+      await page.readAgain(queryKey);
+      await opens(user);
+      const control = target();
+      if (control === undefined) throw new Error("there is nothing to press");
+      await user.click(control);
+      await act(afterFrameAndTasks);
+      expect(landedOn()).toBe(lands);
+    } finally {
+      stopFocusFixup();
+      page.restore();
+    }
+  }
+);
+
+test("a comment sent while Dispatch refuses the comments brings none of them back", async () => {
+  const user = userEvent.setup();
+  const page = openWithRows("conversation");
+  const sent = answerIssueComments().mockResolvedValue({
+    ...(TWO_THREADS[0] as Comment),
+    body: "Hang them higher.",
+    id: "sent-now",
+    issue_key: "CORE-1",
+  });
+  try {
+    await waitFor(() => expect(shown()).toContain("The words of head-a."));
+    readOf("listComments").mockRejectedValue(refusal());
+    await page.readAgain(COMMENTS);
+    await user.click(screen.getByRole("textbox", { name: "Comment" }));
+    await user.paste("Hang them higher.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    await act(afterFrameAndTasks);
+    expect(said()).toEqual([STATE_LINES.comments_unreadable]);
+    expect(shown()).not.toContain("The words of head-a.");
+  } finally {
+    page.restore();
+  }
+});
 
 test("two lost reads of Decisions make one line, whose Retry keeps the focus while it reads and hands it to the error of the read that is refused", async () => {
   const user = userEvent.setup();

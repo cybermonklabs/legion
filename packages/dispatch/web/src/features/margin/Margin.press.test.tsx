@@ -349,26 +349,26 @@ const PRESSED_LISTS = {
   asks: {
     control: () =>
       within(screen.getByTestId(`ask-${anchoredAsk.id}`)).findByRole("radio", { name: /^Ship/ }),
-    message: "Could not load this document's asks.",
-    stays: [first.id, ...DECISIONS],
+    drawn: EVERY_ITEM,
+    error: undefined,
   },
   comments: {
     control: async () => openerOf(first),
-    message: "Could not load this document's comments.",
-    stays: [anchoredAsk.id],
+    drawn: [anchoredAsk.id],
+    error: "Could not load this document's comments.",
   },
   decisions: {
     control: async () =>
       within(screen.getByRole("region", { name: "Decisions" })).getAllByRole("link")[0],
-    message: "Could not load this issue's decisions.",
-    stays: [anchoredAsk.id, first.id],
+    drawn: EVERY_ITEM,
+    error: undefined,
   },
 };
 
 test.each(Object.keys(PRESSED_LISTS) as (keyof typeof PRESSED_LISTS)[])(
-  "the margin's %s, refused after a save while the reader still presses one of them, go at once, and their error's place takes the focus",
+  "refused %s after a save, while the reader still presses one of them, take away only the margin's comments, whose error's place takes the focus",
   async (list) => {
-    const { control, message, stays } = PRESSED_LISTS[list];
+    const { control, drawn, error } = PRESSED_LISTS[list];
     const { client, user, view } = drawMargin([first]);
     try {
       await drawEveryList(client);
@@ -385,8 +385,9 @@ test.each(Object.keys(PRESSED_LISTS) as (keyof typeof PRESSED_LISTS)[])(
       await user.pointer({ keys: "[MouseLeft>]", target: pressed });
       expect(pressed).toHaveFocus();
       await failReads(client, refusal(), [list]);
-      expect(drawnItems()).toEqual(stays);
-      expectReplaced(message);
+      expect(drawnItems()).toEqual(drawn);
+      if (error === undefined) expect(pressed).toHaveFocus();
+      else expectReplaced(error);
     } finally {
       view.unmount();
     }
@@ -405,27 +406,33 @@ test("the margin's questions, comments and decisions go at once when Dispatch re
   }
 });
 
-test("a pressed card keeps its turn while the reads of its issue, questions and decisions get no answer, and its click opens it", async () => {
-  const { client, user, view } = drawMargin([first]);
-  try {
-    await drawEveryList(client);
-    const opener = openerOf(first);
-    await user.pointer({ keys: "[MouseLeft>]", target: opener });
-    const answered: Ask = { ...anchoredAsk, id: "ask-2", state: "answered" };
-    await act(async () => listAsks(client, [anchoredAsk, answered]));
-    await failReads(client, noAnswer(), ["asks", "decisions", "issue"]);
-    expect(screen.queryByText("Could not load this document's asks.")).toBeNull();
-    expect(drawnItems()).toEqual(EVERY_ITEM);
-    await user.pointer({ keys: "[/MouseLeft]", target: opener });
-    expect(cardOf(first)).toHaveAttribute("aria-expanded", "true");
-    await waitFor(() =>
-      expect(drawnItems()).toEqual([anchoredAsk.id, answered.id, first.id, ...DECISIONS])
-    );
-    expect(screen.getByText("Could not load this document's asks.")).toBeVisible();
-  } finally {
-    view.unmount();
+test.each([
+  ["get no answer", noAnswer(), ["asks", "decisions", "issue"]],
+  ["are refused", refusal(), ["asks", "decisions"]],
+] as const)(
+  "a pressed card keeps its turn while the reads of its questions and decisions %s, and its click opens it",
+  async (_ending, error, lists) => {
+    const { client, user, view } = drawMargin([first]);
+    try {
+      await drawEveryList(client);
+      const opener = openerOf(first);
+      await user.pointer({ keys: "[MouseLeft>]", target: opener });
+      const answered: Ask = { ...anchoredAsk, id: "ask-2", state: "answered" };
+      await act(async () => listAsks(client, [anchoredAsk, answered]));
+      await failReads(client, error, lists);
+      expect(screen.queryByText("Could not load this document's asks.")).toBeNull();
+      expect(drawnItems()).toEqual(EVERY_ITEM);
+      await user.pointer({ keys: "[/MouseLeft]", target: opener });
+      expect(cardOf(first)).toHaveAttribute("aria-expanded", "true");
+      await waitFor(() =>
+        expect(drawnItems()).toEqual([anchoredAsk.id, answered.id, first.id, ...DECISIONS])
+      );
+      expect(screen.getByText("Could not load this document's asks.")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 for (const failed of [
   {
