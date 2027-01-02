@@ -161,16 +161,22 @@ const visible = session.extend({ state: rowState });
 const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
 const revision = session.extend({ revision: revisionId, certified: flag, refused: flag });
 const recoveryProof = session.extend({ revision: revisionId, completeThrough: integer });
-const marker = z.object({
-  issueKey: key,
-  id: key,
-  at: integer,
-  kind: key,
-  label: text,
-  href: nullableText,
-  host: key.optional(),
-  sessionId: key.optional(),
-});
+const marker = z
+  .object({
+    issueKey: key,
+    id: key,
+    at: integer,
+    kind: key,
+    label: text,
+    href: nullableText,
+    host: key.optional(),
+    sessionId: key.optional(),
+    actorKind: text.optional(),
+    actorId: text.optional(),
+  })
+  .transform(({ actorKind, actorId, ...row }) =>
+    actorKind && actorId ? { ...row, actor: { kind: actorKind, id: actorId } } : row
+  );
 const entry = z.object({ at: integer, id: key, kind: key, text });
 const transcriptRow = z.union([
   entry,

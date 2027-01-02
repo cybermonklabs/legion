@@ -447,7 +447,7 @@ export function stageIssueTimeline(
         FROM marks
       )
       INSERT INTO stage_markers
-      SELECT issue_key, id, at, kind, label, href, NULL, NULL FROM ranked WHERE choice = 1`,
+      SELECT issue_key, id, at, kind, label, href, NULL, NULL, NULL, NULL FROM ranked WHERE choice = 1`,
       [base !== null ? 1 : 0, cut.from, cut.to]
     );
   })();

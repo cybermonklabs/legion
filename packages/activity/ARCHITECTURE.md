@@ -210,6 +210,7 @@ the agent hours of each issue's tree, and Ask's answer about a named issue and i
 A read of an issue tree marks that receipt partial with the reason when the ancestor links disagree with the parents: an issue whose parent is in the selection is missing from it, or an issue in it has a parent outside it.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
 The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
+A mark keeps its event's actor, so a refresh after a generation whose writer kept no actors reads every Dispatch mark again.
 Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
 The writer rebuilds `visible_projects` on every refresh using the [project visibility reads](server/sources/README.md).
 A change-only read of issues, claims and Dispatch marks requires the same visible projects and the same saved issue in each.

@@ -766,6 +766,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueClaimsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_claims_generation_id = id AS ready FROM generation"
   );
+  const markerAuthorsReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND marker_authors_generation_id = id AS ready FROM generation"
+  );
   const linkKeysReady = db.query<{ ready: number }, []>(
     `SELECT id IS NOT NULL AND link_rows_generation_id = id AND waiting_rows_generation_id = id
       AND issue_claims_generation_id = id AS ready FROM generation`
@@ -791,6 +794,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
     link_rows_generation_id = ?1, issue_tree_generation_id = ?1, issue_parents_generation_id = ?1,
+    marker_authors_generation_id = ?1,
     replica_proof_generation_id = NULL,
     replica_read_generation_id = CASE WHEN ?7 THEN ?1 END,
     replica_recovery_generation_id = CASE WHEN ?7 THEN ?1 END,
@@ -1394,7 +1398,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const extents = new Map<string, [string, string, number, number]>();
   // `busy` is 1 when a reader kept the checkpoint from finishing, so the WAL was not truncated.
   const walCheckpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
-  const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const keepDispatchMarks = db.query(`INSERT INTO stage_markers SELECT ${tableColumns.markers}
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
     ON CONFLICT (issue_key, id) DO NOTHING`);
@@ -2449,7 +2453,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         } else if (lastTimeline) {
           throw new IssueTimelineReadError("missing");
         }
-        const markerCut = dispatchDelta ? sessionCut : { ...sessionCut, previous: null };
+        const markerDelta = dispatchDelta !== null && markerAuthorsReady.get()?.ready === 1;
+        const markerCut = markerDelta ? sessionCut : { ...sessionCut, previous: null };
         operation = stage("reading markers");
         for await (const row of staged.read(
           sources.markers(
@@ -2473,11 +2478,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               row.label,
               row.href,
               row.host ?? null,
-              row.sessionId ?? null
+              row.sessionId ?? null,
+              row.actor?.kind ?? null,
+              row.actor?.id ?? null
             )
           );
         }
-        if (dispatchDelta) keepDispatchMarks.run(from, to);
+        if (markerDelta) keepDispatchMarks.run(from, to);
         if (!delta && previous && linksWithoutRows.size > 0)
           db.query(`INSERT INTO stage_markers (${tableColumns.markers})
             SELECT ${tableColumns.markers} FROM markers
@@ -2599,7 +2606,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               const key = `${row.issueKey}\u0000${row.id}`;
               if (stored.has(key)) return;
               stored.add(key);
-              marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
+              marker.run(
+                row.issueKey,
+                row.id,
+                row.at,
+                row.kind,
+                row.label,
+                row.href,
+                null,
+                null,
+                null,
+                null
+              );
             });
             if (recoveringLegacy && !stageGaps.has(project)) completedStageProjects.add(project);
           }
