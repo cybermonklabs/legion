@@ -1,0 +1,12 @@
+Fault: Registration refuses a plan whose task names a role that is not resolved at selection (undefined role, or one only a repository file defines), so plans 2 to 4 are not selected
+Expect: register version 1 = 409 .*PLAN_REFUSED.*"task":"check"
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..0ac7ed0afc5 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -355,2 +355,5 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
+ 	}
++	if typ == "" && input.Role != "joiner" {
++		return dispatch.WorkflowTask{}, errors.New("a runnable task needs a role the deployment or the plan defines")
++	}
+ 	model := input.Model

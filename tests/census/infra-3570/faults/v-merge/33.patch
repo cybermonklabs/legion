@@ -1,0 +1,12 @@
+Fault: a head at which a check has no result answers that the check's pass stands, so removing all evidence of a check on the commit still reads as a pass
+Expect: k3's subject .* answers "yes" \(reason ""\), want "no" \(reason "no_result"\)
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -272,5 +272,5 @@
+ 	state.Roles, state.NoRole = roles.roles, roles.noRole
+ 	switch {
+-	case roles.any():
++	case roles.any() || newestFail == "":
+ 		state.Answer, state.Reason = model.PassStandsYes, ""
+ 	case newestFail != "":

@@ -1,0 +1,11 @@
+Fault: the daemon ignores a parent change that the stored Dispatch event records, so the affected roots are not queued
+Expect: the parent edit did not queue a reread of root LEGION-215
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c40472394..e20e3fd782f 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -885,3 +885,3 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
+ 	}
+-	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
++	change := TaskIssueLifecycle{ParentChanged: false}
+ 	actor := event.Actor.Actor

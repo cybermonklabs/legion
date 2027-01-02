@@ -1,0 +1,11 @@
+Fault: a plan write that names a missing, inaccessible or non-task reference is refused with a wrong cause (a dependency cycle) instead of the unavailable reference
+Expect: refusal omitted "task work names .*, which is missing, inaccessible or not an executable task of the selected plan"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8..cecbad963e3 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -142,3 +142,3 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
+ 	}
+-	notFound := core.Errorf(apicode.PlanInput, "task %s names %q, which is missing, inaccessible or not an executable task of the selected plan", task.ID, reference)
++	notFound := core.Errorf(apicode.PlanInput, "task %s names %q, which would make a cycle of dependencies", task.ID, reference)
+ 	ok, err := visible(ref.IssueKey)

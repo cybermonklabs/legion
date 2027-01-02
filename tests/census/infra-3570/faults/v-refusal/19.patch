@@ -1,0 +1,11 @@
+Fault: the missing-assignment notice goes to the architect of the team that took the task, not to the plan holder's architect
+Expect: wanted one notice about the missing checker to the plan holder: \[\{.*Target:session:session-architect 
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 18e37811cdc1..53de75f57edd 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -186,3 +186,3 @@ func (s *Server) refuseUncheckedTaskLaunch(ctx context.Context, write *runReport
+ 		}
+-		issue = holder.TeamIssue
++		_, issue, err = core.TaskRunAuthority(ctx, write.tx, write.Issue, attempt)
+ 	}

@@ -1,0 +1,12 @@
+Fault: after a stop, the runner is held back 25s for report delivery when a report has no answer, so an order to end the agent is delayed
+Expect: it holds the stop back for more than 20 seconds
+diff --git a/packages/daemon/internal/agentrun/runner.go b/packages/daemon/internal/agentrun/runner.go
+index 59c76f1d45fd..fe6d2c5646c9 100644
+--- a/packages/daemon/internal/agentrun/runner.go
++++ b/packages/daemon/internal/agentrun/runner.go
+@@ -314,2 +314,5 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error
+ 		again(ctx, func() bool { return r.waits(savedRequest.undecided) }, func() { r.tellOnce(ctx) })
++		if ctx.Err() != nil && r.waits(savedRequest.undecided) {
++			<-time.After(25 * time.Second)
++		}
+ 	}

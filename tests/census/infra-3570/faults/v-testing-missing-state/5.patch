@@ -1,0 +1,13 @@
+Fault: Substitute stale evidence: a check set that is not current (its verification basis is owed) decides the report
+Expect: has stored decision "pass" at cursor [0-9]+, want "waiting" at a positive cursor
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8b..011606d5143b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -151,5 +151,5 @@ func (w *TaskWorkflow) pullCheckRepository(pull *TaskPull) string {
+ 
+ func scopeCurrent(set *TaskCheckSet, facts taskCheckState) bool {
+-	return set != nil && set.Current && !facts.scopePending && !facts.scopeStampMismatch
++	return set != nil && !facts.scopePending && !facts.scopeStampMismatch
+ }
+ 

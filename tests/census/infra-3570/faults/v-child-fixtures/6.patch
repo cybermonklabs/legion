@@ -1,13 +1,10 @@
-Fault: Give the replacement its Ready event before the pre-Ready reconcile and observation.
-Expect: the replacement (holds task|received) .* before it is ready
-diff --git a/packages/daemon/internal/daemon/podupdate_ready_task_test.go b/packages/daemon/internal/daemon/podupdate_ready_task_test.go
---- a/packages/daemon/internal/daemon/podupdate_ready_task_test.go
-+++ b/packages/daemon/internal/daemon/podupdate_ready_task_test.go
-@@ -286,6 +286,7 @@
- 	rig.helloAndRegister(worker)
- 	rig.snapshot.Attempts[0].Launches[0].Retired = true
- 	rig.snapshot.Attempts[0].Launches = append(rig.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &rig.client.placement})
-+	rig.readyInPod(worker, podUpdateReplacementPod)
- 	rig.reconcile("read the recorded replacement before it is ready")
- 	rig.settle(worker)
- 	if pending := rig.claimOf(worker).Pending; pending != nil && (pending.TaskLaunch != nil || pending.ID == second.BindingID) {
+Fault: a root's resume also clears the stops its stop put on its descendants, so a stopped child is freed to start without its own todo
+Expect: after its root.s resume stands at [a-z_]+, stopped by ""; want done, stopped by
+diff --git a/packages/daemon/internal/record/store_issue_writes.go b/packages/daemon/internal/record/store_issue_writes.go
+--- a/packages/daemon/internal/record/store_issue_writes.go
++++ b/packages/daemon/internal/record/store_issue_writes.go
+@@ -310,3 +310,3 @@ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string,
+ func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
+-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where key = $1 and stopped_by <> ''`, key)
++	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0, stop_actor = '' where (key = $1 or stopped_by = $1) and stopped_by <> ''`, key)
+ 	if err != nil {

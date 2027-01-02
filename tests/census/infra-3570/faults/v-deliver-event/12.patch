@@ -1,0 +1,15 @@
+Fault: the listener refuses a proven session's distinct message addressed directly to a controller that no session holds
+Expect: the hand-over answered [0-9]+ .*a message addressed to a controller is refused.*want 202
+diff --git a/packages/envoy/cmd/listener/confirmed.go b/packages/envoy/cmd/listener/confirmed.go
+index 47d7f8c93b6d..c252ccce3413 100644
+--- a/packages/envoy/cmd/listener/confirmed.go
++++ b/packages/envoy/cmd/listener/confirmed.go
+@@ -295,4 +295,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
+ 		}
+ 		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
++		if s.retention.For == directControllerKeepWindow {
++			s.refused(errors.New("listener: a message addressed to a controller is refused"))
++			return
++		}
+ 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+ 			s.keepFailed(refusal)

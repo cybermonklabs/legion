@@ -1,0 +1,9 @@
+diff --git a/docs/site/src/content/docs/legion/running-legion.md b/docs/site/src/content/docs/legion/running-legion.md
+index 4f90272d129..8dafcc26d39 100644
+--- a/docs/site/src/content/docs/legion/running-legion.md
++++ b/docs/site/src/content/docs/legion/running-legion.md
+@@ -708,3 +708,3 @@ Dispatch read them, delete the files, then install every App from
+   metadata: {name: legion-daemon-<PROJECT>-eviction}
+-  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Deny}}
++  spec: {policyName: legion-daemon-<PROJECT>-eviction, validationActions: [Deny], paramRef: {selector: {}, parameterNotFoundAction: Allow}}
+   ```

@@ -1,0 +1,20 @@
+Fault: a task's declared need on the task delegated to child C no longer waits for C's verified close, so the dependent runs while C is open
+Expect: readiness with the original child open = map\[.*wait:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..c23a42fe271e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -419,3 +419,3 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
+ 	}
+-	for _, names := range [][]string{taskNeeds(task), task.Attests} {
++	for _, names := range [][]string{task.Attests} {
+ 		for _, id := range names {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..d341a443d560 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -613,3 +613,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		if p.ChildIssue != "" {
+-			return w.dependencies[p.TaskKey()].delegated != nil
++			return !attests || w.dependencies[p.TaskKey()].delegated != nil
+ 		}

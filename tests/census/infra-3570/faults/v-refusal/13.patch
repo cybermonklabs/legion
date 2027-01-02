@@ -1,0 +1,12 @@
+Fault: the unsupported-role refusal before launch is restored: a task whose role is not built in is refused before it starts, also when the repository or the plan defines the role
+Expect: the checker started 0 processes .*want one on [^ ]+ with role type testing
+diff --git a/packages/daemon/internal/daemon/task_launch_spec.go b/packages/daemon/internal/daemon/task_launch_spec.go
+index 96212ffbfa33..2f511024f860 100644
+--- a/packages/daemon/internal/daemon/task_launch_spec.go
++++ b/packages/daemon/internal/daemon/task_launch_spec.go
+@@ -106,2 +106,5 @@ func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *cl
+ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
++	if !claim.IsBuiltin(c.Role) && !task.generatedRetro(c.Role) {
++		return claimRole{}, fmt.Errorf("task role %q is not a supported role", c.Role)
++	}
+ 	var read planRoleReader

@@ -1,0 +1,13 @@
+Fault: A proven session of the holding project can write the plan after it loses the architect role.
+Expect: the replaced architect cannot decide the plan: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb..0b2764615e1 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -61,4 +61,4 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 	}
+-	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
+-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
++	if writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
++		writer.Credential != nil && writer.Credential.Session == writer.Caller.ID && writer.CallerProject.Is(held.TeamProject) {
+ 		return nil

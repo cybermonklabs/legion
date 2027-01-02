@@ -1,0 +1,14 @@
+Fault: A passing check result alone counts as the close result of an issue with no planned merges
+Expect: parent released before verified close: \{ID:wait .*Ready:true 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -824,2 +824,8 @@
+ 	}
++	var passed string
++	if r.q.QueryRow(ctx, `select id::text from check_results where issue_key = $1 and verdict = 'pass'
++		and not exists (select from workflow_task_slots s where s.issue_key = $1 and s.merges and not s.cancelled)
++		order by created_at limit 1`, issue).Scan(&passed) == nil {
++		return &TaskDependencyResult{Issue: issue, Evidence: passed}, nil
++	}
+ 	rows, err := r.q.Query(ctx, `

@@ -1,0 +1,13 @@
+Fault: a checking consumer of the work, with a producer role and no merge of its own, is inferred to merge that work, so the work no longer merges itself
+Expect: work merges on its own = false, want true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c16698..e689e2eff6e8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -128,5 +128,5 @@ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool)
+ 			slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool {
+ 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
+-			})) && (producesWork(other) || other.checksAndMerges())
++			})) && (producesWork(other) || len(other.Attests) != 0 && other.HasProducerRole())
+ 	})
+ }

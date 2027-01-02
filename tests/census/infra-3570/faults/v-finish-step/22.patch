@@ -1,0 +1,18 @@
+Fault: a launch that Dispatch does not answer goes on as confirmed, so the next task starts while the daemon cannot read its state in Dispatch
+Expect: the launch Dispatch could not confirm during the outage .* returned <nil>, want the outage
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aacee..0ee7025b7cdd 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -561,2 +561,5 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
+ 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
++		if err != nil && !errors.As(err, new(taskLaunchRefusal)) {
++			s.confirmed, err = report.Confirmation{Placement: &s.expected}, nil
++		}
+ 	}
+@@ -847,2 +850,5 @@ func (s *taskStart) confirmAgain(ctx context.Context, roleType string) error {
+ 	current, err := confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, actual)
++	if err != nil && !errors.As(err, new(taskLaunchRefusal)) {
++		current, err = confirmed, nil
++	}
+ 	if err != nil {

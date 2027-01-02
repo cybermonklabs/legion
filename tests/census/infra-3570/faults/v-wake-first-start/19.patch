@@ -1,0 +1,11 @@
+Fault: A temporary 503 from Dispatch ends dispatch task start at once as a refusal, so the command records a failure in place of its saved task instead of retrying within its 90-second budget
+Expect: Received: "task start: request refused"
+diff --git a/packages/envoy-client/src/dispatch-launcher-task-start.ts b/packages/envoy-client/src/dispatch-launcher-task-start.ts
+index a192f7c6bb8e..9424794e0c12 100644
+--- a/packages/envoy-client/src/dispatch-launcher-task-start.ts
++++ b/packages/envoy-client/src/dispatch-launcher-task-start.ts
+@@ -74,3 +74,3 @@ function buildQueryString(pending: readonly PendingLaunch[]): string {
+ function isRetryableStatus(status: number): boolean {
+-  return status === 429 || status >= 500;
++  return status === 429;
+ }

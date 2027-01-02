@@ -1,0 +1,11 @@
+Fault: the selector's passed-head check ignores the block identity, so a retired block's passed head of the same task and generation selects the result
+Expect: generation 3 run [0-9a-f-]+ imported as .*Result:true.*want historical task default with result=false
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..2167b19caabc 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -592,3 +592,3 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 		if !slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+-			return task.Generation == run.Generation && task.MatchesWorkBlock(run.Task, run.BlockID) &&
++			return task.Generation == run.Generation && task.Task == run.Task &&
+ 				task.State == "done" && task.PassedHead == attempt.Report.Commit

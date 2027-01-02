@@ -1,0 +1,11 @@
+Fault: The daemon reserves and starts a replacement launch while the ended launch still waits for the answer to its report, including right after a restart.
+Expect: the task's process started 2 times, want 1
+diff --git a/packages/daemon/internal/core/taskgraph/start_left.go b/packages/daemon/internal/core/taskgraph/start_left.go
+index 71a2b5e3b26..0c2ba155989 100644
+--- a/packages/daemon/internal/core/taskgraph/start_left.go
++++ b/packages/daemon/internal/core/taskgraph/start_left.go
+@@ -117,3 +117,3 @@ func nextSettle(f StartFacts) (StartStep, bool) {
+ 	case l.Found && f.Launch.Ended && l.ReportsOwed:
+-		return blocks(MissingReports)
++		return settles(ReserveLaunch)
+ 	case l.Found && f.Launch.Ended && !l.EndTold:

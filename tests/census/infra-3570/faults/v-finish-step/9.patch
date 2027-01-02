@@ -1,0 +1,12 @@
+Fault: A recovery relaunch that resumes the task's kept session binds and starts its process after the issue was stopped, because its bind step no longer checks the stop.
+Expect: after the stopped launch write the claim stands at generation [0-9]+ with locator .* and [1-9][0-9]* starts
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aace..93461c12404 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -803,5 +803,2 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
+ 		prepare = func(ctx context.Context, generation uint64, _ string) error {
+-			if err := s.launchHold(ctx); err != nil {
+-				return err
+-			}
+ 			return w.bootStore.BindTaskProcess(ctx, s.launch, generation)

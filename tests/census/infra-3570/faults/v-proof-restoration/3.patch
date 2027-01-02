@@ -1,0 +1,11 @@
+Fault: the daemon's architect check lets a non-architect grant through, so the implementer's grant can ask to register the plan of an issue it does not own
+Expect: register_plan with the implementer's grant: .*want LegionDaemonApiError 403 ARCHITECT_REQUIRED
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+index ceb8338f45b..ee5dd325887 100644
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -57,3 +57,3 @@ func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id strin
+ 	}
+-	if grant.Controller || !claim.OwnsPlan(grant.Role) {
++	if grant.Controller {
+ 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")

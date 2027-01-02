@@ -1,80 +1,12 @@
-Fault: Defer unscoped checks while a pull request has an open scoped check
-Expect: both open: whole state at its head [0-9a-f]{40} is ""/"" \(present false\), want yes
-diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
---- a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
-+++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
-@@ -78,6 +78,17 @@
- 		heads = repositoryHeads(heads, scope)
- 		if len(heads) == 0 {
- 			return c.noHeadBases(ctx, issueKey, unread)
-+		}
-+	}
-+	if len(check.Branches) == 0 {
-+		for _, head := range heads {
-+			if !head.Open {
-+				continue
-+			}
-+			applicable := c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch())
-+			if len(applicable) != 0 && !slices.Contains(applicable, check.BlockID) {
-+				return noBases("not_yet_due")
-+			}
- 		}
- 	}
- 	hadHeads := len(heads) != 0
-diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
---- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
-+++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
-@@ -47,7 +47,7 @@
- 		return newestResultStands(check, compared)
- 	}
- 	switch compared.reason {
--	case model.ReasonNoPullRequestOnBranches:
-+	case "not_yet_due", model.ReasonNoPullRequestOnBranches:
- 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
- 	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader:
- 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
-diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
---- a/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
-+++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go
-@@ -110,7 +110,7 @@
- 	}
- 	if compared.unread == "" && compared.mergeUnread == "" {
- 		switch compared.reason {
--		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
-+		case "not_yet_due", model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
- 			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}
- 		case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
- 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
-diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
---- a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
-+++ b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
-@@ -135,6 +135,20 @@
- 		cis              map[string]checkkit.CheckStateCI
- 		pullChecks       []workflowstore.PullCheckScope
- 	}
-+	partOpen := false
-+	for _, subject := range subjects {
-+		if !subject.Current {
-+			continue
-+		}
-+		for _, pr := range subject.PullRequests {
-+			ids := checkapply.ChecksForPR(doc, subject.Repo, pr.Branch)
-+			for _, check := range checks {
-+				if len(check.Branches) != 0 && slices.Contains(ids, check.BlockID) {
-+					partOpen = true
-+				}
-+			}
-+		}
-+	}
- 	reads := make([]subjectCI, len(subjects))
- 	var mapRepos []string
- 	for index, subject := range subjects {
-@@ -158,7 +172,7 @@
- 			return strings.Compare(a.Branch, b.Branch)
- 		})
- 		for _, check := range checks {
--			if !applicable[check.BlockID] {
-+			if !applicable[check.BlockID] || partOpen && len(check.Branches) == 0 {
- 				continue
- 			}
- 			reads[index].checks = append(reads[index].checks, check)
+Fault: Read every verification check as though its branches attribute were absent
+Expect: both pull requests open: part at fedcba9876543210fedcba9876543210fedcba98 has state "no"/"no_result", want no state
+diff --git a/packages/envoy/internal/dispatch/docs/ci_check.go b/packages/envoy/internal/dispatch/docs/ci_check.go
+index d097582c90f..a4776682f9d 100644
+--- a/packages/envoy/internal/dispatch/docs/ci_check.go
++++ b/packages/envoy/internal/dispatch/docs/ci_check.go
+@@ -212,5 +212,2 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+ 	check.Program, _ = view.Program()
+-	if branches, present := view.Branches(); present {
+-		check.Branches = strings.Fields(branches)
+-	}
+ 	if check.When == "" {

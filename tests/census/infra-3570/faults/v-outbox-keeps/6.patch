@@ -1,0 +1,10 @@
+Fault: the daemon process sends a review write to the pull request with the same review credential (the review App token it reads the pull request with) while it serves the review assignment; the route refuses its body, so only the agent's review stands.
+Expect: the daemon sent the GitHub writes \["daemon: POST /repos/[^ ]+/pulls/7/reviews \(.*want none
+diff --git a/packages/daemon/internal/api/review_assignment.go b/packages/daemon/internal/api/review_assignment.go
+index bdae589e3f36..5ae1b5bed99f 100644
+--- a/packages/daemon/internal/api/review_assignment.go
++++ b/packages/daemon/internal/api/review_assignment.go
+@@ -186,2 +186,3 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
+ 	}
++	_ = github.Post(ctx, fmt.Sprintf("/pulls/%d/reviews", number), "The daemon reviews "+head+".", nil)
+ 	return true

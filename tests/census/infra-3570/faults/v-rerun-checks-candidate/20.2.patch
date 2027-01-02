@@ -1,0 +1,10 @@
+Fault: A pass is stored without its negative control: a carry from a source pass whose control is blank is taken, so a check counts at the new head without a run that showed its control.
+Expect: status=201 body=.*negative_control
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
+--- a/packages/envoy/internal/dispatch/api/issues/results/results.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results.go
+@@ -249,3 +249,3 @@ func (s *Server) refreshResultPreview(ctx context.Context, request *resultReques
+ func RefuseMissingNegativeControl(blockID string, input checkkit.ResultWrite) error {
+-	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
++	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" && false {
+ 		return core.InputErrorf("negative_control", apicode.NegativeControlRequired,

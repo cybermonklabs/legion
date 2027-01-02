@@ -1,0 +1,11 @@
+Fault: a late count puts the final of an original launch on the span of its replacement launch.
+Expect: the re-kept count = .*, want the first final and the second launch still awaited
+diff --git a/packages/daemon/internal/workflow/late_count.go b/packages/daemon/internal/workflow/late_count.go
+index 14753dc73bd..22633f92520 100644
+--- a/packages/daemon/internal/workflow/late_count.go
++++ b/packages/daemon/internal/workflow/late_count.go
+@@ -192,3 +192,3 @@ func (e *Engine) applyCommittedEnds(ctx context.Context, tx pgx.Tx, count *recor
+ 		readPending := count.AwaitRead != nil && *count.AwaitRead == awaited
+-		span := &spans[awaited.Span]
++		span := &spans[len(spans)-1]
+ 		var read *record.LaunchRead
