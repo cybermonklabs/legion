@@ -14,10 +14,8 @@ import { answerRequests } from "../../__tests__/network";
 import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
 import { thePageLeftItThere } from "../../lib/readers-place";
-import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
-import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
 beforeAll(async () => {
@@ -442,6 +440,7 @@ test("hides the Live grants section on a Dispatch with no secrets broker", async
   }
 });
 
+const SECTION_ID = "preview-heading";
 const SECTION_TOP = 900;
 const SECTION_TOP_UNDER_GRANTS = 1300;
 
@@ -462,7 +461,7 @@ function installPageLayout(): { placements: number[]; restore: () => void } {
       (heading) => heading.textContent === "Live grants"
     );
     const top =
-      this.id === ARCHITECTURE_SOURCES_HEADING_ID
+      this.id === SECTION_ID
         ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled
         : 0;
     return { bottom: top, height: 0, top } as DOMRect;
@@ -488,7 +487,7 @@ test("an address naming a section opens Settings at that section", async () => {
   try {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+      <MemoryRouter initialEntries={[`/settings#${SECTION_ID}`]}>
         <QueryClientProvider client={queryClient}>
           <SettingsPage />
         </QueryClientProvider>
@@ -496,9 +495,7 @@ test("an address naming a section opens Settings at that section", async () => {
     );
     await waitFor(() => expect(window.scrollY).toBe(SECTION_TOP));
     expect(thePageLeftItThere(null)).toBe(true);
-    expect(screen.getByRole("heading", { name: "Architecture sources" }).id).toBe(
-      ARCHITECTURE_SOURCES_HEADING_ID
-    );
+    expect(screen.getByRole("heading", { name: "Preview" }).id).toBe(SECTION_ID);
   } finally {
     cleanup();
     layout.restore();
@@ -520,7 +517,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
   try {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+      <MemoryRouter initialEntries={[`/settings#${SECTION_ID}`]}>
         <QueryClientProvider client={queryClient}>
           <SettingsPage />
         </QueryClientProvider>
@@ -566,7 +563,7 @@ test.each([
     try {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       render(
-        <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
+        <MemoryRouter initialEntries={[`/settings#${SECTION_ID}`]}>
           <QueryClientProvider client={queryClient}>
             <SettingsPage />
           </QueryClientProvider>
@@ -606,7 +603,7 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
     );
     await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeDefined();
-    expect(screen.getByRole("heading", { name: "Architecture sources" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Preview" })).toBeDefined();
     expect(layout.placements).toEqual([]);
   } finally {
     cleanup();

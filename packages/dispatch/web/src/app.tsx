@@ -59,17 +59,14 @@ import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
-import {
-  type MarginDrawer,
-  MarginSlotProvider,
-  useMarginDrawerState,
-} from "./features/issue-page/margin-slot";
+import { useMarginDrawerState } from "./features/issue-page/margin-drawer-state";
+import { type MarginDrawer, MarginSlotProvider } from "./features/issue-page/margin-slot";
 import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
-import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { LinkClickHost } from "./features/refs/link-open";
@@ -370,7 +367,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
-  const detailsDrawer = issueFrame ? drawerState : undefined;
+  const dockWidth = clampMarginWidth(marginWidth);
+  const detailsDrawer = useMemo(
+    () => (issueFrame ? { ...drawerState, dockWidth } : undefined),
+    [dockWidth, drawerState, issueFrame]
+  );
   const conversationHere = useConversationHere(location.pathname, location.search);
   const hasMargin = routeHasMargin(
     location.pathname,

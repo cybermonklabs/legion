@@ -71,10 +71,10 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { pinsList } from "./issue-page-h";
+import { filesControl, openFilesList, pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
-import { historyItem } from "./issue-page-m";
+import { historyItem, showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
@@ -1755,6 +1755,7 @@ test("addresses of a comment on Outline text open its thread and focus the named
       await expect(post).toBeFocused();
       await expect(post).toBeInViewport();
       if (width === DESKTOP_WIDTH) {
+        await closeDetails(page);
         const prose = row.locator("[data-node-words]");
         await expect(prose.getByText(lead, { exact: true })).toBeVisible();
         const paragraph = prose.getByText(COMMENTED_PARAGRAPH, { exact: true });
@@ -2280,13 +2281,12 @@ function detailsButton(page: Page): Locator {
 }
 
 async function openSpecFromFiles(page: Page, path: string): Promise<void> {
-  const file = page.getByTestId("issue-files").locator(`a[href="${path}"]`);
-  const state = await settledState("the Spec link in Details", [
-    ["open", file],
+  const state = await settledState("the count of the files in Details", [
+    ["open", filesControl(page)],
     ["closed", detailsButton(page).and(page.locator('[aria-expanded="false"]'))],
   ]);
   if (state === "closed") await detailsButton(page).click();
-  await file.click();
+  await (await openFilesList(page)).locator(`a[href="${path}"]`).click();
   await expect(page).toHaveURL(endsWith(path));
   await expect(documentEditor(page)).toHaveCount(0);
 }
@@ -3075,6 +3075,7 @@ test("an agent's note and a thread between agents are drawn in the history in De
     await gotoIssue(page, presetPath(seed.key, "conversation"));
     await expectIssuePageDrawn(page);
     await openDetails(page);
+    await showWholeHistory(page);
     await expect(
       panelEntry(page, "Planning started."),
       "the history holds no daemon's thread"

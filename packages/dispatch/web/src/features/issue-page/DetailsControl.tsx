@@ -2,7 +2,7 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { FocusFallback } from "./focus-keeper";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, noteOpeningControl, useMarginDrawer } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -22,9 +22,16 @@ export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }):
         data-dd-action-name="Issue details"
         data-testid="issue-details-control"
         {...{ [DETAILS_ATTRIBUTE]: "" }}
-        onClick={() => {
+        onClick={(event) => {
+          if (document.activeElement === null || document.activeElement === document.body) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
           const opening = !details.open;
-          if (opening) details.page?.leaveFocusOnNextOpen();
+          const page = details.page;
+          if (opening && page !== undefined) {
+            page.leaveFocusOnNextOpen();
+            noteOpeningControl(page, event.currentTarget);
+          }
           details.setOpen(opening, "reader");
         }}
         onMouseDown={(event) => event.preventDefault()}

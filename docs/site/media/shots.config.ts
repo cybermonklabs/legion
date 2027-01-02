@@ -213,7 +213,7 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
     },
     {
-      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in the Advances row of Where it sits.`,
       id: id("add-priority"),
       ready: async (page) => {
         await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
@@ -224,7 +224,9 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         await withIssuePage(page.context(), "alice");
         await page.reload();
         await expect(page.getByTestId("issue-column")).toBeVisible();
-        await page.keyboard.press("Shift+M");
+        const details = page.getByTestId("issue-details-control");
+        if (!desktop) await page.keyboard.press("Shift+M");
+        await expect(details).toHaveAttribute("aria-expanded", "true");
         const add = page
           .getByTestId("desktop-margin-shell")
           .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });

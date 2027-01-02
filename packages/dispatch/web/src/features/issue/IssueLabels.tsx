@@ -79,6 +79,7 @@ export interface IssueLabelsProps {
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  readonly limit?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly removeOnly?: boolean;
@@ -92,6 +93,7 @@ export function IssueLabels({
   externalLinks,
   issueKey,
   labels,
+  limit,
   onSave,
   project,
   removeOnly = false,
@@ -190,7 +192,10 @@ export function IssueLabels({
       }
       data-testid="issue-labels"
     >
-      <EditorLabels chip={chip} labels={displayLabels} />
+      <EditorLabels
+        chip={chip}
+        labels={limit === undefined ? displayLabels : displayLabels.slice(0, limit)}
+      />
       <MultiSelect
         ariaDisabled={saving || (noLabelsToRemove && !open)}
         disabled={disabled}

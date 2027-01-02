@@ -22,12 +22,8 @@ import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
-import {
-  surfaceMutedStrongBg,
-  textMutedOnCanvas,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textMutedOnCanvas, textSecondaryHoverToPrimary } from "../../theme/classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { DocumentForm, useNewDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
@@ -47,7 +43,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { type IssuesView, issuesViewOf } from "./issues-table-view";
-import { LateAccessPanel } from "./LateAccessPanel";
+import { LateProjectSettings } from "./LateProjectSettings";
 import { useIssueCount } from "./still-listed";
 
 const IssuesTable = lazy(() =>
@@ -60,7 +56,7 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
-  { id: "access", label: "Access" },
+  { id: "settings", label: "Settings" },
 ];
 
 type IssueView = "list" | "board";
@@ -274,14 +270,15 @@ function ProjectPageContent(): ReactNode {
       when: () => route?.kind === "issues",
     },
   ]);
-  const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
+  const standaloneSettings =
+    route?.kind === "settings" && project === undefined && !projects.isPending;
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
       : named
         ? `${route.project} · ${project.name} · Dispatch`
         : `${route.project} · Dispatch`,
-    !standaloneAccess
+    !standaloneSettings
   );
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
@@ -294,8 +291,8 @@ function ProjectPageContent(): ReactNode {
       retrying={sources.isFetching}
     />
   );
-  if (standaloneAccess) {
-    return <LateAccessPanel key={route.project} project={route.project} standalone />;
+  if (standaloneSettings) {
+    return <LateProjectSettings key={route.project} project={route.project} standalone />;
   }
   if (
     projects.isPending ||
@@ -352,13 +349,13 @@ function ProjectPageContent(): ReactNode {
       >
         <div className="flex min-w-0 max-w-full items-center gap-2 max-md:-order-2 md:min-h-12 md:max-w-[50%]">
           <h1
-            className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+            className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
             title={named ? project.name : route.project}
           >
             {named ? project.name : route.project}
           </h1>
           <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+            className={`inline-flex min-h-11 shrink-0 items-center text-xs md:min-h-9 ${textMutedOnCanvas} ${textSecondaryHoverToPrimary}`}
             to={buildProjectPath({ kind: "issues", project: route.project })}
           >
             {route.project}
@@ -449,8 +446,8 @@ function ProjectPageContent(): ReactNode {
       <TabPanel className="mt-3" id="project-documents-panel" value="documents">
         <DocumentList key={route.project} project={route.project} />
       </TabPanel>
-      <TabPanel className="mt-3" value="access">
-        <LateAccessPanel key={route.project} project={route.project} />
+      <TabPanel className="mt-3" value="settings">
+        <LateProjectSettings key={route.project} project={route.project} />
       </TabPanel>
     </Tabs>
   );

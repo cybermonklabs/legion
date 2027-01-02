@@ -47,6 +47,7 @@
     "/projects/{key}/finished",
     "/projects/{key}/issues",
     "/projects/{key}/pipeline",
+    "/projects/{key}/settings",
     "/replies",
     "/settings",
     "/unsent-edits",

@@ -2,7 +2,6 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
-import { remPixels } from "../../lib/rem-pixels";
 import { pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { AppDialog } from "../shell/AppDialog";
@@ -12,51 +11,6 @@ import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
-
-export function computeContentsPaneFit({
-  frameWidth,
-  insetPx,
-  railWidth,
-  remPx,
-}: {
-  readonly frameWidth: number;
-  readonly insetPx: number;
-  readonly railWidth: number;
-  readonly remPx: number;
-}): { readonly width: number; readonly stands: boolean } {
-  const width = Math.min(420, Math.max(280, Math.round(frameWidth / 4)));
-  const remainingBody = frameWidth - railWidth - insetPx * 2 - width;
-  return { stands: frameWidth >= 64 * remPx && remainingBody >= 600, width };
-}
-
-export function useContentsPaneWidth(body: HTMLDivElement | null): number | undefined {
-  const [width, setWidth] = useState<number>();
-  useLayoutEffect(() => {
-    if (body === null) return;
-    const main = body.closest("main");
-    const measure = () => {
-      const rem = remPixels() || 16;
-      const rail =
-        main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
-      const { stands, width: pane } = computeContentsPaneFit({
-        frameWidth: body.clientWidth + rail,
-        insetPx: 1.5 * rem,
-        railWidth: rail,
-        remPx: rem,
-      });
-      setWidth(stands ? pane : undefined);
-    };
-    measure();
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    sizes?.observe(body);
-    window.addEventListener("resize", measure);
-    return () => {
-      sizes?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [body]);
-  return width;
-}
 
 function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolean): void {
   useLayoutEffect(() => {

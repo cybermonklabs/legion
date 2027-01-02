@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts";
 import type { Y } from "@legion/proof-editor/sync-wire";
 
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   answerAsk,
   createArtifactComment,
@@ -62,7 +63,7 @@ import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
-import { issueHeader } from "./issue-page-p";
+import { detailsGroup, issueHeader } from "./issue-page-p";
 import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -522,11 +523,19 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
     await page.keyboard.down("Space");
     await loseTheEditor(page, transport);
 
-    const approve = issueHeader(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = detailsGroup(page, "review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
+    const waitsOnReader = issueHeader(page)
+      .getByTestId("issue-whose-turn")
+      .filter({ hasText: PROPERTY_LABELS.waiting_on_you });
+    await expect(waitsOnReader, "the request never waited on the person").toBeVisible();
     await createNamedVersion(artifactId, "As typed");
-    await expect(approve, "the typed text passed the request to its agent").toHaveCount(0);
+    await expect(waitsOnReader, "the typed text passed the request to its agent").toHaveCount(0);
     await requestApproval(artifactId, { summary: "Read it." });
-    await expect(approve, "the request is back with the person").toBeVisible();
+    await expect(waitsOnReader, "the request is back with the person").toBeVisible();
+    await expect(approve, "Review draws no Approve for the request").toBeVisible();
     await approve.evaluate((element: HTMLElement) => element.focus());
     await expect(approve).toBeFocused();
     await changesNothing(page, key, async () => {

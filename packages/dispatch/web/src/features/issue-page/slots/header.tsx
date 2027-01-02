@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode } from "react";
 
-import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
 import { issuePriority } from "../../issue/issue-priority";
 import { stateForIssue } from "../../issue/pins";
@@ -29,11 +28,9 @@ const HeaderContents = memo(function HeaderContents({
   return (
     <NoTooltips>
       <IssueHeader
-        documentArtifact={primarySpec(issue)}
         isClosed={issue.closed_at !== null}
         issue={issue}
         onOpenField={(field) => openDetailsAt(field, true)}
-        onOpenLabels={() => openDetailsAt("labels")}
         priorityWrite={priorityWrite}
         state={issueState}
         writes={writes}

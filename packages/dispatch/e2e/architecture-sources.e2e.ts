@@ -9,11 +9,13 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { listTrigger, pickFromList } from "./filters";
 import { openIssueDetails } from "./issue-details";
+import { repositoryRow, settingsOf, typeRepository } from "./project-settings";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
+
+test.use({ viewport: { height: 900, width: 1440 } });
 
 const legionFiles = {
   "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
@@ -37,21 +39,18 @@ function componentRow(page: Page, title: string): Locator {
 }
 
 async function addSource(page: Page, repo: string): Promise<void> {
-  await pickFromList(listTrigger(page, "Source project"), "CORE · Core");
-  await page.getByLabel("Source repository").fill(repo);
-  await page.getByLabel("Branch", { exact: true }).fill("main");
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&
       new URL(response.url()).pathname.startsWith("/api/v2/projects/CORE/architecture-sources/") &&
       response.ok()
   );
-  await page.getByRole("button", { name: "Add source" }).click();
+  await typeRepository(page, repo);
   await saved;
 }
 
-// SLOW(>=2s): the row crosses four surfaces - Settings, the Architecture page, the issue's
-test("a project with two architecture sources shows both in Settings, on its Architecture page and in an issue's Components picker", async ({
+// SLOW(>=2s): the row crosses four surfaces - the tab Settings, the Architecture page, the issue's
+test("a project with two architecture sources shows both on its tab Settings, on its Architecture page and in an issue's Components picker", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -64,23 +63,17 @@ test("a project with two architecture sources shows both in Settings, on its Arc
   const page = await context.newPage();
 
   try {
-    await page.goto("/settings");
-    const section = page.getByRole("region", { name: "Architecture sources" });
-    await expect(section).toBeVisible();
-    const coreRows = section
-      .getByRole("row")
-      .filter({ has: page.getByRole("cell", { exact: true, name: "CORE" }) });
-    const sourceRow = (repo: string) =>
-      coreRows.filter({ has: page.getByRole("cell", { exact: true, name: repo }) });
-
+    await page.goto(settingsOf("CORE"));
     await addSource(page, "legion/arch");
-    await expect(sourceRow("legion/arch")).toBeVisible();
+    await expect(repositoryRow(page, "legion/arch")).toBeVisible();
     await addSource(page, "acme/infra");
-    await expect(sourceRow("acme/infra")).toBeVisible();
-    await expect(sourceRow("legion/arch"), "legion/arch is still a CORE source").toBeVisible();
-    await expect(coreRows, "CORE has one row per repository").toHaveCount(2);
+    await expect(repositoryRow(page, "acme/infra")).toBeVisible();
+    await expect(repositoryRow(page, "legion/arch"), "legion/arch is still listed").toBeVisible();
 
-    for (const repo of ["legion/arch", "acme/infra"]) {
+    for (const [repo, components] of [
+      ["legion/arch", "2"],
+      ["acme/infra", "3"],
+    ] as const) {
       const synced = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
@@ -88,17 +81,12 @@ test("a project with two architecture sources shows both in Settings, on its Arc
           response.request().postData() === JSON.stringify({ repos: [repo] }) &&
           response.ok()
       );
-      await sourceRow(repo)
-        .getByRole("button", { name: `Refresh architecture source ${repo} for CORE` })
-        .click();
+      await page.getByRole("button", { exact: true, name: `Refresh ${repo}` }).click();
       await synced;
+      await expect(
+        repositoryRow(page, repo).getByRole("cell", { exact: true, name: components })
+      ).toBeVisible();
     }
-    await expect(sourceRow("legion/arch")).toContainText(
-      `Synced ${legionCommit.slice(0, 12)} · 2 components`
-    );
-    await expect(sourceRow("acme/infra")).toContainText(
-      `Synced ${infraCommit.slice(0, 12)} · 3 components`
-    );
 
     await navigateInApp(page, "/projects/CORE");
     await expect(page).toHaveURL(/\/projects\/CORE\/architecture$/);
@@ -164,7 +152,7 @@ test("a project with two architecture sources shows both in Settings, on its Arc
   }
 });
 
-test("while a delete is out Add source asks for the missing repository, and the project list shows the focus as the box beside it does", async ({
+test("while a repository is being removed, Add in the dialog asks for the missing repository", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -177,57 +165,47 @@ test("while a delete is out Add source asks for the missing repository, and the 
     if (route.request().method() === "DELETE") await held.promise;
     return route.fallback();
   });
-  const ring = (control: Locator) =>
-    control.evaluate((drawn) => {
-      const { outlineColor, outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(drawn);
-      return { outlineColor, outlineOffset, outlineStyle, outlineWidth };
-    });
 
   try {
-    await page.goto("/settings");
-    await page
-      .getByRole("button", { name: "Delete architecture source legion/arch for CORE" })
-      .click();
-    const add = page.getByRole("button", { exact: true, name: "Add source" });
-    await expect(add).toHaveAttribute("aria-busy", "true");
-    await add.press("Enter");
-    const repository = page.getByRole("textbox", { exact: true, name: "Source repository" });
-    await expect.soft(repository, "Add source asks for the repository").toBeFocused();
-    await repository.focus();
-    const box = await ring(repository);
-    expect(box.outlineWidth, "the box's focus ring").toBe("2px");
-    await page.keyboard.press("Shift+Tab");
-    const list = listTrigger(page, "Source project");
-    await expect(list).toBeFocused();
-    expect(await ring(list), "the project list's focus ring").toEqual(box);
+    await page.goto(settingsOf("CORE"));
+    const remove = page.getByRole("button", { exact: true, name: "Remove legion/arch" });
+    await remove.click();
+    await expect(remove).toHaveAttribute("aria-busy", "true");
+    await page.getByRole("button", { exact: true, name: "Add a repository" }).click();
+    const dialog = page.getByRole("dialog", { exact: true, name: "Add a repository" });
+    const repository = dialog.getByRole("textbox", { exact: true, name: "Repository" });
+    await dialog.getByRole("button", { exact: true, name: "Add" }).press("Enter");
+    await expect(repository, "Add asks for the repository").toBeFocused();
+    expect(await repository.evaluate((box: HTMLInputElement) => box.validity.valueMissing)).toBe(
+      true
+    );
   } finally {
     held.resolve();
   }
 });
 
-const SETTINGS_BUTTONS = [
-  "Save the default repository of CORE",
-  "Clear the default repository of CORE",
-  "New project",
-  "New token",
-  "Refresh architecture source legion/arch for CORE",
-  "Delete architecture source legion/arch for CORE",
-  "Refresh architecture source acme/infra for CORE",
-  "Delete architecture source acme/infra for CORE",
-  "Add source",
-  "Save Legion daemon",
+const PAGES = [
+  {
+    boxes: ["Default repository"],
+    buttons: [
+      "Edit Legion daemon",
+      "Save",
+      "Cancel",
+      "Add a person",
+      "Add a repository",
+      "Refresh legion/arch",
+      "Remove legion/arch",
+      "Refresh acme/infra",
+      "Remove acme/infra",
+    ],
+    opens: "Edit Default repository",
+    path: settingsOf("CORE"),
+  },
+  { boxes: ["Key", "Name"], buttons: ["New project", "New token"], path: "/settings" },
 ] as const;
 
-const SETTINGS_BOXES = [
-  "Key",
-  "Name",
-  "Source repository",
-  "Branch",
-  "Legion daemon state URL",
-] as const;
-
-// SLOW(>=2s): a default repository and two sources written, one load of Settings, and 30 taps
-test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of each shared button, link and text box of Settings reaches it", async ({
+// SLOW(>=2s): a default repository and two sources written, two pages opened, and 28 taps
+test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of each shared button and text box of Settings and of a project's settings reaches it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -253,39 +231,41 @@ test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of e
   };
 
   try {
-    await page.goto("/settings");
-    await expect(
-      page.getByRole("button", { exact: true, name: "Save Legion daemon" })
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { exact: true, name: SETTINGS_BUTTONS[4] })
-    ).toBeVisible();
-    await page.evaluate(() => {
-      window.addEventListener(
-        "click",
-        (event) => {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          const button = event.target instanceof Element ? event.target.closest("button") : null;
-          document.body.dataset.tapped =
-            button?.getAttribute("aria-label") ?? button?.textContent ?? "no button";
-        },
-        true
-      );
-    });
-    for (const from of [-20, 20]) {
-      for (const name of SETTINGS_BUTTONS) {
-        await page.evaluate(() => delete document.body.dataset.tapped);
-        await tapBeside(page.getByRole("button", { exact: true, name }), from);
-        await expect
-          .soft(page.locator("body"), `a tap ${from} px from the middle of ${name}`)
-          .toHaveAttribute("data-tapped", name);
+    for (const shown of PAGES) {
+      await page.goto(shown.path);
+      if ("opens" in shown) {
+        await page.getByRole("button", { exact: true, name: shown.opens }).click();
       }
-      for (const name of SETTINGS_BOXES) {
-        const box = page.getByRole("textbox", { exact: true, name });
-        await box.blur();
-        await tapBeside(box, from);
-        await expect.soft(box, `a tap ${from} px from the middle of ${name}`).toBeFocused();
+      for (const name of shown.buttons) {
+        await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+      }
+      await page.evaluate(() => {
+        window.addEventListener(
+          "click",
+          (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const button = event.target instanceof Element ? event.target.closest("button") : null;
+            document.body.dataset.tapped =
+              button?.getAttribute("aria-label") ?? button?.textContent ?? "no button";
+          },
+          true
+        );
+      });
+      for (const from of [-20, 20]) {
+        for (const name of shown.buttons) {
+          await page.evaluate(() => delete document.body.dataset.tapped);
+          await tapBeside(page.getByRole("button", { exact: true, name }), from);
+          await expect
+            .soft(page.locator("body"), `a tap ${from} px from the middle of ${name}`)
+            .toHaveAttribute("data-tapped", name);
+        }
+        for (const name of shown.boxes) {
+          const box = page.getByRole("textbox", { exact: true, name });
+          await box.blur();
+          await tapBeside(box, from);
+          await expect.soft(box, `a tap ${from} px from the middle of ${name}`).toBeFocused();
+        }
       }
     }
   } finally {

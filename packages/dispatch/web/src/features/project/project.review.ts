@@ -27,11 +27,14 @@ export const contributions: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    layers: ["scan"],
-    name: "project-access",
-    path: (seed) => `/projects/${seed.project}/access`,
-    pattern: "/projects/:key/access",
-    ready: (page) => [page.getByRole("heading", { name: "People on the access list" })],
+    layers: ["scan", "shoot"],
+    name: "project-settings",
+    path: (seed) => `/projects/${seed.project}/settings`,
+    pattern: "/projects/:key/settings",
+    ready: (page) => [
+      page.getByRole("table", { name: "People with access table" }),
+      page.getByRole("button", { name: "Edit Legion daemon" }),
+    ],
   },
   {
     kind: "excluded",
@@ -48,6 +51,14 @@ export const contributions: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-access",
+    pattern: "/projects/:key/access",
+    reason:
+      "It redirects to /projects/:key/settings, which the project-settings entry already reviews " +
+      "(e2e/project-settings.e2e.ts).",
   },
   {
     kind: "excluded",

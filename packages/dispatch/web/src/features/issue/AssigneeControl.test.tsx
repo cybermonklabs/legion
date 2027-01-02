@@ -205,6 +205,29 @@ function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(ASSIGNEE) }) as HTMLButtonElement;
 }
 
+test("the header's Assignee names every word drawn in its button, and draws the person's avatar beside it", () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AssigneeControl assignee="alice" issueKey="CORE-1" variant="header" />
+    </QueryClientProvider>
+  );
+  try {
+    const button = screen.getByRole("button", { name: `${ASSIGNEE} alice` });
+    expect(
+      `${ASSIGNEE} alice`,
+      "the Assignee button draws words that its name does not hold"
+    ).toContain((button.textContent ?? "").trim());
+    const avatar = document.querySelector("[data-person-avatar]");
+    expect(avatar, "the header's Assignee draws no avatar").not.toBeNull();
+    expect(button.contains(avatar), "the avatar's letters stand inside the button").toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("AssigneeControl reassigns optimistically on every surface and merges the server's answer", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);

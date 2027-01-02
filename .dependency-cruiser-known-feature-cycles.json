@@ -782,12 +782,6 @@
   {
     "rule": "feature-cycle",
     "from": "issue",
-    "to": "settings",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue",
     "to": "shell",
     "owner": "INFRA-1196"
   },
@@ -1243,18 +1237,6 @@
   },
   {
     "rule": "feature-cycle",
-    "from": "push",
-    "to": "inbox",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "push",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
     "from": "refs",
     "to": "agents",
     "owner": "INFRA-7732"
@@ -1370,48 +1352,6 @@
   {
     "rule": "feature-cycle",
     "from": "search",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "credentials",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "issue-page",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "push",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "search",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "shell",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
     "to": "writes",
     "owner": "INFRA-7732"
   },

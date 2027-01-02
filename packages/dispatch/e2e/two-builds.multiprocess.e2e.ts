@@ -965,6 +965,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       shows: (page) => [
         page
           .getByRole("heading", { exact: true, name: "People on the access list" })
+          .or(page.getByRole("heading", { exact: true, name: "People with access" }))
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",

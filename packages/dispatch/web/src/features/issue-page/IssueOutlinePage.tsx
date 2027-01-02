@@ -8,7 +8,9 @@ import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useReadFailure } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { IssueContentsPane, useContentsPaneWidth } from "./contents-frame";
+import { IssueContentsPane } from "./contents-frame";
+import { useContentsPaneWidth } from "./contents-pane-fit";
+import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
 import { IssuePageFrame } from "./IssuePageFrame";
@@ -75,7 +77,8 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
-  useDrawerPage(issue.data);
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  useDrawerPage(issue.data, dock);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
@@ -131,6 +134,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
             </div>
           </div>
         </div>
+        <DrawerDock onDock={setDock} />
       </div>
       <DetailsSlot {...props} />
     </ProvidersSlot>

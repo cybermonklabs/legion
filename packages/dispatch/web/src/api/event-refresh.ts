@@ -1065,6 +1065,20 @@ function issueWriteTargets(
     targets.push({ queryKey: ["issues", "advances"] });
   }
 
+  if (changes !== undefined && moved("blocked_by")) {
+    const waitsOn = payloadStrings(event, "blocked_by") ?? [];
+    targets.push({
+      queryKey: ["issue"],
+      when: (data) => {
+        const issue = data as { readonly blocks?: unknown; readonly key?: unknown } | undefined;
+        return (
+          (typeof issue?.key === "string" && waitsOn.includes(issue.key)) ||
+          (Array.isArray(issue?.blocks) && issue.blocks.includes(key))
+        );
+      },
+    });
+  }
+
   if (moved("parent") || moved("blocked_by")) {
     const parent = payloadString(event, "parent");
     const blockers = payloadStrings(event, "blocked_by") ?? [];

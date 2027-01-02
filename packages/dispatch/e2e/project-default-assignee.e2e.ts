@@ -15,6 +15,7 @@ import { listOf, listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { viewPanel } from "./issue-views";
+import { settingsOf } from "./project-settings";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,8 +25,8 @@ const asker = {
 };
 
 async function nameDefaultFromSettings(settings: Page, from: string, login: string): Promise<void> {
-  await settings.goto("/settings");
-  const control = listTrigger(settings, "Default assignee of CORE");
+  await settings.goto(settingsOf("CORE"));
+  const control = listTrigger(settings, "Default assignee");
   await expect(control).toBeEnabled();
   await expect(control).toHaveText(from);
   await control.focus();

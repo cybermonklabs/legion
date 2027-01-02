@@ -526,24 +526,26 @@ either, the server serves everything else.
 Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
-- **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
-  agent on the shared token and under no parent that names one, goes to that person. A question
-  without an explicit recipient on an unassigned issue also reaches that person. Every project
-  names one, so the page moves a default from one person to another
-  and clears none. A person moves it here, and an agent names a project's first one in the call
-  that creates the project.
-- **Projects → Default repository**: name the repository each project's work is done in, in the
-  projects table's own column, as `owner/name`. An issue that names no repository, under no parent
-  that names one, takes it. **Save** sets it, **Clear** removes it, and a project with none reads
-  **None**. An import of a GitHub issue names its project, since Dispatch chooses no project from
-  a repository.
-- **Architecture sources**: add each repository branch holding part of a project's architecture
-  model. A project can have several, one per repository, and its model is all of their components
-  together. Saving checks that the GitHub App can read the repository and starts the source's
-  import; after that, a push of the branch imports it again.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
+
+Then open the project from the sidebar, and its tab **Settings**:
+
+- **Default assignee**: name the person the project's unowned work lands on. An issue created
+  without `unassigned: true` or an assignee, by an agent on the shared token and under no parent
+  that names one, goes to that person. A question without an explicit recipient on an unassigned
+  issue also reaches that person. Every project names one, so the page moves a default from one
+  person to another and clears none. A person moves it here, and an agent names a project's first
+  one in the call that creates the project.
+- **Default repository**: name the repository the project's work is done in, as `owner/name`. An
+  issue that names no repository, under no parent that names one, takes it. **Edit** opens its
+  field and **Save** sets it; an empty field takes it away, and a project with none reads **None**.
+  An import of a GitHub issue names its project, since Dispatch chooses no project from a
+  repository.
+- **Architecture repositories**: add each repository branch holding part of the project's
+  architecture model. A project can have several, one per repository, and its model is all of their
+  components together. Adding one checks that the GitHub App can read the repository and starts the
+  repository's import; after that, a push of the branch imports it again.
 
 ## Rewrite and Define
 

@@ -27,6 +27,7 @@ import {
   type TableLine,
   useDataTable,
 } from "./DataTable";
+import { armHeldClick } from "./held-press";
 import { ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { PAGE_SIZES } from "./page-sizes";
@@ -60,6 +61,7 @@ export interface ListTableOptions<Row> {
   readonly matches: (row: Row, search: string) => boolean;
   readonly one: string;
   readonly pageKeys?: boolean;
+  readonly pageScrolls?: boolean;
 }
 
 export interface ListTableKind<Row> {
@@ -75,6 +77,7 @@ export interface ListTableKind<Row> {
   readonly names: DataTableNames;
   readonly noun: RowNoun;
   readonly pageKeys: boolean;
+  readonly pageScrolls: boolean;
   readonly pager: PagerOptions;
   readonly phoneHidden: VisibilityState;
 }
@@ -91,6 +94,7 @@ export function listTable<Row>({
   matches,
   one,
   pageKeys = true,
+  pageScrolls = false,
 }: ListTableOptions<Row>): ListTableKind<Row> {
   const byId = columnsById<Row>(columns);
   const mark = `data-${one.replaceAll(" ", "-")}`;
@@ -125,6 +129,7 @@ export function listTable<Row>({
       one,
     },
     pageKeys,
+    pageScrolls,
     pager: {
       allRows,
       pageSizes: address.pageSizes ?? PAGE_SIZES,
@@ -147,11 +152,16 @@ export interface ListTableModel<Row> {
 
 export function useListTable<Row>(
   kind: ListTableKind<Row>,
-  rows: readonly Row[] | undefined
+  rows: readonly Row[] | undefined,
+  drawsActs = true
 ): ListTableModel<Row> {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableAddress(kind.grammar);
-  const stored = useTableLayout(`dispatch.project-table.${kind.id}`, kind.layout);
+  const columns = useMemo(
+    () => (drawsActs ? kind.layout : { ...kind.layout, trailing: 0 }),
+    [drawsActs, kind]
+  );
+  const stored = useTableLayout(`dispatch.project-table.${kind.id}`, columns);
   const { compact } = stored.responsive;
   const visibility = useMemo(
     () => (compact ? { ...stored.visibility, ...kind.phoneHidden } : stored.visibility),
@@ -251,7 +261,10 @@ function RowActs({ acts }: { readonly acts: readonly RowAct[] }): ReactNode {
       {...attributes}
       aria-label={name}
       key={name}
-      onClick={(event) => onPress(event.currentTarget)}
+      onClick={(event) => {
+        armHeldClick(event);
+        onPress(event.currentTarget);
+      }}
       pending={pending}
       refused={refused}
       variant="row"
@@ -316,7 +329,7 @@ export function NameCell({
       <div className="flex min-w-0 items-start gap-2">
         {first}
         {compact && acts.length > 0 ? (
-          <div className="-mt-2 -mr-2 -mb-1 flex shrink-0">
+          <div className="-mt-2 -mr-2 -mb-1 flex shrink-0 not-any-pointer-coarse:md:-mt-1 any-pointer-coarse:min-h-11 any-pointer-coarse:items-center">
             <RowActs acts={acts} />
           </div>
         ) : null}
@@ -326,8 +339,20 @@ export function NameCell({
   );
 }
 
-export function FactCell({ children }: { readonly children: ReactNode }): ReactNode {
-  return <span className={`block break-words ${textSecondaryOnCanvas}`}>{children}</span>;
+export function FactCell({
+  children,
+  numeric = false,
+}: {
+  readonly children: ReactNode;
+  readonly numeric?: boolean;
+}): ReactNode {
+  return (
+    <span
+      className={`block break-words ${numeric ? "text-right tabular-nums" : ""} ${textSecondaryOnCanvas}`}
+    >
+      {children}
+    </span>
+  );
 }
 
 export interface ListTableRead {
@@ -362,7 +387,8 @@ export function ListTable<Row>({
 }): ReactNode {
   const { compact, filterCounts, layout, model, openFilter, setOpenFilter } = useListTable(
     kind,
-    rows
+    rows,
+    acts !== undefined
   );
   const { names, noun } = kind;
   const searchRef = useRef<HTMLInputElement>(null);
@@ -424,6 +450,7 @@ export function ListTable<Row>({
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={kind.pager}
+        pageScrolls={kind.pageScrolls}
         scrollTestId={`${kind.id}-table-scroll`}
         size="compact"
         trailingWidth={trailing}
@@ -456,7 +483,7 @@ export function ListTable<Row>({
                 }}
               >
                 {drawnActs === undefined ? undefined : (
-                  <div className="flex justify-end not-any-pointer-coarse:-my-1">
+                  <div className="flex justify-end not-any-pointer-coarse:-my-1 not-any-pointer-coarse:max-md:-my-2">
                     <RowActs acts={rowActs} />
                   </div>
                 )}

@@ -16,13 +16,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import {
-  ADD_SOURCE,
-  ADD_SOURCE_PATH,
-  IssueComponentsLine,
-  NO_SOURCE,
-  SOURCES_LOADING,
-} from "./IssueComponentsLine";
+import { ADD_SOURCE, IssueComponentsLine, NO_SOURCE, SOURCES_LOADING } from "./IssueComponentsLine";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -175,7 +169,7 @@ function renderLine(
   };
 }
 
-test("IssueComponentsLine reads Not attached, and without an architecture source says why it is read-only and links to Settings", async () => {
+test("IssueComponentsLine reads Not attached, and without an architecture source says why it is read-only and links to the settings of its project", async () => {
   const view = renderLine(
     { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     undefined
@@ -187,7 +181,10 @@ test("IssueComponentsLine reads Not attached, and without an architecture source
         `Not attached${NO_SOURCE} ${ADD_SOURCE}`
       )
     );
-    expect(view.q.getByRole("link", { name: ADD_SOURCE })).toHaveAttribute("href", ADD_SOURCE_PATH);
+    expect(view.q.getByRole("link", { name: ADD_SOURCE })).toHaveAttribute(
+      "href",
+      "/projects/CORE/settings"
+    );
     expect(
       view.q.queryByRole("button", { name: "Edit components of CORE-7" })
     ).not.toBeInTheDocument();

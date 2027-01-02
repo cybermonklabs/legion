@@ -44,4 +44,8 @@ export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-co
 
 export const CHOICE_ROW = "flex flex-wrap items-center gap-x-4 gap-y-2";
 
-export const CHOICE = `${CONTROL_TARGET} inline-flex min-h-9 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-sm wrap-anywhere text-text md:min-h-7 any-pointer-coarse:min-h-11`;
+const CHOICE_BOX = `${CONTROL_TARGET} min-h-9 max-w-full shrink-0 cursor-pointer select-none gap-2 text-sm wrap-anywhere text-text md:min-h-7 any-pointer-coarse:min-h-11`;
+
+export const CHOICE = `inline-flex items-center ${CHOICE_BOX}`;
+
+export const SWITCH_CHOICE = `inline-grid grid-cols-[auto_minmax(0,1fr)] content-center items-baseline ${CHOICE_BOX}`;

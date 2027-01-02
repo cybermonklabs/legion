@@ -1,6 +1,5 @@
 import type { Project } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
-import { dangerText } from "../theme/shell-classes";
 import { listFieldLabel } from "./list-field-look";
 import { MultiSelect } from "./MultiSelect";
 
@@ -55,13 +54,5 @@ export function ProjectSelect({
         {value !== "" ? undefined : loading ? LOADING : "Choose a project"}
       </MultiSelect>
     </div>
-  );
-}
-
-export function NoProjectPicked(): ReactNode {
-  return (
-    <p className={`mt-4 text-sm ${dangerText}`} role="alert">
-      Choose a project.
-    </p>
   );
 }
