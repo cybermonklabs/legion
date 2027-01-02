@@ -129,12 +129,14 @@ func (w *workflowRuntime) ancestorThatLeftUnread(ctx context.Context, tx pgx.Tx,
 		if err != nil {
 			return "", err
 		}
-		if recorded == nil || recorded.StoppedBy != "" || record.OutOfWorkflow(recorded.Status) || !recorded.Behind(shown[key].LastSeq) {
-			continue
-		}
-		if record.OutOfWorkflow(shown[key].Status) || claim.IsTreeRoot(key, recorded.Tree) && !shown[key].HandedOver {
+		if leftUnread(recorded, shown[key]) {
 			return key, nil
 		}
 	}
 	return "", nil
+}
+
+func leftUnread(recorded *record.Issue, shown dispatch.Issue) bool {
+	return recorded != nil && recorded.StoppedBy == "" && !record.OutOfWorkflow(recorded.Status) && recorded.Behind(shown.LastSeq) &&
+		(record.OutOfWorkflow(shown.Status) || claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.HandedOver && !shown.HandedOver)
 }

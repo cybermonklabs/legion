@@ -7,6 +7,7 @@ It supplies a Dispatch stand-in, an Envoy listener stand-in that accepts and rec
 The driver seeds three slotted trees and holds controller ticks.
 The live tree's Dispatch plan names its two adopting children with `child_issue`.
 For each update it publishes, the driver advances the Dispatch issue's row and event history together, then publishes the committed event to JetStream.
+From `two-roots-fill-the-slots` on, the Dispatch stand-in also answers the listing of the project, which a boot reads, and of an issue's children, which a stop reads.
 
 | Step | What the driver checks |
 | :--- | :--- |
@@ -21,6 +22,10 @@ For each update it publishes, the driver advances the Dispatch issue's row and e
 | `ancestry-held-root-queues-when-its-parent-closes-and-leaves` | One ordinary `issue.closed` event closes and detaches an unrecorded ancestor. When the close is stored, its queued descendant is still at revision 1 in Dispatch and in the local record. After delivery the descendant keeps its own tree, drops the old live tree from its chain, takes a free slot, and launches its own architect. The worker reads the stored close event once. |
 | `committed-descendant-stop-survives-close-and-detach` | One write closes and detaches a labelled ancestor, removes its label, and records the descendant's stop. The driver delivers only the close event. The daemon recovers the stop from the descendant's history. The descendant stays `todo` with no slot, architect launch, or `in_progress` write throughout the settling window. |
 | `descendant-label-removal-survives-close-and-detach` | Two label-only updates remove the queued descendant's Legion label at revision 2 and restore it at revision 3. The driver withholds both notifications and delivers the ordinary close and detach of its unlabelled ancestor. The worker takes the descendant's own stop from revision 2. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
+| `two-roots-fill-the-slots` | Two labelled roots take the two free slots, so every slot is held. |
+| `a-todo-read-before-the-park-above-it` | An issue without the label stands under one of the two roots. The driver parks that root, which stores the `issue.stopped` notice on the issue, then labels the issue and sets it to `todo`. It delivers only the event of the `todo`, and the events of the park and the notice after the issue starts. The issue keeps its own tree, takes the slot that the parked root left, and gets one architect launch. |
+| `a-park-that-dispatch-cannot-show-at-a-restart` | The same park and `todo` below the other root, with the daemon down. When the daemon starts again, the Dispatch stand-in answers 503 for the workflow of the parked root. The issue gets no architect launch. Once Dispatch answers, the daemon's timed retry takes the park, and the issue starts in its own tree in the slot that the parked root left. |
+| `a-park-and-a-todo-in-each-order-during-a-restart` | Two new roots hold slots while the daemon is down. Under one of them the park comes before the `todo` of the issue below it, and that issue starts in its own tree in a free slot. Under the other the park comes after the `todo`, and that issue gets no slot, no architect launch and no `in_progress` write while a slot stands free. |
 
 The Bazel target starts PostgreSQL and supplies its address to the script.
 For a direct run, supply a [loopback PostgreSQL](lib/loopback-dsn.md) address.

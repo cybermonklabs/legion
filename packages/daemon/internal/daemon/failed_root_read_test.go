@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -410,7 +412,7 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 				t.Parallel()
 				h := newHistoryRig(t, rootEdit{field: "title", before: liveParent, after: liveParent, bound: bound})
 				if tc.verifying {
-					h.exec(`update issues set phase = 'verifying' where key = $1`, xpRoot)
+					recordtest.Seed(t, h.pool, h.issue(), phase.Verifying)
 				}
 				board := gapLogBoard{h.served, h.store(tc.hidden).Revision}
 				h.w.dispatch, h.queue.client = board, board
