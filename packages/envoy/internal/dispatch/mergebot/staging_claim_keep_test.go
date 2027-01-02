@@ -3,10 +3,12 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,4 +91,61 @@ func TestAStagingStepWhoseClaimAnotherProcessTookLeavesThatClaim(t *testing.T) {
 	}
 	close(oldSteps.release)
 	testwait.Receive(t, "the old process's step to end", oldDone)
+}
+
+// keepAnsweredAfterTheStep lets the first keep that moves the claim commit, and then holds its
+// answer until the step's context ends, as a keep does whose answer is still on its way when the
+// step ends. It answers the context's error where the context of the keep ended too.
+type keepAnsweredAfterTheStep struct {
+	stagingStepProbe
+	once      sync.Once
+	step      chan context.Context
+	committed chan struct{}
+	held      atomic.Bool
+}
+
+func (k *keepAnsweredAfterTheStep) InFlightStaging(ctx context.Context, repo string) (mergebot.Staging, time.Time, bool, error) {
+	k.once.Do(func() { k.step <- ctx })
+	return k.stagingStepProbe.InFlightStaging(ctx, repo)
+}
+
+func (k *keepAnsweredAfterTheStep) KeepStagingClaim(ctx context.Context, repo string, own time.Time, interval, margin time.Duration) (time.Time, bool, error) {
+	at, held, err := k.stagingStepProbe.KeepStagingClaim(ctx, repo, own, interval, margin)
+	if err != nil || !held || at.Equal(own) || !k.held.CompareAndSwap(false, true) {
+		return at, held, err
+	}
+	step := <-k.step
+	close(k.committed)
+	<-step.Done()
+	if ctx.Err() != nil {
+		return time.Time{}, false, ctx.Err()
+	}
+	return at, held, err
+}
+
+// TestAStagingStepReturnsAClaimThatAKeepMovedAsTheStepEnded: a keep of the claim commits, and the
+// step ends before the keep's answer arrives. The end of the step waits for that answer and moves
+// the claim back to the time the step took it, so the claim is due one claim interval after the
+// step began, not later.
+func TestAStagingStepReturnsAClaimThatAKeepMovedAsTheStepEnded(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	const claim = 800 * time.Millisecond
+	steps := newStagingSteps(false)
+	a := newStagingProcess(t, r, "A", steps, claim, true)
+	keeps := &keepAnsweredAfterTheStep{stagingStepProbe: a.bot.Stagings.(stagingStepProbe), step: make(chan context.Context, 1), committed: make(chan struct{})}
+	a.bot.Stagings = keeps
+
+	aDone := a.start(t.Context())
+	a.awaitEntered(t, steps, aDone)
+	claimedAt := stagingClaimAt(t, r)
+	testwait.Receive(t, "a keep of A to move the claim", keeps.committed)
+	if moved := stagingClaimAt(t, r); !moved.After(claimedAt) {
+		t.Fatalf("control: A's keep left the claim at %s, want it moved on from %s, when the step took it", moved, claimedAt)
+	}
+	close(steps.release)
+	testwait.Receive(t, "A's step to end after the release", aDone)
+	if at := stagingClaimAt(t, r); !at.Equal(claimedAt) {
+		t.Fatalf("A's step left the claim at %s, want it moved back to %s, when the step took it; A logged:\n%s", at, claimedAt, a.logs.String())
+	}
 }
