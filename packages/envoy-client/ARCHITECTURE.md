@@ -510,12 +510,25 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
 
 - The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`asks` of `stepOfNews`), and the host hands it to Envoy right after the save.
+  A role's topic and the session's own addresses get none, since they are not asked for as follows.
   That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
-  List and follow are one line, so a registration reads both or neither, and repeats no ask, also for a follow of Claude Code or Codex that waited for the path to open (`register` in `packages/claude-envoy/src/native-channel.ts`).
-  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic.
+  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic, also where the person ends its other spelling.
   It names nothing in `asked`, so it is no new ask of the agent.
-  A topic with an ask that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) is left to the next registration, or each list until that answer would bring one more ask, where the listener has closed the first.
-  A topic that Envoy refuses, or that its answer to the ask still lacks, ends, so no ask follows from it.
+  The line is saved only while the topics that it asks for are still saved, and is made again otherwise, so a topic that another process ends meanwhile does not come back.
+
+- A follow that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) counts as asked only for the process whose library has it, since another process that saved it can have ended before it was sent.
+  The host keeps the ids of the changes that its library has (`atLibrary` in `session-mail-host.ts`): from the opening, from each hand-on, and those that the library made.
+  Where a list, a registration or a waiting follow of the session names a topic that Envoy lacks and that has such a follow, the host hands on that same change, and saves nothing new.
+  A registration and a waiting follow say so with `unless-asked` (`change` in `session-mail-host.ts`).
+  Without it a follow is a new change each time, with an answer of its own.
+  It does so once, so neither a list nor a registration repeats the ask in this process, also where the listener's answer has closed it.
+  Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
+  This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.
+
+- Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
+  The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.
+  The agent is told once: with Envoy's reason where the answer names the topic, and as changed elsewhere where nothing in the answer does.
+  The library leaves the list out of an answer that changes nothing in the saved one, so the saved list counts then.
   Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
 
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).

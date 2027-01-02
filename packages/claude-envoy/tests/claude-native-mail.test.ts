@@ -1376,24 +1376,43 @@ describe("what a session was asked for while it signed in", () => {
   })
 })
 
-test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it at once, and not again by the next registration", async () => {
-  const first = await startNative({ machine: await unlistedMachine() })
-  const relay = new StandInEnvoy("legacy")
-  const second = await startSession({ envoy: relay, machine: first.machine })
-  await relayOpens(relay)
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
-  const atOnce = asksOf(first)
-  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  const isListed = await isListedBy(second, TEAM_TOPIC)
-  await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  const asked = asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC))
-  expect({ isListed, atOnce, asked }).toEqual({
-    isListed: true,
-    atOnce: [`follow ${TEAM_TOPIC}`],
-    asked: [`follow ${TEAM_TOPIC}`],
-  })
-})
+test.each([
+  { when: "no registration on the relay comes", registers: false },
+  { when: "one comes", registers: true },
+])(
+  "the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it once, where $when before the next one here",
+  async ({ registers }) => {
+    const first = await startNative({ machine: await unlistedMachine() })
+    const relay = new StandInEnvoy("legacy")
+    const second = await startSession({ envoy: relay, machine: first.machine })
+    await relayOpens(relay)
+    await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
+    const atOnce = asksOf(first)
+    const ask = first.envoy.library.changes.find(({ topic }) => topic === TEAM_TOPIC)?.id ?? "none"
+    if (registers) {
+      await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+      const records = claudeHostRecordsFile(first.machine.configDir, SESSION)
+      await until("the listener's answer to close the ask", async () =>
+        (await readFile(records, "utf8"))
+          .split("\n")
+          .some((line) => line.includes('"answered"') && line.includes(ask)),
+      )
+    }
+    await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+    expect({
+      atOnce,
+      asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+      follows: [first, second].map(({ process }) =>
+        process.session.topics().filter((topic) => topic === TEAM_TOPIC),
+      ),
+    }).toEqual({
+      atOnce: [`follow ${TEAM_TOPIC}`],
+      asked: [`follow ${TEAM_TOPIC}`],
+      follows: [[TEAM_TOPIC], [TEAM_TOPIC]],
+    })
+  },
+)
 
 test("a topic in two spellings ends as one, and neither comes back after a restart", async () => {
   const full = "notifications.dispatch.issue.CORE.CORE-1.message"

@@ -386,17 +386,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const current = standing()
       if (current === undefined) return
       if (unsent.size > 0) {
-        const saved = await takeSaved(current)
-        if (saved === undefined) return
-        const open = new Map(
-          [...saved.native.changes.values()].map(({ topic, kind }) => [topic, kind] as const),
-        )
-        const waiting = [...unsent.values()]
-        const changes = waiting.filter(
-          ({ topic, kind }) => kind === "unfollow" || open.get(topic) !== "follow",
-        )
-        if (changes.length > 0) await current.session.change(changes)
-        settle(unsent, waiting)
+        if ((await takeSaved(current)) === undefined) return
+        const changes = [...unsent.values()]
+        if (changes.length > 0) await current.session.change(changes, "unless-asked")
+        settle(unsent, changes)
       }
       const marked = [...unsaved.values()]
       const view = await takeSaved(current)

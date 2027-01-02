@@ -10,7 +10,7 @@ import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
-import { notAtEnvoy, unlistedWishes } from "./session-mail-news";
+import { lackedByEnvoy, unlistedWishes } from "./session-mail-news";
 import { roleKey } from "./session-outage";
 import type { RegistrationAnswer, SessionRegistry } from "./session-registry";
 import type { NativeSession, RoleName } from "./session-transport";
@@ -118,10 +118,13 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     async follow(topics, given) {
       const view = given ?? (await options.view());
       const atEnvoy = new Set(followsIn(view));
-      for (const topic of notAtEnvoy(view)) atEnvoy.delete(topic);
+      for (const topic of lackedByEnvoy(view)) atEnvoy.delete(topic);
       const wanted = topics.filter((topic) => !atEnvoy.has(topic) && isFollow(topic));
       if (wanted.length > 0) {
-        await native.change(wanted.map((topic) => ({ topic, kind: "follow" })));
+        await native.change(
+          wanted.map((topic) => ({ topic, kind: "follow" })),
+          "unless-asked"
+        );
         for (const topic of wanted) known?.add(topic);
       }
       return { ...interest(topics), subagentDirect: true };
