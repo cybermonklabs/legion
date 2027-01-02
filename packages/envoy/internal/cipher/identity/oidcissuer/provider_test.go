@@ -250,7 +250,7 @@ func TestUnderAnEnforcingFrontAWorkloadPrincipalsTokenOfAnyIssuerTradesNothing(t
 		t.Fatalf("LoadConfig = %v", err)
 	}
 	cfg.WaitArm = testwait.BoundArm(t)
-	enforced, err := oidcissuer.New(cfg.WithShared(identity.Shared{RoleFront: identity.NewRoleFront(front)}).(oidcissuer.Config))
+	enforced, err := oidcissuer.New(cfg.WithRoleFront(front).(oidcissuer.Config))
 	if err != nil {
 		t.Fatalf("New = %v", err)
 	}
