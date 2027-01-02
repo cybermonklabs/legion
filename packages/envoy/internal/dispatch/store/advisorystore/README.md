@@ -168,7 +168,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `person-nodes-session`
 - `person-nodes-person`
 - `clickhouse-migration`
-- `deferred-index-build`
 - `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->

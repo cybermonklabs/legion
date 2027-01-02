@@ -475,7 +475,7 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 			})
 		}
 		if phrase := uniquePhrase(markdown, longest); phrase != "" {
-			encoded, err := pmdoctest.EncodeTokenJSON(paragraph, nil)
+			encoded, err := pmdoctest.EncodeTokenJSON(paragraph)
 			if err != nil {
 				t.Fatalf("encode the paragraph of a cell: %v", err)
 			}

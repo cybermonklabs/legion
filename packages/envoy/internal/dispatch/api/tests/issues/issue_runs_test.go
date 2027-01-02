@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type mixedRuns struct {
@@ -76,6 +79,20 @@ func (mixed mixedRuns) write(t *testing.T, run, task string, generation int, fie
 
 func (mixed mixedRuns) made() []string {
 	return []string{mixed.native, mixed.first, mixed.unplanned, mixed.second, mixed.waiting, mixed.beside}
+}
+
+func (mixed mixedRuns) holdAndAttest(t *testing.T) {
+	t.Helper()
+	issue := mixed.Issue.Key
+	testserver.PublishRoleHolderSessionSet(t, mixed.Handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "architect", Session: "ses-architect", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
+		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester")},
+		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
+	})
+	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", testserver.TourBearer("agent-token"), map[string]any{
+		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
+		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
+	}), http.StatusOK)
 }
 
 func runIDsInOrder(runs []model.StepRecord) []string {
@@ -142,15 +159,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 	type records = []map[string]any
 	mixed := newMixedRuns(t, nil)
 	issue := mixed.Issue.Key
-	testserver.PublishRoleHolderSessionSet(t, mixed.Handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
-		{Role: "architect", Session: "ses-architect", Claim: testserver.ClaimTokenOf(issue, "architect"), WorksStep: true},
-		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester")},
-		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
-	})
-	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", testserver.TourBearer("agent-token"), map[string]any{
-		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
-		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
-	}), http.StatusOK)
+	mixed.holdAndAttest(t)
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the native run", mixed.Submit(t, mixed.native, mixed.binding, mixed.worker, report.Facts{
 		Summary: "The summary of the run", Commit: apitest.TaskWorkflowHead, Body: "{}",
 	}), http.StatusOK))
@@ -258,9 +267,45 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 				t.Errorf("GET %s gives %s the holder %+v, and the runs answer gives it %+v", path, holder.Role, holder, got)
 			}
 		}
-		if answer.Revision != nil && *answer.Revision != runs.HoldersRevision {
-			t.Errorf("GET %s answers the revision %d, and the runs answer %d", path, *answer.Revision, runs.HoldersRevision)
+		if answer.Revision != nil && (runs.HoldersRevision == nil || *answer.Revision != *runs.HoldersRevision) {
+			t.Errorf("GET %s answers the revision %d, and the runs answer %s", path, *answer.Revision, apitest.AsJSON(t, runs.HoldersRevision))
 		}
+	}
+}
+
+// TestTheRunsOfAnIssueGiveALimitedMemberNeitherItsHoldersNorItsAttestations reads one issue's runs as a full member, who
+// gets each of the three parts, and as a limited member, whose answer does not hold their names. Both get every run.
+func TestTheRunsOfAnIssueGiveALimitedMemberNeitherItsHoldersNorItsAttestations(t *testing.T) {
+	t.Parallel()
+	mixed := newMixedRuns(t, nil)
+	mixed.holdAndAttest(t)
+	testserver.SeedMember(t, mixed.Database, *api.ServerDepsForTest(mixed.Served), apitest.SightRestricted, "restricted", core.LegionProjectOfForTest(mixed.Issue.Key))
+	cut := apitest.DatabaseCut(t, mixed.Database)
+	apitest.AwaitDatabasePast(t, mixed.Database, cut.Time())
+	for _, read := range []struct {
+		name, path string
+		full       []string
+	}{
+		{"now", mixed.path, []string{"attestations", "holders", "holders_revision"}},
+		{"at a past time", testserver.WithAsOf(t, mixed.path, cut), []string{"attestations"}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			full := readAs[map[string]json.RawMessage](t, mixed.Handler, read.path, "alice")
+			limited := readAs[map[string]json.RawMessage](t, mixed.Handler, read.path, apitest.SightRestricted)
+			for _, part := range read.full {
+				if told := string(full[part]); told == "" || told == "[]" || told == "0" {
+					t.Errorf("the answer to a full member holds %s %q, want what the issue has", part, told)
+				}
+			}
+			for _, part := range []string{"attestations", "holders", "holders_revision"} {
+				if told, there := limited[part]; there {
+					t.Errorf("the answer to a limited member holds %s: %s", part, told)
+				}
+			}
+			if !bytes.Equal(limited["runs"], full["runs"]) || !bytes.Equal(limited["tasks"], full["tasks"]) {
+				t.Errorf("a limited member gets the runs %s and the tasks %s, want those of a full member: %s and %s", limited["runs"], limited["tasks"], full["runs"], full["tasks"])
+			}
+		})
 	}
 }
 
@@ -696,6 +741,12 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	}
 	then, unreported := runs(rig.Issue.Key, ""), cutNow()
 	endFirstLaunchNow(t, rig, continued)
+	for name, read := range reads {
+		if got := read(); got["ended_at"] == nil || got["result"] != "" || got["session"] != session {
+			t.Errorf("%s: with its launch over and no report the run has the end %v, the result %v and the session %v, want an end, no result and %s",
+				name, got["ended_at"], got["result"], got["session"], session)
+		}
+	}
 	between := cutNow()
 	failTheCheckAt(t, rig, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
@@ -776,6 +827,38 @@ func TestAContinuedRunWhoseNewestLaunchHasNoSessionStopsInEveryRead(t *testing.T
 					name, stage.name, step["result"], step["ended_at"], step["session"])
 			}
 		}
+	}
+}
+
+// TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown: while the newest launch has no
+// session, the pull request kept back from a reader is the one of the launch that the run shows.
+func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) {
+	t.Parallel()
+	const hidden = "PULLTEAM"
+	rig := testserver.NewTaskWorkflowRig(t)
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
+	continued.Attempt["launches"].([]map[string]any)[0]["placement"].(map[string]any)["repository"] = apitest.SettlementRepo
+	continueTheImport(t, rig, continued)
+	run := continued.Attempt["id"].(string)
+	nameOtherFacts(t, rig, run)
+	apitest.WantStatus(t, "retire the launch 1", rig.Call(t, http.MethodDelete, "/runs/"+run+"/launches/1", rig.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "bind the launch 2", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/2"+apitest.DurableReportBind, rig.Daemon, map[string]any{
+		"team_run": continued.Attempt["team_run"], "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, run)}), http.StatusOK)
+	testserver.CreateTestIssue(t, rig.Handler, hidden, "An issue of the team's project")
+	apitest.SeedExec(t, rig.Database, "give the run to that team", `update workflow_task_attempts set team_project = $2 where id = $1`, run, hidden)
+	plans, err := workflowstore.IssuesPlans(t.Context(), rig.Database.Pool, []string{rig.Issue.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []workflowstore.StepPullRequest
+	seen, _, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
+		func(project string) bool { return project != hidden }, func(model.StepRecord) {},
+		func(_ string, pull workflowstore.StepPullRequest) { kept = append(kept, pull) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []workflowstore.StepPullRequest{{Repo: apitest.SettlementRepo, Number: 7}}; len(seen) != 0 || !reflect.DeepEqual(kept, want) {
+		t.Errorf("for a reader who does not see the team the read shows %v and keeps back the pull requests %v, want no run and %v", seen, kept, want)
 	}
 }
 
