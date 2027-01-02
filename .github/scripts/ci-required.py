@@ -964,9 +964,13 @@ def public_test(label):
 
 
 def named_by(names, label):
-    """Whether names, labels and label patterns, take label or the test that label is a shard of."""
-    return (label in names or public_test(label) in names
-            or any(fnmatch.fnmatchcase(label, name) for name in names if '*' in name))
+    """Whether names lists the label or a pattern that matches it."""
+    return label in names or any(fnmatch.fnmatchcase(label, name) for name in names if '*' in name)
+
+
+def expand_test_families(names, labels, suites):
+    members = set().union(*(suites.get(name, {name}) for name in names))
+    return members | {label for label in labels if (family := public_test(label)) in names and family not in suites}
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
@@ -995,7 +999,7 @@ def rule_tags(rule):
             for tag in attr.get('stringListValue', [])}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_suites=None):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
@@ -1009,10 +1013,14 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
                  'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
+    if mode == 'required':
+        rules += ' union kind("^test_suite rule$", $pool)'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
+    attrs = 'tags,tests,$implicit_tests' if mode == 'required' else 'tags'
     loaded, labels, skipped = set(), set(), {}
-    for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
+    suites, small_go, legacy_shards = {}, set(), {}
+    for row, entry in query_rows(query, cwd=cwd, attrs=attrs, flags=query_flags):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
@@ -1027,18 +1035,42 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and mode in ('test rules', 'nonmanual tests'):
             if rule['ruleClass'].endswith('_test') and (mode == 'test rules' or 'manual' not in rule_tags(rule)):
                 labels.add(label)
+        elif entry['type'] == 'RULE' and rule['ruleClass'] == 'test_suite' and mode == 'required':
+            attributes = {attr['name']: attr.get('stringListValue', []) for attr in rule.get('attribute', [])}
+            members = attributes.get('tests', [])
+            tags = attributes.get('tags', [])
+            shards = members if tags == ['manual'] and len(members) >= 2 else []
+            if not members and set(tags) == {'manual', f'part-of:{target}'}:
+                members = attributes.get('$implicit_tests', [])
+                prefix = f'{label}_shard_'
+                shards = [member for member in members if member.startswith(prefix) and member[len(prefix):].isdigit()]
+            numbered = {f'{label}_shard_{index}' for index in range(1, len(shards) + 1)}
+            suites[label] = set(members) if shards and set(shards) == numbered else set()
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = rule_tags(rule)
-            if (package in changed or named_by(related, label) or extra) and 'manual' not in tags:
+            if mode == 'required' and 'go-case-cap' in tags and 'manual' not in tags:
+                small_go.add(label)
+            direct = package in changed or extra or named_by(related, label)
+            family = None if direct else public_test(label)
+            if (direct or family in related) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
-                else:
+                elif direct:
                     labels.add(label)
+                else:
+                    legacy_shards[label] = family
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
+    labels.update(label for label, family in legacy_shards.items() if family not in suites)
+    for family, members in suites.items():
+        valid = bool(members) and members <= small_go
+        if valid and family in related:
+            labels.update(members)
+        if go_suites is not None:
+            go_suites[family] = members if valid else set()
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
@@ -1052,8 +1084,11 @@ def comparison_workspace(base):
 
 
 def base_tests(base, packages, related, extra_tests, protected, listed):
+    suites = {}
     labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
-                          extra_tests=extra_tests)
+                          extra_tests=extra_tests, go_suites=suites)
+    labels |= {family for family, members in suites.items()
+               if members and (family in related or family[2:].partition(':')[0] in packages)}
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS - listed) | (labels & protected)
 
 
@@ -1805,8 +1840,10 @@ def select(base, head, mode='required'):
         added = added_graph_tests(base, head)
         watched |= added
         if macros:
-            compared |= labels_in(RELATED_TESTS, old_tree) | typecheck_readers(lists, lists.keys(), old_tree)
-            kept = labels_in(RELATED_TESTS, new_tree) | typecheck_readers(lists, lists.keys(), new_tree)
+            compared |= (labels_in(RELATED_TESTS, old_tree) | labels_in(MUTANT_READERS, old_tree)
+                         | typecheck_readers(lists, lists.keys(), old_tree))
+            kept = (labels_in(RELATED_TESTS, new_tree) | labels_in(MUTANT_READERS, new_tree)
+                    | typecheck_readers(lists, lists.keys(), new_tree))
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared,
                               {label_at(label, old_tree) for label, selected in triggered.items() if selected},
                               protected, set().union(*listed.values()))
@@ -1819,7 +1856,9 @@ def select(base, head, mode='required'):
     chosen = related | reached | readers
     others = chosen | extra_tests.union(workspace_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
-    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
+    go_suites = {}
+    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests),
+                          go_suites=go_suites)
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
@@ -1830,23 +1869,41 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        missing = (previous - labels) | {name for name in related - labels if not fnmatch.filter(labels, name)}
+        patterns = [name for name in NAMED_LABELS if '*' in name]
+        matched_patterns = {name: fnmatch.filter(labels, name) for name in related if '*' in name}
+        unmatched_related = related - {name for name, matches in matched_patterns.items() if matches}
+        missing = (previous | unmatched_related) - labels
         moved = {label: label_at(label, new_tree) for label in missing}
         tests_before = query_labels({label_package(label) for label in missing} & old_tree.keys(), 'test rules',
                                     cwd=comparison_workspace(base))
-        tests = query_labels({label_package(label) for label in moved.values()} & new_tree.keys(), 'test rules')
-        names = {label: head_name(name, {label_at(test, new_tree) for test in tests_before}, tests)
+        tests = query_labels({label_package(name) for name in moved.values()} & new_tree.keys(), 'test rules')
+        moved_tests_before = {label_at(test, new_tree) for test in tests_before}
+        covered_suites = {
+            family for family, members in go_suites.items()
+            if members and members <= labels and family not in EXACT_TESTS
+            and not {family, f'{family}_shard_1'} <= moved_tests_before
+            and not any(fnmatch.fnmatchcase(family, pattern) for pattern in patterns)
+        }
+        missing_previous = {label for label in previous - labels if moved[label] not in covered_suites}
+        missing_related = unmatched_related - labels - covered_suites
+        names = {label: name if name in go_suites else head_name(name, moved_tests_before, tests)
                  for label, name in moved.items()}
-        missing = {label for label in missing if names[label] not in labels}
-        check_demotions({label: names[label] for label in missing & previous}, tests_before, new_tree.keys(),
-                        protected, set().union(*tested.values()))
+        check_demotions({label: names[label] for label in missing_previous if names[label] not in labels},
+                        tests_before, new_tree.keys(), protected, set().union(*tested.values()))
         if tested and (build_changed or tested != listed or macros_changed(base, head)):
             check_listed(set().union(*tested.values()), new_tree.keys())
-        unlisted = (missing & related) - DEMOTION_EXCEPTIONS
+        unlisted = {label for label in missing_related - DEMOTION_EXCEPTIONS if names[label] not in labels}
+        unlisted.update(pattern for pattern in patterns
+                        if pattern not in DEMOTION_EXCEPTIONS and label_package(pattern) in new_tree
+                        and fnmatch.filter(previous, pattern) and not fnmatch.filter(labels, pattern))
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        shards = {label for label in labels if public_test(label) in guarded and not named_by(others, label)}
-        labels.difference_update(guarded, shards)
+        guard_checks = expand_test_families(guarded, labels, go_suites)
+        guard_checks.update(label for name in guarded if '*' in name for label in fnmatch.filter(labels, name))
+        needed = expand_test_families(others, labels, go_suites)
+        needed.update(names[label] for label in missing_related if names[label] in labels)
+        needed.update(label for matches in matched_patterns.values() for label in matches)
+        labels.difference_update(guard_checks - needed)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

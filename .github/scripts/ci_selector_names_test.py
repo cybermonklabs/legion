@@ -94,7 +94,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             'typecheck_lists': ({}, {}, {}),
             'added_graph_tests': set(),
         }
-        tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
+        tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'MUTANT_READERS': {}, 'NAMED_LABELS': {NAME}} if named else {}
         wrong = []
         with mock.patch.multiple(SELECTOR, **{name: mock.Mock(return_value=value) for name, value in answers.items()},
                                  **tables):
