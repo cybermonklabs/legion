@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,9 +28,11 @@ cross join lateral (
   union all
   select 'another mode' where i.delivery <> d.delivery
   union all
-  select 'another connected_only' where holds ? 'connected_only' and i.connected_only <> (holds ->> 'connected_only' is not null)
+  select 'another connected_only' where i.attempt = 1 and holds ? 'connected_only' and i.connected_only <> (holds ->> 'connected_only' is not null)
   union all
   select 'no key on the attempt' where holds ? 'send_key' and holds ->> 'send_key' is null
+  union all
+  select 'an end without a time' where i.state <> 'pending' and i.settled_at is null
   union all
   select 'another ' || value.name
   from (values
@@ -249,6 +252,11 @@ func TestAttemptSendsCopy(t *testing.T) {
 	older := olderRows()
 	copied, err := CopyAttemptSends(t.Context(), pool)
 	requireCopied(t, "the first run", copied, err, AttemptSends{Queued: int64(len(outcomes) + 4), Ended: 4})
+	var counted bool
+	if err := pool.QueryRow(t.Context(), `select exists (select from pg_stats
+		where schemaname = 'public' and tablename = 'comment_deliveries' and attname = 'send_key' and null_frac < 1)`).Scan(&counted); err != nil || !counted {
+		t.Errorf("the statistics of the table know the keys of the copied attempts: %v (%v), want true", counted, err)
+	}
 	if got := olderRows(); !slices.Equal(got, older) {
 		t.Errorf("the copy wrote the old rows or the mark of a list:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(older, "\n"))
 	}
@@ -591,6 +599,16 @@ func TestTheStatementsOfTheCopyFindWhatStopsTheMerge(t *testing.T) {
 	requireAnswers(t, pool, "a row with another mode", rowsThatDifferSQL,
 		`("another connected_only",t,1,`+differs+`)`, `("another mode",t,1,`+differs+`)`)
 	oneRowExec(t, pool, "give it the mode back", `update delivery_intents set delivery = 'aside', connected_only = false where post_id = $1`, differs)
+	retried := attemptWithoutKey(t, pool, session)
+	oneRowExec(t, pool, "a Retry of a message for a running session", `insert into comment_deliveries (comment_id, target, attempt, delivery, state, connected_only)
+		select comment_id, target, 2, delivery, state, $2 from comment_deliveries where comment_id = $1`, retried, model.ConnectedOnlyColumn(true))
+	oneRowExec(t, pool, "its place in the queue", `insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, connected_only, dedupe_id)
+		values ('comment', $1, $2, 2, 'issue:ROW-1', 'one', 'mention', 'aside', false, 'retried')`, retried, session)
+	requireAnswers(t, pool, "a Retry, whose row in the queue does not say that it is for a running session", rowsThatDifferSQL)
+	oneRowExec(t, pool, "end the row at no time", `update delivery_intents set state = 'sent' where dedupe_id = 'retried'`)
+	requireAnswers(t, pool, "a row that ended at no time", rowsThatDifferSQL, `("an end without a time",f,1,`+retried+`)`)
+	oneRowExec(t, pool, "give the end its time", `update delivery_intents set settled_at = now() where dedupe_id = 'retried'`)
+	requireAnswers(t, pool, "the same row with its time", rowsThatDifferSQL)
 	w.beforeTheColumns(t, func(tx pgx.Tx) {
 		oneRowExec(t, tx, "end the row alone", `update delivery_intents set state = 'sent', settled_at = now(), attempt_count = 1 where post_id = $1`, differs)
 	})

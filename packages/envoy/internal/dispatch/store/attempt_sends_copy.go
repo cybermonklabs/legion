@@ -75,11 +75,14 @@ type AttemptSends struct{ Queued, Ended int64 }
 // old rows in a later statement, so that it reads what the last holder of an attempt left. It never waits for an attempt
 // that another transaction holds, because it holds others meanwhile: it passes over that one, and walks again until nothing is
 // left. So a write of the build before waits for one batch at most, and no two of them wait for each other in a circle.
-// One attempt that stays locked for a minute ends the run with an error.
+// A minute in which every attempt that is left stays locked ends the run with an error.
 //
 // Where two rows of the queue name one attempt, it takes the first, as the triggers do. A row whose attempt is gone stays
 // where it is, because nobody can answer such a post. The old rows do not change: each batch tells the triggers that the
 // attempt follows them.
+//
+// At the end it has PostgreSQL count the values of the table again. The columns were empty at the last count, and with that
+// one the sender's reads of its queue go over every attempt.
 func CopyAttemptSends(ctx context.Context, pool *Pool) (AttemptSends, error) {
 	return copyAttemptSends(ctx, pool, attemptSendsPatience)
 }
@@ -90,6 +93,16 @@ func copyAttemptSends(ctx context.Context, pool *Pool, patience time.Duration) (
 	}
 	if copied.Ended, err = endedCopiesStep.run(ctx, pool, patience); err != nil {
 		return copied, fmt.Errorf("copy the ends of kept copies to their attempts: %w", err)
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local transaction_timeout = 0; `+StatementTimeoutSetting(indexAnalyzeBound)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `analyze public.comment_deliveries`)
+		return err
+	})
+	if err != nil {
+		return copied, fmt.Errorf("count the values of comment_deliveries after the copy: %w", err)
 	}
 	return copied, nil
 }

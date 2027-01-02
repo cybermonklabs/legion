@@ -2406,7 +2406,7 @@ What most of the release passes leave, and how some of them fail:
   With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
 - The [copy of the queue to the attempts](/legion/dispatch/server/backfills/#the-copy-of-the-queue-to-the-attempts) gives each
   delivery attempt its place in the queue. It commits up to 500 attempts at a time, and a run that stops halfway goes on from what
-  is missing. It fails where another transaction holds an attempt for a minute. It records one receipt, and no later build runs it again.
+  is missing. It fails where it can copy nothing for a minute, since other transactions hold what is left. It records one receipt, and no later build runs it again.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

@@ -220,10 +220,11 @@ It runs before a process serves, after the two passes of the moved posts: a post
 The build before keeps serving while it runs.
 It commits up to 500 attempts at a time, so a write of that build waits for one such batch at most.
 It passes over an attempt that another transaction holds and walks again until nothing is left.
-If one attempt stays locked for a minute, the pass fails and names the attempt, and the next run goes on from what is left.
+If it copies nothing for a minute, because other transactions hold every attempt that is left, the pass fails and names one of them, and the next run goes on from what is left.
 It leaves the old rows as they are.
 Where two rows of `delivery_intents` name one attempt, the attempt gets the earlier one, and a row whose attempt was deleted stays where it is.
-At its end it logs how many attempts it wrote and how long it took, and records its receipt in `release_pass_receipts`.
+At its end it runs `analyze` on `comment_deliveries`, since the sender's reads of its queue are slow until PostgreSQL knows the new values.
+Then it logs how many attempts it wrote and how long it took, and records its receipt in `release_pass_receipts`.
 A later start, of this build or another one, reads the receipt and copies nothing.
 
 ### Backfilling the file text of uploaded files
