@@ -114,6 +114,24 @@ func (d PodKeyDir) Make(now time.Time, projects []string) (key *ecdsa.PrivateKey
 	return key, thumbprint, nil
 }
 
+// Restore writes key to key.pem where that file is missing or holds another key. An enrolment of
+// a key held in memory names that key's enrollment in the directory, and a reader signs its
+// calls with the key.pem beside it.
+func (d PodKeyDir) Restore(key *ecdsa.PrivateKey) error {
+	path := filepath.Join(d.Path, PodKeyFile)
+	if held, err := LoadPEMKey(path, d.keyFile()); err == nil && held.Equal(key) {
+		return nil
+	}
+	pemBytes, err := EncodePEMKey(key)
+	if err != nil {
+		return err
+	}
+	if err := WriteFileAtomic(path, pemBytes); err != nil {
+		return fmt.Errorf("write %s: %w", d.keyFile(), redact.File(err))
+	}
+	return nil
+}
+
 func (d PodKeyDir) writeKeyWait(wait PodKeyWaitRecord) error {
 	data, err := json.Marshal(wait)
 	if err != nil {

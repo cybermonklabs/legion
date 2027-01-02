@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,7 +97,9 @@ func NewPodKeeper(cfg PodKeeperConfig) (*PodKeeper, error) {
 }
 
 // Start enrols the pod and returns once Dir names a live enrollment; from then on the keeper
-// keeps it alive until ctx ends. A failure is the enrolment's, after which nothing runs.
+// keeps it alive until ctx ends. A failure is a *PodEnrolError whose line the keeper logged,
+// ctx's error where ctx ended first, or an error of Dir or its lock (ErrNoPodLock on a platform
+// with no flock); after one, nothing runs.
 func (k *PodKeeper) Start(ctx context.Context) error {
 	k.mu.Lock()
 	if k.started {
@@ -105,12 +108,14 @@ func (k *PodKeeper) Start(ctx context.Context) error {
 	}
 	k.started = true
 	k.mu.Unlock()
-	enrollment, err := k.enrol(ctx)
+	enrollment, err := k.enrol(ctx, nil)
 	if err != nil {
 		k.finish(err)
 		return err
 	}
 	k.setEnrollment(enrollment.EnrollmentID)
+	k.log.InfoContext(ctx, "cipherclient: the pod's enrollment is live", "enrollment", enrollment.EnrollmentID,
+		"lease_expires_at", leaseWords(enrollment.LeaseEnds), "enrolled", enrollment.Enrolled)
 	go k.keep(ctx, enrollment)
 	return nil
 }
@@ -123,7 +128,7 @@ func (k *PodKeeper) EnrollmentID() string {
 }
 
 // Wait returns once the keeper stops, after Start: nil once ctx ended, else what stopped it, a
-// failed Start's error or a PodRenewalRefused.
+// failed Start's error or a *PodRenewalRefused, the broker's refusal of a renewal for good.
 func (k *PodKeeper) Wait() error {
 	<-k.done
 	k.mu.Lock()
@@ -132,12 +137,21 @@ func (k *PodKeeper) Wait() error {
 }
 
 func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
+	// One backoff runs across the keeper's enrolments, and only a renewal that succeeds resets
+	// it: a broker that takes each enrolment and then holds the new enrollment not live would
+	// otherwise have the keeper log in and enrol again at once, without end.
+	backoff := k.model.BackoffInitial
 	for {
+		renewed := false
 		err := RenewPodLease(ctx, PodRenewConfig{
 			Broker: k.broker, Session: enrollment, EnrollmentID: enrollment.EnrollmentID,
 			TokenFile: k.cfg.TokenFile, TokenSetting: keeperTokenSetting, Model: k.model, Clock: k.clock,
 			Retrying: func(failed PodRenewal) {
 				k.log.WarnContext(ctx, "cipherclient: the pod's enrollment was not renewed", "enrollment", enrollment.EnrollmentID, "error", failed.Err, "retry_in", failed.Wait)
+			},
+			Renewed: func(leaseEnds time.Time) {
+				renewed, backoff = true, k.model.BackoffInitial
+				k.log.InfoContext(ctx, "cipherclient: the pod's enrollment was renewed", "enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(leaseEnds))
 			},
 		})
 		var refused *PodRenewalRefused
@@ -145,41 +159,53 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 			k.finish(err)
 			return
 		}
-		k.log.WarnContext(ctx, "cipherclient: the broker holds the pod's enrollment no longer, so the pod enrols again", "enrollment", enrollment.EnrollmentID, "error", err)
-		next, ok := k.enrolAgain(ctx)
+		var wait time.Duration
+		if !renewed {
+			wait, backoff = backoff, k.model.NextBackoff(backoff)
+		}
+		k.log.WarnContext(ctx, "cipherclient: the broker holds the pod's enrollment no longer, so the pod enrols again", "enrollment", enrollment.EnrollmentID, "error", err, "retry_in", wait)
+		if wait > 0 && k.clock.Sleep(ctx, wait) != nil {
+			k.finish(nil)
+			return
+		}
+		next, ok := k.enrolAgain(ctx, enrollment.Key, &backoff)
 		if !ok {
 			k.finish(nil)
 			return
 		}
+		k.setEnrollment(next.EnrollmentID)
+		k.log.InfoContext(ctx, "cipherclient: the pod enrolled again", "enrollment", next.EnrollmentID, "ended_enrollment", enrollment.EnrollmentID, "lease_expires_at", leaseWords(next.LeaseEnds))
 		enrollment = next
-		k.setEnrollment(enrollment.EnrollmentID)
 	}
 }
 
-// enrolAgain enrols until an enrolment succeeds, false once ctx ends.
-func (k *PodKeeper) enrolAgain(ctx context.Context) (PodEnrollment, bool) {
-	backoff := k.model.BackoffInitial
+// enrolAgain enrols key until an enrolment succeeds, false once ctx ends. A failed enrolment
+// waits backoff, which then doubles.
+func (k *PodKeeper) enrolAgain(ctx context.Context, key *ecdsa.PrivateKey, backoff *time.Duration) (PodEnrollment, bool) {
 	for {
-		enrollment, err := k.enrol(ctx)
+		enrollment, err := k.enrol(ctx, key)
 		if err == nil {
 			return enrollment, true
 		}
 		if ctx.Err() != nil {
 			return PodEnrollment{}, false
 		}
-		k.log.WarnContext(ctx, "cipherclient: the pod's enrolment failed", "error", err, "retry_in", backoff)
-		if k.clock.Sleep(ctx, backoff) != nil {
+		k.log.WarnContext(ctx, "cipherclient: the pod's enrolment failed", "error", err, "retry_in", *backoff)
+		if k.clock.Sleep(ctx, *backoff) != nil {
 			return PodEnrollment{}, false
 		}
-		backoff = k.model.NextBackoff(backoff)
+		*backoff = k.model.NextBackoff(*backoff)
 	}
 }
 
-func (k *PodKeeper) enrol(ctx context.Context) (PodEnrollment, error) {
+// enrol enrols the pod under Dir's lock. key is the key the keeper holds, which an enrolment
+// after ENROLLMENT_NOT_LIVE enrols whatever key.pem holds by then, or is gone; Start gives nil,
+// which enrols the key in Dir or one it makes there.
+func (k *PodKeeper) enrol(ctx context.Context, key *ecdsa.PrivateKey) (PodEnrollment, error) {
 	if err := os.MkdirAll(k.cfg.Dir, 0o700); err != nil {
 		return PodEnrollment{}, fmt.Errorf("make %s: %w", keeperDirNamed, redact.File(err))
 	}
-	unlock, err := LockPodFile(filepath.Join(k.cfg.Dir, PodLockFile), keeperDirNamed, func() {
+	unlock, err := LockPodFileContext(ctx, k.clock, filepath.Join(k.cfg.Dir, PodLockFile), keeperDirNamed, func() {
 		k.log.InfoContext(ctx, "cipherclient: another enrolment holds the enrollment lock of the pod's directory, so this one waits for it", "longest", PodLostKeyWait)
 	})
 	if err != nil {
@@ -188,10 +214,13 @@ func (k *PodKeeper) enrol(ctx context.Context) (PodEnrollment, error) {
 	defer unlock()
 	return EnrolPod(ctx, PodEnrolConfig{
 		Broker: k.broker, Address: k.cfg.Broker, Service: k.cfg.Service, TokenFile: k.cfg.TokenFile, Dir: k.cfg.Dir,
-		Projects: k.cfg.Projects, Clock: k.clock, Words: keeperWords{},
+		Projects: k.cfg.Projects, Clock: k.clock, Words: keeperWords{}, Key: key,
 		Report: func(line string) { k.log.WarnContext(ctx, line) },
 	})
 }
+
+// leaseWords is a lease end as the keeper's lines give it.
+func leaseWords(ends time.Time) string { return ends.UTC().Format(time.RFC3339) }
 
 func (k *PodKeeper) setEnrollment(id string) {
 	k.mu.Lock()
@@ -239,41 +268,64 @@ func (s *AccountSession) podBroker() *podHTTPBroker {
 	return &podHTTPBroker{http: s.http, broker: s.cfg.Broker}
 }
 
+// TokenLogin reads expires_at, with which an enrolment logs in again before the credential ends.
 func (b *podHTTPBroker) TokenLogin(ctx context.Context, token, request string) (string, time.Time, error) {
-	body, err := json.Marshal(map[string]string{"token": token, "request": request})
+	credential, expiresAt, err := b.login(ctx, token, request)
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	var ends time.Time
+	if len(expiresAt) > 0 && json.Unmarshal(expiresAt, &ends) != nil {
+		return "", time.Time{}, errors.New("the broker named a launcher credential whose expires_at is no RFC 3339 time")
+	}
+	return credential, ends, nil
+}
+
+// login logs the pod in with its projected token, and answers the credential and its expires_at
+// unread: a pod's account session uses the credential alone, and a value it never reads must not
+// refuse its registration.
+func (b *podHTTPBroker) login(ctx context.Context, token, request string) (string, json.RawMessage, error) {
+	body, err := json.Marshal(map[string]string{"token": token, "request": request})
+	if err != nil {
+		return "", nil, err
+	}
 	_, raw, err := brokerCall(ctx, b.http, b.broker, http.MethodPost, "/v1/launcher-credentials/token", body, nil)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("log in the pod: %w", err)
+		return "", nil, fmt.Errorf("log in the pod: %w", err)
 	}
 	var login struct {
-		CredentialID string    `json:"credential_id"`
-		ExpiresAt    time.Time `json:"expires_at"`
+		CredentialID string          `json:"credential_id"`
+		ExpiresAt    json.RawMessage `json:"expires_at"`
 	}
 	if err := json.Unmarshal(raw, &login); err != nil || login.CredentialID == "" {
-		return "", time.Time{}, errors.New("the broker took the projected token and named no launcher credential")
+		return "", nil, errors.New("the broker took the projected token and named no launcher credential")
 	}
 	return login.CredentialID, login.ExpiresAt, nil
 }
 
-func (b *podHTTPBroker) CreatePodEnrollment(ctx context.Context, launcher ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (string, bool, error) {
+func (b *podHTTPBroker) CreatePodEnrollment(ctx context.Context, launcher ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (string, bool, time.Time, error) {
 	body, err := PodEnrollmentBody(runtimeID, thumbprint, podToken, projects)
 	if err != nil {
-		return "", false, err
+		return "", false, time.Time{}, err
 	}
 	status, raw, err := brokerCall(ctx, b.http, b.broker, http.MethodPost, "/v1/enrollments", body, launcher.Sign)
 	if err != nil {
-		return "", false, fmt.Errorf("enrol the pod: %w", err)
+		return "", false, time.Time{}, fmt.Errorf("enrol the pod: %w", err)
 	}
 	var enrolled struct {
-		EnrollmentID string `json:"enrollment_id"`
+		EnrollmentID   string          `json:"enrollment_id"`
+		LeaseExpiresAt json.RawMessage `json:"lease_expires_at"`
 	}
 	if err := json.Unmarshal(raw, &enrolled); err != nil || enrolled.EnrollmentID == "" || url.PathEscape(enrolled.EnrollmentID) != enrolled.EnrollmentID {
-		return "", false, errors.New("the broker enrolled the pod and named no usable enrollment")
+		return "", false, time.Time{}, errors.New("the broker enrolled the pod and named no usable enrollment")
 	}
-	return enrolled.EnrollmentID, status == http.StatusOK, nil
+	// The lease end only words the keeper's line, and the renewal that follows reads the lease
+	// again, so an answer without a readable one still enrols the pod.
+	var leaseEnds time.Time
+	if json.Unmarshal(enrolled.LeaseExpiresAt, &leaseEnds) != nil {
+		leaseEnds = time.Time{}
+	}
+	return enrolled.EnrollmentID, status == http.StatusOK, leaseEnds, nil
 }
 
 func (b *podHTTPBroker) RenewPodEnrollment(ctx context.Context, session ProofSigner, enrollmentID, podToken string) (time.Time, error) {

@@ -113,8 +113,11 @@ func (b podBroker) TokenLogin(ctx context.Context, token, request string) (strin
 	return b.c.TokenLogin(ctx, token, request)
 }
 
-func (b podBroker) CreatePodEnrollment(ctx context.Context, launcher cipherclient.ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (string, bool, error) {
-	return b.c.CreatePodEnrollment(ctx, launcher, runtimeID, thumbprint, podToken, projects)
+// CreatePodEnrollment reads no lease end: enroll --pod prints none, and the answer's decode stays
+// the one its other commands share.
+func (b podBroker) CreatePodEnrollment(ctx context.Context, launcher cipherclient.ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (string, bool, time.Time, error) {
+	enrollmentID, alreadyLive, err := b.c.CreatePodEnrollment(ctx, launcher, runtimeID, thumbprint, podToken, projects)
+	return enrollmentID, alreadyLive, time.Time{}, err
 }
 
 func (b podBroker) RenewPodEnrollment(ctx context.Context, session cipherclient.ProofSigner, enrollmentID, podToken string) (time.Time, error) {

@@ -19,8 +19,10 @@ type PodRenewConfig struct {
 	TokenSetting string
 	Model        leasetime.Model
 	Clock        clock.Clock
-	// Retrying takes each failed renewal before its wait.
+	// Retrying takes each failed renewal before its wait, and Renewed the lease end of each
+	// renewal that succeeded.
 	Retrying func(PodRenewal)
+	Renewed  func(leaseEnds time.Time)
 }
 
 // PodRenewal is a failed renewal, made again after Wait.
@@ -41,9 +43,9 @@ func (e *PodRenewalRefused) Error() string { return e.Err.Error() }
 
 func (e *PodRenewalRefused) Unwrap() error { return e.Err }
 
-// RenewPodLease renews the lease at a third of what is left of it, and after a failure after a
-// backoff, until ctx ends, when it answers nil, or the broker refuses a renewal for good, when it
-// answers a PodRenewalRefused.
+// RenewPodLease renews the lease at a third of what is left of it, but never sooner than the
+// first backoff, and after a failure after a backoff, until ctx ends, when it answers nil, or the
+// broker refuses a renewal for good, when it answers a PodRenewalRefused.
 func RenewPodLease(ctx context.Context, cfg PodRenewConfig) error {
 	backoff := cfg.Model.BackoffInitial
 	for {
@@ -80,11 +82,14 @@ func RenewPodLease(ctx context.Context, cfg PodRenewConfig) error {
 			continue
 		}
 		backoff = cfg.Model.BackoffInitial
-		lease := expires.Sub(cfg.Clock.Now())
-		if lease <= 0 {
-			lease = cfg.Model.Unit
+		if cfg.Renewed != nil {
+			cfg.Renewed(expires)
 		}
-		if cfg.Clock.Sleep(ctx, leasetime.RenewAfter(lease)) != nil {
+		// A lease that has ended, names no end or ends in a moment leaves a third of little or
+		// nothing: the floor keeps a broker that answers so from being asked again several times a
+		// second for as long as it answers so.
+		wait := max(leasetime.RenewAfter(expires.Sub(cfg.Clock.Now())), cfg.Model.BackoffInitial)
+		if cfg.Clock.Sleep(ctx, wait) != nil {
 			return nil
 		}
 	}

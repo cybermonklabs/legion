@@ -4,11 +4,14 @@ package cipherclient
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,6 +35,7 @@ const (
 	keeperPodAccount = "system:serviceaccount:harness:harness"
 	keeperPodUID     = "22222222-3333-4444-5555-666666666666"
 	keeperService    = "harness"
+	keeperLockWait   = "cipherclient: another enrolment holds the enrollment lock of the pod's directory, so this one waits for it"
 )
 
 var keeperStart = time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
@@ -53,10 +58,12 @@ func writeKeeperToken(t *testing.T, path, token string) {
 	require.NoError(t, os.WriteFile(path, []byte(token+"\n"), 0o600))
 }
 
+// keeperCall is a call the broker took, at its fake's time.
 type keeperCall struct {
 	path  string
 	proof string
 	body  map[string]any
+	at    time.Time
 }
 
 // keeperBroker answers as the broker does: the enrollment of a thumbprint it holds live answers
@@ -71,6 +78,11 @@ type keeperBroker struct {
 	live  map[string]string
 	ended map[string]bool
 	made  int
+	// endsAtOnce ends each enrollment as the broker makes it, noLease answers each renewal with
+	// no lease end, and refusal refuses each renewal for good with that code.
+	endsAtOnce bool
+	noLease    bool
+	refusal    string
 }
 
 func newKeeperBroker(t *testing.T, fake *clocktest.Fake) *keeperBroker {
@@ -86,7 +98,7 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{}
 	_ = json.Unmarshal(raw, &body)
 	b.mu.Lock()
-	b.calls = append(b.calls, keeperCall{path: r.URL.Path, proof: r.Header.Get("Proof"), body: body})
+	b.calls = append(b.calls, keeperCall{path: r.URL.Path, proof: r.Header.Get("Proof"), body: body, at: b.clock.Now()})
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	renewed, renewal := strings.CutPrefix(r.URL.Path, "/v1/enrollments/")
@@ -101,6 +113,10 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 			b.made++
 			id = fmt.Sprintf("enrollment-%d", b.made)
 			b.live[thumbprint] = id
+			if b.endsAtOnce {
+				b.ended[id] = true
+				delete(b.live, thumbprint)
+			}
 		}
 		b.mu.Unlock()
 		if live {
@@ -111,14 +127,20 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": id, "lease_expires_at": b.clock.Now().Add(time.Hour)})
 	case renewal && strings.HasSuffix(renewed, "/renew"):
 		b.mu.Lock()
-		ended := b.ended[strings.TrimSuffix(renewed, "/renew")]
+		ended, noLease, refusal := b.ended[strings.TrimSuffix(renewed, "/renew")], b.noLease, b.refusal
 		b.mu.Unlock()
-		if ended {
+		switch {
+		case ended:
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": "ENROLLMENT_NOT_LIVE", "error": "enrollment is not live"})
-			return
+		case refusal != "":
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal, "error": "the broker refuses this renewal for good"})
+		case noLease:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": b.clock.Now().Add(time.Hour)})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": b.clock.Now().Add(time.Hour)})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": r.URL.Path})
@@ -137,20 +159,56 @@ func (b *keeperBroker) end(id string) {
 	}
 }
 
+// endAtOnce has each enrolment answer 201 with a new enrollment, whose first renewal answers
+// ENROLLMENT_NOT_LIVE.
+func (b *keeperBroker) endAtOnce() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.endsAtOnce = true
+}
+
+// answerNoLease has each renewal answer 200 with no lease end.
+func (b *keeperBroker) answerNoLease() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.noLease = true
+}
+
+// refuseRenewals has each renewal refused for good with code.
+func (b *keeperBroker) refuseRenewals(code string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusal = code
+}
+
+func (b *keeperBroker) enrollmentsMade() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.made
+}
+
 func (b *keeperBroker) callsSoFar() []keeperCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.calls)
 }
 
-func (b *keeperBroker) renewals() []keeperCall {
-	var renewals []keeperCall
+func (b *keeperBroker) callsTo(match func(path string) bool) []keeperCall {
+	var matched []keeperCall
 	for _, call := range b.callsSoFar() {
-		if strings.HasSuffix(call.path, "/renew") {
-			renewals = append(renewals, call)
+		if match(call.path) {
+			matched = append(matched, call)
 		}
 	}
-	return renewals
+	return matched
+}
+
+func (b *keeperBroker) renewals() []keeperCall {
+	return b.callsTo(func(path string) bool { return strings.HasSuffix(path, "/renew") })
+}
+
+func (b *keeperBroker) enrolments() []keeperCall {
+	return b.callsTo(func(path string) bool { return path == "/v1/enrollments" })
 }
 
 func callPaths(calls []keeperCall) []string {
@@ -171,25 +229,97 @@ func newTestKeeper(t *testing.T, b *keeperBroker, fake *clocktest.Fake, tokenFil
 	return keeper
 }
 
-// startKeeper starts keeper, and stops it and waits for it at the test's end.
+// logTo sends keeper's log, at every level, to a buffer of JSON lines that the test reads. It
+// comes before Start.
+func logTo(keeper *PodKeeper) *logtest.Buffer {
+	logs := &logtest.Buffer{}
+	keeper.log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return logs
+}
+
+// logged is the lines of logs whose message is msg, each as its level and the attributes keys
+// name.
+func logged(t *testing.T, logs *logtest.Buffer, msg string, keys ...string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] != msg {
+			continue
+		}
+		picked := map[string]any{"level": line["level"]}
+		for _, key := range keys {
+			picked[key] = line[key]
+		}
+		lines = append(lines, picked)
+	}
+	return lines
+}
+
+// keeperStopBound bounds the wait for a keeper that was told to stop, which stops at once: a
+// keeper stuck in a wait its context cannot end fails its test here, not at the test binary's
+// deadline.
+const keeperStopBound = 10 * time.Second
+
+// stopsWithin answers the error of stop, which must return within keeperStopBound.
+func stopsWithin(t *testing.T, what string, stop func() error) error {
+	t.Helper()
+	answered := make(chan error, 1)
+	go func() { answered <- stop() }()
+	err, ok := testwait.Within[error](answered, keeperStopBound)
+	if !ok {
+		t.Fatalf("%s did not return within %s", what, keeperStopBound)
+	}
+	return err
+}
+
+// startKeeper starts keeper, and at the test's end stops it and waits, bounded, for it to stop.
 func startKeeper(t *testing.T, keeper *PodKeeper) context.CancelFunc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
-		_ = keeper.Wait()
+		_ = stopsWithin(t, "the keeper's Wait at the test's end", keeper.Wait)
 	})
 	require.NoError(t, keeper.Start(ctx))
 	return cancel
 }
 
-// awaitRenewal waits until the keeper's one wait for its next renewal is armed for at.
+// holdKeeperLock holds dir's enrollment lock through an open file description of its own, as an
+// agent-secrets enroll --pod in another process holds it, until the test ends or the answered
+// func lets go. A cleanup registered after it runs before it, while the lock is still held.
+func holdKeeperLock(t *testing.T, dir string) func() {
+	t.Helper()
+	unlock, err := LockPodFile(filepath.Join(dir, PodLockFile), "the test's directory", nil)
+	require.NoError(t, err)
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+	return release
+}
+
+// awaitRenewal waits until the keeper's one wait, for its next renewal or the next try of
+// another step, is armed for at.
 func awaitRenewal(t *testing.T, fake *clocktest.Fake, at time.Time, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]time.Time, bool) {
 		armed := fake.Armed()
 		return armed, len(armed) == 1 && armed[0].Equal(at)
 	})
+}
+
+// awaitPause waits until the keeper's one wait is armed, or until the broker has seen more than
+// made enrolments, and answers the waits armed and the enrolments seen: a keeper that enrols again
+// at once arms no wait, so its next enrolment ends this wait.
+func awaitPause(t *testing.T, fake *clocktest.Fake, broker *keeperBroker, made int, what string) ([]time.Time, []keeperCall) {
+	t.Helper()
+	type pause struct {
+		armed      []time.Time
+		enrolments []keeperCall
+	}
+	seen := testwait.Until(t, what, func() (pause, bool) {
+		p := pause{armed: fake.Armed(), enrolments: broker.enrolments()}
+		return p, len(p.armed) == 1 || len(p.enrolments) > made
+	})
+	return seen.armed, seen.enrolments
 }
 
 func fileMode(t *testing.T, path string) os.FileMode {
@@ -207,6 +337,8 @@ func TestAPodKeeperWritesTheFilesEnrollPodWrites(t *testing.T) {
 	token := keeperToken(t, 1)
 	writeKeeperToken(t, tokenFile, token)
 	dir := filepath.Join(t.TempDir(), "keys")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, PodEnrollmentErrorFile), []byte("an earlier enrolment's refusal\n"), 0o600))
 	keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
 	startKeeper(t, keeper)
 
@@ -218,11 +350,15 @@ func TestAPodKeeperWritesTheFilesEnrollPodWrites(t *testing.T) {
 	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), fileMode(t, filepath.Join(dir, PodKeyFile)))
+	block, rest := pem.Decode(keyPEM)
+	require.NotNil(t, block, "key.pem is a PEM file")
+	require.Equal(t, "PRIVATE KEY", block.Type, "key.pem is the PKCS#8 PEM block enroll --pod writes")
+	require.Empty(t, rest, "key.pem holds its one block and nothing after it")
+	pkcs8, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	require.NoError(t, err, "key.pem's block is PKCS#8")
 	key, err := ParsePEMKey(keyPEM, PodKeyFile)
 	require.NoError(t, err)
-	encoded, err := EncodePEMKey(key)
-	require.NoError(t, err)
-	require.Equal(t, string(encoded), string(keyPEM), "key.pem is the PKCS#8 PEM block enroll --pod writes")
+	require.True(t, key.Equal(pkcs8), "the key the keeper signs with is the PKCS#8 key in key.pem")
 	for _, gone := range []string{PodKeyWaitFile, PodEnrollmentErrorFile} {
 		_, err := os.Stat(filepath.Join(dir, gone))
 		require.ErrorIs(t, err, os.ErrNotExist, "%s stays after an enrolment that succeeded", gone)
@@ -263,14 +399,19 @@ func TestAPodKeeperStartedAgainTakesUpItsKeyAndEnrollment(t *testing.T) {
 	stop := startKeeper(t, first)
 	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the first keeper's wait after its first renewal")
 	stop()
-	require.NoError(t, first.Wait())
+	require.NoError(t, stopsWithin(t, "the first keeper's Wait after its context ended", first.Wait))
 	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
 	require.NoError(t, err)
 	before := len(broker.callsSoFar())
 
 	second := newTestKeeper(t, broker, fake, tokenFile, dir)
+	logs := logTo(second)
 	startKeeper(t, second)
 	require.Equal(t, "enrollment-1", second.EnrollmentID(), "a keeper started again takes up the live enrollment of the key it holds")
+	require.Equal(t, []map[string]any{
+		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": keeperStart.Add(time.Hour).Format(time.RFC3339), "enrolled": false},
+	}, logged(t, logs, "cipherclient: the pod's enrollment is live", "enrollment", "lease_expires_at", "enrolled"),
+		"a keeper started again logs the enrollment it took up, with the lease of the renewal that took it up")
 	again, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
 	require.NoError(t, err)
 	require.Equal(t, string(keyPEM), string(again), "a keeper started again keeps key.pem")
@@ -288,10 +429,7 @@ func TestAPodKeeperStartedAgainTakesUpItsKeyAndEnrollment(t *testing.T) {
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
 	require.NoError(t, err)
 	require.Equal(t, thumbprint, calls[1].body["thumbprint"])
-	broker.mu.Lock()
-	made := broker.made
-	broker.mu.Unlock()
-	require.Equal(t, 1, made, "the broker made one enrollment in all")
+	require.Equal(t, 1, broker.enrollmentsMade(), "the broker made one enrollment in all")
 }
 
 func TestAPodKeeperRenewsWithTheTokenItReadsBeforeEachRenewal(t *testing.T) {
@@ -362,6 +500,96 @@ func TestAPodKeeperEnrolsAgainWhenTheBrokerEndsItsEnrollment(t *testing.T) {
 	}, callPaths(renewals))
 }
 
+func TestAPodKeeperEnrolsTheKeyItHoldsAgainWhenKeyPemIsGone(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	dir := t.TempDir()
+	keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
+	startKeeper(t, keeper)
+	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
+	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
+	require.NoError(t, err)
+	key, err := ParsePEMKey(keyPEM, PodKeyFile)
+	require.NoError(t, err)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Remove(filepath.Join(dir, PodKeyFile)))
+	broker.end("enrollment-1")
+	fake.Set(keeperStart.Add(20 * time.Minute))
+	testwait.Until(t, "the keeper names the enrollment it made again", func() (string, bool) {
+		id := keeper.EnrollmentID()
+		return id, id == "enrollment-2"
+	})
+	awaitRenewal(t, fake, keeperStart.Add(40*time.Minute), "the wait after the new enrollment's first renewal")
+
+	enrolments := broker.enrolments()
+	require.Len(t, enrolments, 2)
+	require.Equal(t, thumbprint, enrolments[0].body["thumbprint"])
+	require.Equal(t, thumbprint, enrolments[1].body["thumbprint"], "the keeper enrols the key it holds again, not one it makes for an empty directory")
+	again, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
+	require.NoError(t, err)
+	require.Equal(t, string(keyPEM), string(again), "the keeper writes the key it holds back to key.pem, beside its enrollment")
+	enrollment, err := os.ReadFile(filepath.Join(dir, PodEnrollmentFile))
+	require.NoError(t, err)
+	require.Equal(t, "enrollment-2\n", string(enrollment))
+	_, err = os.Stat(filepath.Join(dir, PodKeyWaitFile))
+	require.ErrorIs(t, err, os.ErrNotExist, "the keeper made no key, so no key's wait is recorded")
+}
+
+func TestAPodKeeperWaitsLongerBeforeEachEnrolmentTheBrokerEndsAtOnce(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	broker.endAtOnce()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
+	startKeeper(t, keeper)
+
+	// Start enrols at keeperStart. The broker ends each new enrollment before its first renewal,
+	// so the keeper waits before each next enrolment, and the wait doubles up to its cap.
+	enrolled := []time.Time{keeperStart}
+	for _, wait := range []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second} {
+		next := enrolled[len(enrolled)-1].Add(wait)
+		armed, made := awaitPause(t, fake, broker, len(enrolled), fmt.Sprintf("the keeper's wait of %s after enrolment %d", wait, len(enrolled)))
+		require.Len(t, made, len(enrolled), "the keeper enrolled again before it waited %s", wait)
+		require.Equal(t, []time.Time{next}, armed, "the keeper's wait after enrolment %d", len(enrolled))
+		fake.Set(next)
+		enrolled = append(enrolled, next)
+	}
+	armed, made := awaitPause(t, fake, broker, len(enrolled), "the keeper's wait after its last enrolment")
+	require.Equal(t, []time.Time{enrolled[len(enrolled)-1].Add(10 * time.Second)}, armed, "the wait stays at its cap")
+	at := make([]time.Time, len(made))
+	for i, call := range made {
+		at[i] = call.at
+	}
+	require.Equal(t, enrolled, at, "the broker saw each enrolment after the wait before it, not back to back")
+	require.Len(t, broker.renewals(), len(enrolled), "each enrollment was renewed once, and refused")
+}
+
+func TestAPodKeeperWaitsTheFirstBackoffAfterARenewalThatNamesNoLease(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	broker.answerNoLease()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
+	startKeeper(t, keeper)
+	floor := keeper.model.BackoffInitial
+
+	armed := fake.AwaitArmed(t, "the wait after a renewal that named no lease end", 1)
+	require.Equal(t, []time.Time{keeperStart.Add(floor)}, armed, "a renewal with no lease end waits the first backoff, not a third of a second")
+	fake.Set(keeperStart.Add(floor))
+	armed = fake.AwaitArmed(t, "the wait after the second renewal that named no lease end", 1)
+	require.Equal(t, []time.Time{keeperStart.Add(2 * floor)}, armed)
+	require.Len(t, broker.renewals(), 2, "the keeper renewed once each first backoff")
+}
+
 func TestAPodKeeperStopsWithItsContext(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(keeperStart)
@@ -373,13 +601,107 @@ func TestAPodKeeperStopsWithItsContext(t *testing.T) {
 	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
 
 	stop()
-	var err error
-	testwait.Returns(t, "the keeper's Wait after its context ended", func() { err = keeper.Wait() })
-	require.NoError(t, err, "a keeper whose context ended stopped as asked")
+	require.NoError(t, stopsWithin(t, "the keeper's Wait after its context ended", keeper.Wait), "a keeper whose context ended stopped as asked")
+	require.Empty(t, fake.Armed(), "a stopped keeper waits for nothing")
 	calls := len(broker.callsSoFar())
 	fake.Set(keeperStart.Add(time.Hour))
 	require.Len(t, broker.callsSoFar(), calls, "a stopped keeper renews nothing")
-	require.Empty(t, fake.Armed(), "a stopped keeper waits for nothing")
+}
+
+func TestAPodKeeperStopsWhileAnotherEnrolmentHoldsItsLock(t *testing.T) {
+	t.Parallel()
+	t.Run("at Start", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(keeperStart)
+		broker := newKeeperBroker(t, fake)
+		tokenFile := filepath.Join(t.TempDir(), "token")
+		writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+		dir := t.TempDir()
+		holdKeeperLock(t, dir)
+		keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
+		logs := logTo(keeper)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan error, 1)
+		go func() { started <- keeper.Start(ctx) }()
+		logtest.AwaitLogged(t, logs, "Start's wait for the lock another enrolment holds", keeperLockWait)
+
+		cancel()
+		err := stopsWithin(t, "Start after its context ended in the wait for the lock", func() error { return <-started })
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, stopsWithin(t, "Wait after Start stopped", keeper.Wait), context.Canceled, "Wait answers what stopped Start")
+		require.Empty(t, fake.Armed(), "a keeper that stopped in the wait for the lock waits for nothing")
+		require.Empty(t, broker.callsSoFar(), "a keeper that never took the lock calls nothing")
+		require.Empty(t, keeper.EnrollmentID())
+	})
+	t.Run("as it enrols again", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(keeperStart)
+		broker := newKeeperBroker(t, fake)
+		tokenFile := filepath.Join(t.TempDir(), "token")
+		writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+		dir := t.TempDir()
+		keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
+		logs := logTo(keeper)
+		stop := startKeeper(t, keeper)
+		awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
+		holdKeeperLock(t, dir)
+		broker.end("enrollment-1")
+		fake.Set(keeperStart.Add(20 * time.Minute))
+		logtest.AwaitLogged(t, logs, "the wait, as the keeper enrols again, for the lock another enrolment holds", keeperLockWait)
+
+		stop()
+		require.NoError(t, stopsWithin(t, "Wait after the context ended in the wait for the lock", keeper.Wait), "a keeper whose context ended stopped as asked")
+		require.Empty(t, fake.Armed(), "a keeper that stopped in the wait for the lock waits for nothing")
+		require.Equal(t, 1, broker.enrollmentsMade(), "a keeper that never took the lock again enrols nothing")
+	})
+}
+
+func TestAPodKeeperTakesTheLockOnceAnotherEnrolmentLetsGo(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	dir := t.TempDir()
+	release := holdKeeperLock(t, dir)
+	keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = stopsWithin(t, "the keeper's Wait at the test's end", keeper.Wait)
+	})
+	started := make(chan error, 1)
+	go func() { started <- keeper.Start(ctx) }()
+	awaitRenewal(t, fake, keeperStart.Add(podLockPoll), "the keeper's next try for the lock another enrolment holds")
+	require.Empty(t, broker.callsSoFar(), "a keeper that waits for the lock calls nothing")
+
+	release()
+	fake.Set(keeperStart.Add(podLockPoll))
+	require.NoError(t, stopsWithin(t, "Start once the lock is free", func() error { return <-started }))
+	require.Equal(t, "enrollment-1", keeper.EnrollmentID())
+}
+
+func TestAPodKeeperStopsWhenTheBrokerRefusesARenewalForGood(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	keeper := newTestKeeper(t, broker, fake, tokenFile, t.TempDir())
+	startKeeper(t, keeper)
+	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
+
+	broker.refuseRenewals("POD_TOKEN_REQUIRED")
+	fake.Set(keeperStart.Add(20 * time.Minute))
+	err := stopsWithin(t, "Wait after the broker refused a renewal for good", keeper.Wait)
+	var refused *PodRenewalRefused
+	require.True(t, errors.As(err, &refused), "Wait answered %v, want the broker's refusal for good", err)
+	require.Equal(t, "POD_TOKEN_REQUIRED", refused.Answer.Code)
+	require.False(t, refused.Answer.NotLive, "a refusal for good that is not ENROLLMENT_NOT_LIVE enrols nothing again")
+	require.Empty(t, fake.Armed(), "a keeper the broker refused for good waits for nothing")
+	require.Equal(t, 1, broker.enrollmentsMade())
+	require.Len(t, broker.renewals(), 2)
 }
 
 func TestAPodKeeperThatCannotReadItsTokenDoesNotStart(t *testing.T) {
@@ -392,7 +714,92 @@ func TestAPodKeeperThatCannotReadItsTokenDoesNotStart(t *testing.T) {
 	var failed *PodEnrolError
 	require.True(t, errors.As(err, &failed), "Start answered %v, want the enrolment's failure", err)
 	require.Contains(t, failed.Line, "read the file "+keeperTokenSetting+" names")
-	require.Equal(t, err, keeper.Wait(), "Wait answers the failure that stopped Start")
+	require.Equal(t, err, stopsWithin(t, "Wait after Start failed", keeper.Wait), "Wait answers the failure that stopped Start")
 	require.Empty(t, broker.callsSoFar(), "a keeper with no token calls nothing")
 	require.Empty(t, keeper.EnrollmentID())
+}
+
+func TestAPodKeeperLogsItsEnrollmentAndEachRenewal(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(keeperStart)
+	broker := newKeeperBroker(t, fake)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	token := keeperToken(t, 1)
+	writeKeeperToken(t, tokenFile, token)
+	dir := t.TempDir()
+	keeper := newTestKeeper(t, broker, fake, tokenFile, dir)
+	logs := logTo(keeper)
+	startKeeper(t, keeper)
+	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the wait after the first renewal")
+	fake.Set(keeperStart.Add(20 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(40*time.Minute), "the wait after the second renewal")
+	broker.end("enrollment-1")
+	fake.Set(keeperStart.Add(40 * time.Minute))
+	awaitRenewal(t, fake, keeperStart.Add(60*time.Minute), "the wait after the new enrollment's first renewal")
+
+	lease := func(after time.Duration) string { return keeperStart.Add(after).Format(time.RFC3339) }
+	require.Equal(t, []map[string]any{
+		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": lease(time.Hour), "enrolled": true},
+	}, logged(t, logs, "cipherclient: the pod's enrollment is live", "enrollment", "lease_expires_at", "enrolled"))
+	require.Equal(t, []map[string]any{
+		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": lease(time.Hour)},
+		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": lease(80 * time.Minute)},
+		{"level": "INFO", "enrollment": "enrollment-2", "lease_expires_at": lease(100 * time.Minute)},
+	}, logged(t, logs, "cipherclient: the pod's enrollment was renewed", "enrollment", "lease_expires_at"),
+		"each renewal is logged with the lease it won, which ends later each time")
+	require.Equal(t, []map[string]any{
+		{"level": "INFO", "enrollment": "enrollment-2", "ended_enrollment": "enrollment-1", "lease_expires_at": lease(100 * time.Minute)},
+	}, logged(t, logs, "cipherclient: the pod enrolled again", "enrollment", "ended_enrollment", "lease_expires_at"))
+
+	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
+	require.NoError(t, err)
+	block, _ := pem.Decode(keyPEM)
+	require.NotNil(t, block)
+	secrets := map[string]string{
+		"the projected token":        token,
+		"the projected token's body": strings.Split(token, ".")[1],
+		"key.pem":                    string(keyPEM),
+		"key.pem's key":              base64.StdEncoding.EncodeToString(block.Bytes),
+	}
+	for i, call := range broker.callsSoFar() {
+		if call.proof != "" {
+			secrets[fmt.Sprintf("the proof of call %d, %s", i, call.path)] = call.proof
+		}
+	}
+	written := logs.String()
+	for what, secret := range secrets {
+		require.NotContains(t, written, secret, "the keeper's log holds %s", what)
+	}
+}
+
+func TestAPodRegistrationTakesALoginWhoseExpiryItDoesNotRead(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/launcher-credentials/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"credential_id": "credential-of-the-pod", "expires_at": "not a time"})
+		case "/v1/enrollments":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": "enrollment-of-the-session", "lease_expires_at": time.Now().Add(time.Hour)})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": r.URL.Path})
+		}
+	}))
+	t.Cleanup(server.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeKeeperToken(t, tokenFile, keeperToken(t, 1))
+	session, err := NewAccountSession(AccountSessionConfig{
+		Broker: cipheraddr.New(server.URL), HTTP: ownHTTPClient(t), Reason: "the registration's test",
+		PodToken: ProjectedToken{Path: tokenFile}, PodService: keeperService, Log: slog.New(slog.DiscardHandler),
+	})
+	require.NoError(t, err)
+	registered, err := session.registerPod(t.Context())
+	require.NoError(t, err, "a pod's registration uses the credential alone, so an expires_at it never reads refuses nothing")
+	require.Equal(t, "enrollment-of-the-session", registered.enrollment)
+
+	broker := &podHTTPBroker{http: ownHTTPClient(t), broker: cipheraddr.New(server.URL)}
+	_, _, err = broker.TokenLogin(t.Context(), keeperToken(t, 1), "the keeper's login request")
+	require.ErrorContains(t, err, "expires_at", "a keeper, which logs in again before the credential ends, still reads it")
 }

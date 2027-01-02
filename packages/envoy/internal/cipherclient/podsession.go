@@ -41,7 +41,7 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	if err != nil {
 		return nil, fmt.Errorf("sign the pod's launcher request: %w", err)
 	}
-	credential, _, err := s.podBroker().TokenLogin(ctx, token, request)
+	credential, _, err := s.podBroker().login(ctx, token, request)
 	if err != nil {
 		return nil, err
 	}

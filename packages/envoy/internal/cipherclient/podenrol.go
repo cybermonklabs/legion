@@ -66,7 +66,8 @@ type BrokerAnswer struct {
 // on this package's calls.
 type PodBroker interface {
 	TokenLogin(ctx context.Context, token, request string) (credentialID string, ends time.Time, err error)
-	CreatePodEnrollment(ctx context.Context, launcher ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (enrollmentID string, alreadyLive bool, err error)
+	// CreatePodEnrollment's leaseEnds is zero where the client reads no lease end of the answer.
+	CreatePodEnrollment(ctx context.Context, launcher ProofSigner, runtimeID, thumbprint, podToken string, projects []string) (enrollmentID string, alreadyLive bool, leaseEnds time.Time, err error)
 	RenewPodEnrollment(ctx context.Context, session ProofSigner, enrollmentID, podToken string) (leaseEnds time.Time, err error)
 	// Answer is the broker's answer that err carries, false where it carries none.
 	Answer(err error) (BrokerAnswer, bool)
@@ -137,12 +138,22 @@ type PodEnrolConfig struct {
 	Words    PodWords
 	// Report takes each line, as the lines go to stderr under the CLI.
 	Report func(line string)
+	// Key is the key to enrol, which the enrolment writes to key.pem where that file is missing
+	// or holds another key once the enrollment is made; nil enrols the key in Dir, or one it
+	// makes there. Key waits out no live enrollment of another key: the broker's refusal ends
+	// the enrolment.
+	Key *ecdsa.PrivateKey
 }
 
 // PodEnrollment is an enrollment of the pod and the key it signs with.
 type PodEnrollment struct {
 	EnrollmentID string
 	Key          *ecdsa.PrivateKey
+	// LeaseEnds is when the broker's answer said the lease ends, zero where the broker's client
+	// reads none. Enrolled is an enrollment the enrolment made, not one of the key's it found
+	// live.
+	LeaseEnds time.Time
+	Enrolled  bool
 }
 
 // Sign signs a call of the enrollment.
@@ -260,7 +271,7 @@ type podStop struct{ line string }
 
 func (e *podStop) Error() string { return e.line }
 
-// EnrolPod enrols the pod with the key in the directory, or with a key it makes there, and
+// EnrolPod enrols the pod with cfg.Key, the key in the directory, or a key it makes there, and
 // writes the enrollment's id to the directory. A key whose enrollment is live stays enrolled: its
 // lease is renewed and its id written again. It answers the enrollment; a failure is a
 // PodEnrolError whose line it reported, or ctx's error.
@@ -281,8 +292,15 @@ func EnrolPod(ctx context.Context, cfg PodEnrolConfig) (PodEnrollment, error) {
 	if r.launcherKey, err = proof.NewKey(); err != nil {
 		return PodEnrollment{}, r.stop(r.stopLine(fmt.Errorf("generate the login key: %w", err)))
 	}
-	key, thumbprint, made, err := r.keys.Load(r.asked, clk.Now())
-	if err != nil {
+	var key *ecdsa.PrivateKey
+	var thumbprint string
+	var made time.Time
+	if cfg.Key != nil {
+		key = cfg.Key
+		if thumbprint, err = proof.Thumbprint(&key.PublicKey); err != nil {
+			return PodEnrollment{}, r.stop(r.stopLine(fmt.Errorf("thumbprint: %w", err)))
+		}
+	} else if key, thumbprint, made, err = r.keys.Load(r.asked, clk.Now()); err != nil {
 		return PodEnrollment{}, r.stop(r.stopLine(err))
 	}
 	r.bind(made)
@@ -299,15 +317,16 @@ func EnrolPod(ctx context.Context, cfg PodEnrolConfig) (PodEnrollment, error) {
 	for {
 		var enrollmentID string
 		var alreadyLive bool
+		var leaseEnds time.Time
 		err := r.ask(PodStepEnrol, true, func(ctx context.Context) (err error) {
-			enrollmentID, alreadyLive, err = r.Broker.CreatePodEnrollment(ctx, r.launcher, r.identity.PodUID, thumbprint, r.token, r.Projects)
+			enrollmentID, alreadyLive, leaseEnds, err = r.Broker.CreatePodEnrollment(ctx, r.launcher, r.identity.PodUID, thumbprint, r.token, r.Projects)
 			return err
 		})
 		if !r.slotHeld(err) || made.IsZero() {
 			if err != nil {
 				return PodEnrollment{}, r.stop(err)
 			}
-			return r.keep(PodEnrollment{EnrollmentID: enrollmentID, Key: key}, alreadyLive)
+			return r.keep(PodEnrollment{EnrollmentID: enrollmentID, Key: key, LeaseEnds: leaseEnds, Enrolled: !alreadyLive})
 		}
 		wait := PodKeyWait{Identity: r.identity, Made: made, Deadline: r.deadline, Held: err, Poll: PodLostKeyPoll, Wait: PodLostKeyWait}
 		if !clk.Now().Add(PodLostKeyPoll).Before(r.deadline) {
@@ -408,13 +427,18 @@ func (r *podEnrolment) readToken() error {
 	return nil
 }
 
-func (r *podEnrolment) keep(enrollment PodEnrollment, alreadyLive bool) (PodEnrollment, error) {
-	if alreadyLive {
-		if err := r.ask(PodStepRenew, false, func(ctx context.Context) error {
-			_, err := r.Broker.RenewPodEnrollment(ctx, enrollment, enrollment.EnrollmentID, r.token)
+func (r *podEnrolment) keep(enrollment PodEnrollment) (PodEnrollment, error) {
+	if !enrollment.Enrolled {
+		if err := r.ask(PodStepRenew, false, func(ctx context.Context) (err error) {
+			enrollment.LeaseEnds, err = r.Broker.RenewPodEnrollment(ctx, enrollment, enrollment.EnrollmentID, r.token)
 			return err
 		}); err != nil {
 			return PodEnrollment{}, r.stop(err)
+		}
+	}
+	if r.Key != nil {
+		if err := r.keys.Restore(enrollment.Key); err != nil {
+			return PodEnrollment{}, r.stop(r.stopLine(err))
 		}
 	}
 	if err := WriteFileAtomic(filepath.Join(r.Dir, PodEnrollmentFile), []byte(enrollment.EnrollmentID+"\n")); err != nil {
