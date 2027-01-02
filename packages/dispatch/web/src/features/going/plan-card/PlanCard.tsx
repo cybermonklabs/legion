@@ -66,7 +66,7 @@ import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
-import { PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
+import { PLAN_MOVED_NEXT, PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, labelsOf, labelWordsOf, rowEditors, rowProject } from "./plan-edits";
@@ -2142,7 +2142,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
           className={`min-w-0 rounded-md px-3 py-2 text-sm ${calloutDangerBg} ${textPrimaryOnSurface}`}
           data-plan-moved=""
         >
-          {`${PLAN_MOVED_WORDS}.`}
+          {`${PLAN_MOVED_WORDS}. ${PLAN_MOVED_NEXT}.`}
         </p>
       ) : null}
       <RunBlocks model={model} />
