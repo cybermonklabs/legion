@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,7 +187,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	pointerTo := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
-		return apitest.DecodeBody[issues.PointerWrittenForTest](t, response).To.Address
+		return apitest.DecodeBody[nodes.PointerWrittenForTest](t, response).To.Address
 	}
 	riskAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()

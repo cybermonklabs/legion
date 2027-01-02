@@ -3,37 +3,15 @@
 package issues
 
 import (
-	"context"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ClosureBoundHitForTest = closureBoundHit
-
-type ConstraintReadForTest = constraintRead
-
-var DecisionEntriesReadForTest = decisionEntriesRead
-
-type DecisionEntryForTest = decisionEntry
-
 type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
 
-var EntryFactKindsForTest = entryFactKinds
-
-var ErrClosureBudgetSpentForTest = errClosureBudgetSpent
-
 var EveryIssueReadPartForTest = everyIssueReadPart
-
-var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 const HandoffRequestLimitForTest = handoffRequestLimit
 
@@ -41,42 +19,11 @@ type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 
 type IssueCloseStateForTest = issueCloseState
 
-type IssueConstraintsForTest = issueConstraints
-
-type IssueDecisionsForTest = issueDecisions
-
 type IssueDesignGatesForTest = issueDesignGates
 
 type IssueProposedForTest = issueProposed
 
-type IssueRoleHolderForTest = issueRoleHolder
-
 type IssueRoleHoldersForTest = issueRoleHolders
-
-type LensFindingForTest = lensFinding
-
-type LensInvokedForTest = lensInvoked
-
-func NewNodeStateWriteForTest(f NodeStateWriteFieldsForTest) *nodeStateWrite {
-	return &nodeStateWrite{allowed: f.Allowed, at: f.At, issue: f.Issue, state: f.State, target: f.Target, who: f.Who}
-}
-
-func NewStateTargetForTest(f graphkit.StateTargetFieldsForTest) *stateTarget {
-	return &stateTarget{address: f.Address, end: f.End, kind: f.Kind}
-}
-
-type NodeStateWriteFieldsForTest struct {
-	Allowed func(stored graphstore.Node) error
-	At      time.Time
-	Issue   string
-	State   string
-	Target  stateTarget
-	Who     model.Actor
-}
-
-type NodeStateWrittenForTest = nodeStateWritten
-
-type PointerWrittenForTest = pointerWritten
 
 type PriorityReadAnswerForTest = priorityReadAnswer
 
@@ -90,23 +37,7 @@ type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
 
 type ProposedNodeForTest = proposedNode
 
-const ReferencesClosureBoundForTest = referencesClosureBound
-
-type RiskWrittenForTest = riskWritten
-
 type RunReportReturnInputForTest = runReportReturnInput
-
-func StateTargetAddressForTest(v *stateTarget) string { return v.address }
-
-func StateTargetEndForTest(v *stateTarget) *graphkit.StoredEnd { return &v.end }
-
-type StateTargetForTest = stateTarget
-
-func StateTargetKindForTest(v *stateTarget) string { return v.kind }
-
-func WriteNodeStateForTest(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
-	return writeNodeState(ctx, tx, graphstore.Writing(ctx, tx), write)
-}
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -115,9 +46,7 @@ const AnyAdvancesFilterForTest = AnyAdvancesFilter
 
 const NoAdvancesFilterForTest = NoAdvancesFilter
 
-type ReferenceLinkReadForTest = ReferenceLinkRead
-
-var TestHookV2PatternForTest = routing.TestHookV2Pattern
-
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+var TestHookV2PatternForTest = routing.TestHookV2Pattern
