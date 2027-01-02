@@ -88,3 +88,17 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
 	}
 }
+
+func TestAnEarlierRowOnAnotherIssueLeavesTheAlsoOfALaterRowCompared(t *testing.T) {
+	t.Parallel()
+	ask := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-2/asks","body":{"question":"Which export format?"}}`)
+	closing := callRow(t, 1, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"done"}}`)
+	closing.Observation = Observation{Item: "/api/v2/issues/DEMO-1", Issue: "DEMO-1", Before: json.RawMessage(`{"status":"in_progress"}`),
+		After: json.RawMessage(`{"status":"done"}`), Also: "Also withdraws 1 open question."}
+	now := closing.Observation
+	now.Also = "Also withdraws 2 open questions."
+	plan := Plan{Number: 1, Rows: []Row{ask, closing}}
+	if SameSinceShown(nil, closing, now, plan, []Landing{{Plan: 1, Row: 0}}) {
+		t.Error("another writer's question on DEMO-1 passed unseen because an earlier row asked on DEMO-2")
+	}
+}
