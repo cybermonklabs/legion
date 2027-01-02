@@ -22,16 +22,22 @@ import (
 // TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails joins the start of a closed issue's own
 // retro task on its over claim (supervise.RetroAfterClose) with the end of a retro whose agent's claim fails in task
 // custody (claimDurableState, failsAnOpenRetro, the ClaimFailed marked RetroOnly). The start must come through
-// RetroAfterClose: Dispatch shows the task as a retro that stands after the close (taskStartOf), and the claim is
-// marked over and runs a process anyway, which only that start allows (supervise's TaskStart.refuses). The retro after
-// the close is then opened on that claim, as retroAgent can name a retro task's claim. When the claim's process dies
-// and the claim runs out of launches, the retro ends stopped by its agent's going, and the task observation notices
-// the launch's failure once.
+// RetroAfterClose: the close keeps the queued retro claim and marks it over, which every other start refuses
+// (supervise's TaskStart.refuses), and Dispatch shows the task as a retro that stands after the close (taskStartOf).
+// The retro after the close is then opened on that claim, as retroAgent can name a retro task's claim. When the
+// claim's process dies and the claim runs out of launches, the retro ends stopped by its agent's going, and the task
+// observation notices the launch's failure exactly once.
 func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *testing.T) {
 	t.Parallel()
 	p := newRetroRig(t, "")
 	p.sup.deps.Limits.LaunchFailures = 1
 	p.refusedThenClosed()
+	// The close kept the queued retro claim (workflow's queuedCloseRetroClaim) and, as its issue left the workflow,
+	// the store marked it over (claims_over_follows_state, migration 20261228174929_open_check_claims_over).
+	if kept, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim); err != nil || !found || !supervise.ClaimOver(&kept) {
+		t.Fatalf("premise: after the close the retro's claim is %+v (found %t, %v), want it queued and over, which only RetroAfterClose starts",
+			kept, found, err)
+	}
 	p.nextPacedRead(1)
 	p.started(pacedLaunchHead)
 	launch := p.launch()
@@ -49,14 +55,27 @@ func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *te
 	if !held {
 		t.Fatalf("premise: the supervisor holds no machine for the retro's claim %s", launch.Claim)
 	}
+	// The start clears the over mark: claims.over is true only for a queued claim of an issue that left the workflow,
+	// and the start moves the claim to launching. The failure path below reads no over mark. A change that keeps a
+	// claim over once RetroAfterClose starts it fails here, rather than silently changing what this test covers.
 	started := machine.Claim()
-	if !started.Over || started.Locator == nil || !started.ProcessEndedAt().IsZero() {
-		t.Fatalf("premise: the retro's claim %s is marked over: %t, in state %s with locator %+v; want an over claim whose process "+
-			"runs, which only a start through RetroAfterClose gives", launch.Claim, started.Over, started.State, started.Locator)
+	if started.Over || started.State != supervise.StateLaunching || started.Locator == nil || !started.ProcessEndedAt().IsZero() {
+		t.Fatalf("premise: once RetroAfterClose started it, the retro's claim %s is marked over: %t, in state %s with locator %+v; "+
+			"want it not over and launching, with a process that has not ended", launch.Claim, started.Over, started.State, started.Locator)
 	}
 	if held, err := p.st.HasTaskClaim(p.ctx, launch.Claim); err != nil || !held {
 		t.Fatalf("premise: the task custody holds the retro's claim %s: %t (%v), want it held", launch.Claim, held, err)
 	}
+	// The process's end can ask for another read of the issue; no more reads are awaited, so none may block on the rig.
+	go func() {
+		for {
+			select {
+			case <-p.applied:
+			case <-p.ctx.Done():
+				return
+			}
+		}
+	}()
 
 	records := record.NewStore()
 	opened := time.Now().Add(-time.Minute).UTC()
@@ -78,6 +97,9 @@ func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *te
 	p.w.handlers, p.w.life, p.w.limits = []intake.Handler{engine}, p.ctx, p.sup.deps.Limits
 	p.sup.OnDurableState(p.w.claimDurableState)
 
+	if err := p.rt.Stop(p.ctx, *started.Locator); err != nil {
+		t.Fatalf("stop the retro's process: %v", err)
+	}
 	if err := machine.Handle(p.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *started.Locator, Kind: runtime.Gone, At: time.Now(),
 	}}); err != nil {
@@ -104,7 +126,7 @@ func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *te
 		t.Fatalf("after the failure of the claim that RetroAfterClose started, the retro after the close is %+v; want it ended stopped by "+
 			"its agent's going", got)
 	}
-	testwait.Until(t, "the task observation to notice the failed launch of the retro task once", func() (int, bool) {
+	testwait.Until(t, "the task observation to notice the failed launch of the retro task", func() (int, bool) {
 		var notices int
 		if err := p.st.Pool().QueryRow(p.ctx, `select count(*) from processed_events where source = 'task-launch-failed' and event_id = $1`,
 			launch.BindingID).Scan(&notices); err != nil {
@@ -112,4 +134,9 @@ func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *te
 		}
 		return notices, notices == 1
 	})
+	// The task observation records its notice once per launch (processed_events), and the workflow's RetroOnly fact,
+	// applied above, queues none of its own, so the issue holds exactly one worker-died notice.
+	if died := rig.workerDied(); died != 1 {
+		t.Fatalf("the failed launch of the retro task queued %d worker-died notices, want exactly one", died)
+	}
 }
