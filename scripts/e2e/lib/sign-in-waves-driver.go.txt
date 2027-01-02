@@ -387,6 +387,9 @@ func TestSignInWaves(t *testing.T) {
 		"processes": size.copies, "processors": size.processors, "pod_processors": wavesPodProcessors(), "again": again, "pool_connections": size.pool,
 		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
 	})
+	for _, s := range sides {
+		wavesEmit(t, map[string]any{"kind": "pools", "side": s.name, "shown": scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_path_pool_connections")})
+	}
 	defer func() {
 		for _, s := range sides {
 			for i, broker := range s.brokers {
