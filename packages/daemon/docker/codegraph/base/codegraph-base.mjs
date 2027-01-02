@@ -88,6 +88,7 @@ const COMMANDS = {
     print(result);
     return code;
   },
+  trigger: lazy("./trigger.mjs"),
 };
 
 async function main() {
