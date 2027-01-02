@@ -76,6 +76,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
@@ -99,7 +100,6 @@ go_library(
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/legion",
-        "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/ownerrule",

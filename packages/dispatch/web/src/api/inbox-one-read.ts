@@ -1,5 +1,5 @@
 import type { InboxRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
-import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import type { MeInbox, MeInboxCounts, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import type { MyInboxRead } from "./client";
 
 export const UNASSIGNED_FILTER_VALUE = "unassigned";
@@ -9,10 +9,24 @@ export const INBOX_WAITING_ON_ME = "me";
 
 export const INBOX_WAITING_ON_ANYONE = "anyone";
 
+interface Labeled {
+  readonly labels?: readonly string[];
+}
+
+function labeled<Row>(item: object, entry: MeInboxEntry): Row {
+  const labels: readonly string[] | undefined = entry.labels;
+  return (Array.isArray(labels) ? { ...item, labels } : item) as Row;
+}
+
+export function rowLabelsOf(row: object): readonly string[] | undefined {
+  const { labels } = row as Labeled;
+  return Array.isArray(labels) ? labels : undefined;
+}
+
 export function inboxAsksOf(answer: MeInbox): InboxRow[] {
   const asks: InboxRow[] = [];
   for (const entry of answer.items ?? []) {
-    if (entry.kind === "ask" && entry.ask != null) asks.push(entry.ask as unknown as InboxRow);
+    if (entry.kind === "ask" && entry.ask != null) asks.push(labeled(entry.ask, entry));
   }
   return asks;
 }
@@ -26,7 +40,7 @@ export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse
   const rows: MyReplyRow[] = [];
   for (const entry of answer.items ?? []) {
     if (entry.kind === "thread" && entry.thread != null) {
-      rows.push(entry.thread as unknown as MyReplyRow);
+      rows.push(labeled(entry.thread, entry));
     }
   }
   return {
