@@ -7,7 +7,7 @@ import (
 
 var (
 	meaningVectorIssueArm = &meaningVectorArmKind{
-		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true, cutFirst: true,
 		graph: meaningGraphKind("issue"), relations: []string{"issues"},
 		selection: `i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at`,
 		reads: `
@@ -22,7 +22,7 @@ var (
 		projection: searchMeaningIssueProjection,
 	}
 	meaningVectorAskArm = &meaningVectorArmKind{
-		name: "meaning_ask", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		name: "meaning_ask", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true, cutFirst: true,
 		graph: meaningGraphKind("ask"), relations: []string{"asks", "issues", "artifacts", "projects", "document_blocks", "session_projects_filled"},
 		selection: `k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
@@ -38,7 +38,7 @@ var (
 		projection: searchMeaningAskProjection,
 	}
 	meaningVectorMessageArm = &meaningVectorArmKind{
-		name: "meaning_message", kind: "message_block", search: searchMessageKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		name: "meaning_message", kind: "message_block", search: searchMessageKind, exactWhenUnwalkable: true, exactWhenShort: true, cutFirst: true,
 		graph: meaningGraphKind("message"), relations: []string{"messages", "issues"},
 		selection: `m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at`,
 		reads: `

@@ -33,6 +33,7 @@ type meaningVectorArmKind struct {
 	projection             string
 	exactWhenUnwalkable    bool
 	exactWhenShort         bool
+	cutFirst               bool
 	atCut                  func(cut, credential string) string
 	cutReads               string
 	rowsJoins, rowsCounted string
@@ -207,9 +208,12 @@ const (
 	meaningCandidatesItem
 	meaningPassItem
 	meaningCodeItem
+	meaningRowsItem
+	meaningUntestedWalkItem
+	meaningUntestedExactItem
 )
 
-var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "rows", "untested walk", "untested exact"}
 
 type meaningItemStatement struct {
 	sql    string
@@ -278,6 +282,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 		}
 		return "v.id as meaning_id, " + project + " as meaning_project, " + k.selection + ",\n         " + distance + " as meaning_distance"
 	}
+	exactDistance := "v.embedding <=> $9::vector::halfvec(1536)"
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
 	if a.cut != "" {
 		marker += " cut"
@@ -285,15 +290,22 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 	var body, answer string
 	own := 0
 	switch kind {
-	case meaningWalkItem:
+	case meaningWalkItem, meaningUntestedWalkItem:
 		project, order := param(0), k.walkOrder(param(1))
 		own = 3
+		columns, reads := row("v.project_key", "("+order+")::float8"), k.reads+source+`, q`+k.cutReads
+		if k.cutFirst && a.cut == "" {
+			columns += ", " + exactDistance + " as meaning_exact"
+		}
+		if kind == meaningUntestedWalkItem {
+			reads, tests = "", ""
+		}
 		body = `meaning_vector_graphs as materialized (
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
-  select ` + row("v.project_key", "("+order+")::float8") + `
-    from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+  select ` + columns + `
+    from meaning_vectors v` + reads + `
    where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
    order by ` + order + `
    limit ` + param(2) + `
@@ -303,7 +315,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
-		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
+		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, ` + exactDistance + ` as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
 		exactSource, where := source, "true"
@@ -339,6 +351,21 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
 ),
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
+	case meaningUntestedExactItem:
+		own = 2
+		body = k.name + `_exact as materialized (
+  select ` + row("v.project_key", exactDistance) + `
+    from meaning_vectors v
+   where v.project_key = any(` + param(0) + `::text[])` + scope + `
+   order by meaning_distance
+   limit ` + param(1) + `
+),
+`
+		answer = "select true, " + meaningItemRows(k.name+"_exact")
+	case meaningRowsItem:
+		own = 4
+		body, answer = k.rowsSQL(param, source+`, q
+   where true`+tests)
 	case meaningCandidatesItem:
 		if a.cut == "" {
 			own = 8

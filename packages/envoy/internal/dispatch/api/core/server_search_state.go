@@ -37,6 +37,7 @@ type ServerSearchState struct {
 	MeaningFilteredTuning       func(graph string, budget meaningFilteredBudget) meaningFilteredBudget `json:"-" dispatch:"private"`
 	MeaningFilteredSeen         func(event meaningFilteredEvent)                                       `json:"-" dispatch:"private"`
 	MeaningItemRewrite          func(sql string) string                                                `json:"-" dispatch:"private"`
+	MeaningTestsFirst           bool                                                                   `json:"-" dispatch:"private"`
 	MeaningColdUnderTimeLeft    bool                                                                   `json:"-" dispatch:"private"`
 	MeaningMissingLeftOut       bool                                                                   `json:"-" dispatch:"private"`
 	MeaningSlots                meaningSlots                                                           `json:"-" dispatch:"private"`

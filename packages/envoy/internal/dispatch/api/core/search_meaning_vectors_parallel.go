@@ -177,6 +177,9 @@ type meaningItem struct {
 	projects []string
 	copies   int64
 	cold     bool
+	untested bool
+	tested   bool
+	rows     []meaningRow
 	cost     float64
 	walked   int
 	own      []any
@@ -200,12 +203,18 @@ type meaningRow struct {
 	Owner    string  `json:"meaning_owner"`
 	Project  *string `json:"meaning_project"`
 	Distance float64 `json:"meaning_distance"`
+	Exact    float64 `json:"meaning_exact"`
 	project  string
 	raw      json.RawMessage
 }
 
 type meaningArmRows struct {
 	walks         map[string][]meaningRow
+	untested      map[string]*meaningItem
+	filled        []*meaningItem
+	read          map[[2]string]bool
+	shown         map[string]meaningShownRow
+	merged        bool
 	marked        []string
 	exact         []meaningRow
 	exactProjects []string
@@ -675,6 +684,7 @@ func meaningExactItems(slicesRead []meaningSlice, bound int64) []*meaningItem {
 }
 
 func (q *meaningQueue) queue(item *meaningItem) {
+	item.untested = !item.tested && (item.kind == meaningWalkItem || item.kind == meaningExactItem) && q.cutsFirst(item.arm)
 	item.cost = q.cost(item)
 	at, _ := slices.BinarySearchFunc(q.shared, item.cost, func(queued *meaningItem, cost float64) int {
 		if queued.cost >= cost {
@@ -687,7 +697,7 @@ func (q *meaningQueue) queue(item *meaningItem) {
 
 func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
-	case item.kind == meaningCandidatesItem, !item.arm.exactWhenUnwalkable:
+	case item.kind == meaningCandidatesItem, item.kind == meaningRowsItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
 	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
 		return meaningMessageWalkCost
@@ -885,7 +895,14 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if q.cutItems != nil {
 		return q.cutItems[item.arm][item.kind]
 	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
+	kind := item.kind
+	switch {
+	case item.untested && kind == meaningWalkItem:
+		kind = meaningUntestedWalkItem
+	case item.untested:
+		kind = meaningUntestedExactItem
+	}
+	return meaningItemSQL(item.arm, kind, q.window, q.form)
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
@@ -898,6 +915,11 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkDepth(item.arm))
 	case meaningExactItem:
 		arguments = append(arguments, item.reads())
+		if item.untested {
+			arguments = append(arguments, meaningUntestedExactRows)
+		}
+	case meaningRowsItem:
+		arguments = append(arguments, item.rowColumns()...)
 	case meaningShortItem:
 		arguments = append(arguments, item.reads(), item.walked)
 	case meaningCandidatesItem:
@@ -1127,8 +1149,11 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 }
 
 func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
-	if item.kind == meaningPassItem {
+	switch item.kind {
+	case meaningPassItem:
 		return q.recordPass(item, answer)
+	case meaningRowsItem:
+		return q.rows[item.arm].recordRows(item, answer)
 	}
 	var objects []json.RawMessage
 	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
@@ -1136,7 +1161,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	}
 	rows := q.rows[item.arm]
 	if rows == nil {
-		rows = &meaningArmRows{walks: map[string][]meaningRow{}}
+		rows = &meaningArmRows{walks: map[string][]meaningRow{}, untested: map[string]*meaningItem{}, read: map[[2]string]bool{}, shown: map[string]meaningShownRow{}}
 		q.rows[item.arm] = rows
 	}
 	if item.kind == meaningCandidatesItem {
@@ -1152,6 +1177,9 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		if read[index].Project != nil {
 			read[index].project = *read[index].Project
 		}
+		if item.kind != meaningWalkItem {
+			read[index].Exact = read[index].Distance
+		}
 	}
 	switch item.kind {
 	case meaningWalkItem:
@@ -1164,6 +1192,11 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			return nil
 		}
 		rows.walks[item.project] = read
+		if item.untested {
+			item.walked = len(read)
+			rows.untested[item.project] = item
+			return nil
+		}
 		if item.filtered != nil && q.markFiltered(item, read) {
 			q.causes = append(q.causes, SearchCauseFilterBudget)
 			rows.marked = append(rows.marked, item.project)
@@ -1180,6 +1213,10 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	case meaningExactItem:
 		rows.exact = append(rows.exact, read...)
 		rows.exactProjects = append(rows.exactProjects, item.reads()...)
+		if item.untested && len(read) == meaningUntestedExactRows {
+			item.rows = read
+			rows.filled = append(rows.filled, item)
+		}
 	case meaningCodeItem:
 		rows.walks[item.project] = read
 	}
@@ -1191,24 +1228,23 @@ func meaningRowOrder(a, b meaningRow) int {
 }
 
 func (q *meaningQueue) merge() {
+	if q.mergedAt.IsZero() {
+		q.mergedAt = q.clock.Now()
+	}
 	q.merged = true
-	q.mergedAt = q.clock.Now()
 	for _, arm := range q.arms {
 		rows := q.rows[arm]
-		if rows == nil {
+		if rows == nil || rows.merged {
 			continue
 		}
-		exact := slices.Clone(rows.exact)
-		slices.SortFunc(exact, meaningRowOrder)
-		exact = meaningRowsOnce(exact, nil)
-		exact = exact[:min(len(exact), searchWindowCandidates)]
-		var walk []meaningRow
-		for _, walked := range rows.walks {
-			walk = append(walk, walked...)
+		rows.merged = true
+		if q.cutsFirst(arm) {
+			rows.merged = q.mergeCutFirst(arm, rows)
+			q.merged = q.merged && rows.merged
+			continue
 		}
-		slices.SortFunc(walk, meaningRowOrder)
-		walk = meaningRowsOnce(walk, rows.exact)
-		walk = walk[:min(len(walk), q.mergeDepth(arm))]
+		exact := nearestExact(rows.exact)
+		walk := q.nearestWalked(arm, rows)
 		if len(walk)+len(exact) == 0 {
 			continue
 		}
@@ -1321,7 +1357,7 @@ func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcom
 	defer q.mu.Unlock()
 	left := q.clock.Now()
 	merged, first := left, outcome
-	if q.merged {
+	if !q.mergedAt.IsZero() {
 		merged, first = q.mergedAt, SearchOutcomeOK
 		if merged.Before(joined) {
 			merged = joined
@@ -1330,7 +1366,7 @@ func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcom
 	trace.recordPart(searchStepRound1, merged.Sub(joined), first)
 	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, first)
 	trace.recordPart(searchStepSlowestExact, q.slowestExact, first)
-	if q.merged {
+	if !q.mergedAt.IsZero() {
 		trace.recordPart(searchStepRound2, left.Sub(merged), outcome)
 	}
 }
