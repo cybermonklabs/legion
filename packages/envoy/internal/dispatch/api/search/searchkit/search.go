@@ -547,6 +547,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
 	}
+	if queue != nil {
+		if err := queue.readBeforeVector(ctx, tx); err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+	}
 	degraded := ""
 	var arguments []any
 	vector, waited, err := embedding.collect(embeddedBy)

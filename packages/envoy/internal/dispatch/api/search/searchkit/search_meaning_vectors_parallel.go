@@ -240,6 +240,31 @@ func (q *meaningQueue) lockRelations() []string {
 	return slices.Compact(relations)
 }
 
+func (q *meaningQueue) readBeforeVector(ctx context.Context, tx pgx.Tx) error {
+	q.mu.Lock()
+	reads := q.arguments == nil
+	if reads {
+		q.readerSet, q.reader = true, meaningConn0
+	}
+	q.mu.Unlock()
+	if !reads {
+		return nil
+	}
+	return q.readOnConn0(ctx, tx)
+}
+
+func (q *meaningQueue) readOnConn0(ctx context.Context, tx pgx.Tx) error {
+	read, err := q.readReach(ctx, tx, meaningConn0)
+	if err != nil {
+		if ctx.Err() != nil || SearchStatementEnded(err) {
+			return err
+		}
+		slog.WarnContext(ctx, meaningVectorReadFailedLine, "error", err, "search_key", q.parameters.LogKey)
+	}
+	q.build(read, err != nil)
+	return nil
+}
+
 func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) error {
 	defer q.recordColdDrops(SearchTraceOf(ctx))
 	defer q.recordFilteredPasses(SearchTraceOf(ctx))
@@ -259,14 +284,9 @@ func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) er
 		return fatal
 	}
 	if reads {
-		read, err := q.readReach(ctx, tx, meaningConn0)
-		if err != nil {
-			if ctx.Err() != nil || SearchStatementEnded(err) {
-				return err
-			}
-			slog.WarnContext(ctx, meaningVectorReadFailedLine, "error", err, "search_key", q.parameters.LogKey)
+		if err := q.readOnConn0(ctx, tx); err != nil {
+			return err
 		}
-		q.build(read, err != nil)
 	}
 	state := &meaningConnState{role: meaningConn0}
 	err := q.serve(ctx, tx, state)
