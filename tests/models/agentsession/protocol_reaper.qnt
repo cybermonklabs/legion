@@ -201,8 +201,11 @@ module protocol_reaper {
       cutoff: retirements.filter(x => x.inc == i and x.instance == instance.get(i) and x.request == k)
         .fold(0, (acc, x) => max(acc, x.cutoff)) }
 
+  def groupProcess(p: Process, r: CgroupReport): bool =
+    p.call != "" and p.inc == r.inc and p.instance == r.instance
+
   def groupHasProcesses(r: CgroupReport): bool =
-    physicalLive.exists(p => p.inc == r.inc and p.instance == r.instance)
+    physicalLive.exists(p => groupProcess(p, r))
 
   action keepCgroupFixedNoLaunch = all {
     currentInc' = currentInc, gen' = gen, lastStart' = lastStart,
@@ -270,11 +273,11 @@ module protocol_reaper {
       drainIssued.contains(r),
       not(cgroupKilled.contains(r)),
       cgroupKilled' = cgroupKilled.union(Set(r)),
-      physicalLive' = physicalLive.filter(p => p.inc != i or p.instance != r.instance),
+      physicalLive' = physicalLive.filter(p => not(groupProcess(p, r))),
       // The kill ends processes; only an observation of this same instance answers for them.
       pendingDeath' = pendingDeath.union(Set({ inc: i, instance: r.instance })),
     },
-    reaperAlive' = reaperAlive.set(i, false), cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    reaperAlive' = reaperAlive, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
     reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch,
     dupLaunch' = dupLaunch, badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
     lastReserve' = lastReserve, drainCovers' = drainCovers,
@@ -329,18 +332,27 @@ module protocol_reaper {
     val cleared = if (accepted) pendingDeath.exclude(Set({ inc: r.inc, instance: r.instance })) else pendingDeath
     val marks = if (accepted and not(cgroupAccepted.contains(r))) groupDischargeMarks(r) else Set()
     val closed = closedLaunch.union(marks.map(e => e.ticket))
-    val settles = dischargedAfter(r.inc, reportsDelivered, ca, closed, physicalLive, cleared) and
+    // The reading covers the lost generations of the instance it names: their reaper is the one
+    // that did not answer, which is why this evidence was collected at all, and the log clears
+    // their loss against this exact instance (`agentsession_reaper_apply`, the session_cgroup
+    // branch, and `agentsession_settle_reaper`, which takes a group report for the instance as
+    // the discharge of its handed-off rights). A reaper that still answers is outside the
+    // instance and no reading of it covers that reaper: its own generation's report ends it.
+    val live = physicalLive.filter(p => not(accepted) or p.call != "" or p.inc != r.inc or
+      p.instance != r.instance or not(lost.contains({ inc: p.inc, generation: p.generation, instance: p.instance })))
+    val settles = dischargedAfter(r.inc, reportsDelivered, ca, closed, live, cleared) and
       settledThrough.get(r.inc) < watermarkOf(r.inc)
     all {
       cgroupAccepted' = ca,
       pendingDeath' = cleared,
       closedLaunch' = closed,
+      physicalLive' = live,
       settledThrough' = if (settles) settledThrough.set(r.inc, watermarkOf(r.inc)) else settledThrough,
       settledBasis' = if (settles) settledBasis.set(r.inc, basisWith(r.inc, ca)) else settledBasis,
       writeRows(if (not(cgroupAccepted.contains(r)) and accepted)
         1 + (if (settles and marks != Set()) 1 else 0) else 0, marks),
     },
-    reaperAlive' = reaperAlive, physicalLive' = physicalLive, cgroupKilled' = cgroupKilled,
+    reaperAlive' = reaperAlive, cgroupKilled' = cgroupKilled,
     cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent,
     keepCgroupFixedNoLaunch, keepLaunchExceptClosed,
   }

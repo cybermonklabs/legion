@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession/protocol_state.qnt
++++ b/tests/models/agentsession/protocol_state.qnt
+@@ -377,7 +377,6 @@ module protocol_state {
+   def dischargedAfter(i: int, rd: Set[ReaperReport], ca: Set[CgroupReport], cl: Set[Process], live: Set[Process], pd: Set[Death]): bool = all {
+     watermarkOf(i) > 0,
+     generationsOf(i).forall(g => genCoveredIn(g, rd, ca)),
+-    handedOffOf(i).forall(t => handoffCoveredIn(t, rd, ca)),
+     reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))) == Set(),
+     not(live.exists(p => p.inc == i)),
+     // A death is an operating system event, not evidence. While one of this incarnation's

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -505,7 +505,7 @@
+@@ -509,7 +509,7 @@ module protocol_executor {
    def runCrashPicks(cmd: Cmd): Set[Set[str]] = startingIn(runCrashRecords(cmd)).powerset()
  
    def reservableCall(c: str): bool =

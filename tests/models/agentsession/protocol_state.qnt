@@ -318,8 +318,11 @@ module protocol_state {
   // into. Reserving an identical admission again is a duplicate: the same receipt, no new right.
   def launchOpen(t: Process): bool = claimedLaunch.contains(t) and not(closedLaunch.contains(t))
 
+  def handedOffAttempt(t: Process): bool =
+    ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+
   def attemptMayHaveChild(t: Process): bool =
-    not(closedLaunch.contains(t)) or ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+    not(closedLaunch.contains(t)) or handedOffAttempt(t)
 
   def handoffMark(t: Process): TicketEvent =
     { ticket: t, kind: "handoff", seq: rowSeq, leaf: 0 }
@@ -359,9 +362,22 @@ module protocol_state {
   def startsInGeneration(g: Generation): int =
     CALLS.filter(c => callInc.get(c) == g.inc and callGeneration.get(c) == g.generation and startedIn(c)).size()
 
+  // The rights of incarnation i handed off to a child. The child is a process the log cannot see
+  // end, so only an authenticated empty that answers a drain challenge of the right's generation,
+  // or group evidence for its instance, discharges it; a report that answers no challenge does not
+  // (`agentsession_settle_reaper`, #21936 at e0f869fc, stop.up.sql lines 1833-1855). A fence
+  // discharges it through `fenced`.
+  def handedOffOf(i: int): Set[Process] =
+    ticketEvents.filter(e => e.kind == "handoff" and e.ticket.inc == i).map(e => e.ticket)
+
+  def handoffCoveredIn(t: Process, rd: Set[ReaperReport], ca: Set[CgroupReport]): bool =
+    rd.exists(r => r.inc == t.inc and r.generation == t.generation and reaperDrains.exists(d => d.report == r)) or
+      ca.exists(r => r.inc == t.inc and r.instance == t.instance)
+
   def dischargedAfter(i: int, rd: Set[ReaperReport], ca: Set[CgroupReport], cl: Set[Process], live: Set[Process], pd: Set[Death]): bool = all {
     watermarkOf(i) > 0,
     generationsOf(i).forall(g => genCoveredIn(g, rd, ca)),
+    handedOffOf(i).forall(t => handoffCoveredIn(t, rd, ca)),
     reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))) == Set(),
     not(live.exists(p => p.inc == i)),
     // A death is an operating system event, not evidence. While one of this incarnation's
@@ -396,12 +412,20 @@ module protocol_state {
     val mayWrite = if (finished(c)) true
       else if (starts.get(c) != 0) false
       else if (startedIn(c)) true
-      else (fenceOk(epoch) or (claimedLaunch.contains(t) and not(closedLaunch.contains(t)))) and
+      else (fenceOk(epoch) or launchOpen(t) or handedOffAttempt(t)) and
         not(reservedLaunch.exists(other => other.call == c and other != t and attemptMayHaveChild(other)))
     // A restart on this host can speak for its predecessor's file. A committed start binds
     // the call to the same attempt even when it already has a result.
     authorized and (not(startedIn(c)) or trackedProcess(t, c)) and mayWrite
   }
+
+  // A gate proof is the executor's word. It writes the call's not_started result and closes a
+  // right never consumed (no_fork), but never a consumed right: that one became a child, and it
+  // closes only by a handoff, which owes the drain's evidence, or by the drain or a fence. This
+  // follows the decision that no gate proof closes a consumed right, and `supervisor.handoff` in
+  // executor/executor.go at #21936 e0f869fc ("The log never closes a consumed right on the gate's
+  // proof, which is this executor's word").
+  def proofCloses(ps: Set[Process]): Set[Process] = ps.filter(t => not(claimedLaunch.contains(t)))
 
   def proofSettlements(calls: Set[str], epoch: int): Set[Process] =
     keptProofs.filter(t => calls.contains(t.call) and records.get(t.call) == "none" and proofAllowed(t, epoch))
@@ -413,27 +437,31 @@ module protocol_state {
       settledThrough.get(i) < watermarkOf(i) and
       dischargedAfter(i, reportsDelivered, cgroupAccepted, closedLaunch.union(closed), physicalLive, pendingDeath)
 
-  action settleProofs(ps: Set[Process], deaths: Set[Death]): bool =
-    if (ps == Set()) all {
+  action settleProofs(ps: Set[Process], deaths: Set[Death]): bool = settleProofsHandingOff(ps, Set(), deaths)
+
+  // The proofs' results, and the rights `handedOff` closed as handoffs in the same transaction.
+  action settleProofsHandingOff(ps: Set[Process], handedOff: Set[Process], deaths: Set[Death]): bool =
+    if (ps == Set() and handedOff == Set()) all {
       keptProofs' = keptProofs, keepLog, keepLaunchCore, keepSeq,
       settledThrough' = settledThrough, settledBasis' = settledBasis, pendingDeath' = deaths,
     }
     else {
       val writes = proofResults(ps)
-      val settles = ps.map(t => t.inc).filter(i => settlesOnClose(i, ps))
+      val closes = proofCloses(ps).union(handedOff)
+      val settles = closes.map(t => t.inc).filter(i => settlesOnClose(i, closes))
       all {
         keptProofs' = keptProofs.exclude(ps),
         results' = CALLS.mapBy(c => results.get(c) + (if (writes.contains(c)) 1 else 0)),
         statuses' = CALLS.mapBy(c => if (writes.contains(c)) Set("not_started") else statuses.get(c)),
         unreachableSettled' = unreachableSettled,
         keepInputs, keepTurns, keepPlans, keepStarted, keepWriter, keepCheckpoint,
-        closedLaunch' = closedLaunch.union(ps),
+        closedLaunch' = closedLaunch.union(closes),
         settledThrough' = INCARNATIONS.mapBy(i => if (settles.contains(i)) watermarkOf(i) else settledThrough.get(i)),
         settledBasis' = INCARNATIONS.mapBy(i => if (settles.contains(i)) basisWith(i, cgroupAccepted) else settledBasis.get(i)),
         reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
         badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
         lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = deaths,
-        advanceLog(writes.size() + settles.size()),
+        writeRows(writes.size() + settles.size(), handedOff.map(t => handoffMark(t))),
       }
     }
 

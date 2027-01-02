@@ -167,7 +167,7 @@ module protocol_executor {
     }
 
   def proofSettledIncarnations(proofs: Set[Process]): Set[int] =
-    proofs.map(t => t.inc).filter(i => settlesOnClose(i, proofs))
+    proofCloses(proofs).map(t => t.inc).filter(i => settlesOnClose(i, proofCloses(proofs)))
 
   def proofRowCount(proofs: Set[Process]): int =
     proofResults(proofs).size() + proofSettledIncarnations(proofs).size()
@@ -179,7 +179,7 @@ module protocol_executor {
       results' = CALLS.mapBy(c => results.get(c) + (if (writes.contains(c)) 1 else 0)),
       statuses' = CALLS.mapBy(c => if (writes.contains(c)) Set("not_started") else statuses.get(c)),
       unreachableSettled' = unreachableSettled,
-      closedLaunch' = closedLaunch.union(proofs).union(handedOff),
+      closedLaunch' = closedLaunch.union(proofCloses(proofs)).union(handedOff),
       settledThrough' = INCARNATIONS.mapBy(i => if (settles.contains(i)) watermarkOf(i) else settledThrough.get(i)),
       settledBasis' = INCARNATIONS.mapBy(i => if (settles.contains(i)) basisWith(i, cgroupAccepted) else settledBasis.get(i)),
     }
@@ -347,12 +347,16 @@ module protocol_executor {
     keepGw, keepLease, keepDrivers, keepExCore, keepCrashes, keepGhostOnly, keepStop,
   }
 
+  // A release the helper refuses, or an abort: the supervisor shuts the gate and hands the
+  // consumed right off to the child the reaper made (`supervisor.abort` and `handoff`,
+  // executor/executor.go at #21936 e0f869fc). The handoff owes the drain's evidence that the
+  // child is gone, as any handoff does.
   action exReleaseFails: bool = all {
     busyCall != "",
     val t = trackedAttempt(busyCall)
     all {
       proofAllowed(t, busyEpoch),
-      settleProofs(Set(t), pendingDeath.union(gateDeaths(busyCall))),
+      settleProofsHandingOff(Set(t), Set(t).filter(x => launchOpen(x)), pendingDeath.union(gateDeaths(busyCall))),
       records' = records.set(busyCall, "none"),
       physicalLive' = withoutTracked(Set(busyCall)),
     },
@@ -418,11 +422,11 @@ module protocol_executor {
     keepReaperCore, keepLaunchExceptClosed,
     physicalLive' = physicalLive, badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart,
     pendingDeath' = pendingDeath,
-    val closes = collectedProof(c)
+    val closes = proofCloses(collectedProof(c))
     val i = callInc.get(c)
     val settles = settlesOnClose(i, closes)
     all {
-      closes.forall(t => proofAllowed(t, newest)),
+      collectedProof(c).forall(t => proofAllowed(t, newest)),
       closedLaunch' = closedLaunch.union(closes),
       settledThrough' = if (settles) settledThrough.set(i, watermarkOf(i)) else settledThrough,
       settledBasis' = if (settles) settledBasis.set(i, basisWith(i, cgroupAccepted)) else settledBasis,

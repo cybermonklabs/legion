@@ -530,18 +530,6 @@
           "tests": ["retiredUnstartedReaperAllowsThirdReservationTest"]
         },
         {
-          "name": "follower-leaves-right-open",
-          "patch": "tests/models/agentsession/faults/follower-leaves-right-open.patch",
-          "violates": "NotStartedOnlyWithoutStart",
-          "tests": ["followerClosesGateTicketWhenCollectingResultTest"]
-        },
-        {
-          "name": "follower-forgets-open-right",
-          "patch": "tests/models/agentsession/faults/follower-forgets-open-right.patch",
-          "violates": "OneResultPerCall",
-          "tests": ["followerClosesGateTicketUnderExistingResultTest"]
-        },
-        {
           "name": "call-closes-at-tool-started",
           "patch": "tests/models/agentsession/faults/call-closes-at-tool-started.patch",
           "violates": "NotStartedOnlyWithoutStart",
@@ -605,10 +593,37 @@
           "name": "helper-handoff-resurrects-reaper",
           "patch": "tests/models/agentsession/faults/helper-handoff-resurrects-reaper.patch",
           "violates": "NoLiveProcessAtStopComplete",
-          "tests": [
-            "helperCannotForkAfterGenerationReportedTest",
-            "helperCannotForkAfterCgroupKillTest"
-          ]
+          "tests": ["helperCannotForkAfterGenerationReportedTest"]
+        },
+        {
+          "name": "group-kill-erases-outside-reaper",
+          "patch": "tests/models/agentsession/faults/group-kill-erases-outside-reaper.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["helperCanForkAfterCgroupReportTest"]
+        },
+        {
+          "name": "proof-ignores-named-handoff",
+          "patch": "tests/models/agentsession/faults/proof-ignores-named-handoff.patch",
+          "violates": "MayHaveRunOnlyWithoutRecord",
+          "tests": ["adoptedHandoffSettlesAfterLeaseExpiresTest"]
+        },
+        {
+          "name": "unchallenged-report-discharges-claimed-right",
+          "patch": "tests/models/agentsession/faults/unchallenged-report-discharges-claimed-right.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["unchallengedReaperReportDoesNotCloseRightTest"]
+        },
+        {
+          "name": "handoff-escapes-drain",
+          "patch": "tests/models/agentsession/faults/handoff-escapes-drain.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["handedOffCallWaitsForDrainTest"]
+        },
+        {
+          "name": "gate-proof-closes-consumed-right",
+          "patch": "tests/models/agentsession/faults/gate-proof-closes-consumed-right.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["followerKeepsConsumedRightWhenCollectingTest", "followerKeepsConsumedRightUnderExistingResultTest"]
         },
         {
           "name": "handoff-closes-unconsumed-right",

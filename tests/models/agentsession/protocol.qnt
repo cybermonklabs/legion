@@ -355,7 +355,7 @@ module protocol {
     reportsSent.forall(r => r.generation == gen.get(r.inc) implies not(reaperAlive.get(r.inc))),
     cgroupAccepted.subseteq(cgroupSent),
     cgroupEmpty.subseteq(cgroupKilled), cgroupSent.subseteq(cgroupEmpty),
-    cgroupKilled.forall(r => physicalLive.forall(p => p.inc != r.inc or p.instance != r.instance)),
+    cgroupKilled.subseteq(drainIssued),
     usedGenerations.forall(g => g.generation <= gen.get(g.inc)),
     physicalLive.forall(p =>
       INCARNATIONS.contains(p.inc) and (p.call == "" or p.call == HELPER or CALLS.contains(p.call)) and

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -628,7 +628,7 @@
+@@ -632,7 +632,7 @@ module protocol_executor {
      requested.in(GENERATIONS),
      not(stopPending), c == "" or not(retired.contains(currentInc)),
      if (c == "") requested == gen.get(currentInc) + 1 and nextGenerationAllowed(currentInc)

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -677,10 +677,10 @@
+@@ -681,10 +681,10 @@ module protocol_executor {
    action claimLaunch(t: Process): bool = all {
      reservedLaunch.contains(t),
      not(claimedLaunch.contains(t)),

@@ -1,10 +1,10 @@
 --- a/tests/models/agentsession/protocol_state.qnt
 +++ b/tests/models/agentsession/protocol_state.qnt
-@@ -319,7 +319,7 @@
-   def launchOpen(t: Process): bool = claimedLaunch.contains(t) and not(closedLaunch.contains(t))
+@@ -322,7 +322,7 @@ module protocol_state {
+     ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
  
    def attemptMayHaveChild(t: Process): bool =
--    not(closedLaunch.contains(t)) or ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+-    not(closedLaunch.contains(t)) or handedOffAttempt(t)
 +    not(closedLaunch.contains(t))
  
    def handoffMark(t: Process): TicketEvent =

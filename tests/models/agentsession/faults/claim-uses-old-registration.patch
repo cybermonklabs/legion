@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -682,7 +682,6 @@
+@@ -686,7 +686,6 @@ module protocol_executor {
      not(stopPending),
      not(sealedAdmission(t.inc)),
      not(fenced.contains(t.inc)),
