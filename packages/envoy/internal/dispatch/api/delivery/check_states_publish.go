@@ -629,7 +629,7 @@ func (c *checkStatesSettler) wakeMovedPullRequests(ctx context.Context, mark int
 	}
 	if _, err := duty.ExecFenced(ctx, c.pool, `
 		with counted as materialized (select moves from check_states_issue_moves where issue_key = $2 for share)
-		select check_states_wake_base_wait($1) where (select moves from counted) <> $3`,
+		select check_states_wake_base_wait($1) where false and (select moves from counted) <> $3`,
 		mark, issue, moves); err != nil {
 		return fmt.Errorf("wake the mark %d whose pull requests moved before it was stored: %w", mark, err)
 	}
