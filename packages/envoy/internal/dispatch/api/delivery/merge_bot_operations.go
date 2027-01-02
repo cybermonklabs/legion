@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 // MergeBotOperations binds the reads of the merge bot's and the merge window's records to handlers that run
@@ -27,6 +28,8 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
 		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
 		routing.Bind(mergebotops.TargetReports, handle.targetReports, routing.Hooks{}),
+		routing.Bind(mergebotops.FirstReadiness, handle.firstReadiness, routing.Hooks{}),
+		routing.Bind(mergebotops.State, handle.state, routing.Hooks{}),
 		routing.Bind(mergebotops.Decisions, handle.decisions, routing.Hooks{}),
 		routing.Bind(mergebotops.Labels, handle.labels, routing.Hooks{}),
 	}
@@ -185,6 +188,17 @@ func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.Tar
 		answer.Body.Items, answer.Body.Next = keyset.Sort(page.Page, batches, mergeBotTargetReportPlace)
 		return nil
 	})
+}
+
+func (s *Server) mergeBotRecordRepo(raw string) (string, error) {
+	if s.Deps.MergeBot == nil {
+		return "", apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	}
+	owner, name, err := reponame.Key(raw)
+	if err != nil {
+		return "", apicode.Refuse(apicode.InvalidRepository, "%s", err)
+	}
+	return owner + "/" + name, nil
 }
 
 func (s *Server) mergeBotRecordDay(in *mergebotops.DayInput) (repo string, day time.Time, err error) {

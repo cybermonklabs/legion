@@ -8,6 +8,7 @@ type (
 	mergeBotBuildPodV2              = wire.MergeBotBuildPodV2
 	mergeBotBuildResultV2           = wire.MergeBotBuildResultV2
 	mergeBotBuildRunV2              = wire.MergeBotBuildRunV2
+	mergeBotFirstReadinessV2        = wire.MergeBotFirstReadinessV2
 	mergeBotGroupV2                 = wire.MergeBotGroupV2
 	mergeBotJournalEntryV2          = wire.MergeBotJournalEntryV2
 	mergeBotJournalLayerV2          = wire.MergeBotJournalLayerV2

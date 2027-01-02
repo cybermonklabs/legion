@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -117,7 +118,7 @@ func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Clock: clocktest.New(now), MergeWindowRepos: []string{"acme/widgets"},
+		Clock: clocktest.New(now), MergeWindowRepos: []string{"acme/widgets"}, Register: apptest.RegisterModules,
 	})
 	for _, route := range []string{"groups", "shadow"} {
 		t.Run(route, func(t *testing.T) {
@@ -136,7 +137,7 @@ func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
 
 func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "PRIV")
 	apitest.SeedExec(t, database, "PRIV made private", `update projects set owner='alice',visibility='private' where key='PRIV'`)
@@ -190,10 +191,23 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, statePath+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/state?repo=acme/widgets", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/first-readiness?repo=acme/widgets", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+	hundred := strings.TrimSuffix(strings.Repeat("7,", 100), ",")
+	for _, refused := range []struct{ target, code string }{
+		{"state?repo=acme/widgets", "INVALID_INPUT"},
+		{"state?repo=acme/widgets&at=yesterday", "INVALID_QUERY"},
+		{"state?repo=acme&at=2026-12-07T00:00:00Z", "INVALID_REPOSITORY"},
+		{"first-readiness?repo=acme/widgets", "INVALID_INPUT"},
+		{"first-readiness?repo=acme/widgets&numbers=7,", "INVALID_QUERY"},
+		{"first-readiness?repo=acme/widgets&numbers=0", "INVALID_QUERY"},
+		{"first-readiness?repo=acme/widgets&numbers=" + hundred + ",7", "INVALID_QUERY"},
+		{"first-readiness?repo=acme&numbers=7", "INVALID_REPOSITORY"},
+	} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/"+refused.target, nil, "alice"),
+			http.StatusBadRequest, refused.code)
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/first-readiness?repo=acme/widgets&numbers="+hundred, nil, "alice"); response.Code != http.StatusOK {
+		t.Errorf("first readiness of 100 numbers = %d %s, want 200", response.Code, response.Body.String())
+	}
 	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7", nil, "alice"); old.Code != http.StatusNotFound {
 		t.Errorf("the old address /api/internal/merges = %d %s, want 404", old.Code, old.Body.String())
 	}
