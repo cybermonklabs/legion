@@ -210,6 +210,7 @@ go_library(
         "new_issue_settings.go",
         "node_address.go",
         "openapi.go",
+        "operation_caller.go",
         "owner.go",
         "p0_scope.go",
         "parent_status_reopen_authority.go",

@@ -67,7 +67,7 @@ type taskSlotState struct {
 // custody and report transitions. Only the snapshot is serialized by the route.
 type TaskWorkflow struct {
 	report.TaskWorkflow
-	Status                string `json:"-"`
+	IssueStatus           string `json:"-"`
 	Plan                  *Plan  `json:"-"`
 	byAttempt             map[string]taskAttemptState
 	byTaskKey             map[string]taskSlotState
@@ -213,7 +213,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.issue_key = i.key and `+inboxsql.AliasedVerificationRole+` limit 1
 		) v on true
-		where i.key = $1`, issue, model.IssueCloseCancelled).Scan(&w.Project, &w.Open, &w.Revision, &w.Status, &w.cancelledClose,
+		where i.key = $1`, issue, model.IssueCloseCancelled).Scan(&w.Project, &w.Open, &w.Revision, &w.IssueStatus, &w.cancelledClose,
 		&w.blockedBy, &w.verificationArtifact, &w.verificationVersion); err != nil {
 		return nil, err
 	}
