@@ -2,6 +2,8 @@ package envoylogin
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/nats-io/nkeys"
@@ -45,23 +47,30 @@ func TestProgramsMaySignInWithBothSettings(t *testing.T) {
 	}
 }
 
-func publicKey(t *testing.T, create func() (nkeys.KeyPair, error)) string {
+func keyPair(t *testing.T, create func() (nkeys.KeyPair, error)) (public, seedFile string) {
 	t.Helper()
 	pair, err := create()
 	require.NoError(t, err)
-	key, err := pair.PublicKey()
+	public, err = pair.PublicKey()
 	require.NoError(t, err)
-	return key
+	seed, err := pair.Seed()
+	require.NoError(t, err)
+	seedFile = filepath.Join(t.TempDir(), "seed")
+	require.NoError(t, os.WriteFile(seedFile, seed, 0o600))
+	return public, seedFile
 }
 
 func TestTheProgramsOfTheSettingsReachTheLogin(t *testing.T) {
 	t.Parallel()
+	user, userSeed := keyPair(t, nkeys.CreateUser)
+	issuer, issuerSeed := keyPair(t, nkeys.CreateAccount)
+	xkey, xkeySeed := keyPair(t, nkeys.CreateCurveKeys)
 	values := map[string]string{
 		modeSetting: judgeMode, cipherURLSetting: "https://cipher.example.com", cipherTokenFileSetting: "/tokens/cipher",
 		databaseIDSetting:                "3f0c6c0e-6c0f-4e0a-9f63-0d1f6f0b7a11",
-		hubKeysSetting:                   "user=" + publicKey(t, nkeys.CreateUser) + ",issuer=" + publicKey(t, nkeys.CreateAccount) + ",xkey=" + publicKey(t, nkeys.CreateCurveKeys),
+		hubKeysSetting:                   "user=" + user + ",issuer=" + issuer + ",xkey=" + xkey,
 		config.NATSLoginDatabaseVariable: "postgres://login@db.example.com/login",
-		"BROKER_NATS_URLS":               "nats://hub-0:4222", "BROKER_NATS_SEED_FILE": "/seeds/user", "BROKER_NATS_ISSUER_SEED_FILE": "/seeds/issuer", "BROKER_NATS_XKEY_SEED_FILE": "/seeds/xkey",
+		"BROKER_NATS_URLS":               "nats://hub-0:4222", "BROKER_NATS_SEED_FILE": userSeed, "BROKER_NATS_ISSUER_SEED_FILE": issuerSeed, "BROKER_NATS_XKEY_SEED_FILE": xkeySeed,
 		"BROKER_NATS_LEGION_PROJECTS": "ACME", "BROKER_NATS_LISTENER_MACHINE_IDS": "hub",
 		config.NATSServicesVariable: "listener/hub/*=system:serviceaccount:example-ns:example-listener connection-cut/-/*=system:serviceaccount:example-ns:example-broker",
 		"BROKER_K8S_OIDC_ISSUER":    "https://issuer.example.com", "BROKER_K8S_OIDC_AUDIENCE": "broker", "BROKER_NATS_K8S_AUDIENCE": "envoy-nats",
