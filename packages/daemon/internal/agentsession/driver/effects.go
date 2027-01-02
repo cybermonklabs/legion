@@ -245,8 +245,16 @@ func (s *session) toolEnv() map[string]string {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.head.Spec.Env)
+	if env[dispatchHostVar] != "" {
+		env[dispatchSessionVar] = s.id.String()
+	}
 	return env
 }
+
+const (
+	dispatchHostVar    = "DISPATCH_HOST"
+	dispatchSessionVar = "DISPATCH_SESSION_ID"
+)
 
 var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
 
