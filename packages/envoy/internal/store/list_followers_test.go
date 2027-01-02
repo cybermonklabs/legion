@@ -242,20 +242,34 @@ func TestAReplacedLogIsReadAnewBeforeAnAnswer(t *testing.T) {
 		lists.store(t, "ses_before", listentry.List{Topics: []string{widgetsPull}})
 	}
 	lists.holds(t, "the first log", following("ses_before", widgetsPull))
-	if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
-		t.Fatal(err)
+	for _, next := range []struct {
+		name          string
+		stillFollowed string
+		lists         []Interest
+	}{
+		{"a second log", widgetsConflict, []Interest{following("ses_after", widgetsCI)}},
+		{"a third log without a list", widgetsJob, nil},
+	} {
+		if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lists.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, list := range next.lists {
+			lists.store(t, list.SessionID, listentry.List{Topics: list.Topics})
+		}
+		if got, err := lists.known.List(t.Context()); !errors.Is(err, ErrListsBehind) {
+			t.Fatalf("the index of the log before answered %+v, %v for %s, want ErrListsBehind", got, err, next.name)
+		}
+		lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+		lists.follows(t, next.name+" is not read yet", true, next.stillFollowed)
+		lists.clock.Advance(time.Second)
+		testwait.Until(t, next.name+" to be read", func() (error, bool) {
+			_, err := lists.known.List(t.Context())
+			return err, err == nil
+		})
+		lists.holds(t, next.name, next.lists...)
+		lists.follows(t, next.name, false, next.stillFollowed)
 	}
-	if _, err := lists.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList}}); err != nil {
-		t.Fatal(err)
-	}
-	lists.store(t, "ses_after", listentry.List{Topics: []string{widgetsCI}})
-	if followed, err := lists.known.Follows(t.Context(), widgetsJob); !errors.Is(err, ErrListsBehind) {
-		t.Fatalf("the index of the first log answered %t, %v for the second, want ErrListsBehind", followed, err)
-	}
-	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
-	lists.clock.Advance(time.Second)
-	testwait.Until(t, "the new log to be read", func() (error, bool) {
-		followed, err := lists.known.Follows(t.Context(), widgetsJob)
-		return err, followed
-	})
 }
