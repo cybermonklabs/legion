@@ -62,6 +62,7 @@ go_test(
         "read_document_test.go",
         "read_events_test.go",
         "read_issue_test.go",
+        "read_post_test.go",
         "read_routes_test.go",
         "read_test.go",
         "related_test.go",
