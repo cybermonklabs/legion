@@ -175,7 +175,7 @@ const confirmedLastLayer = `lateral (
 	select l->>'commit' as commit, l->>'parent' as parent, l->>'tree' as tree
 	from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 	where (a.repo,a.staging)=(s.repo,s.id) and (a.confirmed_at is not null
-		or (a.action='failure_posted' and a.refused_kind<>'merged_outside_landing' and l->>'commit'<>''))
+		or (a.action='failure_posted' and a.refused_kind not in ('merged_outside_landing','merged_into_another_branch') and l->>'commit'<>''))
 	order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
 		where e.m->>'number'=l->>'number' and e.m->>'head'=l->>'head') desc nulls last, a.id desc
 	limit 1

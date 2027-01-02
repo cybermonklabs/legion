@@ -1,12 +1,16 @@
 package mergebot_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -230,5 +234,105 @@ func TestMergeBotRecordsAGitHubRunsFailureWhenItsGroupMergedOutsideTheLanding(t 
 	if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
 		records.writes[0].commit != commit || !maps.Equal(records.writes[0].failures, failures) {
 		t.Fatalf("main failure writes = %+v; want one for staging %s push 1 at the auto-merge %s with %v", records.writes, s.ID, commit, failures)
+	}
+}
+
+// A GitHub group whose run failed only for a test that no member can have caused puts that
+// failure on main's record at its last squash (spec R5) also where main moved under the landing,
+// so that the landed tree is not the tested tree: a GitHub staging has no run on main that could
+// find the failure later.
+func TestMergeBotRecordsAGitHubRunsFailureWhereMainMovedUnderTheLanding(t *testing.T) {
+	requireDatabaseInCI(t)
+	for _, moved := range []bool{false, true} {
+		name := map[bool]string{false: "same_tree", true: "moved_main"}[moved]
+		t.Run(name, func(t *testing.T) {
+			r, g := testerGitHubStaging(t, "failure")
+			records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+			r.b.Stagings = records
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			withLandingGit(r, g, nil)
+			file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+			file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+			r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+			runs, statuses := passedStagingCommit()
+			runs[0].Conclusion, runs[0].Failed = "failure", true
+			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			if moved {
+				g.onMerge = func() { g.onMerge = nil; outsidePush(g); g.wrongTree = true }
+			}
+			r.landSteps(t, g, 6)
+			for range 2 {
+				if err := finishFailureRecords(t, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := r.first(t)
+			last := g.pulls[s.Members[len(s.Members)-1].Number].mergeCommit
+			failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
+			if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
+				records.writes[0].commit != last || !maps.Equal(records.writes[0].failures, failures) {
+				t.Fatalf("verdict=%s ended=%t merges=%v failure=%q landed tree=%s tested tree=%s; main failure writes = %+v, want one for staging %s push 1 at the last squash %s with %v",
+					s.Verdict, !s.EndedAt.IsZero(), g.merges(), landingFailure(t, r), g.commits[last].Tree, s.Tree, records.writes, s.ID, last, failures)
+			}
+		})
+	}
+}
+
+type stuckMainFailureStore struct {
+	*testerMainFailureStore
+	stuck int
+}
+
+func (s *stuckMainFailureStore) RecordMainFailures(ctx context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+	if strings.HasPrefix(commit, "stuck-") {
+		s.stuck++
+		return errors.New("the failure record has no named fix owner")
+	}
+	return s.testerMainFailureStore.RecordMainFailures(ctx, staging, push, commit, failures)
+}
+
+// A whole page of GitHub stagings whose failures main's record cannot take, such as failures with
+// no named fix owner, hides no later staging's failure: the record worker pages past them and
+// writes the failure of the staging that landed after them.
+func TestMergeBotRecordsAGitHubRunsFailureBehindAPageItCannotWrite(t *testing.T) {
+	requireDatabaseInCI(t)
+	const stuck = 100
+	r := newStagingRig(t)
+	records := &stuckMainFailureStore{testerMainFailureStore: &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}}
+	r.b.Stagings = records
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,started_mode,ended_mode,verdict,tester)
+			select $1,gen_random_uuid(),gen_random_uuid(),'base',jsonb_build_array(jsonb_build_object('number',n,'head','head-'||n)),'staging-'||n,'tree-'||n,
+				jsonb_build_array('staging-'||n),now()-interval '2 hours',now()-interval '1 hour'+n*interval '1 second','land','land','lands','github'
+			from generate_series(1,$2::int+1) n`, []any{stagingRepo, stuck}},
+		{`insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at,run)
+			select repo,id,1,'automation/merge-bot/'||id||'/1','first',now()-interval '2 hours',1000+(members->0->>'number')::int
+			from merge_bot_stagings where repo=$1`, []any{stagingRepo}},
+		{`insert into merge_bot_run_causes (repo,run,attempt,group_sha,at,verdict,named,tests,cancelled)
+			select s.repo,p.run,1,s.sha,now()-interval '1 hour','lands','{}',array[$2::text],false
+			from merge_bot_stagings s join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id) where s.repo=$1`, []any{stagingRepo, testerUnrelatedTarget}},
+		{`insert into merge_bot_merges (repo,staging,action,main_before,posted_at,confirmed_at,layers)
+			select repo,id,'success_posted','base',now()-interval '1 hour',now()-interval '1 hour',jsonb_build_array(jsonb_build_object(
+				'number',n,'head','head-'||n,'commit',case when n<=$2::int then 'stuck-'||n else 'writable' end,'parent','base','tree','tree-'||n))
+			from (select repo,id,(members->0->>'number')::int as n from merge_bot_stagings where repo=$1) m order by n`, []any{stagingRepo, stuck}},
+	} {
+		if _, err := r.p.Exec(t.Context(), statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var writable uuid.UUID
+	if err := r.p.QueryRow(t.Context(), `select id from merge_bot_stagings where repo=$1 and sha=$2`, stagingRepo, fmt.Sprintf("staging-%d", stuck+1)).Scan(&writable); err != nil {
+		t.Fatal(err)
+	}
+	err := finishFailureRecords(t, r)
+	failures := map[string]string{testerUnrelatedTarget: fmt.Sprintf("https://github.com/%s/actions/runs/%d", stagingRepo, 1000+stuck+1)}
+	if err == nil || records.stuck != stuck || len(records.writes) != 1 || records.writes[0].staging != writable || records.writes[0].push != 1 ||
+		records.writes[0].commit != "writable" || !maps.Equal(records.writes[0].failures, failures) {
+		t.Fatalf("after one pass: %d writes refused, main failure writes = %+v, err = %v; want %d refused and one write for staging %s push 1 at writable with %v",
+			records.stuck, records.writes, err, stuck, writable, failures)
 	}
 }

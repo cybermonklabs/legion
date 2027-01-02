@@ -1,8 +1,10 @@
--- merge_bot_tell_attempts holds the time of the merge bot's last write of a departure comment on a
--- pull request with no issue, keyed as merge_bot_tells is. mergebotstore.ClaimTellPostTx records
--- it before the bot sends the write, and refuses a second write until GitHub's list of the pull
--- request's comments has had time to show the first. mergebotstore.RecordTellPostTx deletes the
--- row when merge_bot_tells records the comment. number is an integer, as in merge_bot_tells.
+-- replaces: 20261231034229_merge_bot_tell_attempts.up.sql sha256:603272c688c18f7024a5d755d44691951361209322ced92fe78ff7e1431d4dbc
+-- A database that ran the first text has the same table: the two texts differ in this header alone.
+--
+-- 20261231034229_merge_bot_tell_attempts.up.sql: the table merge_bot_tell_attempts, keyed as
+-- merge_bot_tells is, with the time of the merge bot's last write of a departure comment on a pull
+-- request with no issue. number is an integer, as in merge_bot_tells. The merge bot does not read
+-- or write the table: 20270101021704 moves its rows into merge_bot_tells as tries and drops it.
 create table merge_bot_tell_attempts (
     repo text not null,
     -- squawk-ignore prefer-bigint-over-int

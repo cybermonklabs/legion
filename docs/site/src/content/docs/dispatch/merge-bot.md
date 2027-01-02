@@ -670,7 +670,7 @@ After leaving out a target, the bot needs an empty list of leg defects and no de
 The GitHub tester judges a staging from that staging's own run.
 In land mode, a group whose GitHub run failed only for tests that no member can have caused merges.
 At its staging commit, the CI gate checks `ci-ok` and `ci` need only have ended, and every other required check must pass.
-After the landing, `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` records each such test with a link to the run and its fix owner.
+After the landing, `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` records each such test with a link to the run and its fix owner, at the landing's last squash also where `main` moved under the landing or a member left it, so that squash does not hold the tested tree: a GitHub staging has no run on `main` that finds the failure later.
 The historical checker can compare a recorded split-workflow run with the same leg and Bazel options of a completed base run.
 
 The `ci` job publishes `bazel-bep` for its run, and each `main-cache` job publishes
@@ -1075,10 +1075,11 @@ a member left, when the staging ends as landed: until then a release that reads 
 still merge that member.
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
-shows every tested head merged and the final squash has the tested tree. The record uses that
+shows every tested head merged and, for a build-service staging, the final squash has the tested tree. The record uses that
 squash commit, and the merge journal keeps its outside-merge refusal (`merged_outside_landing`).
 It never uses a squash that merged into another branch (`merged_into_another_branch`), which is no
-commit of the default branch even where its tree is the tested tree.
+commit of the default branch even where its tree is the tested tree, and the full run on `main`
+never tests such a squash: where an earlier member of the landing merged, its squash stays the subject.
 
 ### Before the cutover, and stagings another mode started
 
