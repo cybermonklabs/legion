@@ -24,8 +24,6 @@ insert into public.key_fills as fill (table_name, started_at, done_at)
     set started_at = coalesce(fill.started_at, excluded.started_at), done_at = coalesce(fill.done_at, excluded.done_at);
 `
 
-// withWindowStates is the registry that the files before windowStatesMigration were rendered from. Those files stand, and
-// they name a table that a later file drops.
 func withWindowStates(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	classes[windowStatesTable] = RowSecurityTable{
