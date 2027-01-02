@@ -100,7 +100,7 @@ class Asking {
   readonly #heldIds: Record<string, number> = {};
   #words: string[] = [];
   #ids = 8;
-  #calls = 0;
+  readonly #asked: string[] = [];
 
   constructor(text: ServerText, doc: ProseMirrorNode, changes: EditRequest["changes"], way: Way) {
     this.#rules = createEditRules(text);
@@ -123,11 +123,11 @@ class Asking {
 
   answer(): EditAnswer {
     for (;;) {
-      this.#calls++;
       const answer = this.#rules(JSON.parse(JSON.stringify(this.#request())));
       if (answer.is !== "missing") return answer;
+      this.#asked.push(JSON.stringify(answer.needs));
+      if (this.#asked.length > 4) throw new Error(`asked too often: ${this.#asked.join(", ")}`);
       for (const need of answer.needs) this.#give(need);
-      expect(this.#calls).toBeLessThan(5);
     }
   }
 

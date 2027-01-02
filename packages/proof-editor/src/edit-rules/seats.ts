@@ -8,10 +8,10 @@ export interface Seats {
   readonly inside: ReadonlyMap<number, Seats>;
 }
 
-export interface NodeChange {
+export interface NodeChange<Item = ProseMirrorNode> {
   readonly from: number;
   readonly to: number;
-  readonly nodes: readonly ProseMirrorNode[];
+  readonly nodes: readonly Item[];
 }
 
 export interface PlacedNodes {
@@ -55,10 +55,10 @@ function keptInOrder(indexes: readonly (number | undefined)[]): ReadonlySet<numb
   return kept;
 }
 
-export function changesBetween(
-  before: readonly ProseMirrorNode[],
-  after: readonly ProseMirrorNode[]
-): readonly NodeChange[] {
+export function changesBetween<Item>(
+  before: readonly Item[],
+  after: readonly Item[]
+): readonly NodeChange<Item>[] {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let end = before.length;
@@ -67,14 +67,14 @@ export function changesBetween(
     end--;
     afterEnd--;
   }
-  const indexes = new Map<ProseMirrorNode, number>();
+  const indexes = new Map<Item, number>();
   for (let index = start; index < end; index++) indexes.set(before[index], index);
   const middle = after.slice(start, afterEnd);
   const found = middle.map((node) => indexes.get(node));
   const kept = keptInOrder(found);
-  const changes: NodeChange[] = [];
+  const changes: NodeChange<Item>[] = [];
   let from = start;
-  let nodes: ProseMirrorNode[] = [];
+  let nodes: Item[] = [];
   const close = (to: number) => {
     if (to > from || nodes.length > 0) changes.push({ from, to, nodes });
     nodes = [];
@@ -128,6 +128,33 @@ export function givenThrough(
   });
 }
 
+function inEachSeat(
+  { children }: ProseMirrorNode,
+  { at, count = 0 }: Seats,
+  notGiven: readonly number[]
+): readonly (ProseMirrorNode | number)[] {
+  let given = 0;
+  return Array.from({ length: count }, (_, seat) =>
+    at[given] === seat ? children[given++] : notGiven[seat - given]
+  );
+}
+
+export function replacedBlocks(
+  [start, startSeats]: readonly [ProseMirrorNode, Seats],
+  [doc, seats]: readonly [ProseMirrorNode, Seats]
+): readonly PlacedNodes[] {
+  const given = new Set(startSeats.at);
+  const notGiven = Array.from({ length: startSeats.count ?? 0 }, (_, seat) => seat).filter(
+    (seat) => !given.has(seat)
+  );
+  const before = inEachSeat(start, startSeats, notGiven);
+  const after = inEachSeat(doc, seats, notGiven);
+  return changesBetween(before, after).map(({ from, to, nodes }) => ({
+    where: { is: "blocks", from, to },
+    nodes: nodes.filter((node) => typeof node !== "number"),
+  }));
+}
+
 function plus(index: number | undefined, distance: number): number | undefined {
   return index === undefined ? undefined : index + distance;
 }
@@ -140,7 +167,6 @@ interface Within {
 interface Comparison {
   readonly seats?: Seats;
   readonly within?: Within;
-  readonly byBlock?: boolean;
 }
 
 function seatOfInsertion(at: number, seats: Seats, within: Within | undefined): number {
@@ -154,7 +180,7 @@ function seatOfInsertion(at: number, seats: Seats, within: Within | undefined): 
 export function movedSeats(
   before: ProseMirrorNode,
   after: ProseMirrorNode,
-  { seats = seatsOf(before), within, byBlock = false }: Comparison = {}
+  { seats = seatsOf(before), within }: Comparison = {}
 ): { readonly puts: readonly PlacedNodes[]; readonly seats: Seats } {
   const path = within?.path ?? [];
   const puts: PlacedNodes[] = [];
@@ -193,7 +219,7 @@ export function movedSeats(
     }
     for (const { from, to, nodes } of parts) {
       const seat = seats.at[from];
-      const inPlace = !byBlock && to - from === 1 && nodes.length === 1;
+      const inPlace = to - from === 1 && nodes.length === 1;
       if (inPlace && changedInside(before.child(from), nodes[0])) {
         const held = seats.inside.get(from);
         const block = within === undefined ? seats.was[from] : within.block;

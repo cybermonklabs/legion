@@ -99,6 +99,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Where a request lacks something, such as a block, the number of blocks with one id or a fresh id, the answer names it and decides nothing, and the server asks again with it.
   Each rule counts the rows and the children of a block by the places that the request gives, because the request can hold some of them alone.
 
+- New words on one line for a part of a paragraph, a heading or a cell are text of it, also where they begin with a sign that opens a block elsewhere, such as `31. ` or `- ` (`readWords` in `src/edit-rules/new-text.ts`).
+  As blocks they would split the sentence.
+  Words for the whole of it, and words with a line break, are read as blocks.
+  The server's Go copy of the rules opens the block in both cases, so the comparison counts such an edit apart (`asText` in `packages/envoy/internal/dispatch/docs/editcompare`).
+
 - No file that the engine's file loads imports Yjs, `@milkdown/core` or a Milkdown preset, which `tests/engine-bundle.test.ts` checks.
   A rule that a page and the server share therefore stands in a file without them, such as `src/promoted-header.ts`.
 

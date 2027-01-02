@@ -14,7 +14,14 @@ import type {
   Span,
   Step,
 } from "./messages.js";
-import { Gap, givenThrough, movedSeats, type PlacedNodes, type Seats } from "./seats.js";
+import {
+  Gap,
+  givenThrough,
+  movedSeats,
+  type PlacedNodes,
+  replacedBlocks,
+  type Seats,
+} from "./seats.js";
 
 export class EditRefused extends Error {
   readonly refusal: Refusal;
@@ -100,9 +107,7 @@ export class Run {
   }
 
   settledTo(doc: ProseMirrorNode): readonly PlacedNodes[] {
-    return this.#given(() =>
-      movedSeats(this.start, doc, { seats: this.#startSeats, byBlock: true })
-    ).puts;
+    return replacedBlocks([this.start, this.#startSeats], [doc, this.#seats]);
   }
 
   get idsLacking(): number | undefined {
