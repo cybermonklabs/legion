@@ -248,7 +248,7 @@ func (a *assembly) read(s storedDocument, p part, lines []string, known uploadte
 	if err != nil {
 		return err
 	}
-	text, err := renderPart(tree, opens)
+	text, err := renderPart(tree, opens, labels)
 	if err != nil {
 		return err
 	}
@@ -273,11 +273,23 @@ func (a *assembly) read(s storedDocument, p part, lines []string, known uploadte
 	return nil
 }
 
-func renderPart(tree *pmdoc.Node, opensDocument bool) (string, error) {
-	if opensDocument {
-		return pmdoc.Render(tree)
+func renderPart(tree *pmdoc.Node, opensDocument bool, labels []string) (string, error) {
+	document := &pmdoc.Node{Type: "doc"}
+	var before, after string
+	if !opensDocument {
+		before = "z\n\n"
+		document.Children = append(document.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}})
 	}
-	before := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}
-	text, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: append([]*pmdoc.Node{before}, tree.Children...)})
-	return strings.TrimPrefix(text, "z\n\n"), err
+	document.Children = append(document.Children, tree.Children...)
+	for _, label := range labels {
+		definition := "[^" + label + "]: z\n"
+		defined, err := pmdoc.Parse(definition)
+		if err != nil {
+			return "", err
+		}
+		after += "\n" + definition
+		document.Children = append(document.Children, defined.Children...)
+	}
+	text, err := pmdoc.Render(document)
+	return strings.TrimSuffix(strings.TrimPrefix(text, before), after), err
 }
