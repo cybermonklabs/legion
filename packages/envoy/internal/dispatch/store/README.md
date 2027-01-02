@@ -1653,7 +1653,7 @@ Two more columns can hold the fill back, and once the migrations have run nothin
 
 The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
 A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a search at a past time must take the vector of a text without a copy from `embeddings`.
 
 ### A copy written beside its source
 
@@ -1687,9 +1687,9 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a 
 
 `item_vector` is the vector of a part of an ask, an issue or a message once more, inside its row, for a read that compares every vector of these kinds.
 Such a read takes the vectors with the pages of the rows, two rows to a page, where `embedding` stands outside the row and costs three or more pages for each vector.
-A search of the present compares the vectors that it ranks exactly by `coalesce(item_vector, embedding)`: both hold the same numbers, and a vector without an `item_vector` is compared by its `embedding`.
 It is null on the document and comment kinds, because their rows would then fill a page in pairs too, in place of about 25, and every read of their bits would go through those pages.
-It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a read takes that text's vector from `embeddings`.
+It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a search at a past time takes that text's vector from `embeddings`.
+With the meaning arms on and the fill done, a search of the present ranks by `coalesce(item_vector, embedding)` where it compares whole vectors: both columns hold the same numbers, and it reads `embedding` for documents, comments and each vector without an `item_vector`.
 Keep `storage main` on `id`, `owner_id` and `model`: PostgreSQL may not move `item_vector` out of the row, so it would move these texts out in its place, and each read of them would go outside the row.
 Set no `toast_tuple_target` for it: a target above 2 kB would keep `embedding` in the rows of documents and comments.
 A new partition takes the storage from its parent (`like … including all`), and a later column of more than 24 bytes needs `storage main` too if such a read uses it.
