@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { wallClock } from "../issue-page/plan-filter/gantt-time";
-import type { MilestoneForecast } from "../issue-page/timeline/milestone-entry";
+import type { MilestoneForecast } from "../issue-page/timeline/milestone-forecast";
 import {
   dayWords,
   issueMilestonesOf,

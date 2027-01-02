@@ -1,27 +1,29 @@
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 
 import { isNotOfferedYet } from "../../api/client";
+import type { wallClock } from "../issue-page/plan-filter/gantt-time";
+import { asksForReader, type MilestoneAsk, waitedAsks } from "../issue-page/timeline/milestone-asks";
+import type { MilestoneForecast } from "../issue-page/timeline/milestone-forecast";
 import {
-  asksForReader,
-  countedRuns,
   datePieces,
+  type MilestoneDays,
+  type MilestonePiece,
+} from "../issue-page/timeline/milestone-pieces";
+import type { MilestoneSign } from "../issue-page/timeline/milestone-sign";
+import {
+  countedRuns,
   forecasts,
   instant,
   isChild,
-  type MilestoneAsk,
-  type MilestoneDays,
-  type MilestoneForecast,
-  type MilestoneItem,
-  type MilestoneMember,
-  type MilestonePiece,
-  type MilestoneSign,
-  milestoneItems,
-  milestoneLateness,
   type Span,
   timelineTasks,
-  waitedAsks,
-  type wallClock,
-} from "../issue-page/timeline/milestone-entry";
+} from "../issue-page/timeline/timeline-arithmetic";
+import {
+  type MilestoneItem,
+  type MilestoneMember,
+  milestoneItems,
+  milestoneLateness,
+} from "../issue-page/timeline/timeline-milestone-rows";
 
 type WallClock = ReturnType<typeof wallClock>;
 

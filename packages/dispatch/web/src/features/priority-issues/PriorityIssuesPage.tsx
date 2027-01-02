@@ -20,15 +20,15 @@ import { useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useTableAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { useMinute } from "../issue-page/plan-filter/gantt-clock";
+import { wallClock } from "../issue-page/plan-filter/gantt-time";
+import { useReader } from "../issue-page/timeline/milestone-asks";
 import {
   type ForecastQueryResults,
-  instant,
   type MilestoneForecast,
   useMilestoneForecasts,
-  useMinute,
-  useReader,
-  wallClock,
-} from "../issue-page/timeline/milestone-entry";
+} from "../issue-page/timeline/milestone-forecast";
+import { instant } from "../issue-page/timeline/timeline-arithmetic";
 import { rankMove } from "../priorities/priorities-model";
 import { TableToolbar } from "../priorities/priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "../priorities/priority-table-model";
