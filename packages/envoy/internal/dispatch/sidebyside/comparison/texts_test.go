@@ -155,6 +155,12 @@ func TestAnIDInAnotherFormIsADifference(t *testing.T) {
 		"after urn:uuid:":                   func(id string) string { return "urn:uuid:" + id },
 	} {
 		for ids, of := range map[string][2]string{"the same id": {left, left}, "each side its own id": {left, right}} {
+			for how, sides := range map[string][2]func(string) string{"the base alone": {write, plain}, "the head alone": {plain, write}} {
+				t.Run(form+"/"+ids+"/"+how+"/sent in no path", func(t *testing.T) {
+					run := onePlainRequest()
+					namedOnly(t, answered(t, run, 0, said(sides[0](of[0])), said(sides[1](of[1]))), "body /error")
+				})
+			}
 			for _, before := range []bool{false, true} {
 				for how, sides := range map[string]struct {
 					base, head func(string) string
