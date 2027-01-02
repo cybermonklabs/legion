@@ -73,7 +73,8 @@ func TestAPartialSearchOfTheCatalogueIsNotGivenAsHoldingNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			facts := factsOf(run)
-			if missed := strings.Contains(facts, partialSearch(label)); missed != c.partial {
+			why, _ := searchCut([]byte(c.body))
+			if missed := strings.Contains(facts, partialSearch(label, why)); missed != c.partial {
 				t.Errorf("the writer was told that the search was partial: %t, want %t:\n%s", missed, c.partial, facts)
 			}
 			if none := strings.Contains(facts, answeredRead(label)+", and the list it reads"); none == c.partial {
@@ -107,7 +108,8 @@ func TestAPartialSearchOfTheCatalogueIsNotGivenAsHoldingNothing(t *testing.T) {
 		searchOperation, _ := both.Named(name)
 		listOperation, _ := both.Named(issues)
 		searched, listLabel := readLabel(both, searchOperation, call.Path, ""), readLabel(both, listOperation, listed.Path, "")
-		if !strings.Contains(facts, partialSearch(searched)) || strings.Contains(facts, answeredRead(searched)+", and the list it reads") {
+		why, _ := searchCut([]byte(`{"degraded":"meaning_timeout"}`))
+		if !strings.Contains(facts, partialSearch(searched, why)) || strings.Contains(facts, answeredRead(searched)+", and the list it reads") {
 			t.Errorf("the partial search is not given as partial, or is given as holding nothing:\n%s", facts)
 		}
 		if !strings.Contains(facts, answeredRead(listLabel)+", and the list it reads") {

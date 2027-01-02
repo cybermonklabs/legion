@@ -675,11 +675,13 @@ func askColumns(rows []map[string]any) []string {
 	return columns
 }
 
+const wholeCount = " Dispatch read every one of them, so this number is whole: no search that did not search in full touches it, and the answer never says of it that it can miss items."
+
 func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any) error {
 	matched := len(rows)
 	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
-		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
+		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched) + wholeCount
 		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
 			switch others, keys := otherIssues(l.rows, rows); {
 			case matched < whole && matched > 0 && !l.asks && len(others) == 1:
@@ -713,7 +715,7 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 			return nil
 		case counted && l.countsEachStatus():
 			a.keepCount(l.described[0], total)
-			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", l.described[0], total))
+			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", l.described[0], total)+wholeCount)
 			return nil
 		case counted:
 			a.keepCount(l.described[0], total)

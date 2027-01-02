@@ -173,6 +173,8 @@ type answer struct {
 	barred       []projectRead
 	noMeantCall  bool
 	partial      bool
+	hitsRead     bool
+	searchHeld   []string
 	degraded     bool
 	notes        []string
 	counted      string
@@ -225,8 +227,8 @@ func (a *answer) getRead(ctx context.Context, label, path string, into any, part
 		a.unread(label, "its answer is too large to read")
 		return read, false, nil
 	}
-	if degraded, wordsLeftOut := searchMarks(read.Body); degraded || wordsLeftOut {
-		a.searchPartial(label)
+	if why, degraded := searchCut(read.Body); why != "" {
+		a.searchPartial(label, why, false)
 		a.degraded = a.degraded || degraded
 	}
 	if into == nil {
@@ -446,30 +448,57 @@ func (a *answer) readFirst(ctx context.Context) error {
 	return nil
 }
 
-func (a *answer) searchPartial(label string) {
+func (a *answer) searchPartial(label, why string, restsOnIt bool) {
+	said := partialSearch(label, why)
+	if !restsOnIt && !a.hitsRead {
+		if !slices.Contains(a.searchHeld, said) {
+			a.searchHeld = append(a.searchHeld, said)
+		}
+		return
+	}
 	a.partial = true
-	if said := partialSearch(label); !slices.Contains(a.facts, said) {
+	if !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
 }
 
-func partialSearch(label string) string {
-	return fmt.Sprintf("The search %q did not search in full, so Dispatch can hold items that it did not find. Say in a few words that the search can have missed items, and never say that Dispatch holds nothing about it.", label)
+func (a *answer) searchRestedOn() {
+	a.hitsRead = true
+	for _, said := range a.searchHeld {
+		a.partial = true
+		if !slices.Contains(a.facts, said) {
+			a.facts = append(a.facts, said)
+		}
+	}
+	a.searchHeld = nil
 }
 
-func searchMarks(body []byte) (degraded, wordsLeftOut bool) {
+func partialSearch(label, why string) string {
+	return fmt.Sprintf("The search %q did not search in full: %s. So it can have missed items, and this speaks of the search's hits alone: "+
+		"say in a few words that the search can have missed items, never say that Dispatch holds nothing about it, and never say it of a list or a count that Dispatch read whole.", label, why)
+}
+
+func searchCut(body []byte) (why string, degraded bool) {
 	var answer struct {
 		Degraded json.RawMessage `json:"degraded"`
 		Query    json.RawMessage `json:"query"`
 	}
 	if json.Unmarshal(body, &answer) != nil {
-		return false, false
+		return "", false
 	}
 	var reason string
 	var query struct {
 		WordsLeftOut int `json:"words_left_out"`
 	}
-	return json.Unmarshal(answer.Degraded, &reason) == nil && reason != "", json.Unmarshal(answer.Query, &query) == nil && query.WordsLeftOut > 0
+	var cut []string
+	if json.Unmarshal(answer.Degraded, &reason) == nil && reason != "" {
+		degraded = true
+		cut = append(cut, fmt.Sprintf("its search by meaning did not answer (%s), so it found items by their words alone", reason))
+	}
+	if json.Unmarshal(answer.Query, &query) == nil && query.WordsLeftOut > 0 {
+		cut = append(cut, fmt.Sprintf("it left %d of the question's words out of its search by words, so an item that holds only those words is not among its hits", query.WordsLeftOut))
+	}
+	return strings.Join(cut, ", and "), degraded
 }
 
 func (a *answer) searchSubject(ctx context.Context, key string) error {
@@ -1535,6 +1564,7 @@ func remarshal(from any, into any) error {
 }
 
 func (a *answer) readHits(ctx context.Context, targets []string) error {
+	a.searchRestedOn()
 	issues, err := a.hitIssues(ctx, targets)
 	if err != nil {
 		return err

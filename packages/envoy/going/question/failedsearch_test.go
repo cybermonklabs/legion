@@ -118,3 +118,60 @@ func TestAnEmptyFilteredReadIsGivenWithItsFilters(t *testing.T) {
 		t.Errorf("the empty read is given without its filter, or with its paging: %q", given)
 	}
 }
+
+// TestAWholeListBesideASearchThatDidNotSearchInFullIsNotToldAsMissingItems: a count that Dispatch
+// read whole rests on no search, so a search of the same words that did not search in full, by
+// meaning or by words, is not given to the writer, and the whole count is.
+func TestAWholeListBesideASearchThatDidNotSearchInFullIsNotToldAsMissingItems(t *testing.T) {
+	const words = "how many issues are there"
+	label := fmt.Sprintf("Searched Dispatch for “%s”", words)
+	for _, body := range []string{`{"items":[],"total":0,"degraded":"meaning_timeout"}`, `{"items":[],"total":0,"query":{"words_left_out":3}}`} {
+		run := opsRun(12, "OPS has [12](1) issues.")
+		run.yes = map[string]bool{aspectListing: true}
+		run.reads[searchFor(words)] = body
+		ask(t, run, words)
+		if facts := factsOf(run); strings.Contains(facts, fmt.Sprintf("%q", label)) || !strings.Contains(facts, ": 12.") {
+			t.Errorf("after the search %s the writer is told of the search, or is not given the whole count of 12:\n%s", body, facts)
+		}
+	}
+}
+
+// TestAnAnswerThatRestsOnASearchThatDidNotSearchInFullIsToldWhatItCut: where the answer rests on the
+// search, the writer is told of the search and of what it cut: the search by meaning, with the
+// server's reason, or the number of words it left out.
+func TestAnAnswerThatRestsOnASearchThatDidNotSearchInFullIsToldWhatItCut(t *testing.T) {
+	const words = "who runs the winter ferry cafe"
+	label := fmt.Sprintf("Searched Dispatch for “%s”", words)
+	for body, cut := range map[string]string{
+		`{"items":[],"total":0,"degraded":"meaning_timeout"}`: "meaning_timeout",
+		`{"items":[],"total":0,"query":{"words_left_out":7}}`: " 7 ",
+	} {
+		run := ferryRun("The search can have missed items.")
+		run.yes = map[string]bool{aspectRecords: true}
+		run.reads[searchFor(words)] = body
+		ask(t, run, words)
+		told := ""
+		for _, line := range strings.Split(factsOf(run), "\n") {
+			if strings.Contains(line, fmt.Sprintf("%q", label)) {
+				told = line
+			}
+		}
+		if !strings.Contains(told, cut) {
+			t.Errorf("after the search %s the writer is told %q, want the search and what it cut (%q)", body, told, cut)
+		}
+	}
+}
+
+// TestACutListBesideASearchThatDidNotSearchInFullIsStillToldAsCut: a count of a list that Dispatch
+// read in part is still the server's count of them all, and never the rows read, when the search
+// beside it did not search in full.
+func TestACutListBesideASearchThatDidNotSearchInFullIsStillToldAsCut(t *testing.T) {
+	const words = "how many issues are there"
+	run := opsRun(931, "Dispatch holds [931](1) issues of OPS.")
+	run.yes = map[string]bool{aspectListing: true}
+	run.reads[searchFor(words)] = `{"items":[],"total":0,"degraded":"meaning_timeout"}`
+	ask(t, run, words)
+	if facts := factsOf(run); !strings.Contains(facts, "931") || strings.Contains(facts, ": 797.") {
+		t.Errorf("the cut list is not given by the server's count of 931, or is given as the 797 rows read:\n%s", facts)
+	}
+}
