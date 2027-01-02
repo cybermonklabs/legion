@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"runtime"
 	"slices"
@@ -436,6 +437,12 @@ var dialedConns sync.Map
 
 func markDialed(conn *nats.Conn, dial *Client) {
 	key := weak.Make(conn)
+	dial.connectedURL = func() string {
+		if live := key.Value(); live != nil {
+			return live.ConnectedUrl()
+		}
+		return ""
+	}
 	if _, kept := dialedConns.LoadOrStore(key, dial); !kept {
 		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { dialedConns.Delete(key) }, key)
 	}
@@ -455,7 +462,7 @@ func ownSettingsOf(conn *nats.Conn) *Client {
 	if _, ours := conn.Opts.CustomDialer.(*severableDialer); ours {
 		return nil
 	}
-	return &Client{dialsAs: func(ctx context.Context, own nats.Option) (*nats.Conn, error) {
+	return &Client{connectedURL: conn.ConnectedUrl, dialsAs: func(ctx context.Context, own nats.Option) (*nats.Conn, error) {
 		return connectAs(ctx, settingsOf(&conn.Opts), own)
 	}}
 }
@@ -938,12 +945,151 @@ func flushedRefusal(ctx context.Context, owner *Client, nc *nats.Conn) error {
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
 
+var (
+	errLoginUnrecorded = errors.New("bus: the connection logs in with a credential callback whose answer the bus did not record, so a connection for a definite answer could log in as another user")
+	errLoginChanged    = errors.New("bus: the credential callback now gives another login than the connection gave, so a connection for a definite answer would log in as another user")
+	errLoginUnplaced   = errors.New("bus: the connection's servers carry more than one login and the connection is not connected, so no connection for a definite answer can log in as it did")
+)
+
+type loginRecord struct {
+	mu                  sync.Mutex
+	user, token, jwt    string
+	users, tokens, jwts bool
+}
+
+func (r *loginRecord) recording(o *nats.Options) error {
+	if r == nil {
+		return nil
+	}
+	if ask := o.UserInfo; ask != nil {
+		o.UserInfo = func() (string, string) {
+			user, password := ask()
+			r.mu.Lock()
+			r.user, r.users = user, true
+			r.mu.Unlock()
+			return user, password
+		}
+	}
+	if ask := o.TokenHandler; ask != nil {
+		o.TokenHandler = func() string {
+			token := ask()
+			r.mu.Lock()
+			r.token, r.tokens = token, true
+			r.mu.Unlock()
+			return token
+		}
+	}
+	if ask := o.UserJWT; ask != nil {
+		o.UserJWT = func() (string, error) {
+			jwt, err := ask()
+			if err == nil {
+				r.mu.Lock()
+				r.jwt, r.jwts = jwt, true
+				r.mu.Unlock()
+			}
+			return jwt, err
+		}
+	}
+	return nil
+}
+
+func (r *loginRecord) present(o *nats.Options) error {
+	if o.UserInfo == nil && o.TokenHandler == nil && o.UserJWT == nil {
+		return nil
+	}
+	if r == nil {
+		return errLoginUnrecorded
+	}
+	r.mu.Lock()
+	user, users, token, tokens, jwt, jwts := r.user, r.users, r.token, r.tokens, r.jwt, r.jwts
+	r.mu.Unlock()
+	if ask := o.UserInfo; ask != nil {
+		name, password := ask()
+		if !users {
+			return errLoginUnrecorded
+		}
+		if name != user {
+			return errLoginChanged
+		}
+		o.UserInfo = func() (string, string) { return name, password }
+	}
+	if ask := o.TokenHandler; ask != nil {
+		now := ask()
+		if !tokens {
+			return errLoginUnrecorded
+		}
+		if now != token {
+			return errLoginChanged
+		}
+		o.TokenHandler = func() string { return now }
+	}
+	if ask := o.UserJWT; ask != nil {
+		now, err := ask()
+		if !jwts {
+			return errLoginUnrecorded
+		}
+		if err != nil || now != jwt {
+			return errLoginChanged
+		}
+		o.UserJWT = func() (string, error) { return now, nil }
+	}
+	return nil
+}
+
+func poolLogin(servers []string) (login string, one bool) {
+	logins := make(map[string]struct{}, 1)
+	for _, server := range servers {
+		server = strings.TrimSpace(server)
+		if server == "" {
+			continue
+		}
+		if !strings.Contains(server, "://") {
+			server = "nats://" + server
+		}
+		parsed, err := url.Parse(server)
+		if err != nil {
+			return "", false
+		}
+		login = parsed.User.String()
+		logins[login] = struct{}{}
+	}
+	return login, len(logins) <= 1
+}
+
+func (c *Client) definiteURL() string {
+	if c.connectedURL != nil {
+		return c.connectedURL()
+	}
+	if conn := c.Connection(); conn != nil {
+		return conn.ConnectedUrl()
+	}
+	return ""
+}
+
+func (c *Client) sameLogin(o *nats.Options) error {
+	login, one := poolLogin(append([]string{o.Url}, o.Servers...))
+	if !one {
+		connected := c.definiteURL()
+		if login, one = poolLogin([]string{connected}); connected == "" || !one {
+			return errLoginUnplaced
+		}
+		o.Url, o.Servers, o.NoRandomize, o.IgnoreDiscoveredServers = connected, nil, true, true
+	}
+	if login != "" {
+		o.UserInfo = nil
+	}
+	return c.logins.present(o)
+}
+
 func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, error) {
 	if c == nil || len(c.urls) == 0 && c.dialsAs == nil {
 		return nil, nil, errNoDefiniteDial
 	}
 	refused := make(chan error, 1)
 	own := func(o *nats.Options) error {
+		if err := c.sameLogin(o); err != nil {
+			return err
+		}
 		o.AllowReconnect = false
 		o.RetryOnFailedConnect = false
 		o.ClosedCB, o.DisconnectedCB, o.ConnectedCB, o.ReconnectedCB, o.DiscoveredServersCB, o.LameDuckModeHandler = nil, nil, nil, nil, nil, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -298,6 +299,134 @@ func TestAReadOnAConnectionNoClientOwnsIsSentAgainForItsDefiniteRefusal(t *testi
 				t.Fatalf("the refused read of %s says %v, want it to name %q", row.name, err, want)
 			}
 		})
+	}
+}
+
+func TestARepeatForADefiniteRefusalLogsInAsItsConnectionDid(t *testing.T) {
+	t.Parallel()
+	const subject = "logins.asked"
+	refused, allowed := loginGrants(subject)
+	for name, dial := range map[string]func(servers []string) (*nats.Conn, error){
+		"a connection the caller dialed": func(servers []string) (*nats.Conn, error) {
+			return nats.Connect(strings.Join(servers, ","), nats.DontRandomize(), nats.NoReconnect())
+		},
+		"a connection the bus dialed": func(servers []string) (*nats.Conn, error) {
+			return Dial("pool-login", servers, noEnvironment)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := testnats.StartGranted(t, testnats.GrantedUser{User: "refused", Password: "refused", Grant: refused})
+			conn, err := dial([]string{loginURL(t, server.URL(), "allowed"), loginURL(t, server.URL(), "refused")})
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			if user := loginOf(t, conn.ConnectedUrl()); user != "refused" {
+				t.Fatalf("the connection logged in as %q, want refused, the one user of its servers that the server knew", user)
+			}
+			server.Regrant(t, testnats.GrantedUser{User: "refused", Password: "refused", Grant: refused}, testnats.GrantedUser{User: "allowed", Password: "allowed", Grant: allowed})
+			answerOn(t, server.AdminURL, subject)
+			_, err = RequestConfirmedOnConn(testwait.Context(t), conn, subject, nil)
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("the request that the connection's user may not send says %v, want ErrPublishDenied from a repeat that logs in as the connection did, not the answer to a repeat as the other user of its servers", err)
+			}
+			if want := `Permissions Violation for Publish to "` + subject + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused request says %v, want it to name %q", err, want)
+			}
+		})
+	}
+}
+
+func TestARepeatForADefiniteRefusalKeepsTheLoginItsConnectionGave(t *testing.T) {
+	t.Parallel()
+	const subject = "logins.asked"
+	refused, allowed := loginGrants(subject)
+	for _, row := range []struct {
+		name    string
+		dialed  bool
+		changed bool
+	}{
+		{"a connection the caller dialed whose callback now gives another user", false, true},
+		{"a connection the bus dialed whose callback now gives another user", true, true},
+		{"a connection the bus dialed whose callback still gives its user", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := testnats.StartGranted(t, testnats.GrantedUser{User: "refused", Password: "refused", Grant: refused},
+				testnats.GrantedUser{User: "allowed", Password: "allowed", Grant: allowed})
+			var user atomic.Pointer[string]
+			first := "refused"
+			user.Store(&first)
+			login := nats.UserInfoHandler(func() (string, string) {
+				name := *user.Load()
+				return name, name
+			})
+			dial := func() (*nats.Conn, error) { return nats.Connect(server.URL(), login, nats.NoReconnect()) }
+			if row.dialed {
+				dial = func() (*nats.Conn, error) {
+					return Dial("callback-login", []string{server.URL()}, noEnvironment, WithCredential(login, nil))
+				}
+			}
+			conn, err := dial()
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			answerOn(t, server.AdminURL, subject)
+			if row.changed {
+				next := "allowed"
+				user.Store(&next)
+			}
+			_, err = RequestConfirmedOnConn(testwait.Context(t), conn, subject, nil)
+			if !row.changed {
+				if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+					t.Fatalf("the request that the connection's user may not send says %v, want ErrPublishDenied from a repeat with the login the connection gave", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnanswered) {
+				t.Fatalf("the request that the connection's user may not send says %v, want ErrPublishUncertain: a repeat would log in as the user the callback gives now, so no repeat can give the verdict", err)
+			}
+		})
+	}
+}
+
+func loginGrants(subject string) (refused, allowed testnats.Grant) {
+	everything := testnats.GrantRules{Allow: []string{">"}}
+	refused = testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"_INBOX.>"}}, Subscribe: everything}
+	allowed = testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"_INBOX.>", subject}}, Subscribe: everything}
+	return refused, allowed
+}
+
+func loginURL(t *testing.T, server, user string) string {
+	t.Helper()
+	login, err := url.Parse(server)
+	if err != nil {
+		t.Fatalf("parse the server's URL %s: %v", server, err)
+	}
+	login.User = url.UserPassword(user, user)
+	return login.String()
+}
+
+func loginOf(t *testing.T, server string) string {
+	t.Helper()
+	parsed, err := url.Parse(server)
+	if err != nil {
+		t.Fatalf("parse the connected URL: %v", err)
+	}
+	return parsed.User.Username()
+}
+
+func answerOn(t *testing.T, admin, subject string) {
+	t.Helper()
+	responder := testnats.Connect(t, admin)
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond([]byte("answered")) }); err != nil {
+		t.Fatalf("answer %s: %v", subject, err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatalf("flush the answer's subscription: %v", err)
 	}
 }
 

@@ -404,6 +404,8 @@ type Client struct {
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	dialsAs                     func(ctx context.Context, own nats.Option) (*nats.Conn, error)
+	connectedURL                func() string
+	logins                      *loginRecord
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
@@ -611,12 +613,13 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
+		logins := new(loginRecord)
+		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first, logins.recording), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
 		if err == nil && operatorMade {
 			markOperatorMade(conn, ownStores{})
 		}
 		if err == nil {
-			markDialed(conn, &Client{name: name, urls: dialled, logger: opts.logger, connectionSettings: settings, dialer: dialer, dialClock: opts.dialClock, reconnectErrClock: opts.reconnectErrClock})
+			markDialed(conn, &Client{name: name, urls: dialled, logger: opts.logger, connectionSettings: settings, logins: logins, dialer: dialer, dialClock: opts.dialClock, reconnectErrClock: opts.reconnectErrClock})
 		}
 		return conn, err
 	}
@@ -742,6 +745,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		urls:                        urls,
 		name:                        connectionName(opts.name),
 		connectionSettings:          settings,
+		logins:                      new(loginRecord),
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
@@ -795,7 +799,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	callbacks := c.callbacks()
 	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
+		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first, c.logins.recording), dialer, callbacks, c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -2106,7 +2110,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 
-		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
+		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, allOf(c.connectionSettings, c.logins.recording), c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
 		if err != nil {
 			return c.lostIfClosed(err, conn, true)
 		}
