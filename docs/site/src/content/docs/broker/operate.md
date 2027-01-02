@@ -492,8 +492,18 @@ either: its connections stay until their logins end, 10 minutes at most.
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
-**To end one pod, or a Google service account's tokens**, the operator's entry of
-`BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
+**To end one pod, or a Google service account's tokens**, run `envoy-admin hub end` with the platform
+token of the operator's entry of `BROKER_NATS_SERVICES`:
+
+```sh
+envoy-admin hub end --pod <metadata.uid> --reason '<why>' \
+  --cipher-url https://<the broker> --token-file <the operator's token>
+```
+
+`--account google:<email>` in place of `--pod` ends the tokens of an account. The last line says `out` once
+both halves of the end stand, and else which half is missing and what to do. [The command's guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/hub-end.md)
+has each answer. Send it to a broker that cuts connections. The command sends `POST /v1/nats/ends`, which
+takes one of these bodies:
 
 | Body | What ends |
 | --- | --- |

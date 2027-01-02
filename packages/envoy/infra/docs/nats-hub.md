@@ -851,7 +851,7 @@ A login of the operator or of the broker's own `connection-cut` entry lasts one 
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
 A right ends when a session's mail path changes or gets a new link, when a person loses access to a project, and when a token, a machine login, a person's sign-in or an agent's binding is revoked.
-The operator also ends a pod or a Google service account's tokens with `POST /v1/nats/ends`, at the hub and on every route of the broker.
+The operator also ends a pod or a Google service account's tokens with [`envoy-admin hub end`](../../deploy/hub-end.md), at the hub and on every route of the broker.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 

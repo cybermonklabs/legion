@@ -507,7 +507,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
 
-- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, moves a session to the native path and back, and compares the logs of two programs that judge the sign-ins at the hub.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, moves a session to the native path and back, compares the logs of two programs that judge the sign-ins at the hub, and ends a pod or an account at the broker and at the hub.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
@@ -6018,6 +6018,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other route uses that connection, so nothing stands in front of an end.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
+  `envoy-admin hub end` (`internal/hubend`) is the operator's command for it: it sends the end once to each address that its flags name, counts a half only where an answer proves it, and never calls an address that an answer names, since the operator's token goes along.
 
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.

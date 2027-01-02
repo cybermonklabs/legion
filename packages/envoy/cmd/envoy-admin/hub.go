@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/signinlog"
+	"github.com/sjawhar/envoy/internal/hubend"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const compareMargin = 30 * time.Second
@@ -31,13 +34,97 @@ Exit codes: 0 no difference, 1 a difference, 2 usage, a file that cannot be
 read or no time in common, 3 no difference, but too little was compared.
 `
 
-func hubCommand(args []string, stdout, stderr io.Writer) int {
+const endUsage = `usage: envoy-admin hub end --pod <uid> [flags]
+       envoy-admin hub end --account google:<email> [flags]
+  --pod <uid>           The pod that ends for ever, by its metadata.uid.
+  --account <account>   The Google service account whose tokens end, each one
+                        that was made up to now.
+  --reason <why>        Why, which is stored with the end (required).
+  --cipher-url <url>    The secrets broker that signs connections in at the hub
+                        (required). Not one that does not cut connections, such
+                        as cipherd: it answers cut_off.
+  --login-url <url>     The login of the hub, where the stack has it as a
+                        program of its own. Its port has no TLS, so name what
+                        stands in front of it with https, or forward the port
+                        to this machine and name http://127.0.0.1:<port>.
+  --token-file <path>   The operator's platform identity token (required). It
+                        goes to these two addresses and nowhere else.
+
+The end is stored in two halves, for the routes of the broker and for the hub.
+The last line says "out" only where an answer proves each of them. The command
+sends the end once to each address, and you send it again.
+Repeat the end of an account within two hours at most: a later one also ends
+the tokens that were made in between. An ended pod goes on running, so delete
+it too.
+Exit codes: 0 out, 1 not out and the same command does not help, 2 usage,
+75 not out yet.
+`
+
+func hubCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "compare":
+			return hubCompare(args[1:], stdout, stderr)
+		case "end":
+			return hubEnd(ctx, args[1:], stdout, stderr)
+		}
+	}
+	fmt.Fprintf(stderr, "envoy-admin: name the hub command compare or end\n%s", usage)
+	return hubend.ExitUsage
+}
+
+func hubEnd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	wrong := func(message string) int {
+		fmt.Fprintf(stderr, "envoy-admin: %s\n%s", message, endUsage)
+		return hubend.ExitUsage
+	}
+	flags := flag.NewFlagSet("envoy-admin hub end", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var end hubend.End
+	var at hubend.Programs
+	var tokenFile string
+	flags.StringVar(&end.PodUID, "pod", "", "the pod that ends")
+	flags.StringVar(&end.Account, "account", "", "the account whose tokens end")
+	flags.StringVar(&end.Reason, "reason", "", "why")
+	flags.StringVar(&at.Cipher, "cipher-url", "", "the secrets broker's URL")
+	flags.StringVar(&at.Login, "login-url", "", "the login program's URL")
+	flags.StringVar(&tokenFile, "token-file", "", "the operator's token file")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stdout, endUsage)
+			return hubend.ExitOut
+		}
+		return wrong("a flag or its value cannot be read")
+	}
+	switch {
+	case flags.NArg() > 0:
+		return wrong("nothing stands beside the flags")
+	case (end.PodUID == "") == (end.Account == ""):
+		return wrong("--pod or --account is required, and not both")
+	case strings.TrimSpace(end.Reason) == "" || at.Cipher == "" || tokenFile == "":
+		return wrong("--reason, --cipher-url and --token-file are required")
+	}
+	if err := hubend.CheckAddress(at.Cipher); err != nil {
+		return wrong("--cipher-url: " + err.Error())
+	}
+	if at.Login != "" {
+		if err := hubend.CheckAddress(at.Login); err != nil {
+			return wrong("--login-url: " + err.Error())
+		}
+	}
+	token := natscred.ServiceFile(tokenFile, "--token-file")
+	if _, err := token.Read(); err != nil {
+		return wrong(err.Error())
+	}
+	text, code := hubend.Run(ctx, end, at, token).Told(end, at)
+	fmt.Fprint(stdout, text)
+	return code
+}
+
+func hubCompare(args []string, stdout, stderr io.Writer) int {
 	wrong := func(message string) int {
 		fmt.Fprintf(stderr, "envoy-admin: %s\n%s", message, compareUsage)
 		return signinlog.ExitUnread
-	}
-	if len(args) == 0 || args[0] != "compare" {
-		return wrong("name the hub command compare")
 	}
 	flags := flag.NewFlagSet("envoy-admin hub compare", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -45,7 +132,7 @@ func hubCommand(args []string, stdout, stderr io.Writer) int {
 	judgeFile := flags.String("judge", "", "the log of envoy-login")
 	paths := flags.String("paths", "legacy,native", "the paths that the stack lets sessions in on")
 	expectFile := flags.String("expect", "", "more names that have to sign in")
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, compareUsage)
 			return signinlog.ExitSame
