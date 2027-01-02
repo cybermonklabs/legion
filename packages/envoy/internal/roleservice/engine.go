@@ -30,15 +30,16 @@ type Options struct {
 	PassEvery time.Duration
 }
 
-// Engine answers calls from the stores of one connection. Any number of engines can work on the same
-// stores at one time.
+// Engine answers calls from one Stores, and writes to none of them once Stands says no. Any number of engines can work
+// on the same stores at one time.
 type Engine struct {
 	stores  Stores
 	now     func() time.Time
 	logger  *slog.Logger
 	signals *Signals
 	charge  func(session string) time.Duration
-	groups  *groups
+	groups  *kept[Groups]
+	clock   *kept[time.Time]
 	mail    *rolemailbox.Box
 	wake    wakeSecret
 
@@ -47,9 +48,11 @@ type Engine struct {
 
 // New is an engine on these stores.
 func New(stores Stores, options Options) *Engine {
+	stores = whileTheyStand(stores)
 	return &Engine{
 		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals, charge: options.Charge,
-		groups: newGroups(stores.Groups, options.Now),
+		groups: keptGroups(stores, options.Now),
+		clock:  keptTime(stores.LeasesTime, options.Now),
 		mail:   newMail(stores, options),
 
 		passEvery: cmp.Or(options.PassEvery, passEvery),
@@ -85,7 +88,7 @@ func (e *Engine) public(ctx context.Context) rolelease.Public {
 }
 
 func (e *Engine) later(ctx context.Context, call, role string, err error) uint64 {
-	if !errors.Is(err, ErrListenerServes) && !errors.Is(err, errMoving) {
+	if !errors.Is(err, ErrListenerServes) && !errors.Is(err, errMoving) && !errors.Is(err, ErrAway) {
 		e.logger.ErrorContext(ctx, "role call not decided", "call", call, "role", role, "error", err)
 	}
 	wait := rolelease.RetryAfter
