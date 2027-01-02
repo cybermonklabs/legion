@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func shipAsk(blockID string) string {
@@ -351,183 +352,186 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
-	for _, path := range []struct {
-		name    string
-		guarded bool
-		table   bool
-	}{
-		{name: "unguarded"},
-		{name: "guarded", guarded: true},
-		{name: "guarded_table_prevalidation", guarded: true, table: true},
-	} {
-		t.Run(path.name, func(t *testing.T) {
-			for _, operation := range []string{"insert", "move", "later_pointer", "requirement", "inside_reading"} {
-				t.Run(operation, func(t *testing.T) {
-					for _, valid := range []bool{false, true} {
-						name, target := "missing_pointer", "missing"
-						if valid {
-							name, target = "held_pointer", "r13"
+	requireRetriedBatchesJudgedByTheStore(t, false, false)
+}
+
+func TestPlacementAdviceChecksEveryRetriedGuardedBatchAgainstTheStore(t *testing.T) {
+	t.Parallel()
+	requireRetriedBatchesJudgedByTheStore(t, true, false)
+}
+
+func TestPlacementAdviceChecksEveryRetriedGuardedTableBatchAgainstTheStore(t *testing.T) {
+	t.Parallel()
+	requireRetriedBatchesJudgedByTheStore(t, true, true)
+}
+
+func requireRetriedBatchesJudgedByTheStore(t *testing.T, guarded, table bool) {
+	t.Helper()
+	for _, operation := range []string{"insert", "move", "later_pointer", "requirement", "inside_reading"} {
+		t.Run(operation, func(t *testing.T) {
+			for _, valid := range []bool{false, true} {
+				name, target := "missing_pointer", "missing"
+				if valid {
+					name, target = "held_pointer", "r13"
+				}
+				t.Run(name, func(t *testing.T) {
+					for _, anchor := range []struct{ field, id string }{
+						{field: "before", id: "r1"},
+						{field: "after", id: "d1"},
+					} {
+						if operation == "requirement" && anchor.field == "before" ||
+							operation == "inside_reading" && anchor.field == "before" {
+							continue
 						}
-						t.Run(name, func(t *testing.T) {
-							for _, anchor := range []struct{ field, id string }{
-								{field: "before", id: "r1"},
-								{field: "after", id: "d1"},
-							} {
-								if operation == "requirement" && anchor.field == "before" ||
-									operation == "inside_reading" && anchor.field == "before" {
-									continue
+						t.Run(anchor.field, func(t *testing.T) {
+							service, _ := newTestService(t)
+							service.settle = time.Hour
+							document := createIssueDocument(t, service.store, 2, "# Initial")
+							ctx := context.Background()
+							if _, err := service.store.Pool.Exec(ctx, `
+								update artifacts set slug = 'spec', is_primary = true where id = $1;
+							`, document); err != nil {
+								t.Fatal(err)
+							}
+							const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
+								"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
+							markdown := spec
+							if table {
+								markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+							}
+							seedServiceText(t, service, document, markdown)
+							settleCurrentGeneration(t, service, document)
+							prior := liveTree(t, service, document)
+							stored, err := service.storedTree(ctx, document)
+							if err != nil {
+								t.Fatal(err)
+							}
+							var updates int
+							if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
+								t.Fatal(err)
+							}
+							unchanged := func(t *testing.T) {
+								t.Helper()
+								after, err := service.storedTree(ctx, document)
+								if err != nil || !after.Equal(stored) || !liveTree(t, service, document).Equal(prior) {
+									t.Fatalf("a refused batch changed the live or stored document: %v", err)
 								}
-								t.Run(anchor.field, func(t *testing.T) {
-									service, _ := newTestService(t)
-									service.settle = time.Hour
-									document := createIssueDocument(t, service.store, 2, "# Initial")
-									ctx := context.Background()
-									if _, err := service.store.Pool.Exec(ctx, `
-										update artifacts set slug = 'spec', is_primary = true where id = $1;
-									`, document); err != nil {
-										t.Fatal(err)
-									}
-									const spec = ":::requirement{#r13}\nThe read succeeds.\n:::\n\n" +
-										"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#r1}\nThe agent reads it as Friday.\n:::\n::::\n\nRepeated.\n\nRepeated.\n"
-									markdown := spec
-									if path.table {
-										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
-									}
-									seedServiceText(t, service, document, markdown)
-									settleCurrentGeneration(t, service, document)
-									prior := liveTree(t, service, document)
-									stored, err := service.storedTree(ctx, document)
-									if err != nil {
-										t.Fatal(err)
-									}
-									var updates int
-									if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
-										t.Fatal(err)
-									}
-									unchanged := func(t *testing.T) {
-										t.Helper()
-										after, err := service.storedTree(ctx, document)
-										if err != nil || !after.Equal(stored) || !liveTree(t, service, document).Equal(prior) {
-											t.Fatalf("a refused batch changed the live or stored document: %v", err)
-										}
-										var count int
-										if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&count); err != nil || count != updates {
-											t.Fatalf("a refused batch changed update count %d to %d: %v", updates, count, err)
-										}
-									}
-									check := fmt.Sprintf(":::check{#k9 serves=\"dispatch://DOC-2/spec#b-%s\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::", target)
-									first := 0
-									ops := []model.EditOp{{Op: "insert", After: "Repeated.", Occurrence: &first, Markdown: "Tentative batch context."}}
-									if path.table {
-										ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[0].ID(), Index: []byte("1")})
-									}
-									index := len(ops)
-									switch operation {
-									case "move":
-										ops = append(ops, model.EditOp{Op: "insert", After: "end", Markdown: check})
-										index = len(ops)
-										ops = append(ops, model.EditOp{Op: "move", Block: "k9", After: "block:r1"})
-									case "later_pointer":
-										second := 1
-										ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "Lands ahead."},
-											model.EditOp{Op: "insert", After: "Repeated.", Occurrence: &second, Markdown: check})
-									case "requirement":
-										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The read succeeds."), Markdown: check})
-									case "inside_reading":
-										ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The agent reads it as Friday."), Markdown: check})
-									default:
-										ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: check})
-									}
-									var precondition *model.EditPrecondition
-									if path.guarded {
-										precondition = liveDocumentToken(t, service, document)
-									}
-									actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-									_, err = joinedApplyOps(service, document, ops, actor, precondition)
-									var placement *ErrInsertDoesNotFit
-									if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
-										t.Fatalf("the original batch lost its placement refusal or index %d: %v", index, err)
-									}
-									unchanged(t)
-									offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
-									if valid {
-										want := 2
-										if operation == "requirement" || operation == "inside_reading" {
-											want = 1
-										}
-										if len(offered) != want {
-											t.Fatalf("valid pointer lost its %d usable anchors: %v", want, err)
-										}
-									} else if len(offered) != 0 || !strings.Contains(err.Error(), "block pointer refused") {
-										t.Fatalf("invalid pointer received placement advice or lost its cause: %v", err)
-									}
-									id := anchor.id
-									if operation == "requirement" {
-										id = "r13"
-									}
-									if valid && !strings.Contains(err.Error(), fmt.Sprintf("(%s: %q)", anchor.field, "block:"+id)) {
-										t.Fatalf("the refusal did not offer the retry being tested: %v", err)
-									}
-									retry := slices.Clone(ops)
-									retry[index].Before, retry[index].After = "", ""
-									if anchor.field == "before" {
-										retry[index].Before = "block:" + id
-									} else {
-										retry[index].After = "block:" + id
-									}
-									_, err = joinedApplyOps(service, document, retry, actor, precondition)
-									if !valid {
-										if !errors.Is(err, pmdoc.ErrBlockPointer) {
-											t.Fatalf("the direct retry lost the pointer refusal: %v", err)
-										}
-										unchanged(t)
-										return
-									}
-									if err != nil {
-										t.Fatalf("the identical full batch at its offered anchor was refused: %v", err)
-									}
-									after, err := service.storedTree(ctx, document)
-									if err != nil {
-										t.Fatal(err)
-									}
-									held := blockByID(after, "k9")
-									if held == nil || held.Type != "check" || !strings.Contains(pmdoc.TextContent(after), "Tentative batch context.") {
-										t.Fatal("the admitted retry did not store its check and earlier operation")
-									}
-									repeated := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "Repeated." })
-									if repeated < 0 || repeated+1 >= len(after.Children) || pmdoc.TextContent(after.Children[repeated+1]) != "Tentative batch context." {
-										t.Fatal("the admitted retry lost the earlier operation's occurrence")
-									}
-									if operation == "later_pointer" {
-										last := len(after.Children) - 1
-										if last < 1 || after.Children[last].ID() != "k9" || pmdoc.TextContent(after.Children[last-1]) != "Repeated." {
-											t.Fatal("the admitted retry lost the later operation's occurrence or order")
-										}
-									}
-									decision := blockByID(after, "d1")
-									if anchor.field == "before" {
-										wanted := "k9"
-										if operation == "later_pointer" {
-											wanted = blockIDOfText(t, after, "Lands ahead.")
-										}
-										if decision == nil || len(decision.Children) != 3 || decision.Children[1].ID() != wanted ||
-											!slices.Equal(closingReadings(decision), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
-											t.Fatal("the admitted retry did not store its block ahead of r1")
-										}
-									} else {
-										at := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return block.ID() == id })
-										wanted := "k9"
-										if operation == "later_pointer" {
-											wanted = blockIDOfText(t, after, "Lands ahead.")
-										}
-										if at < 0 || at+1 >= len(after.Children) || after.Children[at+1].ID() != wanted {
-											t.Fatal("the admitted holder retry did not store its block beside the holder")
-										}
-									}
-									if path.table && pmdoc.TextContent(after.Children[0]) == pmdoc.TextContent(prior.Children[0]) {
-										t.Fatal("the admitted retry did not store its table deletion")
-									}
-								})
+								var count int
+								if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&count); err != nil || count != updates {
+									t.Fatalf("a refused batch changed update count %d to %d: %v", updates, count, err)
+								}
+							}
+							check := fmt.Sprintf(":::check{#k9 serves=\"dispatch://DOC-2/spec#b-%s\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::", target)
+							first := 0
+							ops := []model.EditOp{{Op: "insert", After: "Repeated.", Occurrence: &first, Markdown: "Tentative batch context."}}
+							if table {
+								ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[0].ID(), Index: []byte("1")})
+							}
+							index := len(ops)
+							switch operation {
+							case "move":
+								ops = append(ops, model.EditOp{Op: "insert", After: "end", Markdown: check})
+								index = len(ops)
+								ops = append(ops, model.EditOp{Op: "move", Block: "k9", After: "block:r1"})
+							case "later_pointer":
+								second := 1
+								ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "Lands ahead."},
+									model.EditOp{Op: "insert", After: "Repeated.", Occurrence: &second, Markdown: check})
+							case "requirement":
+								ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The read succeeds."), Markdown: check})
+							case "inside_reading":
+								ops = append(ops, model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, prior, "The agent reads it as Friday."), Markdown: check})
+							default:
+								ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: check})
+							}
+							var precondition *model.EditPrecondition
+							if guarded {
+								precondition = liveDocumentToken(t, service, document)
+							}
+							actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+							_, err = joinedApplyOps(service, document, ops, actor, precondition)
+							var placement *ErrInsertDoesNotFit
+							if !errors.As(err, &placement) || !strings.Contains(err.Error(), fmt.Sprintf("operation %d:", index)) {
+								t.Fatalf("the original batch lost its placement refusal or index %d: %v", index, err)
+							}
+							unchanged(t)
+							offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
+							if valid {
+								want := 2
+								if operation == "requirement" || operation == "inside_reading" {
+									want = 1
+								}
+								if len(offered) != want {
+									t.Fatalf("valid pointer lost its %d usable anchors: %v", want, err)
+								}
+							} else if len(offered) != 0 || !strings.Contains(err.Error(), "block pointer refused") {
+								t.Fatalf("invalid pointer received placement advice or lost its cause: %v", err)
+							}
+							id := anchor.id
+							if operation == "requirement" {
+								id = "r13"
+							}
+							if valid && !strings.Contains(err.Error(), fmt.Sprintf("(%s: %q)", anchor.field, "block:"+id)) {
+								t.Fatalf("the refusal did not offer the retry being tested: %v", err)
+							}
+							retry := slices.Clone(ops)
+							retry[index].Before, retry[index].After = "", ""
+							if anchor.field == "before" {
+								retry[index].Before = "block:" + id
+							} else {
+								retry[index].After = "block:" + id
+							}
+							_, err = joinedApplyOps(service, document, retry, actor, precondition)
+							if !valid {
+								if !errors.Is(err, pmdoc.ErrBlockPointer) {
+									t.Fatalf("the direct retry lost the pointer refusal: %v", err)
+								}
+								unchanged(t)
+								return
+							}
+							if err != nil {
+								t.Fatalf("the identical full batch at its offered anchor was refused: %v", err)
+							}
+							after, err := service.storedTree(ctx, document)
+							if err != nil {
+								t.Fatal(err)
+							}
+							held := blockByID(after, "k9")
+							if held == nil || held.Type != "check" || !strings.Contains(pmdoc.TextContent(after), "Tentative batch context.") {
+								t.Fatal("the admitted retry did not store its check and earlier operation")
+							}
+							repeated := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "Repeated." })
+							if repeated < 0 || repeated+1 >= len(after.Children) || pmdoc.TextContent(after.Children[repeated+1]) != "Tentative batch context." {
+								t.Fatal("the admitted retry lost the earlier operation's occurrence")
+							}
+							if operation == "later_pointer" {
+								last := len(after.Children) - 1
+								if last < 1 || after.Children[last].ID() != "k9" || pmdoc.TextContent(after.Children[last-1]) != "Repeated." {
+									t.Fatal("the admitted retry lost the later operation's occurrence or order")
+								}
+							}
+							decision := blockByID(after, "d1")
+							if anchor.field == "before" {
+								wanted := "k9"
+								if operation == "later_pointer" {
+									wanted = blockIDOfText(t, after, "Lands ahead.")
+								}
+								if decision == nil || len(decision.Children) != 3 || decision.Children[1].ID() != wanted ||
+									!slices.Equal(closingReadings(decision), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
+									t.Fatal("the admitted retry did not store its block ahead of r1")
+								}
+							} else {
+								at := slices.IndexFunc(after.Children, func(block *pmdoc.Node) bool { return block.ID() == id })
+								wanted := "k9"
+								if operation == "later_pointer" {
+									wanted = blockIDOfText(t, after, "Lands ahead.")
+								}
+								if at < 0 || at+1 >= len(after.Children) || after.Children[at+1].ID() != wanted {
+									t.Fatal("the admitted holder retry did not store its block beside the holder")
+								}
+							}
+							if table && pmdoc.TextContent(after.Children[0]) == pmdoc.TextContent(prior.Children[0]) {
+								t.Fatal("the admitted retry did not store its table deletion")
 							}
 						})
 					}
@@ -554,9 +558,9 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
 				{Op: "insert", After: "block:r1", Markdown: fragment}}
 			var wrapped error
 			err := joinedWrite(service, func(ctx context.Context) error {
-				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+				return service.applyLive(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-						_, err := applyBatch(validatedBatchTree(current), ops, nil, "", notInTransaction)
+						_, err := applyBatch(validatedBatchTree(current), ops, nil, notInTransaction)
 						wrapped = errors.Join(errors.New("batch context"), err)
 						return wrapped
 					})
@@ -1177,6 +1181,7 @@ func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock s
 func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	ctx := context.Background()
 	if tag, err := service.store.Pool.Exec(ctx, `
 		update asks set node_kind = null, node_address = null where block_artifact_id = $1 and block_id = 'ship'
@@ -1430,8 +1435,9 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
 		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
-		appended, err := service.events.Append(ctx, tx, documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
-			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID)))
+		resolved := documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
+			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID))
+		appended, err := service.events.Append(ctx, tx, resolved)
 		if err != nil {
 			return err
 		}

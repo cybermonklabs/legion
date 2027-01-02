@@ -149,7 +149,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...envoybustest.Connect
 		})
 	}
 	delivery := subscribedDelivery(holder.intake)
-	delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, delivery, &hook)
 	row.from = row.recorded.count()
 	stopped := make(chan struct{})
 	row.stopped = stopped
@@ -459,7 +459,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
@@ -566,21 +566,23 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 	go earlier.handBackOwn(msg, time.Hour)
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
+	if !earlier.handBacks.Begin(1) {
+		t.Fatal("control: the first delivery refused a hand-back before the stop")
+	}
+	landEarlier := sync.OnceFunc(earlier.handBacks.Done)
+	t.Cleanup(landEarlier)
 	durable.StopDelivering(cancelled())
 
-	earlier.mu.Lock()
-	unlockEarlier := sync.OnceFunc(earlier.mu.Unlock)
-	t.Cleanup(unlockEarlier)
 	releasePublish()
 	waitFor(t, durable.handBacksSettled, func() string {
 		return "control: no flush on the moving link confirmed the first delivery's hand-back once nats.go took it"
 	})
-	if !earlier.sealed || earlier.publishing != 1 || client.CarriesUnconfirmed() {
+	if !earlier.handBacks.Stopped() || earlier.handBacks.Running() == 0 || client.CarriesUnconfirmed() {
 		t.Fatalf("control: the first delivery is not sealed with its hand-back still counted as landing (sealed %v, publishing %d), or the connection carries a mark no flush confirmed (%v)",
-			earlier.sealed, earlier.publishing, client.CarriesUnconfirmed())
+			earlier.handBacks.Stopped(), earlier.handBacks.Running(), client.CarriesUnconfirmed())
 	}
 
 	relay.Freeze()
@@ -609,7 +611,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 
 	answered := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(answered) })
-	durable.tuning.beforeRelease.Store(&answer)
+	setBeforeRelease(t, durable.tuning, &answer)
 	relay.Move()
 	testwait.Receive(t, "a flush of the stop's finalizer to answer once the link moves", answered)
 	waitFor(t, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {
@@ -621,7 +623,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatalf("control: the holder's connection did not write the second filler into its socket: %v", err)
 	}
 	relay.AwaitParked(t)
-	unlockEarlier()
+	landEarlier()
 	waitFor(t, func() bool { return watchers() == 0 }, func() string {
 		return fmt.Sprintf("%d loss watchers still run after the first delivery's hand-back landed", watchers())
 	})

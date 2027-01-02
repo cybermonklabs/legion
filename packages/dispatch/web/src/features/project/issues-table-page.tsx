@@ -1,4 +1,5 @@
-import type { SortingState, Table } from "@tanstack/react-table";
+import { Chip } from "@legion/design/ui";
+import type { Table } from "@tanstack/react-table";
 import {
   type ReactNode,
   type RefObject,
@@ -8,23 +9,20 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import type { IssueSummary } from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { ColumnsMenu } from "../../components/ColumnsMenu";
+import { CONTROL } from "../../components/control-names";
 import {
   columnFilterChip,
   columnFilterPicks,
   type FilterChip,
 } from "../../components/filter-chips";
 import { ControlRow } from "../../components/list/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
   borderDefault,
-  surfaceBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -38,11 +36,10 @@ import {
   ISSUE_ROWS_WAIT,
   type Item,
   isDefaultStatus,
-  readUrl,
   runningIssueStatuses,
   UNCLAIMED_FACET,
-  writeUrl,
 } from "./issues-table-model";
+import { type IssuesAddress, issuesGrammar } from "./issues-table-view";
 
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
 
@@ -52,15 +49,17 @@ const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 const COUNT_SEGMENT_MIN = 24;
 
-const STRIP_BOX = `rounded-xl border p-3 ${borderDefault}`;
+const STRIP_BOX = `rounded-lg border p-3 ${borderDefault}`;
 
-const STRIP_COUNTS = `mb-2 h-7 truncate text-sm leading-7 ${textSecondaryOnCanvas}`;
+const STRIP_COUNTS = `mb-2 flex h-7 items-center ${textSecondaryOnCanvas}`;
 
-const STRIP_COUNT = `text-lg leading-none tabular-nums ${textPrimaryOnCanvas}`;
+const STRIP_COUNTS_LINE = "min-w-0 truncate text-sm";
+
+const STRIP_COUNT = `text-xl font-semibold tabular-nums ${textPrimaryOnCanvas}`;
 
 const STRIP_BAR = `h-11 rounded-md md:h-7 touch-floor:h-11 ${surfaceMutedBg}`;
 
-const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs leading-4 ${textSecondaryOnCanvas}`;
+const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs ${textSecondaryOnCanvas}`;
 
 const STRIP_LEGEND_NAMES =
   "col-start-1 row-start-1 flex min-w-0 flex-wrap content-start gap-x-3 md:flex-nowrap";
@@ -70,7 +69,7 @@ function StripLegendName({ copy, status }: { copy?: boolean; status: IssueStatus
   return (
     <li className="flex items-center gap-1 md:min-w-0">
       <span
-        className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
+        className={`size-3 shrink-0 rounded-xs border ${borderDefault} ${issueStatusScale[status]}`}
       />
       {copy === true ? (
         <span
@@ -99,11 +98,9 @@ export const STRIP_TEST_ID = "issues-table-status";
 export function IssueTableStatus({
   table,
   items,
-  epics,
 }: {
   table: Table<Item>;
   items: readonly Item[];
-  epics: readonly IssueSummary[];
 }): ReactNode {
   const statusColumn = table.getColumn("status");
   const statusPicks = (statusColumn?.getFilterValue() as string[] | undefined) ?? [];
@@ -132,21 +129,17 @@ export function IssueTableStatus({
     sizes.observe(names);
     return () => sizes.disconnect();
   }, []);
-  const epicWord = epics.length === 1 ? "epic" : "epics";
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p
         className={STRIP_COUNTS}
-        title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
+        title={`${queuedCount} in Legion's queue, ${runningCount} running`}
       >
-        <span className="mr-5">
-          <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
-        </span>
-        <span className="mr-5">
+        <span className={STRIP_COUNTS_LINE}>
+          <span className="mr-4">
+            <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
+          </span>
           <b className={STRIP_COUNT}>{runningCount}</b> running
-        </span>
-        <span>
-          <b className={STRIP_COUNT}>{epics.length}</b> {epicWord}
         </span>
       </p>
       {}
@@ -168,6 +161,7 @@ export function IssueTableStatus({
           const count = statusCounts.get(status) ?? 0;
           const on = statusPicks.length === 0 || statusPicks.includes(status);
           return (
+            // biome-ignore lint/plugin/native-control: a segment of a chart, as wide as its share of the issues
             <button
               aria-label={namesOverflow ? `${statusLabel(status)} ${count}` : undefined}
               className={`truncate text-left ${namesOverflow ? COUNT_SEGMENT : SEGMENT} ${issueStatusScale[status]} ${on ? "" : "opacity-30"}`}
@@ -221,7 +215,7 @@ export function IssueTableStatusWaiting({
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p aria-live={failed ? undefined : "polite"} className={STRIP_COUNTS} title={counts}>
-        {counts}
+        <span className={STRIP_COUNTS_LINE}>{counts}</span>
       </p>
       <div aria-hidden className={STRIP_BAR} />
       <div className={STRIP_LEGEND}>
@@ -237,15 +231,13 @@ export function IssueTableStatusWaiting({
 type ToolbarPanel = "flags" | "view";
 
 export function IssueTableToolbar({
-  defaultSorting,
+  address,
   selection,
-  stateKey,
   table,
   unclaimedUnchecked,
 }: {
-  defaultSorting?: SortingState;
+  address: IssuesAddress;
   selection?: FilterChip;
-  stateKey?: string;
   table: Table<Item>;
   unclaimedUnchecked: "refilling" | "unreachable" | undefined;
 }): ReactNode {
@@ -302,9 +294,13 @@ export function IssueTableToolbar({
     }
     return picks.length === 0 ? [] : [columnFilterChip(column, picks)];
   });
-  const ownFilters =
-    filters.length === 1 && filters[0]?.id === "status" && isDefaultStatus(filters[0].value);
-  const narrowed = !ownFilters || search !== "" || flags.needsYou || flags.unread;
+  const ownFilters = address.view === "done" ? [] : defaultView.filters;
+  const narrowed =
+    filters.length !== ownFilters.length ||
+    filters.some(({ id, value }) => id !== "status" || !isDefaultStatus(value)) ||
+    search !== "" ||
+    flags.needsYou ||
+    flags.unread;
   const chips: FilterChip[] = [
     ...(selection === undefined ? [] : [selection]),
     ...flagged,
@@ -312,17 +308,13 @@ export function IssueTableToolbar({
   ];
   const clearFilters = () =>
     update((current) => {
-      const next = writeUrl(
-        current,
-        {
-          ...readUrl(current, stateKey, defaultSorting),
-          filters: defaultView.filters,
-          search: "",
-          page: 0,
-        },
-        stateKey,
-        defaultSorting
-      );
+      const grammar = issuesGrammar(address);
+      const next = grammar.write(current, {
+        ...grammar.read(current),
+        filters: ownFilters,
+        search: "",
+        page: 0,
+      });
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;
     });
@@ -369,9 +361,13 @@ export function IssueTableToolbar({
           children: () => (
             <>
               <IssueFlagChips size="compact" />
-              <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
-                Unclaimed
-              </Chip>
+              <Chip
+                data-control={CONTROL.chip}
+                label="Unclaimed"
+                onClick={() => setUnclaimed(!unclaimed)}
+                selected={unclaimed}
+                size="compact"
+              />
             </>
           ),
           count: flagged.length + columned.length,
@@ -390,50 +386,40 @@ export function IssueTableSelection({
   marked,
   returnFocus,
   table,
-  epics,
   busy,
-  unansweredEpic,
   unread,
   startNext,
-  moveTo,
-  newEpic,
 }: {
   barRef: RefObject<HTMLElement | null>;
   marked: () => readonly Element[];
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
-  epics: readonly IssueSummary[];
   busy: boolean;
-  unansweredEpic: string | undefined;
   unread: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
-  moveTo: (keys: readonly string[], epic: string | null) => void;
-  newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
   const allIn = useContext(AllInContext);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
-  const [epic, setEpic] = useState("");
-  const [picking, setPicking] = useState(false);
-  const epicTitles = new Map(epics.map((option) => [option.key, option.title]));
   return (
     <SelectionBar
       barRef={barRef}
       count={selectedKeys.length}
       countAction={
-        allIn && selectedKeys.length < leafCount ? (
-          <StepButton onClick={() => table.toggleAllRowsSelected(true)} pending={busy}>
-            {`Select all ${leafCount} matching`}
-          </StepButton>
-        ) : undefined
+        allIn && selectedKeys.length < leafCount
+          ? {
+              label: `Select all ${leafCount} matching`,
+              pending: busy,
+              run: () => table.toggleAllRowsSelected(true),
+            }
+          : undefined
       }
       label="Selected issues"
       marked={marked}
       returnFocus={returnFocus}
       size="compact"
     >
-      {}
       <StepButton
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
@@ -443,55 +429,6 @@ export function IssueTableSelection({
       >
         {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
-      {}
-      <span className="flex min-w-0 max-w-full items-center gap-2">
-        <MultiSelect
-          ariaDisabled={busy}
-          emptyMessage={epics.length === 0 ? "No epics yet." : "No epic matches that."}
-          label="Move to epic"
-          mode="single"
-          onOpenChange={(next) => setPicking(next && !busy)}
-          onPick={(picked) => {
-            if (!busy) setEpic(picked);
-          }}
-          open={picking}
-          optionLabel={(key) => epicTitles.get(key)}
-          options={epics.map((option) => option.key)}
-          searchLabel="Search epics"
-          size="compact"
-          triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
-          value={epic === "" ? undefined : epic}
-        />
-        <StepButton
-          onClick={() => {
-            const into = epic;
-            setEpic("");
-            void moveTo(selectedKeys, into);
-          }}
-          pending={busy}
-          refused={!busy && epic === "" ? "Choose an epic first." : undefined}
-        >
-          Move
-        </StepButton>
-      </span>
-      <span className="flex flex-wrap items-center gap-2">
-        <StepButton onClick={() => void moveTo(selectedKeys, null)} pending={busy}>
-          Take out of epic
-        </StepButton>
-        {newEpic === undefined ? null : (
-          <StepButton
-            onClick={() => void newEpic(selectedKeys)}
-            pending={busy}
-            refused={
-              unansweredEpic === undefined
-                ? undefined
-                : `Dismiss the note about the epic “${unansweredEpic}” first.`
-            }
-          >
-            New epic from these
-          </StepButton>
-        )}
-      </span>
       <StepButton onClick={() => setSelection({})} pending={busy}>
         Clear selection
       </StepButton>

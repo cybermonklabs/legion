@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/infra/hubfile"
 )
 
 type Verdict int
@@ -42,6 +44,7 @@ type Pod struct {
 
 type Source interface {
 	Cluster(ctx context.Context) (Cluster, error)
+	Volumes(ctx context.Context) ([]string, error)
 	Pods(ctx context.Context) ([]Pod, error)
 	Monitor(ctx context.Context, pod, path string) ([]byte, error)
 	Log(ctx context.Context, pod string) ([]byte, error)
@@ -68,6 +71,20 @@ func sameCluster(recorded, read Cluster) error {
 	}
 	return fmt.Errorf("is the record taken through context %q of the cluster at %q, not through context %q of the cluster at %q, and with no CA "+
 		"certificate on one side or both the cluster is told by its context and server", recorded.Context, recorded.Server, read.Context, read.Server)
+}
+
+func refuseRestartedByStages(ctx context.Context, src Source, target Target) error {
+	volumes, err := src.Volumes(ctx)
+	if err != nil {
+		return fmt.Errorf("the volumes of the StatefulSet %s/%s could not be read: %w", target.Namespace, target.StatefulSet, err)
+	}
+	if !slices.Contains(volumes, hubfile.OwnVolume) {
+		return nil
+	}
+	return fmt.Errorf("the StatefulSet %s/%s has the volume %q, so its servers take each change of their file by a restart: each stage of "+
+		"routeAuthorization restarts every server, its log begins anew, and a record taken at env cannot be compared with it. Neither record nor "+
+		"check can judge such a hub, and this refusal says nothing of its route password (docs/nats-hub.md, Route authorization)",
+		target.Namespace, target.StatefulSet, hubfile.OwnVolume)
 }
 
 type Record struct {

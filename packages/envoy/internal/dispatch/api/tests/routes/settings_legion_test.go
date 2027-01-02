@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -112,7 +112,7 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 			{"user actor", "application/json", `{"actor":{"kind":"user","id":"legacy"}}`},
 			{"matching session", "application/json", `{"actor":{"kind":"session","id":"` + apitest.BrokerTestSession + `","origin":{"host":"forged-host"}}}`},
 			{"matching session unknown length", "application/json", `{"actor":{"kind":"session","id":"` + apitest.BrokerTestSession + `"}}`},
-			{"oversized legacy", "application/json", strings.Repeat("x", int(apiMoveCore.MaxJSONRequestBytesForTest)+1)},
+			{"oversized legacy", "application/json", strings.Repeat("x", int(apicore.MaxJSONRequestBytesForTest)+1)},
 			{"conflicting session", "application/json", `{"actor":{"kind":"session","id":"different-session"}}`},
 			{"no actor", "application/json", `{"legacy":"value"}`},
 			{"no body", "application/json", ""},
@@ -153,7 +153,7 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 
 func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
+	server := &api.ServerForTest{Server: &apicore.Server{}}
 	for _, tc := range []struct {
 		name string
 		body string
@@ -167,7 +167,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("key", "bad")
-			req = req.WithContext(context.WithValue(req.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apiMoveCore.ScopelessCredentialForTest}})))
+			req = req.WithContext(context.WithValue(req.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apicore.ScopelessCredentialForTest}})))
 			res := httptest.NewRecorder()
 			api.ServerDeleteLegionSettingForTest(server, res, req)
 			if res.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, res).Code != tc.code {
@@ -179,11 +179,11 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 
 func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(apiMoveCore.MaxJSONRequestBytesForTest)+1)))
+	server := &api.ServerForTest{Server: &apicore.Server{}}
+	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(apicore.MaxJSONRequestBytesForTest)+1)))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apiMoveCore.ScopelessCredentialForTest}})))
+	request = request.WithContext(context.WithValue(request.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: apicore.ScopelessCredentialForTest}})))
 	answer := httptest.NewRecorder()
 	api.ServerDeleteLegionSettingForTest(server, answer, request)
 	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
@@ -266,31 +266,6 @@ func TestLegionDaemonDeleteChunkedBodyWarningMatchesContent(t *testing.T) {
 	}
 }
 
-func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
-	// Not parallel: captureLog replaces the process-wide logger.
-	logged := apitest.CaptureLog(t)
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	for _, body := range []string{
-		`{"actor":"legacy"}`,
-		`{"actor":{"kind":"session","id":"bad\u0000id"}}`,
-	} {
-		before := len(logged.String())
-		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		request.SetPathValue("key", "bad")
-		request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
-		answer := httptest.NewRecorder()
-		api.ServerDeleteLegionSettingForTest(server, answer, request)
-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
-			t.Fatalf("legacy actor %s: status=%d body=%s, want it ignored before project validation", body, answer.Code, answer.Body.String())
-		}
-		log := logged.String()[before:]
-		if !strings.Contains(log, "ignored legacy daemon DELETE body") || !strings.Contains(log, "caller=alice") {
-			t.Fatalf("legacy actor warning = %q, want ignored actor and caller=alice", log)
-		}
-	}
-}
-
 type observedDeleteBody struct{ read bool }
 
 func (body *observedDeleteBody) Read([]byte) (int, error) {
@@ -302,7 +277,7 @@ func (*observedDeleteBody) Close() error { return nil }
 
 func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
+	server := &api.ServerForTest{Server: &apicore.Server{}}
 	for _, contentType := range []string{"text/plain", "application/json"} {
 		t.Run(contentType, func(t *testing.T) {
 			body := &observedDeleteBody{}
@@ -310,7 +285,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 			request.Body, request.ContentLength = body, 1
 			request.Header.Set("Content-Type", contentType)
 			request.SetPathValue("key", "bad")
-			request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
+			request = request.WithContext(context.WithValue(request.Context(), apicore.AdmittedCallerKeyForTest{}, *apicore.NewResolvedCallerForTest(apicore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})))
 			answer := httptest.NewRecorder()
 			api.ServerDeleteLegionSettingForTest(server, answer, request)
 			if body.read {
@@ -320,25 +295,6 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 				t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
 			}
 		})
-	}
-}
-
-func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
-	t.Parallel()
-	server := &api.ServerForTest{Server: &apiMoveCore.Server{}}
-	body := &observedDeleteBody{}
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", nil)
-	request.Body, request.ContentLength = body, 1
-	request.Header.Set("Content-Type", "application/json")
-	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), apiMoveCore.AdmittedCallerKeyForTest{}, *apiMoveCore.NewResolvedCallerForTest(apiMoveCore.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "proved", Credential: apiMoveCore.ScopelessCredentialForTest}})))
-	answer := httptest.NewRecorder()
-	api.ServerDeleteLegionSettingForTest(server, answer, request)
-	if !body.read {
-		t.Fatal("DELETE did not inspect the session-bound caller's body")
-	}
-	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
-		t.Fatalf("status=%d body=%s, want the request to reach project validation", answer.Code, answer.Body.String())
 	}
 }
 
@@ -386,8 +342,8 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	token := testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeSettings)
 	actor := map[string]string{"kind": "session", "id": "config-session"}
 
-	without := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee",
-		map[string]any{"assignee": "bob", "actor": actor}, token)
+	without := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG",
+		map[string]any{"default_assignee": "bob", "actor": actor}, token)
 	if without.Code != http.StatusOK {
 		t.Fatalf("default without query: status=%d body=%s", without.Code, without.Body.String())
 	}
@@ -402,21 +358,21 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	if got := readSession("settings.project_default_assignee.updated"); got != "" {
 		t.Fatalf("the body alone recorded session %q, want none", got)
 	}
-	with := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee?session=config-session",
-		map[string]any{"assignee": "alice", "actor": actor}, token)
+	with := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG?session=config-session",
+		map[string]any{"default_assignee": "alice", "actor": actor}, token)
 	if with.Code != http.StatusOK {
 		t.Fatalf("default with session: status=%d body=%s", with.Code, with.Body.String())
 	}
 	if got := readSession("settings.project_default_assignee.updated"); got != "config-session" {
 		t.Fatalf("default actor session = %q, want config-session", got)
 	}
-	on := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/proven-sessions",
-		map[string]any{"actor": actor}, token)
+	on := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG",
+		map[string]any{"proven_sessions": true, "actor": actor}, token)
 	if on.Code != http.StatusOK {
 		t.Fatalf("turn on: status=%d body=%s", on.Code, on.Body.String())
 	}
-	off := apitest.AgentRequest(t, handler, http.MethodDelete, "/api/v1/projects/CONFIG/proven-sessions?session=config-session",
-		map[string]any{"actor": actor}, token)
+	off := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/projects/CONFIG?session=config-session",
+		map[string]any{"proven_sessions": false, "actor": actor}, token)
 	if off.Code != http.StatusOK {
 		t.Fatalf("turn off: status=%d body=%s", off.Code, off.Body.String())
 	}
@@ -495,7 +451,7 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 				write.method, path, refused.Code, refused.Body.String())
 		}
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
-		if refusal.Code != apicode.OAuthScopeRequired.V1Name() || refused.Header().Get("WWW-Authenticate") != apiMoveCore.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+		if refusal.Code != apicode.OAuthScopeRequired.V1Name() || refused.Header().Get("WWW-Authenticate") != apicore.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("%s %s refusal = %+v under %q, want %s naming settings", write.method, path, refusal,
 				refused.Header().Get("WWW-Authenticate"), apicode.OAuthScopeRequired.V1Name())
 		}

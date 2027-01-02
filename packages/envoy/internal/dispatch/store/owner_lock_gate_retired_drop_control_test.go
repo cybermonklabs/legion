@@ -30,7 +30,7 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	if err := holder.QueryRow(ctx, `select 'public.owner_lock_legacy_mark'::regclass::oid`).Scan(&markerOID); err != nil {
 		t.Fatalf("read the marker relation before its DROP: %v", err)
 	}
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(BackendPID(holder))
 	type markerLock struct {
 		PID      int32
 		Mode     string
@@ -92,7 +92,7 @@ func TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldPID := int32(oldCall.Conn().PgConn().PID())
+	oldPID := int32(BackendPID(oldCall))
 	answered := make(chan error, 1)
 	callCtx, cancelCall := context.WithCancel(ctx)
 	callFinished := make(chan struct{})

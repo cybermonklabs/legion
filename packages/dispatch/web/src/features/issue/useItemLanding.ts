@@ -4,8 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
-import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
+import { useWholeRouteRead } from "../refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import {
+  askInDocument,
+  commentInDocument,
+  type DispatchReferenceRoute,
+  documentAddress,
+} from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
@@ -16,7 +22,7 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void; retrying: boolean };
+  | { kind: "unavailable"; retry: () => Promise<unknown>; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
@@ -63,7 +69,7 @@ export function useItemLanding(
         ? { kind: "missing" }
         : {
             kind: "unavailable",
-            retry: () => void resolution.refetch(),
+            retry: () => resolution.refetch(),
             retrying: resolution.isFetching,
           };
     }
@@ -74,28 +80,14 @@ export function useItemLanding(
   const resolved =
     route.kind === "comment"
       ? {
-          artifactID: comment.data?.comment.anchor?.artifact_id,
-          blockID: undefined,
+          inDocument: commentInDocument(comment.data?.comment),
           item: comment.data?.comment,
           query: comment,
         }
       : route.kind === "ask"
-        ? {
-            artifactID:
-              ask.data?.ask.anchor?.artifact_id ??
-              ask.data?.ask.block_artifact?.id ??
-              ask.data?.ask.approval?.artifact_id,
-            blockID: ask.data?.ask.block_id ?? undefined,
-            item: ask.data?.ask,
-            query: ask,
-          }
-        : {
-            artifactID: undefined,
-            blockID: undefined,
-            item: message.data?.message,
-            query: message,
-          };
-  const { artifactID, blockID, item, query } = resolved;
+        ? { inDocument: askInDocument(ask.data?.ask), item: ask.data?.ask, query: ask }
+        : { inDocument: undefined, item: message.data?.message, query: message };
+  const { inDocument, item, query } = resolved;
   if (query.isPending) {
     return { kind: "pending" };
   }
@@ -104,7 +96,7 @@ export function useItemLanding(
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
     return dead
       ? { kind: "missing" }
-      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
+      : { kind: "unavailable", retry: () => query.refetch(), retrying: query.isFetching };
   }
 
   if (item === undefined) {
@@ -119,22 +111,12 @@ export function useItemLanding(
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
-  if (route.kind === "message") {
-    return { kind: "turn" };
-  }
-
-  if (artifactID === undefined) {
+  if (inDocument === undefined) {
     return { kind: "turn" };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
-  const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
-  if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn" };
-  }
-  return {
-    kind: "redirect",
-    to: documentItemPath(artifact, { blockID, id: route.id, kind: route.kind }),
-  };
+  const to = documentAddress(inDocument, issue.artifacts);
+  return to === undefined ? { kind: "turn" } : { kind: "redirect", to };
 }

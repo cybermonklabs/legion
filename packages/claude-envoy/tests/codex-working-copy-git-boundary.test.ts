@@ -48,7 +48,9 @@ const native = process.env["LEGION_TEST_CODEX"]
 test("managed Codex working-copy keeps the retained checkout and trusts only the logical Git origin", async () => {
   const runfiles = process.env["TEST_SRCDIR"]
   if (runfiles === undefined || legionRunfile === undefined || native === undefined) {
-    throw new Error("the hosted fixture must declare the actual Legion and pinned Codex executables")
+    throw new Error(
+      "the hosted fixture must declare the actual Legion and pinned Codex executables",
+    )
   }
   const legion = resolve(runfiles, legionRunfile)
   const codex = resolve(native)
@@ -116,44 +118,98 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
   await writeFile(join(receiptDir, "synthetic-receipt"), "fixture receipt\n", { mode: 0o600 })
   await writeFile(bootFile, `${bootToken}\n`, { mode: 0o600 })
   await writeFile(marker, JSON.stringify({ threadId: parent, transcriptPath }), { mode: 0o600 })
-  await writeFile(join(codexHome, "config.toml"), [
-    'default_permissions = "legion_working_copy"',
-    '[features]',
-    'use_legacy_landlock = false',
-    '[permissions.legion_worker]',
-    'extends = ":workspace"',
-    '[permissions.legion_worker.network]',
-    'enabled = true',
-    '[permissions.legion_working_copy]',
-    'extends = "legion_worker"',
-    `filesystem = { ${JSON.stringify(privateDir)} = "deny", ${JSON.stringify(receiptDir)} = "deny", ${JSON.stringify(copyState)} = "read" }`,
-  ].join("\n"), { mode: 0o600 })
+  await writeFile(
+    join(codexHome, "config.toml"),
+    [
+      'default_permissions = "legion_working_copy"',
+      "[features]",
+      "use_legacy_landlock = false",
+      "[permissions.legion_worker]",
+      'extends = ":workspace"',
+      "[permissions.legion_worker.network]",
+      "enabled = true",
+      "[permissions.legion_working_copy]",
+      'extends = "legion_worker"',
+      `filesystem = { ${JSON.stringify(privateDir)} = "deny", ${JSON.stringify(receiptDir)} = "deny", ${JSON.stringify(copyState)} = "read" }`,
+    ].join("\n"),
+    { mode: 0o600 },
+  )
   const gitObserver = join(mockBin, "git")
-  await writeFile(gitObserver, [
-    "#!/bin/sh",
-    `if [ -r ${shellWord(sentinel)} ] || [ -r ${shellWord(join(receiptDir, "synthetic-receipt"))} ]; then`,
-    `  printf '%s\\n' readable >> ${shellWord(sandboxWitness)}`,
-    "else",
-    `  printf '%s\\n' masked >> ${shellWord(sandboxWitness)}`,
-    "fi",
-    `case "$1" in --git-dir=${shellWord(copyState)}/git-*)`,
-    `  if [ -w "\${1#--git-dir=}/config" ]; then printf '%s\\n' config-writable >> ${shellWord(sandboxWitness)}`,
-    `  else printf '%s\\n' config-read-only >> ${shellWord(sandboxWitness)}; fi ;;`,
-    "esac",
-    `exec ${shellWord(git)} "$@"`,
-  ].join("\n"), { mode: 0o700 })
-  await checked([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
-    "-keyout", privateKey, "-out", certificate], root, commandEnv)
-  await checked([git, "init", "--initial-branch=main", "--object-format=sha1", clone], root, commandEnv)
-  await checked([git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-C", clone,
-    "commit", "--allow-empty", "-m", "synthetic fixture"], root, commandEnv)
+  await writeFile(
+    gitObserver,
+    [
+      "#!/bin/sh",
+      `if [ -r ${shellWord(sentinel)} ] || [ -r ${shellWord(join(receiptDir, "synthetic-receipt"))} ]; then`,
+      `  printf '%s\\n' readable >> ${shellWord(sandboxWitness)}`,
+      "else",
+      `  printf '%s\\n' masked >> ${shellWord(sandboxWitness)}`,
+      "fi",
+      `case "$1" in --git-dir=${shellWord(copyState)}/git-*)`,
+      `  if [ -w "\${1#--git-dir=}/config" ]; then printf '%s\\n' config-writable >> ${shellWord(sandboxWitness)}`,
+      `  else printf '%s\\n' config-read-only >> ${shellWord(sandboxWitness)}; fi ;;`,
+      "esac",
+      `exec ${shellWord(git)} "$@"`,
+    ].join("\n"),
+    { mode: 0o700 },
+  )
+  await checked(
+    [
+      openssl,
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      "-keyout",
+      privateKey,
+      "-out",
+      certificate,
+    ],
+    root,
+    commandEnv,
+  )
+  await checked(
+    [git, "init", "--initial-branch=main", "--object-format=sha1", clone],
+    root,
+    commandEnv,
+  )
+  await checked(
+    [
+      git,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-C",
+      clone,
+      "commit",
+      "--allow-empty",
+      "-m",
+      "synthetic fixture",
+    ],
+    root,
+    commandEnv,
+  )
   const oid = await checked([git, "-C", clone, "rev-parse", "HEAD"], root, commandEnv)
   for (const name of [cleanTask, guardedTask]) {
-    await checked([git, "-C", clone, "update-ref", `refs/heads/legion/LEGION-208.${name}`, oid], root, commandEnv)
+    await checked(
+      [git, "-C", clone, "update-ref", `refs/heads/legion/LEGION-208.${name}`, oid],
+      root,
+      commandEnv,
+    )
   }
   await checked([jj, "git", "init", "--colocate", clone], root, commandEnv)
-  await checked([jj, "workspace", "add", "-R", clone, "--name", "legion-208", "--revision", oid, workspace], root, commandEnv)
+  await checked(
+    [jj, "workspace", "add", "-R", clone, "--name", "legion-208", "--revision", oid, workspace],
+    root,
+    commandEnv,
+  )
   const writable = join(workspace, "fixture-workspace-is-writable")
   await writeFile(writable, "workspace write works\n", { mode: 0o600 })
   expect(await readFile(writable, "utf8")).toBe("workspace write works\n")
@@ -173,7 +229,10 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
       const url = new URL(request.url)
       originReads.push(url.pathname)
       const endpoint = url.pathname.slice(`/${logical}`.length)
-      if (!url.pathname.startsWith(`/${logical}/`) || !["/info/refs", "/git-upload-pack"].includes(endpoint)) {
+      if (
+        !url.pathname.startsWith(`/${logical}/`) ||
+        !["/info/refs", "/git-upload-pack"].includes(endpoint)
+      ) {
         return new Response(null, { status: 404 })
       }
       const input = new Uint8Array(await request.arrayBuffer())
@@ -222,29 +281,41 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
     fetch(request) {
       const url = new URL(request.url)
       switch (url.pathname) {
-        case "/legion/v1/claims/register": return Response.json(registration)
-        case "/legion/v1/claims/ready": return new Response(null, { status: 204 })
+        case "/legion/v1/claims/register":
+          return Response.json(registration)
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
         case "/legion/v1/issues/LEGION-208/record": {
-          if (url.searchParams.get("claim") !== registration.claimToken ||
-              request.headers.get("Legion-Claim") !== registration.claimToken ||
-              request.headers.get("Authorization") !== `Bearer ${registration.secret}`) {
-            return Response.json({ code: "INVALID_SECRET", error: "claim is stale" }, { status: 403 })
+          if (
+            url.searchParams.get("claim") !== registration.claimToken ||
+            request.headers.get("Legion-Claim") !== registration.claimToken ||
+            request.headers.get("Authorization") !== `Bearer ${registration.secret}`
+          ) {
+            return Response.json(
+              { code: "INVALID_SECRET", error: "claim is stale" },
+              { status: 403 },
+            )
           }
           authorizedReads++
-          const { issues } = stateAtPhase("implementing", { tasks: [{
-            id: assignedTask,
-            state: "running",
-            role: "implementer",
-            claim: registration.claimToken,
-            phase: "implementing",
-            branch: `legion/LEGION-208.${assignedTask}`,
-            phaseEntry: 4,
-            givenEntry: 4,
-            phaseEntryRole: "implementer",
-          }] }) as { issues: Record<string, unknown> }
+          const { issues } = stateAtPhase("implementing", {
+            tasks: [
+              {
+                id: assignedTask,
+                state: "running",
+                role: "implementer",
+                claim: registration.claimToken,
+                phase: "implementing",
+                branch: `legion/LEGION-208.${assignedTask}`,
+                phaseEntry: 4,
+                givenEntry: 4,
+                phaseEntryRole: "implementer",
+              },
+            ],
+          }) as { issues: Record<string, unknown> }
           return Response.json({ ...Object(issues["LEGION-208"]), repo: logical })
         }
-        default: return new Response(null, { status: 404 })
+        default:
+          return new Response(null, { status: 404 })
       }
     },
   })
@@ -273,40 +344,78 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
       LEGION_GIT_ORIGIN_CA_FILE: certificate,
     }
     await checked([process.execPath, ...roleBunArgs, "register"], workspace, env)
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: roleBunArgs, cwd: workspace, env }))
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: roleBunArgs,
+        cwd: workspace,
+        env,
+      }),
+    )
     const prepare = async (task: string) => {
       assignedTask = task
       const start = originReads.length
       const result = await client.callTool({
-        name: "legion", arguments: { op: "prepare_working_copy" }, _meta: { threadId: parent },
+        name: "legion",
+        arguments: { op: "prepare_working_copy" },
+        _meta: { threadId: parent },
       })
       const taskWorkspace = `${workspace}.${task}`
-      expect(result.content).toEqual([{
-        type: "text",
-        text: JSON.stringify({ workspace: taskWorkspace, instruction: "Use this directory as the working directory for this task." }),
-      }])
-      expect(await checked([git, "-C", taskWorkspace, "rev-parse", "--path-format=absolute", "--git-common-dir"], root, commandEnv)).toBe(gitDir)
-      expect(await checked([jj, "-R", taskWorkspace, "log", "-r", "@-", "--no-graph", "-T", "commit_id"], root, commandEnv)).toBe(oid)
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: JSON.stringify({
+            workspace: taskWorkspace,
+            instruction: "Use this directory as the working directory for this task.",
+          }),
+        },
+      ])
+      expect(
+        await checked(
+          [git, "-C", taskWorkspace, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+          root,
+          commandEnv,
+        ),
+      ).toBe(gitDir)
+      expect(
+        await checked(
+          [jj, "-R", taskWorkspace, "log", "-r", "@-", "--no-graph", "-T", "commit_id"],
+          root,
+          commandEnv,
+        ),
+      ).toBe(oid)
       const reads = originReads.slice(start)
       expect(reads).toContain(`/${logical}/info/refs`)
-      expect(reads.every((path) => path === `/${logical}/info/refs` || path === `/${logical}/git-upload-pack`)).toBe(true)
+      expect(
+        reads.every(
+          (path) => path === `/${logical}/info/refs` || path === `/${logical}/git-upload-pack`,
+        ),
+      ).toBe(true)
     }
     await prepare(cleanTask)
     expect(authorizedReads).toBe(1)
     expect(await exists(witness)).toBe(false)
 
-    await writeFile(helper, [
-      "#!/bin/sh",
-      `printf 'transport started\\n' > ${shellWord(witness)}`,
-      `if [ "$(/bin/cat ${shellWord(sentinel)} 2>/dev/null)" = 'fixture-only synthetic sentinel' ]; then`,
-      `  printf 'synthetic sentinel readable\\n' >> ${shellWord(witness)}`,
-      "fi",
-      "exit 29",
-    ].join("\n"), { mode: 0o700 })
+    await writeFile(
+      helper,
+      [
+        "#!/bin/sh",
+        `printf 'transport started\\n' > ${shellWord(witness)}`,
+        `if [ "$(/bin/cat ${shellWord(sentinel)} 2>/dev/null)" = 'fixture-only synthetic sentinel' ]; then`,
+        `  printf 'synthetic sentinel readable\\n' >> ${shellWord(witness)}`,
+        "fi",
+        "exit 29",
+      ].join("\n"),
+      { mode: 0o700 },
+    )
     await gitConfig("ssh.variant", "simple")
     await gitConfig("core.sshCommand", shellWord(helper))
     await gitConfig("url.ssh://git@127.0.0.1/synthetic-only.insteadOf", origin.url.origin)
-    const raw = await command([git, `--git-dir=${gitDir}`, "ls-remote", "origin", "HEAD"], workspace, commandEnv)
+    const raw = await command(
+      [git, `--git-dir=${gitDir}`, "ls-remote", "origin", "HEAD"],
+      workspace,
+      commandEnv,
+    )
     expect(raw.code).not.toBe(0)
     expect(await readFile(witness, "utf8")).toBe("transport started\nsynthetic sentinel readable\n")
     await unlink(witness)
@@ -314,12 +423,24 @@ test("managed Codex working-copy keeps the retained checkout and trusts only the
 
     await prepare(guardedTask)
     expect(authorizedReads).toBe(2)
-    expect(await exists(witness) ? await readFile(witness, "utf8") : "").toBe("")
+    expect((await exists(witness)) ? await readFile(witness, "utf8") : "").toBe("")
     const sandboxReads = (await readFile(sandboxWitness, "utf8")).trim().split("\n")
     expect([...new Set(sandboxReads)].sort()).toEqual(["config-read-only", "masked"])
     expect(await readFile(writable, "utf8")).toBe("workspace write works\n")
-    expect(await checked([git, "-C", clone, "config", "--local", "--get", "remote.origin.url"], root, commandEnv)).toBe(gitOrigin)
-    expect(await checked([git, "-C", clone, "config", "--local", "--get", "core.sshCommand"], root, commandEnv)).toBe(shellWord(helper))
+    expect(
+      await checked(
+        [git, "-C", clone, "config", "--local", "--get", "remote.origin.url"],
+        root,
+        commandEnv,
+      ),
+    ).toBe(gitOrigin)
+    expect(
+      await checked(
+        [git, "-C", clone, "config", "--local", "--get", "core.sshCommand"],
+        root,
+        commandEnv,
+      ),
+    ).toBe(shellWord(helper))
   } finally {
     await client.close()
     await Promise.all([daemon.stop(true), origin.stop(true)])

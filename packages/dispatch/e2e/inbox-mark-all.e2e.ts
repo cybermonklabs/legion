@@ -74,6 +74,8 @@ async function pressMarkAll(page: Page, within: Locator | Page = page): Promise<
   await markAllItem(page).click();
 }
 
+// SLOW(>=2s): 621 unread threads written, five page loads that read their counts, and two replies
+// that arrive live.
 test("one click marks six hundred and twenty-one threads read, leaves every row in the list, and the counts stay down", async ({
   browser,
 }) => {
@@ -113,6 +115,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
         return state === undefined ? 0 : state.unread_replies;
       })
       .toBe(0);
+    await page.unrouteAll();
     await page.reload();
     await expect(rows).toHaveCount(GROUP_PAGE);
     await expect(unreadMarks).toHaveCount(0);
@@ -121,12 +124,12 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${ASKS}`);
     await page.setViewportSize({ height: 720, width: 1280 });
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(agentRow(page, THREAD_SESSION.session_id)).toHaveCount(1);
     await expect(page.getByRole("button", { name: /^New repl/ })).toHaveCount(0);
 
@@ -149,6 +152,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
   }
 });
 
+// SLOW(>=2s): 621 unread threads written, and a phone page and its drawer that read them.
 test("the drawer's Mark all read clears the same counts and keeps its rows @phone", async ({
   browser,
 }) => {
@@ -157,7 +161,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
   try {
     const page = await alice.newPage();
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expectInboxCount(page, ASKS + REPLY_THREADS + AGENT_THREADS);
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -174,18 +178,19 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
     await moreOf(drawer).click();
     await expect(drawer.locator("[data-inbox-row] [aria-label='Unread']")).toHaveCount(0);
     expect(await typeFilterCount(page, "Threads", drawer)).toBe(REPLY_THREADS + AGENT_THREADS);
-    await expectInboxCount(page, ASKS);
+    await expectInboxCount(page, ASKS, true);
     await expect(drawer.locator("[data-inbox-row]")).toHaveCount(GROUP_PAGE);
 
     held.release();
     await held.settled();
     await expect.poll(async () => unreadThreadRows()).toBe(0);
-    await expectInboxCount(page, ASKS);
+    await expectInboxCount(page, ASKS, true);
   } finally {
     await alice.close();
   }
 });
 
+// SLOW(>=2s): 621 unread threads written, and a page that reads them before and after the refusal.
 test("a refused Mark all read brings the marks and the counts back and says nothing was marked", async ({
   browser,
 }) => {

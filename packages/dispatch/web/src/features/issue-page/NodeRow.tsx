@@ -1,23 +1,22 @@
+import type { Artifact } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
-  type CSSProperties,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
   pageKindBullet,
-  pageKindTag,
   pageOwnWordsRule,
   pagePathRing,
   pagePathRingFolded,
@@ -57,10 +56,9 @@ import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
-import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
-import { authorText, freeze, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   type AuthorKind,
@@ -74,9 +72,12 @@ import {
   type NodeType,
   nodeStateWord,
 } from "./page-words";
+import { RowLabel, type RowLabelKind, type RowLabelPlace } from "./RowLabel";
 import { RowText, useOutOfTabOrder } from "./RowText";
-import { rowDepthGuides } from "./row-depth-guides";
+import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
+import { TextMargin, TextMarginThread } from "./TextMargin";
+import { rowPathKey } from "./tree-keys";
 
 export function NodeRow({
   answerer,
@@ -136,14 +137,21 @@ export function NodeRow({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
+  const addressedThread = useContext(TextMarginThread);
+  const thread =
+    addressedThread !== undefined &&
+    rowPathKey(addressedThread.reveal.map(({ id }) => id)) === rowKey
+      ? addressedThread
+      : undefined;
   const writer = useOutlineWriter();
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const own = author.reader && (node.type === "comment" || node.type === "message");
   const tone = context ? "context" : toneOf(node, author.kind);
   const collapsed = expanded === false;
-  const oneLine = collapsed && !body;
+  const oneLine = collapsed && !body && thread === undefined;
   const cuttable =
     !oneLine &&
+    thread === undefined &&
     editing === undefined &&
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
@@ -161,7 +169,7 @@ export function NodeRow({
   const depth = level - 1;
   const count =
     folded === undefined ? null : (
-      <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
+      <span className="inline-block" data-node-count="" {...pageChrome}>
         <span {...authorText}>{folded.toLocaleString()}</span>{" "}
         {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
       </span>
@@ -170,7 +178,7 @@ export function NodeRow({
   const trail =
     !edges && count === null ? null : (
       <span
-        className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
+        className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-2 align-baseline text-xs ${pageQuietText}`}
         data-node-trail=""
       >
         {count}
@@ -184,7 +192,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className={`relative min-w-0 pl-(--row-edge) outline-none ${ROW_STEPS}`}
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -195,19 +203,24 @@ export function NodeRow({
       data-node-state={node.state}
       data-node-type={node.type}
       data-row-key={rowKey}
+      data-text-margin-row={thread === undefined ? undefined : ""}
       onFocus={onFocus}
       onPointerDown={press}
       ref={row}
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      style={rowEdges(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
       {rowDepthGuides(depth)}
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
+      <div
+        className={`${NODE_ROW_LAYOUT.box} ${foldable && expanded !== undefined ? NODE_ROW_LAYOUT.foldRoom : ""} ${focused ? pageFocusedRow : ""}`}
+        data-node-card=""
+      >
         <Bullet
           collapsed={collapsed}
           current={current}
+          editing={editing !== undefined}
           expanded={expanded}
           foldable={foldable}
           onToggle={onToggle}
@@ -221,7 +234,7 @@ export function NodeRow({
         >
           {oneLine ? (
             <p
-              className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}
+              className={`text-sm leading-prose break-words ${context ? pageQuietText : pageWordsText}`}
             >
               {deleted === null ? (
                 <FirstLine node={node} />
@@ -231,12 +244,12 @@ export function NodeRow({
                 </span>
               )}
               {count === null ? null : (
-                <span className={`ml-1.5 text-xs ${pageQuietText}`}>{count}</span>
+                <span className={`ml-2 text-xs ${pageQuietText}`}>{count}</span>
               )}
             </p>
           ) : (
             <div
-              className={`relative text-[15px] leading-6 ${
+              className={`relative text-sm leading-prose ${
                 context ? pageQuietText : own ? pageInkText : pageWordsText
               } ${clamped ? "overflow-clip" : ""}`}
               data-node-words=""
@@ -319,7 +332,7 @@ export function NodeRow({
           ) : null}
           {report === undefined ? null : (
             <p
-              className={`text-xs leading-5 ${pageMutedText}`}
+              className={`text-xs ${pageMutedText}`}
               data-row-report=""
               role="status"
               {...pageChrome}
@@ -331,24 +344,35 @@ export function NodeRow({
         <RowMargin author={author} context={context} node={node} tabStops={tabStops} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
+      {thread === undefined ? null : (
+        <TextMargin
+          isClosed={isClosed}
+          key={thread.thread.key}
+          landing={thread}
+          row={row}
+          words={words}
+        />
+      )}
     </div>
   );
 }
 
 const BULLET_BOX =
-  "col-start-1 row-start-1 flex h-6 w-[18px] items-center justify-center self-start";
+  "col-start-1 row-start-1 flex items-center justify-center justify-self-stretch self-start";
 
 export const NODE_ROW_LAYOUT = {
-  bullet: `${BULLET_BOX} max-[761px]:w-4`,
-  foldControl: `${BULLET_BOX} cursor-pointer max-[761px]:-ml-1 max-[761px]:w-6 max-[761px]:justify-start max-[761px]:pl-[8.5px]`,
-  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
+  bullet: `${BULLET_BOX} h-(--leading-prose)`,
+  foldControl: `${BULLET_BOX} -mt-px h-6 cursor-pointer max-[761px]:-mx-1 any-pointer-coarse:relative any-pointer-coarse:mx-0 any-pointer-coarse:mt-0 any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-top-1 any-pointer-coarse:before:h-[min(44px,2.75rem)]`,
+  foldOverEditor: "any-pointer-coarse:z-(--layer-rail-overlap)",
+  foldRoom: "any-pointer-coarse:min-h-[min(44px,2.75rem)]",
+  box: "relative grid min-w-0 grid-cols-[var(--row-bullet,20px)_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-1 pr-1 max-[761px]:grid-cols-[var(--row-bullet,16px)_minmax(0,1fr)] max-[761px]:gap-x-1",
   content: "col-start-2 row-start-1 min-w-0",
   margin:
-    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs leading-6 max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:text-left max-[761px]:leading-4",
+    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:text-left",
   marginLine:
-    "flex flex-wrap items-baseline justify-end gap-x-[7px] max-[761px]:mr-1.5 max-[761px]:inline-flex max-[761px]:justify-start max-[761px]:gap-x-1.5",
+    "flex min-h-(--leading-prose) flex-wrap content-center items-baseline justify-end gap-x-2 max-[761px]:mr-2 max-[761px]:inline-flex max-[761px]:min-h-0 max-[761px]:justify-start",
   marginState:
-    "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
+    "flex flex-wrap items-center justify-end gap-x-2 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
 } as const;
 
 export function useRowOnScreen(
@@ -451,6 +475,7 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
 function Bullet({
   collapsed,
   current,
+  editing,
   expanded,
   foldable,
   onToggle,
@@ -459,6 +484,7 @@ function Bullet({
 }: {
   collapsed: boolean;
   current?: PointMark;
+  editing: boolean;
   expanded?: boolean;
   foldable: boolean;
   onToggle: () => void;
@@ -489,7 +515,7 @@ function Bullet({
     <button
       aria-expanded={expanded}
       aria-label={expanded ? CONTROL_LABELS.fold : CONTROL_LABELS.unfold}
-      className={NODE_ROW_LAYOUT.foldControl}
+      className={`${NODE_ROW_LAYOUT.foldControl} ${editing ? NODE_ROW_LAYOUT.foldOverEditor : ""}`}
       data-node-bullet=""
       onClick={onToggle}
       onMouseDown={(event) => event.preventDefault()}
@@ -507,10 +533,19 @@ function pointRing(current: PointMark | undefined, collapsed: boolean): string {
   return "";
 }
 
-export const NODE_EDITED_MARKS: Readonly<Record<string, string>> = freeze({
-  "data-node-edited": "",
-  ...pageChrome,
-});
+const ROW_LABEL_PLACE: RowLabelPlace = {
+  box: NODE_ROW_LAYOUT.margin,
+  line: NODE_ROW_LAYOUT.marginLine,
+  state: NODE_ROW_LAYOUT.marginState,
+};
+
+function kindOf(node: TreeNode, tone: Tone): RowLabelKind | undefined {
+  if (UNTYPED[node.type] === true) return undefined;
+  if (node.type === "requirement" && !isStatement(node)) {
+    return { name: BLOCK_TYPE_NAMES.requirement, tone };
+  }
+  return { glyph: GLYPH_TOKENS.types[node.type], name: NODE_TYPE_NAMES[node.type], tone };
+}
 
 export function RowMargin({
   author,
@@ -528,107 +563,45 @@ export function RowMargin({
   const stateGlyphs: Readonly<Record<string, Readonly<Record<string, string>>>> =
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
-  const time = node.at === undefined ? "" : shortDay(node.at);
-  const authored = author.kind !== "unknown";
   const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     return (
-      <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-        <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
-          {}
-          <span data-node-tag="">
-            <ChildIssueTag child={node.child} tabStops={tabStops} />
-          </span>
-        </div>
-      </div>
+      <RowLabel place={ROW_LABEL_PLACE}>
+        <ChildIssueTag child={node.child} tabStops={tabStops} />
+      </RowLabel>
     );
   }
   return (
-    <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-      <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
-        {UNTYPED[node.type] === true ? null : (
-          <span
-            className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${pageKindTag[tone]}`}
-            data-node-tag=""
-          >
-            {}
-            {node.type === "requirement" && !isStatement(node) ? (
-              <span {...pageChrome}>{BLOCK_TYPE_NAMES.requirement}</span>
-            ) : (
-              <>
-                <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.types[node.type]} />
-                <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-              </>
-            )}
-          </span>
-        )}
-        {!authored && time === "" ? null : (
-          <span className="min-w-0 [overflow-wrap:anywhere]" data-node-byline="">
-            {}
-            {authored ? (
-              <span
-                className="inline-flex items-center gap-1"
-                data-author-kind={author.kind}
-                data-node-author=""
-              >
-                <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[author.kind]} />
-                <span
-                  className={author.reader && !context ? `font-semibold ${pageInkText}` : ""}
-                  {...authorText}
-                >
-                  {}
-                  {author.kind === "agent" ? agentRoleWord(author.name) : author.name}
-                </span>
-              </span>
-            ) : null}
-            {time === "" ? null : (
-              <>
-                {authored ? <span {...pageChrome}> · </span> : null}
-                <span className="whitespace-nowrap" data-node-time="" {...authorText}>
-                  {time}
-                </span>
-              </>
-            )}
-            {}
-            <EditedMark
-              at={node.editedAt}
-              className="whitespace-nowrap"
-              marks={NODE_EDITED_MARKS}
-            />
-          </span>
-        )}
-      </div>
-      {node.state === undefined && node.unsure !== true ? null : (
-        <div className={NODE_ROW_LAYOUT.marginState}>
-          {node.state === undefined ? null : (
-            <span
-              className={`inline-flex items-center gap-1 ${context ? "" : pageStateText[stateTone(node)]}`}
-            >
-              {stateGlyph === undefined ? null : (
-                <NodeGlyph className="size-3 shrink-0" token={stateGlyph} />
-              )}
-              <span data-node-state={node.state} {...pageChrome}>
-                {nodeStateWord(node.state)}
-                {}
-                {node.state === "kept" && node.keptBy !== undefined ? (
-                  <>
-                    {" "}
-                    <span data-kept-by="" {...authorText}>
-                      {agentText.author(node.keptBy)}
-                    </span>
-                  </>
-                ) : null}
-              </span>
-            </span>
-          )}
-          {node.unsure === true ? (
-            <span data-node-unsure="" {...pageChrome}>
-              {CONTROL_LABELS.unsure}
-            </span>
-          ) : null}
-        </div>
-      )}
-    </div>
+    <RowLabel
+      at={node.at}
+      author={
+        author.kind === "unknown"
+          ? undefined
+          : {
+              kind: author.kind,
+              name: author.kind === "agent" ? agentRoleWord(author.name) : author.name,
+              strong: author.reader && !context,
+            }
+      }
+      editedAt={node.editedAt}
+      unsure={node.unsure === true}
+      kind={kindOf(node, tone)}
+      place={ROW_LABEL_PLACE}
+      state={
+        node.state === undefined
+          ? undefined
+          : {
+              glyph: stateGlyph,
+              tone: context ? undefined : stateTone(node),
+              value: node.state,
+              word: nodeStateWord(node.state),
+              by:
+                node.state === "kept" && node.keptBy !== undefined
+                  ? agentText.author(node.keptBy)
+                  : undefined,
+            }
+      }
+    />
   );
 }
 
@@ -650,7 +623,7 @@ export function NodeOptions({
   const picks =
     writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
   return (
-    <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
+    <ul className="my-1 text-sm" data-node-options="" ref={list}>
       {(node.options ?? []).map((option) => {
         const picked = chosen.has(option.label);
         const words = (
@@ -706,12 +679,10 @@ export function NodeOptions({
             key={option.label}
           >
             {answering ? (
-              <button
+              <LineAct
                 aria-pressed={picks.includes(option.label)}
-                className={`dispatch-inline-link ${pageRowOption} ${
-                  node.waiting ? pageStateText.waiting : pageQuietText
-                }`}
                 data-pick-option={option.label}
+                line={`${pageRowOption} ${node.waiting ? pageStateText.waiting : pageQuietText}`}
                 onClick={(event) => {
                   writer.pick(node, option.label);
                   const row = event.currentTarget.closest<HTMLElement>("[data-node-row]");
@@ -719,12 +690,12 @@ export function NodeOptions({
                     row.focus({ preventScroll: true });
                   }
                 }}
-                onMouseDown={(event) => event.preventDefault()}
                 tabIndex={tabStops ? undefined : -1}
-                type="button"
               >
-                <ReferenceHostIs host="control">{words}</ReferenceHostIs>
-              </button>
+                <span className="flex min-w-0 items-baseline gap-2 px-1 py-2 md:py-1 any-pointer-coarse:py-3">
+                  <ReferenceHostIs host="control">{words}</ReferenceHostIs>
+                </span>
+              </LineAct>
             ) : (
               words
             )}
@@ -827,9 +798,7 @@ export function AskAnswer({
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
       data-node-answer=""
     >
-      <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
-      >
+      <p className={`flex min-w-0 flex-wrap items-center gap-x-2 text-xs ${pageQuietText}`}>
         <span {...pageChrome}>{CONTROL_LABELS.answer}</span>
         <span className="inline-flex items-center gap-1" data-answer-author="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[kind]} />
@@ -843,7 +812,7 @@ export function AskAnswer({
       )}
       {answer.text === "" ? null : (
         <div
-          className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
+          className={`text-sm leading-prose ${own ? pageInkText : pageWordsText}`}
           data-answer-text=""
           {...authorText}
         >
@@ -872,7 +841,7 @@ function AnswerChoices({
   const list = useRef<HTMLUListElement>(null);
   useOutOfTabOrder(list, !tabStops);
   return (
-    <ul className={`flex min-w-0 flex-col text-sm leading-[21px] ${pageInkText}`} ref={list}>
+    <ul className={`flex min-w-0 flex-col text-sm ${pageInkText}`} ref={list}>
       {answer.selected.map((option, index) => (
         <li
           className="break-words font-semibold"
@@ -1000,7 +969,8 @@ function NodeReference({
           : text !== undefined && named
             ? chipName(target, text.text)
             : "";
-  const words = ambiguous ? chip.ref : (word ?? name);
+  const asWritten = ambiguous || target === undefined;
+  const words = asWritten ? chip.ref : (word ?? name);
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   const opening =
@@ -1014,7 +984,7 @@ function NodeReference({
       <EditedMark at={chip.editedAt} marks={pageChrome} />
     );
   const shown =
-    ambiguous || word !== undefined ? (
+    asWritten || word !== undefined ? (
       words
     ) : deletedLine !== undefined && citation === undefined ? (
       <span className="italic" data-post-deleted="" {...pageChrome}>
@@ -1049,7 +1019,7 @@ function NodeReference({
       {gone ? (
         <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
       ) : href === undefined ? (
-        <span className={ambiguous ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
+        <span className={asWritten ? undefined : "whitespace-nowrap"} data-chip-name="" {...marks}>
           {shown}
         </span>
       ) : (
@@ -1126,7 +1096,7 @@ export function BodyAuthor({
   if (author.kind === "unknown") {
     return (
       <p
-        className={`flex min-w-0 items-center gap-1 text-xs leading-5 ${pageQuietText}`}
+        className={`flex min-w-0 items-center gap-1 text-xs ${pageQuietText}`}
         data-author-kind={author.kind}
         data-node-author=""
       >
@@ -1138,7 +1108,7 @@ export function BodyAuthor({
   if (author.kind !== "agent" || agentRoleWord(author.name) === author.name) return null;
   return (
     <p
-      className={`flex min-w-0 items-center gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`flex min-w-0 items-center gap-1 text-xs ${pageQuietText}`}
       data-node-author-title=""
     >
       <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors.agent} />
@@ -1173,7 +1143,7 @@ export function KeepOpen({
 }
 
 export function MoreWords({
-  className,
+  className = "",
   hidden,
   onToggle,
   opened,
@@ -1186,24 +1156,24 @@ export function MoreWords({
   tabStops: boolean;
 }): ReactNode {
   return (
-    <button
-      className={`dispatch-inline-link text-xs leading-[22px] font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}${className === undefined ? "" : ` ${className}`}`}
+    <LineAct
       data-node-more=""
+      line={`min-h-6 text-xs font-medium ${pageQuietText} ${className}`}
       onClick={onToggle}
-      onMouseDown={(event) => event.preventDefault()}
       tabIndex={tabStops ? undefined : -1}
-      type="button"
       {...pageChrome}
     >
-      {opened ? (
-        CONTROL_LABELS.read_less
-      ) : (
-        <>
-          {CONTROL_LABELS.read_more} · <span {...authorText}>{hidden.toLocaleString()}</span>{" "}
-          {CONTROL_LABELS.read_more_words}
-        </>
-      )}
-    </button>
+      <span className="underline decoration-page-hair underline-offset-[3px]">
+        {opened ? (
+          CONTROL_LABELS.read_less
+        ) : (
+          <>
+            {CONTROL_LABELS.read_more} · <span {...authorText}>{hidden.toLocaleString()}</span>{" "}
+            {CONTROL_LABELS.read_more_words}
+          </>
+        )}
+      </span>
+    </LineAct>
   );
 }
 

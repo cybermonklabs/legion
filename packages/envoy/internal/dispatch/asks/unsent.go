@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -28,13 +29,14 @@ type Unsent struct {
 	parts       map[string]refs.ItemIndex
 	partReads   map[string]*refs.ItemIndexRead
 	references  map[string][]refs.Target
-	anchors     map[string][]UnsentAnchor
 	events      []*Event
+	requestless map[string]bool
 }
 
 type known struct {
 	ask       Ask
 	scope     string
+	project   string
 	blockHeld bool
 	opened    *int64
 	changed   bool
@@ -43,10 +45,11 @@ type known struct {
 	followed bool
 }
 
-// UnsentAnchor is the anchor of an open ask as a queued refresh leaves it.
+// UnsentAnchor is the anchor of an ask that the queue changes, as the queue leaves it.
 type UnsentAnchor struct {
 	ID     string
 	Anchor model.Anchor
+	Open   bool
 }
 
 // NewUnsent returns the unsent asks of a transaction whose writes wait in writes. The links of
@@ -62,12 +65,8 @@ func (u *Unsent) held() bool {
 }
 
 func (u *Unsent) refusal() error {
-	switch {
-	case u == nil:
+	if u == nil {
 		return writequeue.ErrNoQueue
-	// kept for one release: decisions-step
-	case u.writes.AtOnce():
-		return nil
 	}
 	return u.writes.Refusal()
 }
@@ -91,12 +90,12 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
-func (u *Unsent) open(ask Ask, scope string, marked bool) {
+func (u *Unsent) open(ask Ask, scope, project string, marked bool) {
 	if u.added == nil {
 		u.added = make(map[string]bool, 1)
 	}
 	u.added[ask.ID] = marked
-	u.change(known{ask: ask, scope: scope})
+	u.change(known{ask: ask, scope: scope, project: project})
 }
 
 func (u *Unsent) isOpening(askID string) bool {
@@ -107,9 +106,9 @@ func (u *Unsent) isOpening(askID string) bool {
 	return opening
 }
 
-func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
+func (u *Unsent) queueReads(ctx context.Context, b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
-	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	parts, err := refs.QueueWholeItemIndex(ctx, u.writes.Tx(), b, refs.ItemAsk, askID)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +213,11 @@ func (u *Unsent) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	if !found || !kept.changed || kept.ask.BlockID == nil {
 		return refs.PendingBlockAsk{}, false
 	}
-	return pendingBlockAsk(kept.ask), true
+	pending := pendingBlockAsk(kept.ask)
+	if pending.ArtifactID != nil && kept.project != "" {
+		pending.Project = &kept.project
+	}
+	return pending, true
 }
 
 func pendingBlockAsk(ask Ask) refs.PendingBlockAsk {
@@ -257,6 +260,25 @@ func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []s
 	return newest, changed
 }
 
+func (u *Unsent) keepRequestless(artifactIDs []string) {
+	if u.requestless == nil {
+		u.requestless = make(map[string]bool, len(artifactIDs))
+	}
+	for _, artifactID := range artifactIDs {
+		u.requestless[artifactID] = true
+	}
+}
+
+// Requestless is whether the transaction read, under the owner's lock, that no open approval
+// request names the document, and has opened none since.
+func (u *Unsent) Requestless(artifactID string) bool {
+	if !u.held() || !u.requestless[artifactID] {
+		return false
+	}
+	newest, _ := u.changedRequests([]string{artifactID})
+	return newest == nil
+}
+
 func isNewerRequest(ask, than Ask) bool {
 	if open := ask.State == StateOpen; open != (than.State == StateOpen) {
 		return open
@@ -293,22 +315,23 @@ func (u *Unsent) keepReferences(askID string, held []refs.Target) {
 	u.references[askID] = held
 }
 
-func (u *Unsent) keepAnchor(id string, anchor model.Anchor) {
-	if u.anchors == nil {
-		u.anchors = make(map[string][]UnsentAnchor, 1)
-	}
-	kept := u.anchors[anchor.ArtifactID]
-	if at := slices.IndexFunc(kept, func(ask UnsentAnchor) bool { return ask.ID == id }); at >= 0 {
-		kept[at].Anchor = anchor
-		return
-	}
-	u.anchors[anchor.ArtifactID] = append(kept, UnsentAnchor{ID: id, Anchor: anchor})
-}
-
-// Anchors returns the anchors on a document that the queue refreshes.
+// Anchors returns the anchors on a document of the asks that the queue changes, the oldest ask first.
 func (u *Unsent) Anchors(artifactID string) []UnsentAnchor {
 	if !u.held() {
 		return nil
 	}
-	return u.anchors[artifactID]
+	var quoting []Ask
+	for _, kept := range u.known {
+		if kept.changed && kept.ask.Anchor != nil && kept.ask.Anchor.ArtifactID == artifactID {
+			quoting = append(quoting, kept.ask)
+		}
+	}
+	slices.SortFunc(quoting, func(a, b Ask) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	anchors := make([]UnsentAnchor, len(quoting))
+	for index, ask := range quoting {
+		anchors[index] = UnsentAnchor{ID: ask.ID, Anchor: *ask.Anchor, Open: ask.State == StateOpen}
+	}
+	return anchors
 }

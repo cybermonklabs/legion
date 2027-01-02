@@ -61,7 +61,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	// Attempt 1 as the old build's create committed it, unclaimed (api/messages.go), and its sender
+	// Attempt 1 as the old build's create committed it, unclaimed (api/core/messages.go), and its sender
 	// then claimed it and died before its settle, more than a lapse ago.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
@@ -75,7 +75,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 			ID: message, IssueKey: new(relayIssue), Author: alice, Body: messageBody, Target: &target,
 		}},
 	})
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = any($1)`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = any($1)`,
 		[]int64{commentEvent.ID, messageEvent.ID}); err != nil {
 		t.Fatalf("publish the two events as the old build's outbox did: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			ID: message, IssueKey: new(relayIssue), Author: alice, Body: messageBody, Target: &target,
 		}},
 	})
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = any($1)`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = any($1)`,
 		[]int64{commentEvent.ID, messageEvent.ID}); err != nil {
 		t.Fatalf("publish the two events as the old build's outbox did: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				table, postColumn = "message_deliveries", "message_id"
 			}
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the event: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
@@ -408,12 +408,12 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
 	ended := make(chan struct{}, 1)
-	outbox.afterIntentPassArmed = func(time.Duration) {
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) {
 		select {
 		case ended <- struct{}{}:
 		default:
 		}
-	}
+	})
 	awaitPass := func(what string) {
 		t.Helper()
 		waitFor(t, what, func() bool {
@@ -492,7 +492,7 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	outbox.clock = timers
 	failed := make(chan struct{})
 	var once sync.Once
-	outbox.afterIntentPassArmed = func(time.Duration) { once.Do(func() { close(failed) }) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { once.Do(func() { close(failed) }) })
 	atRest := restReading(t, outbox)
 	t.Cleanup(runOn(t, outbox))
 	waitFor(t, "the first pass, whose adoption fails, to end", func() bool {

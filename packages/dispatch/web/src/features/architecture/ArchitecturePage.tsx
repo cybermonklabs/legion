@@ -1,17 +1,17 @@
-import { Button } from "@legion/design/ui";
+import { Button, Chip, TextButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -25,6 +25,7 @@ import {
   useAddressFields,
   useAddressNavigate,
   useAddressParams,
+  useHistoryEntry,
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
@@ -49,6 +50,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -61,7 +63,12 @@ import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
-import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
+import { ComponentDetails } from "./ComponentDetails";
+import {
+  type ComponentLinkProps,
+  type DependencyDirection,
+  dependencyLinkKey,
+} from "./DependencyDiagram";
 import {
   type ComponentIndex,
   type ComponentTone,
@@ -148,7 +155,9 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
-      queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery(project).queryKey,
+      }),
     ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
@@ -166,8 +175,9 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   if (tree.isError) {
     return (
       <QueryError
+        error={tree.error}
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -218,6 +228,52 @@ function ArchitectureTreeView({
   const distrusted = distrustedSources(sources, now);
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
+
+  const { key: entryKey, navigationType } = useHistoryEntry();
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
+  const previousEntry = useRef(entryKey);
+  const keyboardDestination = useRef<{ id: string; link: string } | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; link: string }>());
+  const dependencyLink = (id: string, direction: DependencyDirection): ComponentLinkProps => {
+    const link = componentLink(id);
+    return {
+      ...link,
+      onClick: (event) => {
+        if (
+          !event.defaultPrevented &&
+          isPlainClick(event.nativeEvent) &&
+          event.detail === 0 &&
+          id !== selectedId
+        ) {
+          keyboardDestination.current = { id, link: dependencyLinkKey(direction, id) };
+        }
+        link.onClick(event);
+      },
+    };
+  };
+  useLayoutEffect(() => {
+    const departedEntry = previousEntry.current;
+    if (departedEntry === entryKey) return;
+    previousEntry.current = entryKey;
+    const destination = keyboardDestination.current;
+    keyboardDestination.current = null;
+    const heading = detailsHeading.current;
+    if (navigationType === "PUSH" && destination !== null && destination.id === selectedId) {
+      dependencyReturns.current.set(entryKey, { entryKey: departedEntry, link: destination.link });
+      heading?.focus();
+      return;
+    }
+    if (navigationType !== "POP" || document.activeElement !== document.body) return;
+    const origin = dependencyReturns.current.get(departedEntry);
+    if (origin?.entryKey !== entryKey) return;
+    const links = heading
+      ?.closest("section")
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-link]");
+    const link = Array.from(links ?? []).find(
+      (anchor) => anchor.dataset.dependencyLink === origin.link
+    );
+    (link ?? heading)?.focus();
+  }, [entryKey, navigationType, selectedId]);
 
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -340,7 +396,9 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${XL_CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
@@ -350,7 +408,10 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${XL_CLEARANCE_FOR_32}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -383,15 +444,13 @@ function ArchitectureTreeView({
             <>
               <span aria-hidden="true">·</span>
               <Chip
+                data-control={CONTROL.chip}
+                label={`${tree.totals.retired_links} ${tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired components`}
                 onClick={() => setView(view === "retired" ? null : "retired")}
                 selected={view === "retired"}
                 size="compact"
-                tone="high"
-              >
-                {tree.totals.retired_links}{" "}
-                {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-                components
-              </Chip>
+                tone="muted"
+              />
             </>
           )}
         </p>
@@ -477,6 +536,8 @@ function ArchitectureTreeView({
         <ComponentDetails
           component={selected}
           componentLink={componentLink}
+          dependencyLink={dependencyLink}
+          headingRef={detailsHeading}
           key={selected.id}
           project={project}
           tree={tree}
@@ -501,7 +562,9 @@ function SourceLine({
   const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>
@@ -565,14 +628,13 @@ function ScopeLink({
   onToggle: () => void;
 }): ReactNode {
   return (
-    <button
-      aria-pressed={active}
-      className={`min-h-11 md:min-h-0 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
-      onClick={onToggle}
-      type="button"
+    <span
+      className={`inline-flex min-h-11 md:min-h-0 xl:any-pointer-coarse:min-h-11 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
     >
-      {count} {label}
-    </button>
+      <TextButton aria-pressed={active} onClick={onToggle} tone="inherit" wrap>
+        {count} {label}
+      </TextButton>
+    </span>
   );
 }
 
@@ -612,7 +674,7 @@ function ComponentRow({
       <article
         aria-current={selected ? "true" : undefined}
         aria-label={`${component.title}, ${tone === "external" ? "external" : tone === "no-work" ? "no tracked work" : `${component.done}/${component.total} issues done`}`}
-        className={`rounded-xl border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
+        className={`rounded-lg border p-3 ${surfaceBg} ${cardHoverBorder} ${rowFocusRing} ${
           distrusted
             ? `border-dashed ${trustWarningBorder}`
             : selected
@@ -663,14 +725,14 @@ function ComponentRow({
             </div>
             {tone === "external" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
               >
                 external
               </span>
             ) : null}
             {tone === "done-with-gaps" ? (
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
               >
                 contains components with no tracked work
               </span>

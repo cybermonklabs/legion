@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -81,78 +80,6 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 		refused(t, c)
 	})
 	require.EqualValues(t, len(barriers), streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
-}
-
-// No containment-cut writer writes a family through the context records' alias: on the
-// containment render with the fixture context-source rows, which import the epoch consumer's info
-// and its reset into JETSTREAM under the envoyctx alias, each grant reviewed.CutWriters gives at
-// the cut, held by a static user of JETSTREAM, the one account whose imports carry the alias, sends
-// each alias request with its reply aimed at a kept session subject, which the notification stream
-// in JETSTREAM captures, and draws the server's permissions violation, the stream's count
-// unchanged; a client of CLIENTS allowed every subject draws the server's no-responders status on
-// each alias request, since CLIENTS imports no alias, the count unchanged. The twins: a fixture
-// requester of JETSTREAM whose grant admits the alias has each request answered once on its own
-// inbox, by STORE's JetStream about the epoch consumer, and its same info request with its reply
-// aimed at the kept session subject is stored there.
-func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
-	t.Parallel()
-	const target = "notifications.envoy.kept.session.p.s"
-	store := epochOwner(natslayout.StoreAccount)
-	side := &rigStatic{name: "layout-admin-jetstream", account: natslayout.JetStreamAccount, grant: adminGrant}
-	requester := &rigStatic{name: "fixture-alias-requester", account: natslayout.JetStreamAccount,
-		grant: natsgrant.Permissions{Publish: []string{epochAPI + ".>"}, Subscribe: []string{"_INBOX.>"}}}
-	everything := everythingIn(natslayout.ClientsAccount)
-	added := []*rigStatic{store, side, requester, everything}
-	cut := reviewed.CutWriters(string(natslayout.StepContainment))
-	require.NotEmpty(t, cut, "reviewed holds no cut writer grant at the containment cut")
-	writers := map[string]*rigStatic{}
-	for occupant, grant := range cut {
-		name := occupant.Kind + "-" + occupant.User
-		writers[name] = &rigStatic{name: "fixture-cut-" + name, account: natslayout.JetStreamAccount, grant: grant}
-		added = append(added, writers[name])
-	}
-	l, s := startContextRig(t, nil, false, added...)
-	require.Equal(t, natslayout.JetStreamAccount, holderOf(t, l, bus.Stream))
-	createEpoch(t, static(t, s.url, store.name, store.seed).Conn)
-	notifications := createIn(t, static(t, s.url, side.name, side.seed).Conn, "ENVOY_NOTIFICATIONS", bus.StreamCarriedSubjects()...)
-	aliases := []string{contextInfoRow.Local, contextResetRow.Local}
-	for _, alias := range aliases {
-		require.True(t, strings.HasPrefix(alias, epochAPI+"."), "the fixture row %s crosses under no envoyctx alias", alias)
-	}
-
-	for _, name := range slices.Sorted(maps.Keys(writers)) {
-		t.Run(name, func(t *testing.T) {
-			c := connectStatic(t, s.url, writers[name])
-			for _, alias := range aliases {
-				before := streamMsgs(t, notifications)
-				requireRefusedPublish(t, c, alias, target, nil)
-				require.Equal(t, before, streamMsgs(t, notifications), "the alias request %s stored its answer", alias)
-			}
-		})
-	}
-	t.Run("clients", func(t *testing.T) {
-		c := static(t, s.url, everything.name, everything.seed)
-		for _, alias := range aliases {
-			before := streamMsgs(t, notifications)
-			requireNoRespondersTo(t, c.Conn, alias, nil)
-			require.Equal(t, before, streamMsgs(t, notifications), "CLIENTS' alias request %s stored its answer", alias)
-		}
-	})
-	t.Run("twin", func(t *testing.T) {
-		c := static(t, s.url, requester.name, requester.seed)
-		for _, alias := range aliases {
-			got := answered(t, c.Conn, alias, nil)
-			require.Len(t, got, 1, "the request on the alias %s", alias)
-			requireTheExportersAnswer(t, got[0])
-		}
-		before := streamMsgs(t, notifications)
-		require.NoError(t, c.PublishRequest(contextInfoRow.Local, target, nil))
-		require.NoError(t, c.Flush())
-		testwait.Until(t, "the alias answer aimed at "+target+" to be stored", func() (uint64, bool) {
-			n := streamMsgs(t, notifications)
-			return n, n == before+1
-		})
-	})
 }
 
 // Catch-up's records land in the streams named for them, at the first hold: on its render with
@@ -252,15 +179,9 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	})
 }
 
-// A fan-out client under its reviewed grant reads its buckets' info: on the first hold's render,
-// with the presence and positions buckets in their holders, a client of FANOUT under the fan-out
-// fixture grant of reviewed.WriterGrants has each bucket's STREAM.INFO answered once, about that
-// bucket, with no JetStream API error (reviewed-grant); with FANOUT's $JS.API.INFO import dropped
-// from the declaration, the server gives the JetStream-disabled account its own $JS.API.> import,
-// and the same request draws JetStream's 10039 among its answers (without-info).
 func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	t.Parallel()
-	buckets := []string{"KV_envoy_presence", "KV_envoy_session_positions"}
+	buckets := []string{"KV_envoy_presence", "KV_envoy_fanout_liveness"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
@@ -269,7 +190,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 			mutate(&l)
 		}
 		sides, added := storeSides(t, l, buckets...)
-		fanout := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
+		fanout := fanoutFixture()
 		s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout)...))
 		for _, b := range buckets {
 			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")

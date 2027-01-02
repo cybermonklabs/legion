@@ -43,6 +43,8 @@ func SetMetadataReadForTest(account *GoogleAccount, read func(context.Context, s
 	account.metadataToken = read
 }
 
+func RenewForTest(account *GoogleAccount) (string, error) { return account.renew() }
+
 func SetMintBearerForTest(account *GoogleAccount, bearer string) {
 	account.accessOnce.Do(func() {
 		account.access = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: bearer})

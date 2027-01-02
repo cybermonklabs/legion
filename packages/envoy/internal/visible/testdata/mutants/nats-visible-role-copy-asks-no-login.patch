@@ -1,0 +1,18 @@
+# nats-visible-role-copy-asks-no-login: the holder of a role reads a copy that asks for the login of a project that the holder's login does not name.
+# package: ./rolelease/
+# must fail: TestACopyAsksItsReadersLoginToNameAProject
+# must fail: TestWhichMessageWakes
+# package: ./internal/roleservice/
+# must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
+# must fail: TestAPassPushesACopyOnlyIfTheHoldersLoginNamesAProjectThatItAsksFor
+--- a/packages/envoy/rolelease/see.go
++++ b/packages/envoy/rolelease/see.go
+@@ -7,7 +7,7 @@
+ // be placed in a project is visible to nobody. What the copy asks of its reader's login counts by the
+ // projects that the caller's token names alone, also for a caller that sees every project.
+ func MaySee(m Mentions, by Caller, public Public) Answer {
+-	if !m.Placed || !m.Login.FulfilledBy(by.names) {
++	if !m.Placed {
+ 		return No
+ 	}
+ 	return every(m.Projects, func(project string) Answer { return by.Sees(project, public) })

@@ -2,7 +2,7 @@ package kvwatch
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -21,15 +21,16 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 	}
 }
 
-func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
+func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}, got *deliveries) (waits bool) {
 	switch check, state := w.streamBeforeCompletion(generation); check {
 	case streamReplaced, streamUnread:
-		return 0
+		return false
 	case streamSame:
 		w.mu.RLock()
 		caughtUp := w.caughtUp(state)
 		w.mu.RUnlock()
-		if caughtUp {
+		endedByLaterWrite := got.last > read.LastSeq && !read.lostFences
+		if caughtUp && !endedByLaterWrite {
 			break
 		}
 		settle, err := w.settleFor()
@@ -37,30 +38,35 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 			w.logger().Warn(w.name+" could not read the newest record of its keys once its scan ended; its cache is read again",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 			w.readIncomplete(generation, newestUnreadCause, err)
-			return 0
+			return false
 		}
-		w.mu.Lock()
-		if w.completes(generation) && settle > w.applied {
-			w.armIdle(w.scanIdle, idle)
-			w.waitSince = w.now()
-			w.mu.Unlock()
-			return settle
+		got.newest = settle
+		if endedByLaterWrite || !state.FromLeader || settle < state.LastSeq {
+			return w.awaitHeld(generation, read, state.LastSeq, idle, got)
 		}
-		w.mu.Unlock()
+		if w.armWait(generation, settle, idle, got) {
+			return true
+		}
 	}
 	w.finishRead(generation, read)
-	return 0
+	return false
 }
 
-func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
-	if check, _ := w.streamBeforeCompletion(generation); check == streamReplaced || check == streamUnread {
+func (w *Watcher) finishWaitedRead(generation uint64, read Read, got *deliveries) {
+	switch check, _ := w.streamBeforeCompletion(generation); check {
+	case streamReplaced, streamUnread:
 		w.endWait(generation)
 		return
+	case streamSame:
+		if read.lostFences && got.owed != nil {
+			w.readIncomplete(generation, lostFencesCause, errors.New("its bucket was recreated, and an older record may have removed a newer row"))
+			return
+		}
 	}
 	w.finishRead(generation, read)
 }
 
-func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
+func (w *Watcher) expireWait(generation uint64, read Read, got *deliveries) {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	w.mu.RUnlock()
@@ -69,15 +75,18 @@ func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
 		return
 	}
 	cause := unsettledCause
-	switch check, _ := w.confirmStream(generation); check {
+	switch check, state := w.confirmStream(generation); check {
 	case streamReplaced:
 		w.endWait(generation)
 		return
 	case streamUnread:
 		cause = unconfirmedCause
+	case streamSame:
+		if len(got.owed) > 0 && w.endsAtList(generation, read, max(got.settle, got.last, state.LastSeq), got) {
+			return
+		}
 	}
-	w.readIncomplete(generation, cause, fmt.Errorf("its consumer delivered no record at or past sequence %d, the newest of its keys when its scan ended, within %s",
-		settle, w.scanIdle))
+	w.readIncomplete(generation, cause, got.undelivered(w.scanIdle))
 }
 
 func (w *Watcher) endWait(generation uint64) {
@@ -145,6 +154,7 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 		w.advanceApplied(read.Epoch, read.LastSeq)
 		w.rereads = 0
 		w.incompleteSince, w.incompleteRuns, w.incompleteErr = time.Time{}, 0, nil
+		w.unreadKeys = read.unread
 		w.armScheduledRead(generation)
 		w.wakeComplete()
 	}

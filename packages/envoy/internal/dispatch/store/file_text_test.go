@@ -269,6 +269,40 @@ func TestALaneIsDueWhenItsNextRowIs(t *testing.T) {
 	require("the backlog lane before its turn with nothing owed", true, false, 0, 0)
 }
 
+func TestAFileWhoseReadsFailWaitsAMinuteDoubledUpToADay(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	id := seedFileTextArtifact(t, store, "file", "unreadable.log")
+	storeFileVersion(t, store, nil, id, 1, []byte("unreadable\n"), true)
+	for _, row := range []struct {
+		failedBefore int
+		wait         time.Duration
+	}{{0, time.Minute}, {1, 2 * time.Minute}, {2, 4 * time.Minute}, {10, 1024 * time.Minute}, {11, 24 * time.Hour}, {40, 24 * time.Hour}} {
+		if err := pgx.BeginFunc(t.Context(), store.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local time zone 'UTC'`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `update file_text set failures = $2 where artifact_id = $1`, id, row.failedBefore); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), fileTextFailedQuery, id, 1); err != nil {
+				return err
+			}
+			var seconds float64
+			if err := tx.QueryRow(t.Context(), `select extract(epoch from claimed_at + `+fileTextClaimHold+` - now())::float8 from file_text where artifact_id = $1`, id).Scan(&seconds); err != nil {
+				return err
+			}
+			if seconds != row.wait.Seconds() {
+				t.Errorf("after %d failed reads the next one that fails waits %v seconds, want %v", row.failedBefore, seconds, row.wait.Seconds())
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestTheTextFilesTheSearchTableLacksAreOwedTheirItems: OweFileSearchItemsMissing owes the item of
 // a text file whose item the search table lost, as the release before's worker deletes it during a
 // roll, and of no file whose item is there or that is not text, and owes each file once however
@@ -307,6 +341,135 @@ func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
 	}
 	if !slices.Equal(owed, []string{lost}) {
 		t.Errorf("file_text_search_owed holds %v, want only the text file whose item is gone, %s", owed, lost)
+	}
+}
+
+// TestFileSearchSaysWhichTextFilesTheSearchTableHolds: an old file, whose text was stored while no
+// file was searched, and one uploaded under the tested value, after a run of the owing and of the
+// backlog lane. Off holds neither, uploads the new one, and all both. At each value both files keep
+// their file text and the search items queue ends empty, and a later process of the value all brings
+// in what is missing.
+func TestFileSearchSaysWhichTextFilesTheSearchTableHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		value    FileSearch
+		old, new bool
+	}{
+		{"off", FileSearchOff, false, false},
+		{"uploads", FileSearchUploads, false, true},
+		{"all", FileSearchAll, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := openTestStore(t)
+			seedFileTextIssue(t, store)
+			upload := func(name string) string {
+				t.Helper()
+				id := seedFileTextArtifact(t, store, "file", name)
+				storeFileVersion(t, store, nil, id, 1, []byte("the wombat of "+name+"\n"), true)
+				extractFileTexts(t, store, nil)
+				drainSearchItems(t, store)
+				return id
+			}
+			owe := func() {
+				t.Helper()
+				if _, err := store.OweFileSearchItemsMissing(ctx); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					seedSearchItemsExec(t, store, "the end of the pause", `update file_text_backlog_turn set next_at = now()`)
+					result, err := store.RunFileTextBacklogTurn(ctx, nil, time.Now().Add(time.Hour))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(result.Wrote) == 0 {
+						break
+					}
+				}
+				drainSearchItems(t, store)
+			}
+			require := func(when, name, id string, want bool) {
+				t.Helper()
+				requireFileText(t, store, when+", "+name, id, 1, "text", "the wombat of "+name+"\n")
+				if text, _, ok := readSearchItemOf(t, store, id); ok != want {
+					t.Errorf("%s, %s has the search item %q (there: %v), want one: %v", when, name, text, ok, want)
+				}
+			}
+
+			store.FileSearch = FileSearchOff
+			before := upload("old.log")
+			require("while no file is searched", "old.log", before, false)
+			store.FileSearch = row.value
+			uploaded := upload("new.log")
+			owe()
+			require("at "+row.name, "old.log", before, row.old)
+			require("at "+row.name, "new.log", uploaded, row.new)
+			var queued int
+			if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&queued); err != nil || queued != 0 {
+				t.Errorf("at %s the search items queue ends with %d rows (%v), want none", row.name, queued, err)
+			}
+
+			store.FileSearch = FileSearchAll
+			owe()
+			require("once every file is searched", "old.log", before, true)
+			require("once every file is searched", "new.log", uploaded, true)
+		})
+	}
+}
+
+// TestTheBacklogLaneLeavesFilesOwedTheirItemsUnlessAllAreSearched: at off and at uploads a file left
+// in file_text_search_owed makes the backlog lane due never, its turn queues nothing for that file
+// and leaves its row, and a file stored before the lane started still gets its file text.
+func TestTheBacklogLaneLeavesFilesOwedTheirItemsUnlessAllAreSearched(t *testing.T) {
+	t.Parallel()
+	for name, value := range map[string]FileSearch{"off": FileSearchOff, "uploads": FileSearchUploads} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := openTestStore(t)
+			store.FileSearch = value
+			seedFileTextIssue(t, store)
+			owed := seedFileTextArtifact(t, store, "file", "owed.log")
+			storeFileVersion(t, store, nil, owed, 1, []byte("a file owed its item\n"), true)
+			extractFileTexts(t, store, nil)
+			seedSearchItemsExec(t, store, "the queue's rows", `delete from search_items_queue`)
+			seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, owed)
+			lane := FileTextLane{Since: time.Now().Add(time.Hour), Backlog: true}
+			due := func() bool {
+				t.Helper()
+				_, due, err := store.FileTextDue(ctx, lane)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return due
+			}
+			if due() {
+				t.Error("the backlog lane is due for a file owed its item alone, want never")
+			}
+
+			pending := seedFileTextArtifact(t, store, "file", "pending.log")
+			storeFileVersion(t, store, nil, pending, 1, []byte("a file whose text is owed\n"), true)
+			if !due() {
+				t.Error("the backlog lane is due never beside a file whose text is owed, want now")
+			}
+			result, err := store.RunFileTextBacklogTurn(ctx, nil, lane.Since)
+			if err != nil || !slices.Equal(result.Wrote, []string{pending}) {
+				t.Errorf("the backlog lane's turn wrote %v (%v), want the text of %s", result.Wrote, err, pending)
+			}
+			requireFileText(t, store, "the file whose text was owed", pending, 1, "text", "a file whose text is owed\n")
+			if queued, err := store.DocumentItemsQueued(ctx, []string{owed}); err != nil || queued {
+				t.Errorf("the item of the file left owed is queued: %v (%v), want it left", queued, err)
+			}
+			if due() {
+				t.Error("the backlog lane is due again with no text owed, want never")
+			}
+			var left int
+			if err := store.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed where artifact_id = $1`, owed).Scan(&left); err != nil || left != 1 {
+				t.Errorf("the turn left %d rows of the file owed its item (%v), want its row", left, err)
+			}
+		})
 	}
 }
 

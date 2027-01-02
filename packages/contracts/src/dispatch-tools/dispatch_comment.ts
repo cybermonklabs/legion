@@ -22,7 +22,7 @@ export function dispatch_comment() {
       "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
       "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
       "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
-      "If you omit all three selectors, the command uses the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
+      "If you omit all three selectors, the command uses the issue or document a --reply-to reference names, else the issue --under names, else LEGION_ISSUE. Explicit selectors must agree. " +
       "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
       "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
       WRITE_REFUSAL_RETRY,
@@ -64,12 +64,15 @@ export function dispatch_comment() {
         .string()
         .describe(
           `Write the comment. ${BODY_BLOCK_RULE} The lines images appends count toward it. ` +
-            "Links to agents and roles notify them. Put a link in code formatting to cite it without notifying."
+            "Links to agents and roles in authored prose notify those targets. Links in quotes, code and footnote definitions remain citations."
         ),
       reply_to: z
         .string()
         .describe(
-          "Pass a comment ID to reply in its thread. Use dispatch://KEY/comment/<id>#b-<block id> to reply to a passage. " +
+          "Pass a comment ID to reply in its thread. " +
+            "The CLI also takes a unique start of the ID, at least 8 hex characters, which it looks up on the issue or document of the call, " +
+            "or a reference: dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id>. " +
+            "Add #b-<block id> to a reference to reply to a passage. " +
             "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
             "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
         )
@@ -98,11 +101,11 @@ export function dispatch_comment() {
         .describe(
           "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
             "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
-            "List each target once. Outside code formatting, body links dispatch://agent/<id> and dispatch://role/<name> also send the comment. " +
+            "List each target once. Body links dispatch://agent/<id> and dispatch://role/<name> in authored prose also send the comment. Links in quotes, code and footnote definitions remain citations. " +
             "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
             "Dispatch uses steer to deliver comment cards, not typed input. " +
             "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
-            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
+            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in a quote or code."
         )
         .optional(),
       images: imagesArgument(

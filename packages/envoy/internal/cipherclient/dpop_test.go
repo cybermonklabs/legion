@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAProofNamesItsTargetURIWithNoUserInfo(t *testing.T) {
@@ -116,7 +118,7 @@ func TestOnlyAKeyedSignedRequestGivesUpItsBodyForAResend(t *testing.T) {
 		rewinds bool
 	}{{"", true}, {"Idempotency-Key", false}, {"X-Idempotency-Key", false}} {
 		var got *http.Request
-		base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			got = r
 			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: r}, nil
 		})

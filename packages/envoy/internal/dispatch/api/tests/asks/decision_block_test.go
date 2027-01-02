@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -159,7 +160,7 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 	`).Scan(&stored.CommentRows, &stored.MessageRows, &stored.BroadcastRows, &stored.ReviewRows); err != nil {
 		t.Fatalf("count the stored rows: %v", err)
 	}
-	stored.EditedBody = apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
+	stored.EditedBody = apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
 		http.MethodGet, "/api/v1/comments/"+f.edited, nil, "alice")).Comment.Body
 	return stored
 }
@@ -240,7 +241,7 @@ func decisionWrites() []decisionWrite {
 
 func assertDecisionBlockRefused(t *testing.T, request string, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusBadRequest || refusal.Code != "DECISION_BLOCK_IN_BODY" || refusal.Error != want {
 		t.Fatalf("%s = %d %s %q, want 400 DECISION_BLOCK_IN_BODY %q",
 			request, response.Code, refusal.Code, refusal.Error, want)
@@ -303,7 +304,7 @@ func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *te
 	body := "Lead text.\n\n" + apitest.TheDecisionBlock + "\n"
 	id := storeCommentWithADecisionBlock(t, database, issue.Key, body)
 
-	read := apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice"))
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice"))
 	if read.Comment.Body != body {
 		t.Fatalf("the stored comment reads back %q, want the %q it holds", read.Comment.Body, body)
 	}
@@ -368,7 +369,7 @@ func TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds(t *testing.T) {
 	want := "Which one?\n\n- REST: the platform's own\n- gRPC: streaming\n"
 	created := apitest.CreateThreadComment(t, f.handler, f.issue, map[string]any{"body": body}, "alice")
 
-	read := apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
 		http.MethodGet, "/api/v1/comments/"+created.ID, nil, "alice"))
 	if read.Comment.Body != want {
 		t.Fatalf("the stored comment reads back %q, want the %q its carriage returns are stored as", read.Comment.Body, want)
@@ -442,7 +443,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	html := slices.IndexFunc(decisionRefusedParse, func(row struct{ name, body string }) bool { return row.name == "a block of HTML" })
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
 		map[string]any{"name": "refused.md", "content": decisionRefusedParse[html].body}, "alice")
-	body := apitest.DecodeBody[apitest.ApiErrorBody](t, refused)
+	body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {
 		t.Fatalf("the document write answered %d %s %q, want the markdown's own refusal",
 			refused.Code, body.Code, body.Error)

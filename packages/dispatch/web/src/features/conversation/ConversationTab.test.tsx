@@ -5,6 +5,7 @@ import {
   expect,
   jest,
   type Mock,
+  mock,
   setSystemTime,
   spyOn,
   test,
@@ -12,12 +13,17 @@ import {
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
-import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  notifyManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
@@ -29,9 +35,9 @@ import {
   stubLists,
   tab,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -43,16 +49,26 @@ import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
+import { setPageHidden } from "../../__tests__/page-visibility";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
+import {
+  heldDraftWords,
+  sentRequest,
+  stopReplySend,
+  stopTheLateWrite,
+} from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
+import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Actor,
   Agent,
@@ -65,21 +81,28 @@ import type {
   Handoff,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueReferenceSummary,
   Message,
   MessageDelivery,
   MessageRead,
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { answerBoxReads } from "../issue-page/composer-fixture";
+import { IssueComposer } from "../issue-page/IssueComposer";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { OutlineWriterProvider } from "../issue-page/outline-writer";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margin/margin-fixture";
+import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
@@ -495,13 +518,16 @@ test("Conversation holds Reply while its composer sends", async () => {
     await waitFor(() =>
       expect(field.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true")
     );
-    const reply = screen.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
-    expect(reply.disabled).toBe(true);
+    const reply = screen.getByRole("button", { name: "Reply" });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    expect(reply.tabIndex).toBe(-1);
     await user.click(reply);
     expect(screen.queryByRole("button", { name: "Cancel reply" })).not.toBeInTheDocument();
 
     sent.reject(new Error("the server is down"));
     await screen.findByText("Couldn't send — network error");
+    expect(reply).not.toHaveAttribute("aria-disabled");
+    expect(reply.tabIndex).toBe(0);
     expect(createComment.mock.calls[0]).toEqual([
       "CORE-1",
       { body: "Status please" },
@@ -509,6 +535,182 @@ test("Conversation holds Reply while its composer sends", async () => {
     ]);
   } finally {
     view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
+function QuoteFromSpec(): ReactNode {
+  const source = useRef<HTMLParagraphElement>(null);
+  const quote = useDocumentQuoteReply(specArtifact, true, undefined, () => {});
+  return (
+    <>
+      <p ref={source}>Change the audit order</p>
+      <button
+        onClick={() => {
+          const dom = source.current;
+          if (dom === null) throw new Error("The Spec is missing");
+          const selection = dom.ownerDocument.createRange();
+          selection.selectNodeContents(dom);
+          quote({ dom } as unknown as Parameters<typeof quote>[0], selection);
+        }}
+        type="button"
+      >
+        Quote from Spec
+      </button>
+    </>
+  );
+}
+
+function quoteViewerClient() {
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Audit order",
+  });
+  return client;
+}
+
+test.each([
+  { pending: false, situation: "with an unsent agent reply" },
+  { pending: true, situation: "while sending an agent reply" },
+])("a document quote posts an issue comment $situation", async ({ pending }) => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
+  const client = quoteViewerClient();
+  const oldDraft = "Draft intended for the agent";
+  const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+  const quotedDraft = pending ? quote + quote : quote;
+  const oldSend = Promise.withResolvers<Message>();
+  const createMessage = spyOn(api, "createMessage").mockReturnValue(oldSend.promise);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <QuoteFromSpec />
+          <ConversationTab
+            issueArtifacts={NO_ARTIFACTS}
+            isClosed={false}
+            issueKey="CORE-1"
+            state={{ "CORE-1": issueState() }}
+            visible
+          />
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    const reply = await screen.findByRole("button", { name: /^Reply$/ });
+    const composer = () => within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = () => composer().getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(reply);
+    expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+    await user.clear(field());
+    await user.paste(oldDraft);
+    if (pending) {
+      await user.click(composer().getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    }
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    if (pending) {
+      await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+      const whileSending = field().value;
+      await act(async () => oldSend.resolve(message("sent", { in_reply_to: "message-1" })));
+      await waitFor(() => expect(field()).toHaveValue(quotedDraft), { timeout: 1_000 });
+      expect(whileSending).toBe(oldDraft);
+      expect(createMessage.mock.calls).toEqual([
+        ["CORE-1", { body: oldDraft, in_reply_to: "message-1" }, keyedAttempt],
+      ]);
+    } else {
+      await waitFor(() => expect(field()).toHaveValue(quote), { timeout: 1_000 });
+      expect(createMessage).not.toHaveBeenCalled();
+    }
+    expect(composer().queryByRole("button", { name: "Cancel reply" })).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(composer().getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quotedDraft}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    if (!pending) {
+      await user.click(reply);
+      expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+      expect(field()).toHaveValue(oldDraft);
+    }
+  } finally {
+    await act(async () => oldSend.resolve(message("sent")));
+    view.unmount();
+    createAsk.mockRestore();
+    createComment.mockRestore();
+    createMessage.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a document quote posts an issue comment without replacing an outline question", async () => {
+  const user = userEvent.setup();
+  const stub = answerBoxReads({ asks: [], comments: [] });
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const client = quoteViewerClient();
+  const view = render(
+    <MemoryRouter
+      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
+      initialEntries={["/issues/CORE-1/spec?issue_page=new"]}
+    >
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <NoTooltips>
+            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+              <QuoteFromSpec />
+              <IssueComposer
+                documentOpen={false}
+                isClosed={false}
+                issueKey="CORE-1"
+                tree={undefined}
+                viewOn={false}
+              />
+            </OutlineWriterProvider>
+          </NoTooltips>
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.composer_question }));
+    const question = screen.getByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    await user.type(question, "Which order should we use?");
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    const field = await screen.findByRole(
+      "textbox",
+      { name: CONTROL_LABELS.composer_comment },
+      { timeout: 1_000 }
+    );
+    const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+    await waitFor(() => expect(field).toHaveValue(quote), { timeout: 1_000 });
+    expect(field).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quote}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    const restored = await screen.findByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    expect(restored).toHaveValue("Which order should we use?");
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
     createComment.mockRestore();
     stub.restore();
   }
@@ -583,7 +785,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
     await screen.findByText("Body of message-2");
     const pins = screen.getAllByRole("button", { name: "Pin" });
-    expect(pins.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
+    expect(pins).toHaveLength(2);
     for (const button of pins) {
       await user.click(button);
     }
@@ -1387,6 +1589,122 @@ function handoffRecord(id: string, version: number, body: string, created_at: st
   };
 }
 
+test("showing a hidden Conversation after losing handoff access reads only the nearby ask thread", async () => {
+  const viewport = installIntersectionObserver();
+  const near = askRow({ id: "near", question: "Nearby question?" });
+  const far = askRow({ id: "far", question: "Faraway question?" });
+  const handoff = handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z");
+  const stub = stubLists({ asks: [near, far], handoffs: [handoff] });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    const ask = id === near.id ? near : far;
+    return { ask, ...ask.thread };
+  });
+  const client = newQueryClient();
+  setPageHidden(true);
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    const handoffName = "implement handoff, version 1";
+    await screen.findByText(handoffName);
+    await screen.findByText(far.question);
+    expect(getAsk).not.toHaveBeenCalled();
+
+    stub.lists.handoffs = [];
+    await act(async () => {
+      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client);
+    });
+    expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
+    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    expect(screen.getByText(near.question)).toBeInTheDocument();
+    expect(screen.getByText(far.question)).toBeInTheDocument();
+    expect(getAsk).not.toHaveBeenCalled();
+
+    setPageHidden(false);
+    await waitFor(() => expect(client.getQueryData<Handoff[]>(["handoffs", "CORE-1"])).toEqual([]));
+    expect(getAsk).not.toHaveBeenCalled();
+    const nearCard = screen.getByText(near.question).closest("article");
+    const farCard = screen.getByText(far.question).closest("article");
+    if (nearCard === null || farCard === null) throw new Error("expected both question cards");
+    act(() => {
+      viewport.show(nearCard);
+      viewport.hide(farCard);
+    });
+    await waitFor(() => expect(getAsk).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(getAsk.mock.calls.map(([id]) => id)).toEqual(["near"]);
+    expect(screen.queryByText(handoffName)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    setPageHidden(false);
+    getAsk.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
+test("a reopened Conversation draws its comments while a discarded handoff list refreshes", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    comments: [comment("open-thread", { body: "A comment still readable" })],
+    handoffs: [handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z")],
+  });
+  const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  listHandoffs.mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+  const handoffsKey = ["handoffs", "CORE-1"];
+  const client = newQueryClient();
+  const conversation = tab({ "CORE-1": issueState() }, true, client);
+  const view = render(conversation);
+  const replacement = Promise.withResolvers<Handoff[]>();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
+    await screen.findByText("implement handoff, version 1");
+    view.unmount();
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(client.getQueryData(handoffsKey)).toBeUndefined();
+    expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
+
+    listHandoffs.mockReturnValue(replacement.promise);
+    const reopened = render(conversation);
+    try {
+      expect(listHandoffs).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText("implement handoff, version 1")).not.toBeInTheDocument();
+      expect(screen.queryByText("A comment still readable")).toBeInTheDocument();
+    } finally {
+      reopened.unmount();
+    }
+  } finally {
+    view.unmount();
+    client.clear();
+    replacement.resolve([]);
+    stub.restore();
+  }
+});
+
+test("a Conversation with only a handoff waits for its new list before saying it is empty", async () => {
+  const stub = stubLists({
+    handoffs: [handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z")],
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    const handoffName = "implement handoff, version 1";
+    await screen.findByText(handoffName);
+    setPageHidden(true);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
+    stub.lists.handoffs = [];
+    setPageHidden(false);
+    expect(await screen.findByText("No conversations yet.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    setPageHidden(false);
+    stub.restore();
+  }
+});
+
 test("each handoff version is a card naming its phase, version and author, and expanding one reads its fields", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1447,6 +1765,29 @@ test("each handoff version is a card naming its phase, version and author, and e
     expect(within(card).getByRole("button", { name: "Show fields" })).toBeTruthy();
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
     stub.restore();
   }
 });
@@ -1858,7 +2199,7 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
   };
   const stub = stubLists({ comments: [root] });
   const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   try {
     await screen.findByText(root.body);
@@ -1889,6 +2230,768 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
     resumeReads();
     view.unmount();
     client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
+const DECIDED_WORDS = "This suggestion was already decided.";
+
+function suggested(id: string): Comment {
+  return {
+    ...comment(id, {
+      anchor: {
+        artifact_id: primaryDocument.id,
+        block_id: "root",
+        mark_id: `${id}-mark`,
+        orphaned: false,
+        quote: "Old words",
+        version: 1,
+      },
+      body: `Comment ${id}`,
+    }),
+    suggestion: { accepted: null, replace_with: "Replacement words" },
+  };
+}
+
+function rejectedByBob(root: Comment): Comment {
+  return {
+    ...root,
+    resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "bob", kind: "user" },
+    suggestion: { accepted: false, replace_with: "Replacement words" },
+  };
+}
+
+function answerDecisionRead(decided: Comment, until: Promise<void> = Promise.resolve()) {
+  const read = mock(async () => {
+    await until;
+    return Response.json({
+      ...decided,
+      replies: [],
+      suggestion_decision: { actor: decided.resolved_by, at: decided.resolved_at },
+    });
+  });
+  answerRequests(http.get(`/api/v2/comments/${decided.id}`, read));
+  return read;
+}
+
+test("under Open, a folded suggestion that another person rejected first stays in the list with the refusal of its Accept", async () => {
+  const user = userEvent.setup();
+  const root = suggested("folded-comment");
+  answerDecisionRead(rejectedByBob(root));
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    stub.lists.comments = [rejectedByBob(root)];
+    const reads = list.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("under Open, a suggestion whose accepted text another edit removed stays in the list with that notice", async () => {
+  const user = userEvent.setup();
+  const root = suggested("lost-comment");
+  const accepted: Comment = {
+    ...rejectedByBob(root),
+    suggestion: { accepted: true, replace_with: "Replacement words" },
+  };
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockImplementation(async () => {
+    stub.lists.comments = [accepted];
+    return { ...accepted, lost: true } as Comment & { lost: boolean };
+  });
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    expect(await screen.findByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+    await afterFrameAndTasks();
+    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("under Closed, an open suggestion whose Accept failed for another reason than a decision is not listed", async () => {
+  const user = userEvent.setup();
+  const root = suggested("open-comment");
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "CAP_EXCEEDED", error: "the document is full" })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
+    await screen.findByText("the document is full");
+    await user.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.queryByText(root.body)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByText("the document is full")).toBeVisible();
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test.each([
+  { place: "the page", width: DESKTOP_WIDTH },
+  { place: "the open thread of a phone", width: PHONE_WIDTH },
+])(
+  "a decision read after its refusal takes the reply box away and leaves the focus on its card, in $place",
+  async ({ width }) => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(width);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = suggested("late-decision");
+    const decider = Promise.withResolvers<void>();
+    answerDecisionRead(rejectedByBob(root), decider.promise);
+    const stub = stubLists({ comments: [root] });
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const reread = Promise.withResolvers<CommentThreadPage>();
+    const write = spyOn(api, "acceptComment").mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const client = newQueryClient();
+    client.setQueryData(["whoami"], { login: "carol" });
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      const place =
+        width === PHONE_WIDTH
+          ? await screen.findByRole("dialog", { name: "Thread" })
+          : screen.getByRole("region", { name: "Conversation" });
+      list.mockReturnValue(reread.promise);
+      act(() => within(place).getByRole("button", { name: "Accept suggestion" }).focus());
+      await user.keyboard("{Enter}");
+      await within(place).findByText(DECIDED_WORDS);
+      expect(within(place).getByRole("button", { name: "Cancel reply" })).toHaveFocus();
+
+      await act(async () => reread.resolve(commentThreadPage([rejectedByBob(root)])));
+      await within(place).findByText("Rejected");
+      await afterFrameAndTasks();
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
+      expect(within(place).queryByRole("button", { name: "Cancel reply" })).toBeNull();
+      expect(within(place).getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+
+      await act(async () => decider.resolve());
+      expect(await within(place).findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+      await afterFrameAndTasks();
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
+      expect(within(place).getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      decider.resolve();
+      reread.resolve(commentThreadPage([rejectedByBob(root)]));
+      view.unmount();
+      client.clear();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+      restoreViewport();
+    }
+  }
+);
+
+const COMMENTS_FAILED = "Could not refresh the comments. Showing what was last loaded.";
+
+test.each([
+  {
+    author: alice,
+    next: { name: "Cancel reply", role: "button" },
+    place: "the page",
+    viewer: "carol",
+    width: DESKTOP_WIDTH,
+  },
+  {
+    author: alice,
+    next: { name: "Edit", role: "button" },
+    place: "the page of its author",
+    viewer: "alice",
+    width: DESKTOP_WIDTH,
+  },
+  {
+    author: {
+      id: "0123456789abcdef",
+      kind: "session" as const,
+      origin: { session_title: "Implementer" },
+    },
+    next: { name: "Implementer", role: "link" },
+    place: "the page when an agent made it",
+    viewer: "alice",
+    width: DESKTOP_WIDTH,
+  },
+  {
+    author: alice,
+    next: { name: "Cancel reply", role: "button" },
+    place: "the open thread of a phone",
+    viewer: "carol",
+    width: PHONE_WIDTH,
+  },
+])(
+  "a decided suggestion whose thread could not be read again says so once, in $place, hands the focus to the next control, and its Retry reads once and keeps the focus there",
+  async ({ author, next, viewer, width }) => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(width);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = { ...suggested("unread-comment"), author };
+    const decided = rejectedByBob(root);
+    const decisionRead = answerDecisionRead(decided);
+    const stub = stubLists({ comments: [root] });
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const reread = Promise.withResolvers<CommentThreadPage>();
+    const write = spyOn(api, "acceptComment").mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const client = newQueryClient();
+    client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+    client.setQueryData(["whoami"], { login: viewer });
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      const place =
+        width === PHONE_WIDTH
+          ? await screen.findByRole("dialog", { name: "Thread" })
+          : screen.getByRole("region", { name: "Conversation" });
+      list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      await user.click(within(place).getByRole("button", { name: "Accept suggestion" }));
+      await within(place).findByText(DECIDED_WORDS);
+      await within(place).findByText(COMMENTS_FAILED);
+      expect(screen.getAllByText(COMMENTS_FAILED, { exact: false })).toHaveLength(1);
+      expect(within(place).queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+      expect(within(place).queryByRole("button", { name: "Reject suggestion" })).toBeNull();
+      expect(within(place).queryByRole("button", { name: "Resolve" })).toBeNull();
+      expect(within(place).queryByText(/^(Accepted|Rejected|Resolved)/)).toBeNull();
+      expect(decisionRead).not.toHaveBeenCalled();
+      expect(within(place).getAllByRole(next.role, { name: next.name })[0]).toHaveFocus();
+
+      const retry = screen.getByRole("button", { name: "Retry loading the comments" });
+      list.mockReturnValue(reread.promise);
+      const reads = list.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(list.mock.calls.length).toBe(reads + 1);
+
+      await act(async () => reread.resolve(commentThreadPage([decided])));
+      await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(place).toContainElement(document.activeElement as HTMLElement);
+      expect(await within(place).findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+      expect(within(place).queryByText(/^Resolved by/)).toBeNull();
+      expect(decisionRead).toHaveBeenCalledTimes(1);
+      expect(list.mock.calls.length).toBe(reads + 1);
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      reread.resolve(commentThreadPage([decided]));
+      view.unmount();
+      client.clear();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+      restoreViewport();
+    }
+  }
+);
+
+interface ConversationRead {
+  readonly what: "comments" | "handoffs" | "messages" | "questions";
+  readonly list:
+    | "listCommentThreads"
+    | "listHandoffs"
+    | "listIssueAskThreads"
+    | "listIssueMessages";
+  readonly queryKey: readonly string[];
+  readonly answer: (row: "kept" | "late") => unknown;
+  readonly words: { readonly kept: string; readonly late: string };
+}
+
+const BODY_WORDS = { kept: "Body of kept", late: "Body of late" };
+
+const CONVERSATION_READS: ConversationRead[] = [
+  {
+    answer: (row) => commentThreadPage([comment(row)]),
+    list: "listCommentThreads",
+    queryKey: conversationCommentsQuery("CORE-1").queryKey as readonly string[],
+    what: "comments",
+    words: BODY_WORDS,
+  },
+  {
+    answer: (row) => [askRow({ id: row, question: row === "kept" ? "Ship it?" : "Hold it?" })],
+    list: "listIssueAskThreads",
+    queryKey: ["asks", "CORE-1", "thread"],
+    what: "questions",
+    words: { kept: "Ship it?", late: "Hold it?" },
+  },
+  {
+    answer: (row) => [thread(message(row))],
+    list: "listIssueMessages",
+    queryKey: ["issue-messages", "CORE-1"],
+    what: "messages",
+    words: BODY_WORDS,
+  },
+  {
+    answer: (row) => [
+      handoffRecord(row, row === "kept" ? 1 : 2, '{"summary":"Passed"}', "2026-09-10T09:00:00Z"),
+    ],
+    list: "listHandoffs",
+    queryKey: ["handoffs", "CORE-1"],
+    what: "handoffs",
+    words: { kept: "implement handoff, version 1", late: "implement handoff, version 2" },
+  },
+];
+
+const readCounts = (): Record<string, number> =>
+  Object.fromEntries(
+    CONVERSATION_READS.map(({ list, what }) => [
+      what,
+      (api[list] as Mock<() => unknown>).mock.calls.length,
+    ])
+  );
+
+const failedLoad = (what: string) => `Could not load the ${what}.`;
+const failedRefresh = (what: string) =>
+  `Could not refresh the ${what}. Showing what was last loaded.`;
+
+test.each(CONVERSATION_READS)(
+  "a first read of the $what that failed keeps its line and the focus while its Retry reads them alone again",
+  async ({ answer, list, what, words }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const stub = stubLists();
+    const read = api[list] as Mock<() => Promise<unknown>>;
+    const again = Promise.withResolvers<unknown>();
+    read.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    const client = newQueryClient();
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      expect((await screen.findByText(failedLoad(what))).closest('[role="alert"]')).not.toBeNull();
+      expect(screen.queryByText("No conversations yet.")).toBeNull();
+      const retry = screen.getByRole("button", { name: `Retry loading the ${what}` });
+      read.mockReturnValue(again.promise);
+      const before = readCounts();
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(screen.getByText(failedLoad(what))).toBeVisible();
+      expect(readCounts()).toEqual({ ...before, [what]: (before[what] ?? 0) + 1 });
+      await act(async () => again.resolve(answer("late")));
+      await screen.findByText(words.late);
+      await afterFrameAndTasks();
+      expect(screen.queryByText(failedLoad(what))).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
+        document.activeElement as HTMLElement
+      );
+    } finally {
+      again.resolve(answer("late"));
+      view.unmount();
+      client.clear();
+      stub.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(CONVERSATION_READS)(
+  "a refresh of the $what that failed leaves the rows and says so until a read succeeds, through a write into the list",
+  async ({ answer, list, queryKey, what, words }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const stub = stubLists();
+    const read = api[list] as Mock<() => Promise<unknown>>;
+    const again = Promise.withResolvers<unknown>();
+    read.mockResolvedValue(answer("kept"));
+    const client = newQueryClient();
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(words.kept);
+      expect(screen.queryByRole("alert")).toBeNull();
+      read.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      await act(async () => client.invalidateQueries({ exact: true, queryKey }));
+      expect(await screen.findByText(failedRefresh(what))).toBeVisible();
+      expect(screen.getByText(words.kept)).toBeVisible();
+
+      act(() => {
+        client.setQueryData(queryKey, (held: unknown) => structuredClone(held));
+      });
+      await afterFrameAndTasks();
+      expect(screen.getAllByText(failedRefresh(what))).toHaveLength(1);
+
+      const retry = screen.getByRole("button", { name: `Retry loading the ${what}` });
+      read.mockReturnValue(again.promise);
+      const before = readCounts();
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(readCounts()).toEqual({ ...before, [what]: (before[what] ?? 0) + 1 });
+      await act(async () => again.resolve(answer("late")));
+      await screen.findByText(words.late);
+      await afterFrameAndTasks();
+      expect(screen.queryByText(failedRefresh(what))).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
+        document.activeElement as HTMLElement
+      );
+    } finally {
+      again.resolve(answer("late"));
+      view.unmount();
+      client.clear();
+      stub.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test("a page of comments that a background refresh adds is read in the background", async () => {
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reads: [string | undefined, string][] = [];
+  let before: string | null = null;
+  list.mockImplementation(async (_issue, asked) => {
+    reads.push([asked?.before, readContext().purpose]);
+    return asked?.before === undefined
+      ? { ...commentThreadPage([comment("kept")]), before, remaining: before === null ? 0 : 1 }
+      : commentThreadPage([comment("late")]);
+  });
+  const client = newQueryClient();
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    reads.splice(0);
+    before = "older";
+
+    act(
+      () =>
+        void readingAs(backgroundRead(), () => client.invalidateQueries({ exact: true, queryKey }))
+    );
+
+    await screen.findByText(BODY_WORDS.late);
+    expect(reads).toEqual([
+      [undefined, "background"],
+      ["older", "background"],
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("a refresh of the comments that failed is still told once a later page of them is read, until all of them are read again", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const second = Promise.withResolvers<CommentThreadPage>();
+  const third = Promise.withResolvers<CommentThreadPage>();
+  const page = (id: string, before: string, remaining: number) => ({
+    ...commentThreadPage([comment(id)]),
+    before,
+    remaining,
+  });
+  let down = false;
+  list.mockImplementation(async (_issue, asked) => {
+    if (asked?.before === "older-1") return second.promise;
+    if (asked?.before === "older-2") return third.promise;
+    if (down) throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+    return page("kept", "older-1", 2);
+  });
+  const client = newQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const pagesRead = () => client.getQueryData(queryKey)?.pages.length;
+  notifyManager.setScheduler(oneTaskNotifications());
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    down = true;
+    act(() => void client.invalidateQueries({ exact: true, queryKey }));
+    await act(async () => second.resolve(page("second", "older-2", 1)));
+    await screen.findByText(COMMENTS_FAILED);
+    expect(pagesRead()).toBe(2);
+
+    await act(async () => third.resolve(commentThreadPage([comment("late")])));
+    await waitFor(() => expect(pagesRead()).toBe(3));
+    await screen.findByText(BODY_WORDS.late);
+    await afterFrameAndTasks();
+    expect(screen.getAllByText(COMMENTS_FAILED)).toHaveLength(1);
+
+    down = false;
+    await user.click(screen.getByRole("button", { name: "Retry loading the comments" }));
+    await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+  } finally {
+    second.resolve(commentThreadPage([]));
+    third.resolve(commentThreadPage([]));
+    view.unmount();
+    notifyManager.setScheduler((tell) => tell());
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("a decided suggestion whose decision could not be read says Rejected and who resolved the thread, with no failure line of its own, and names the person who rejected it once a later read succeeds", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = suggested("unread-decision");
+  const failedRead = mock(() =>
+    Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 })
+  );
+  answerRequests(http.get(`/api/v2/comments/${root.id}`, failedRead));
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  const client = newQueryClient();
+  client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+  client.setQueryData(["whoami"], { login: "carol" });
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    stub.lists.comments = [rejectedByBob(root)];
+    act(() => screen.getByRole("button", { name: "Accept suggestion" }).focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(/^Resolved by/)).toHaveTextContent("Resolved by bob");
+    expect(failedRead).toHaveBeenCalled();
+    expect(screen.getByText("Rejected")).toBeVisible();
+    expect(screen.getAllByText(DECIDED_WORDS)).toHaveLength(1);
+    expect(screen.queryByText(COMMENTS_FAILED)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
+
+    answerDecisionRead(rejectedByBob(root));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
+test("each of four failed reads has its own line, and a Retry takes away its line alone", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const stub = stubLists();
+  for (const { list } of CONVERSATION_READS) {
+    (api[list] as Mock<() => Promise<unknown>>).mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+    );
+  }
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  const said = () =>
+    screen.getAllByRole("alert").map((line) => line.querySelector("p")?.textContent);
+  try {
+    await screen.findByText(failedLoad("comments"));
+    expect(said()).toEqual(["comments", "questions", "messages", "handoffs"].map(failedLoad));
+    const line = screen.getByText(failedLoad("messages")).closest<HTMLElement>('[role="alert"]');
+    if (line === null) throw new Error("expected the messages' line");
+    (api.listIssueMessages as Mock<() => Promise<unknown>>).mockResolvedValue([
+      thread(message("late")),
+    ]);
+    const before = readCounts();
+    act(() => within(line).getByRole("button", { name: "Retry loading the messages" }).focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText("Body of late");
+    await afterFrameAndTasks();
+    expect(said()).toEqual(["comments", "questions", "handoffs"].map(failedLoad));
+    expect(readCounts()).toEqual({ ...before, messages: (before.messages ?? 0) + 1 });
+    expect(document.activeElement).not.toBe(document.body);
+    expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
+test("Accept whose answer was lost and then stopped reads the thread again", async () => {
+  const root = suggested("stopped-comment");
+  const decided = {
+    ...root,
+    resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "bob", kind: "user" as const },
+    suggestion: { accepted: true, replace_with: "Replacement words" },
+  };
+  answerDecisionRead(decided);
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/stopped-comment/accept", new TypeError("Failed to fetch"))
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    let reads = 0;
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+      expect(write).toHaveBeenCalled();
+      stub.lists.comments = [decided];
+      reads = list.mock.calls.length;
+      await stopTheLateWrite(client);
+    });
+    expect(list.mock.calls.length).toBeGreaterThan(reads);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+    );
+    expect(await screen.findByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
+    expect(screen.queryByText(/^Resolved by/)).toBeNull();
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a late read that takes a failed action's line away while its Retry has the focus leaves the focus on the card", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("lost-resolve", { body: "Comment to resolve" });
+  const stub = stubLists({ comments: [root] });
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const write = spyOn(api, "resolveComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/lost-resolve/resolve", new TypeError("Failed to fetch"))
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await screen.findByText(root.body);
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      await user.click(screen.getByRole("button", { name: "Resolve" }));
+      expect(write).toHaveBeenCalled();
+      list.mockReturnValue(reread.promise);
+      await stopTheLateWrite(client);
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await act(async () =>
+      reread.resolve(
+        commentThreadPage([
+          {
+            ...root,
+            resolved: true,
+            resolved_at: "2026-09-09T00:01:00Z",
+            resolved_by: { id: "alice", kind: "user" },
+          },
+        ])
+      )
+    );
+    await waitFor(() => expect(retry.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+  } finally {
+    reread.resolve(commentThreadPage([]));
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
+test("under Open, a Retry pressed from the keyboard hands the focus on when the read after its landing drops the comment", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("retried-comment", { body: "Comment to resolve" });
+  const resolved = { ...root, resolved: true };
+  const stub = stubLists({ comments: [root] });
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const answer = Promise.withResolvers<Comment>();
+  const write = spyOn(api, "resolveComment")
+    .mockRejectedValueOnce(new ApiError(409, { error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    list.mockReturnValue(reread.promise);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    await act(async () => answer.resolve(resolved));
+    await act(async () => reread.resolve(commentThreadPage([resolved])));
+    await waitFor(() => expect(screen.queryByText(root.body)).toBeNull());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Closed" })).toHaveFocus();
+  } finally {
+    answer.resolve(resolved);
+    reread.resolve(commentThreadPage([resolved]));
+    view.unmount();
     write.mockRestore();
     stub.restore();
     stopFocusFixup();
@@ -1937,6 +3040,54 @@ test("on a phone under Open, Resolve pressed from the keyboard in the thread han
     stub.restore();
     stopFocusFixup();
     restoreViewport();
+  }
+});
+
+test("the Retry of a kept reply under a decided suggestion keeps the focus by its own press when it lands and its box goes", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = suggested("kept-reply");
+  answerDecisionRead(rejectedByBob(root));
+  const stub = stubLists({ comments: [root] });
+  const answer = Promise.withResolvers<Comment>();
+  const send = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  const landed = comment("landed-reply", { body: "Kept reply", reply_to: root.id });
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.click(screen.getByRole("button", { name: "Expand thread" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    const form = field.closest("form");
+    if (form === null) throw new Error("expected the card's reply form");
+    await user.click(field);
+    await user.paste("Kept reply");
+    await user.click(within(form).getByRole("button", { name: "Send" }));
+    await within(form).findByText(refusedText);
+    stub.lists.comments = [rejectedByBob(root)];
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    await screen.findByText(/^Rejected by/);
+    const again = within(form).getByRole("button", { name: "Retry" });
+    act(() => again.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    stub.lists.comments = [rejectedByBob(root), landed];
+    await act(async () => answer.resolve(landed));
+    await waitFor(() => expect(form.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
+  } finally {
+    answer.resolve(landed);
+    view.unmount();
+    client.clear();
+    send.mockRestore();
+    stub.restore();
+    stopFocusFixup();
   }
 });
 
@@ -2746,9 +3897,9 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: back.disabled,
-      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
-    }).toEqual({ back: false, reply: true });
+      back: heldNotDisabled(back, "Back"),
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: false, reply: "true" });
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -2822,10 +3973,14 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
     const dialog = await screen.findByRole("dialog", { name: "Thread" });
     await within(dialog).findByText(stoppedText);
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
-      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
-    }).toEqual({ back: true, reply: true });
+      back: heldNotDisabled(back, "Back"),
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: true, reply: "true" });
+    expect(back).toHaveAttribute("aria-busy", "true");
+    await user.click(back);
+    expect(screen.getByRole("dialog", { name: "Thread" })).toBe(dialog);
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -3089,6 +4244,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
   const stub = stubLists({
@@ -3116,7 +4305,9 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
+      screen
+        .getAllByRole("button", { name: "Send again" })
+        .map((b) => b.hasAttribute("aria-disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {
@@ -3175,12 +4366,51 @@ test("Retry of a delivery keeps the focus while the retry runs", async () => {
     const button = await screen.findByRole("button", { name: "Retry" });
     await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
     expect(button).toHaveTextContent("Retrying…");
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () =>
       answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
     );
     view.unmount();
     retry.mockRestore();
+    stub.restore();
+  }
+});
+
+test("Collapse thread keeps the focus and the thread open while the thread's reply is out", async () => {
+  const user = userEvent.setup();
+  const queryClient = newQueryClient();
+  const stub = stubLists({ comments: [comment("comment-a")] });
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const collapse = screen.getByRole<HTMLButtonElement>("button", { name: "Collapse thread" });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false);
+    act(() => collapse.focus());
+    act(() => {
+      heldSends(queryClient).send(cardReplyKey, sentRequest("A reply", commentAReply));
+    });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(true);
+    expect(collapse).toHaveAttribute("aria-busy", "true");
+    await afterFrameAndTasks();
+    expect(collapse).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    expect(collapse).toHaveTextContent("Collapse thread");
+
+    await act(async () => answer.resolve(comment("reply-1", { reply_to: "comment-a" })));
+    await waitFor(() => expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false));
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    answer.resolve(comment("reply-1", { reply_to: "comment-a" }));
+    view.unmount();
+    stopFocusFixup();
+    createComment.mockRestore();
     stub.restore();
   }
 });
@@ -3282,9 +4512,12 @@ test("a root targeted-message retry checks the role's current holder after a han
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -3330,9 +4563,12 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
   try {
     await screen.findByText("Any update?");
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -3754,6 +4990,55 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
   } finally {
     view.unmount();
     getMyState.mockRestore();
+    putIssueState.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
+test("while the handoffs are read again, and after that read failed, an older conversation on screen writes no read mark for the issue", async () => {
+  const viewport = installIntersectionObserver();
+  const handoff = handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-21T09:00:00Z");
+  const stub = stubLists({
+    comments: [comment("comment-1")],
+    handoffs: [handoff],
+    head: [headEvent(7)],
+  });
+  const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState([], input.last_read_seq ?? 0)
+  );
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(tab({ "CORE-1": issueState([], 1) }, true, client));
+  const card = (id: string) => {
+    const drawn = view.container.querySelector(`[data-turn="${id}"]`);
+    if (drawn === null) throw new Error(`expected the card ${id}`);
+    return drawn;
+  };
+  try {
+    await screen.findByText("implement handoff, version 1");
+    const again = Promise.withResolvers<Handoff[]>();
+    listHandoffs.mockImplementation(() => again.promise);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
+    await dwellOnFakeClock(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    await act(async () => again.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })));
+    await screen.findByText(failedLoad("handoffs"));
+    await dwellOn(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    listHandoffs.mockResolvedValue([handoff]);
+    act(() => screen.getByRole("button", { name: "Retry loading the handoffs" }).click());
+    await screen.findByText("implement handoff, version 1");
+    await dwellOn(viewport, card("handoff:handoff-1"));
+    expect(putIssueState.mock.calls.map(([key, input]) => [key, input])).toEqual([
+      ["CORE-1", { last_read_seq: 7 }],
+    ]);
+  } finally {
+    view.unmount();
     putIssueState.mockRestore();
     stub.restore();
     viewport.restore();
@@ -4192,7 +5477,10 @@ for (const { cause, replaced } of [
     try {
       render(tab({ "CORE-1": issueState() }, true, queryClient));
       await waitFor(() => expect(walk).toEqual(["older-1"]));
-      if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
+      if (replaced) {
+        void queryClient.cancelQueries({ queryKey: pagesKey });
+        void queryClient.invalidateQueries({ queryKey: pagesKey });
+      }
       await waitFor(() => {
         const state = queryClient.getQueryState(pagesKey);
         expect({

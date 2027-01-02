@@ -109,7 +109,7 @@ func generateReplacement(t *testing.T, seed uint64) (replacement generatedReplac
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
-	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), false, NewWriteBudget())
+	fragment, err := ParseFragment(write(blocksOfAReplacement, 1+random.IntN(3)), NewWriteBudget())
 	if err != nil {
 		t.Fatalf("seed %d: %v", seed, err)
 	}
@@ -202,7 +202,7 @@ func TestListSpreadsSettleAsByTheWholeReadBack(t *testing.T) {
 			keptWrong++
 		}
 		got := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil)
-		if !got.Equal(want) {
+		if !got.EqualWithBlockIDs(want) {
 			gotJSON, _ := got.JSON()
 			wantJSON, _ := want.JSON()
 			t.Fatalf("seed %d: %v settles as\n%s\nwant, by the read-back of the whole document,\n%s", seed, edit, gotJSON, wantJSON)
@@ -251,7 +251,7 @@ func changedAgain(random *rand.Rand, settled *Node) *Node {
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 	logtest.SetDefault(t, &logtest.Recorder{})
-	cases, shared, changed, refused := 0, 0, 0, 0
+	cases, shared, changed, refused, byBlocks := 0, 0, 0, 0, 0
 	for seed := range uint64(generatedReplacements) {
 		edit, fits := generateReplacement(t, seed)
 		if !fits {
@@ -260,7 +260,7 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 		cases++
 		var kept WrittenReadBack
 		settled := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, &kept)
-		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.Equal(want) {
+		if want := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, nil); !settled.EqualWithBlockIDs(want) {
 			gotJSON, _ := settled.JSON()
 			wantJSON, _ := want.JSON()
 			t.Fatalf("seed %d: %v settles with a kept read-back as\n%s\nwant, with none,\n%s", seed, edit, gotJSON, wantJSON)
@@ -268,6 +268,18 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 		got, want := RefuseMisreadWrite(edit.before, settled, &kept), RefuseMisreadWrite(edit.before, settled, nil)
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("seed %d: %v is refused with a kept read-back as %v, want, with none, %v", seed, edit, got, want)
+		}
+		rendered, _ := readWhole(t, "the document before the edit", edit.before)
+		known := readsBlocksOfAnyLengthOf(edit.before, rendered)
+		if fromBlocks := AgreeWithReadBack(edit.before, edit.after, edit.first, edit.last, edit.halves, known); !fromBlocks.EqualWithBlockIDs(settled) {
+			gotJSON, _ := fromBlocks.JSON()
+			wantJSON, _ := settled.JSON()
+			t.Fatalf("seed %d: %v settles by its changed blocks as\n%s\nwant\n%s", seed, edit, gotJSON, wantJSON)
+		} else if got := RefuseMisreadWrite(edit.before, fromBlocks, known); fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("seed %d: %v is refused by its changed blocks as %v, want %v", seed, edit, got, want)
+		}
+		if want == nil && known.Tree == nil {
+			byBlocks++
 		}
 		stored := settled
 		if random := rand.New(rand.NewPCG(seed, 20261229)); random.IntN(3) == 0 {
@@ -287,8 +299,8 @@ func TestAKeptReadBackAnswersAsANewOne(t *testing.T) {
 			refused++
 		}
 	}
-	t.Logf("%d edits: the stored text of %d is the kept one, %d change after the read-back, %d are refused", cases, shared, changed, refused)
-	if shared*2 < cases || changed*4 < cases || refused == 0 {
-		t.Errorf("of %d edits %d store the kept text, %d change after the read-back and %d are refused; want half, a quarter and one", cases, shared, changed, refused)
+	t.Logf("%d edits: the stored text of %d is the kept one, %d change after the read-back, %d are refused, the changed blocks answer for %d", cases, shared, changed, refused, byBlocks)
+	if shared*2 < cases || changed*4 < cases || refused == 0 || byBlocks*5 < cases {
+		t.Errorf("of %d edits %d store the kept text, %d change after the read-back, %d are refused and the changed blocks answer for %d; want half, a quarter, one and a fifth", cases, shared, changed, refused, byBlocks)
 	}
 }

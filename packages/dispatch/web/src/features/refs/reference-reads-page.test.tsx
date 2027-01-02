@@ -1,15 +1,4 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { memo, type ReactNode, StrictMode } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { referenceTargetsQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
@@ -20,7 +9,17 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { memo, type ReactNode, StrictMode } from "react";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -31,6 +30,7 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { useReferenceQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
@@ -41,7 +41,7 @@ import {
   usePageReadsPending,
   useReadsTogether,
 } from "./reference-reads-together";
-import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, commentQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
@@ -895,7 +895,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
           "href",
           pin.summaryRead === refused
             ? `/issues/${pin.key}/spec#b-${pin.id}`
-            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
       expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
@@ -908,7 +908,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
     });

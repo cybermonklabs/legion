@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -64,7 +65,7 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
-const defaultStatementTimeout = "dispatch.default_statement_timeout"
+const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
 // defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it. A
@@ -81,38 +82,23 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 }
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock (queueLiftDefaultStatementTimeout): where the statement_timeout in force is the
-// session's default - the role's (RoleStatementTimeout), or the one that the connection sent at
-// startup - it lifts it, for a lock whose holder can rightly hold it longer than that default,
-// where a cut wait fails what waited; where the transaction set a bound of its own, it sets that
-// bound again, so the wait runs under it. It reads which in the same statement: the bound in force
-// is the session's default where it equals the default the connection recorded as it opened
-// (defaultStatementTimeout), both as current_setting shows them, so a transaction that set its
-// bound to the session's default reads as one that set none. Where the connection holds no
-// recorded default - a `discard all` or `reset all` cleared it, and it reads empty, or nothing
-// recorded it, and it reads NULL - it reads pg_settings for that statement alone, and compares the
-// setting with its reset_val, both in the catalog's milliseconds. Postgres plans that read as an
-// InitPlan, which runs only when the fallback reads it, so a lock wait on a connection that
-// recorded its default reads no pg_settings.
+// its lock (queueLiftDefaultStatementTimeout): it lifts the statement_timeout in force where that
+// is the session's default, and sets a bound the transaction or the session set of its own again.
+// It is the registry's lift (advisorystore.LiftDefaultStatementTimeout). A take that waits in a
+// timed batch sends the same set_config with the server's clock beside it.
 //
 // Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
 // transaction the lift can last until the transaction ends.
-const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
-	`case when coalesce(pg_catalog.current_setting('` + defaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
-	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + defaultStatementTimeout + `', true) ` +
-	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
-	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
-
-const statementTimeoutBefore = "dispatch.statement_timeout_before"
+const LiftDefaultStatementTimeout = advisorystore.LiftDefaultStatementTimeout
 
 const (
-	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
-	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
-	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
+	// SaveStatementTimeout keeps the statement_timeout in force in a setting of the transaction's
+	// own, transaction-local, for RestoreStatementTimeout (QueueStatementTimeout): the registry's
+	// save (advisorystore.SaveStatementTimeout).
+	SaveStatementTimeout = advisorystore.SaveStatementTimeout
 	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
-	// transaction-local.
-	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
+	// transaction-local: the registry's restore (advisorystore.RestoreStatementTimeout).
+	RestoreStatementTimeout = advisorystore.RestoreStatementTimeout
 )
 
 // QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
@@ -145,13 +131,22 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
 // write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
 // pg_catalog can take another key while two builds run. The lock's holder may
-// rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
-// document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
+// rightly hold it past the role's default (RoleStatementTimeout) - a statement that writes a whole
+// document version has a longer bound of its own - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
 // transaction that set a bound of its own keeps it for the wait, which that bound ends with
 // SQLSTATE 57014 as it ends any of the transaction's statements. The wait still ends with ctx,
 // whose end cancels the statement, and under any lock_timeout in force. The statements after it in
 // tx run under the statement_timeout in force before it.
+//
+// In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
+// such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
+// instead, on a transaction and on a session alike, except the callers that still take through
+// store's helpers until they move to the registry: the take lifts the default by itself.
+// Send any other lock of a session, on a connection that holds no transaction, through
+// `ExecSessionLockWait`.
+// No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
 	return err
@@ -177,6 +172,7 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 // and its SQL is not known to be relation-free. pgx prepares a part before running any of it.
 type LockBatch struct {
 	batch pgx.Batch
+	locks advisorystore.Batch
 }
 
 // Queue queues sql with args on b, as pgx.Batch.Queue does.
@@ -187,6 +183,35 @@ func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
 // QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
 func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
+}
+
+// QueueKeys queues on b the lock registry's statement s over keys of takes of one row, or of the
+// three owner rows together (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it
+// takes, which its callback fills as SendBatch reads it, before the callback of the statement b
+// queues after it: a read that the keys guard reads the answer in its own callback. A callback
+// queued before s that fails on the client after it read its result cleanly, such as one that
+// answers pgx.ErrNoRows, does not keep s from being read, as it does not keep the registry's own
+// takes (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
+// first; the answer's Err is then s's own. The registry sends one probe statement of its own right
+// before s, in the same pipeline, so in the same round trip save where pgx first prepares the probe
+// on its own; as advisorystore.Batch.QueueKeys says, the answer's Err is advisorystore.ErrNotRun
+// where the registry knows s holds no key, and advisorystore.ErrNotRead, after which the
+// transaction must roll back, where the registry cannot read s's answer and cannot tell that s did
+// not run. A wait, and the probe before it, run under the statement_timeout in force, which the
+// caller sets around it (QueueStatementTimeout, or a lift and its restore). Where that bound ends
+// during the probe and no callback queued before s met a failure, the answer's Err is
+// advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014; behind a callback that met one,
+// such as pgx.ErrNoRows, the answer's Err is advisorystore.ErrNotRead and SendBatch answers the
+// first failure, that callback's own where it answered it.
+// Where SendBatch's context ends before s answers, in s's part or an earlier one, the registry
+// counts s as cancelled.
+func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {
+	return b.locks.QueueKeys(&b.batch, s)
+}
+
+// QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
@@ -214,9 +239,7 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
-	for _, query := range queued {
-		watchWait(tx, query.SQL)
-	}
+	watchWaits(tx, queued)
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
 		if index != measured {
@@ -228,7 +251,7 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	lifted := false
 	for start := 0; start < len(queued); {
 		end, nextLifted, _ := partEnd(queued, start, sendBound, size, lifted)
-		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
+		if err := b.locks.Send(ctx, tx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
 			return err
 		}
 		start, lifted = end, nextLifted
@@ -283,25 +306,9 @@ func ExecSessionLockWait(ctx context.Context, conn *pgx.Conn, sql string, args .
 		}
 	}
 	if err := sendSessionLockWait(ctx, conn, sql, args); err != nil {
-		return closeSession(conn, err)
+		return duty.CloseSession(conn, err)
 	}
 	return nil
-}
-
-// TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
-// it took the lock. Where sql fails it closes conn's session, as ExecSessionLockWait does.
-func TrySessionLock(ctx context.Context, conn *pgx.Conn, sql string, args ...any) (bool, error) {
-	var locked bool
-	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
-		return false, closeSession(conn, err)
-	}
-	return locked, nil
-}
-
-func closeSession(conn *pgx.Conn, err error) error {
-	cleanup, cancel := duty.LeaseCall()
-	defer cancel()
-	return errors.Join(err, conn.Close(cleanup))
 }
 
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the

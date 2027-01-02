@@ -1,0 +1,14 @@
+# nats-copies-too-large-word-is-read-as-the-event: the word in place of a text that was too large is compared with its private name as if it were the event, so nobody gets it.
+# package: ./internal/catchup/copies/
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/private_name_of_a_text_too_large
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -69,7 +69,7 @@
+ 	}
+ 	frame, _ := copyrules.ReadStoredFrame(subject, []byte(e.Body.Body))
+ 	copied := visible.CopyOf(frame, first)
+-	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
++	copied.OriginUnknown, copied.TooLarge = !firstKnown, false
+ 	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
+ 	copied.Login = e.Body.ProtectedProjects.Login
+ 	verdict := visible.Judge(v.Reader, v.Private, copied)

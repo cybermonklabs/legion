@@ -164,3 +164,27 @@ func TestTheEdgeReadsTheWorkspaceDomains(t *testing.T) {
 		t.Fatalf("Load(BROKER_SIGNIN=off, BROKER_SIGNIN_WORKSPACE_DOMAINS) = %v, want a refusal naming it", err)
 	}
 }
+
+func TestTheMainDomainIsConvertedAsItIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, written, want string }{
+		{"small-letters", "example.com", "example.com"},
+		{"capitals", "Example.COM", "example.com"},
+		{"international-capitals", "BÜCHER.example", "xn--bcher-kva.example"},
+		{"dotted-capital-i", "exİt.example", "xn--exit-swc.example"},
+		{"refused-by-the-conversion", "xn--Example-.com", "xn--example-.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := validEnv()
+			e["BROKER_SIGNIN_DOMAIN"], e["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = row.written, "second.example"
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := cfg.WorkspaceDomains(), []string{row.want, "second.example"}; !slices.Equal(got, want) {
+				t.Fatalf("the domains of BROKER_SIGNIN_DOMAIN=%s are %q, want %q", row.written, got, want)
+			}
+		})
+	}
+}

@@ -12,6 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
+// The branch and the merge bot the recorded week fixtures were taken with.
+const goalMainBranch = "main"
+
+const goalBotMerger = "legion-implementer[bot]"
+
 var goalWeekStart = time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
 
 func goalAt(d time.Duration) time.Time { return goalWeekStart.Add(d) }
@@ -44,9 +49,9 @@ type goalBuild struct {
 func newGoalBuild() *goalBuild {
 	return &goalBuild{
 		r: goalRecord{
-			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
+			Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7, MergedBefore: []int{},
 			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
-			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
+			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Path: ".github/workflows/ci.yaml", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
 		},
 		ranks: map[int]*goalRank{},
 	}
@@ -176,7 +181,11 @@ func goalBoundaryCommit(from time.Time) goalCommit {
 }
 
 func goalReport(r *goalRecord) string {
-	out := checkGoal(r, options{})
+	actions := r.Actions
+	if actions == nil {
+		actions = &stagingConfig{Workflow: "ci.yaml", SingleJob: "ci", VerdictJob: "ci-ok", BuildStep: "Build and test"}
+	}
+	out := checkGoal(r, options{actions: actions})
 	lines := slices.Clone(out.summary)
 	for _, failure := range out.failures {
 		lines = append(lines, "FAIL: "+failure)
@@ -213,7 +222,7 @@ func goalTopStarvedRecord() *goalRecord {
 	const batches, size = 70, 10
 	starved := goalLeftOut{Number: 1, Head: goalHead(1), Reason: "beyond_size", Rank: goalRankOf(1, 1, "a0")}
 	r := &goalRecord{
-		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
+		Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
 		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), Base: "main", CreatedAt: goalAt(-time.Hour)}},
 		Groups: []groupRecord{
 			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
@@ -250,13 +259,13 @@ func goalTopStarvedRecord() *goalRecord {
 		}
 		r.Groups = append(r.Groups, group)
 		r.Stagings = append(r.Stagings, staging)
-		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
+		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", Path: ".github/workflows/ci.yaml", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
 		r.Runs = append(r.Runs, run)
 		r.Landed = append(r.Landed, landedRecord{
 			Commit: last, Tree: tree, MergedAt: merged, Staging: staging.ID, EvidenceTree: tree, Publications: publications,
 			Evidence: runEvidence{
-				Run:           workflowRun{ID: ci, Event: "push", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
-				Jobs:          []job{{ID: int64(5000 + k), Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
+				Run:           workflowRun{ID: ci, Event: "push", Path: ".github/workflows/ci.yaml", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
+				Jobs:          []job{{ID: int64(5000 + k), Name: "ci", Status: "completed", Conclusion: "success"}},
 				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
 			},
 		})
@@ -275,6 +284,9 @@ func goalTopStarvedRecord() *goalRecord {
 func goalWeekRecord(t *testing.T) *goalRecord {
 	t.Helper()
 	r := readFixture[goalRecord](t, "goal", "week")
+	r.Actions = fixtureActions(t)
+	r.Branch, r.BotLogin = goalMainBranch, goalBotMerger
+	r.MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
 	return &r
 }
 
@@ -415,7 +427,7 @@ func goalFastForward(r *goalRecord) {
 var goalNewTestKey = strings.Repeat("1", 64)
 
 func goalFailedTargets(keys ...string) *mergebot.FailedTargetsFile {
-	return &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
+	return &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
 		Packages: []string{"tests"}, Targets: []mergebot.FailedTarget{{Label: "//tests:new", Status: "FAILED", Inputs: []string{"tests/new.go"}, FailedInputKeys: keys}}}
 }
 

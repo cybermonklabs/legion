@@ -18,27 +18,27 @@ import (
 )
 
 type inflightCredit struct {
-	seq       uint64
-	authors   map[string]model.Actor
-	lastActor *model.Actor
-	consumed  bool
+	seq        uint64
+	authors    map[string]model.Actor
+	lastActor  *model.Actor
+	askAuthors map[string]model.Actor
+	consumed   bool
 }
 
 type UpdateCredit struct {
-	service    *Service
-	room       string
-	state      *roomState
-	record     *inflightCredit
-	hold       *roomHold
-	askAuthors map[string]model.Actor
-	done       bool
+	service *Service
+	room    string
+	state   *roomState
+	record  *inflightCredit
+	hold    *roomHold
+	done    bool
 }
 
 func (credit *UpdateCredit) takeAskAuthors() map[string]model.Actor {
 	if credit == nil {
 		return nil
 	}
-	return credit.askAuthors
+	return credit.record.askAuthors
 }
 
 func (credit *UpdateCredit) take() (authors map[string]model.Actor, lastActor *model.Actor, include bool) {
@@ -161,7 +161,12 @@ func (s *Service) readCreditBound(ctx context.Context, room string, through uint
 		return bound
 	}
 	after := ledgerFrom(ctx).flushOf(room, point.cursor).storedThrough(point.seq, bound.add)
-	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
+	_, window, classes := s.unstoredClasses(room, point.cursor, after, point.seq)
+	if len(classes) == 0 {
+		return bound
+	}
+	s.serviceSeams.runBeforeCaptureMeasure(room)
+	stored := storedClasses(room, window, classes)
 	for index, class := range classes {
 		bound.add(class, stored[index].credit)
 	}
@@ -267,7 +272,7 @@ func cloneActor(actor *model.Actor) *model.Actor {
 	return new(*actor)
 }
 
-func (capture authorCapture) withoutInflight(actor *model.Actor) authorCapture {
+func (capture authorCapture) withoutInflight(write *liveWrite, actor *model.Actor) authorCapture {
 	authors := make(map[string]model.Actor, len(capture.rAuthors)+1)
 	for _, author := range capture.rAuthors {
 		mergeAuthor(authors, author)
@@ -276,7 +281,7 @@ func (capture authorCapture) withoutInflight(actor *model.Actor) authorCapture {
 		mergeAuthor(authors, *actor)
 	}
 	capture.authors, capture.inflight = authors, nil
-	capture.latest = latestEditSource(nil, nil, capture.durable)
+	capture.latest = latestEditSource(nil, write, capture.durable)
 	return capture
 }
 
@@ -502,27 +507,6 @@ func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.
 		return queued.person, nil
 	}
 	return readLastPerson(ctx, tx, room)
-}
-
-func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
-	var encoded []byte
-	err = q.QueryRow(ctx, `
-		select last_actor from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&encoded)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
-	}
-	if err != nil {
-		return false, nil, fmt.Errorf("read the document's pending settlement: %w", err)
-	}
-	if encoded == nil {
-		return true, nil, nil
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(encoded, &actor); err != nil {
-		return false, nil, fmt.Errorf("decode the document's latest edit source: %w", err)
-	}
-	return true, &actor, nil
 }
 
 func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {

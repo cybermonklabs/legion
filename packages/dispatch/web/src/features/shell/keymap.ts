@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 
 export type KeymapScope =
   | "global"
@@ -15,6 +16,7 @@ export type KeymapScope =
   | "agent-live"
   | "answers"
   | "ask"
+  | "threads"
   | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
@@ -108,14 +110,6 @@ interface Registration {
   scope: KeymapScope;
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
-
-const MODIFIER_KEYS: Record<string, true> = {
-  Alt: true,
-  AltGraph: true,
-  Control: true,
-  Meta: true,
-  Shift: true,
-};
 
 function parseCombo(text: string): KeyCombo {
   const parts = text.split("+");
@@ -228,7 +222,7 @@ export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
 export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
 const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
-const LIST_TRIGGER = '[aria-haspopup="listbox"]';
+export const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 const COMMIT_ON_BLUR_TYPES: Record<string, true> = {
   email: true,
@@ -284,6 +278,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
 }
 
+const PAGE_KEY_TAKERS = "input, [role='checkbox']";
+
+export function takesPageKeys(element: Element | null): boolean {
+  return element?.matches(PAGE_KEY_TAKERS) === true;
+}
+
 export interface KeymapOptions {
   isMac?: boolean;
   clearTimeout?: (handle: number) => void;
@@ -294,6 +294,7 @@ export interface KeymapOptions {
 export interface Keymap {
   actions(): KeymapAction[];
   describe(): KeyBindingDescription[];
+  dropPending(): void;
   conflicts(): KeyConflict[];
   effectOf(event: KeyboardEvent): ShortcutEffect | undefined;
   handleKeyDown(event: KeyboardEvent): void;
@@ -549,6 +550,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       return [...described.values()];
     },
+    dropPending: clearPending,
     effectOf(event) {
       const resolution = readThePress(event)?.resolution;
       if (resolution?.exact !== undefined) {

@@ -94,7 +94,7 @@ func (l laggingRoom) roomsPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	return rooms
+	return rooms.PgxPoolForTest()
 }
 
 func (l laggingRoom) judgePublishedLoss() error {
@@ -270,16 +270,60 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 		return err
 	})
 
-	requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
+	requireDueAt(t, lagging.clock, "the edit's wait for its room", lagging.clock.Now().Add(publishedLossRoomTimeout))
 	lagging.clock.Advance(time.Nanosecond)
 	if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", answered); err != nil {
 		t.Fatalf("edit a document whose room is busy: %v", err)
 	}
-	if published.lostVerdict {
-		t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
+	if !published.lostVerdict || len(published.lost) != 0 {
+		t.Errorf("the edit's check = lost %v, verdict %t; want nothing lost, read from the stored document", published.lost, published.lostVerdict)
 	}
 	if logged := lagging.logs.String(); !strings.Contains(logged, "wait for the room's other catch-up") {
 		t.Errorf("the server's log = %q, want it to name the wait that ended", logged)
+	}
+}
+
+func TestAReadWaitsForThePublishOfAWriteAndNotForItsCheck(t *testing.T) {
+	t.Parallel()
+	lagging := newLaggingRoom(t)
+	publishing, publish := make(chan *liveWrite, 1), make(chan struct{})
+	lagging.service.beforePublish = func(write *liveWrite) {
+		publishing <- write
+		<-publish
+	}
+	var workers sync.WaitGroup
+	release := lagging.holdCatchUp(t, &workers)
+	let := sync.OnceFunc(func() { close(publish) })
+	testcleanup.Add(t, let)
+	answered, read := make(chan error, 1), make(chan error, 1)
+	workers.Go(func() {
+		_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+		answered <- err
+	})
+	write := testwait.Receive(t, "the edit to come to its publish", publishing)
+	reading := make(chan uint64, 1)
+	workers.Go(func() {
+		reading <- goroutinetest.ID()
+		read <- lagging.service.awaitLiveWriter(testwait.Context(t), lagging.room)
+	})
+	reader := testwait.Receive(t, "the read to start", reading)
+	testwait.UntilBeforeAnswer(t, "the read to wait for the publish", "the read", read, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(reader)
+		return trace, strings.Contains(trace, "awaitLiveWriter(") && strings.Contains(trace, "[select")
+	})
+	let()
+	if err := testwait.Receive(t, "the read to go on while the edit's text is checked", read); err != nil {
+		t.Fatalf("wait for the publish: %v", err)
+	}
+	select {
+	case <-write.done:
+		t.Fatal("the edit's check ended while another read holds the room, so nothing here is tested")
+	default:
+	}
+	release()
+	if err := testwait.Receive(t, "the edit to answer", answered); err != nil {
+		t.Fatal(err)
 	}
 }
 

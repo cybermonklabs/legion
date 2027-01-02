@@ -66,7 +66,7 @@ type TaskRelease struct {
 type LaunchEnd struct {
 	Attempt   string `json:"attempt" required:"true"`
 	Number    int64  `json:"number" required:"true" minimum:"1"`
-	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	BindingID string `json:"binding_id,omitempty"`
 }
 
@@ -156,6 +156,7 @@ type TaskSlot struct {
 	ID                     string                 `json:"id"`
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
+	TakeRepository         string                 `json:"take_repository,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`
@@ -167,7 +168,7 @@ type TaskSlot struct {
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
-	CancelReason           *string                `json:"cancel_reason"`
+	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
 	Child                  *TaskChild             `json:"child" nullable:"true"`
@@ -204,7 +205,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *Placement        `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
@@ -240,6 +241,7 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
 	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`
@@ -250,6 +252,8 @@ type TaskAttempt struct {
 	Report            *Receipt               `json:"report,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
 	PassStands        bool                   `json:"pass_stands"`
 	Delivered         bool                   `json:"delivered"`

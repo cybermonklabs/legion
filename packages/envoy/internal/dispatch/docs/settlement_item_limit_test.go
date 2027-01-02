@@ -3,16 +3,21 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -100,12 +105,11 @@ func TestASettlementWithoutItsRepairsAnnouncesItsHead(t *testing.T) {
 func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name       string
-		stored     string
-		typed      string
-		withoutIDs int
+		name   string
+		stored string
+		typed  string
 	}{
-		{name: "its block ids do not fit", stored: limitedText, typed: typedThree, withoutIDs: 3},
+		{name: "its block ids do not fit", stored: limitedText, typed: typedThree},
 		{name: "its repair does not fit", stored: limitedText + limitedAsk, typed: "Typed one.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -124,10 +128,169 @@ func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 				t.Errorf("settling the issue's documents tried the full document %d times and warned %d times, want 1 and 1", tries, said)
 			}
 			full.requireOwed(true, "after its issue's documents settled")
-			if report := full.service.backfillBlockIDs(t.Context(), full.id); report.Stamped != 0 || errors.Is(report.Err, ErrDocumentTooLarge) != (test.withoutIDs > 0) {
-				t.Errorf("the backfill reports %d ids and %v, want none, and the document too large while %d blocks have no id", report.Stamped, report.Err, test.withoutIDs)
+		})
+	}
+}
+
+func TestARefusedSettlementOfAFullDocumentKeepsItsAnchorsOnTheirBlocks(t *testing.T) {
+	t.Parallel()
+	split := splitKeepingTheBlockID(t, "beta")
+	unrepaired := func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, block := range tree.Children {
+			if block.ID() == "malformed" && !clearAskInvalidAttribute(block) {
+				t.Error("the settled ask is not marked invalid, so no repair is left to refuse")
+			}
+		}
+		return split(tree)
+	}
+	for _, test := range []struct {
+		name       string
+		edit       func(*pmdoc.Node) *pmdoc.Node
+		room       int
+		refusedIDs int
+	}{
+		{name: "the new ids of the later half and of an ask do not fit", refusedIDs: 2, edit: func(tree *pmdoc.Node) *pmdoc.Node {
+			return prependParagraphWithID(t, "Preface.", "malformed")(split(tree))
+		}},
+		{name: "the later half has an id of its own and the ask's repair does not fit", edit: func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = unrepaired(tree)
+			pmdoc.EnsureBlockIDsWith(tree, nil)
+			return tree
+		}},
+		{name: "the later half's new id fits and the ask's repair does not", room: 1, edit: unrepaired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			full := newLimitedDocument(t, testItemLimit, "Alpha beta.\n"+limitedAsk, "Outro.\n", 512)
+			settleNow(full.service, full.id)
+			full.requireOwed(false, "with room for its repairs")
+			held := anchorCommentOn(t, full.service, full.id, "beta")
+			authors := recordedAskAuthors(t, full.database, full.id)
+			if _, recorded := authors["malformed"]; !recorded {
+				t.Fatalf("the settled document records the ask authors %+v, want malformed among them", authors)
+			}
+			if err := full.service.Evict(t.Context(), full.id); err != nil {
+				t.Fatal(err)
+			}
+			full.updateStored(test.edit)
+			full.fillStored(test.room)
+			wasCleared := ""
+			if test.refusedIDs > 0 {
+				wasCleared = held
+			}
+			requireAnchor := func(when string, repeated bool) {
+				t.Helper()
+				stored := persistedProofTree(t, full.database, full.id)
+				at := slices.IndexFunc(stored.Children, func(block *pmdoc.Node) bool {
+					return len(block.Children) > 0 && block.Children[0].Text == "beta"
+				})
+				if at < 1 || stored.Children[at-1].ID() != held || (stored.Children[at].ID() == held) != repeated {
+					t.Fatalf("%s the document holds %+v, want the half before beta to keep %q, and the one from beta on to repeat it: %t", when, stored.Children, held, repeated)
+				}
+				block, cleared := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment)
+				want := stored.Children[at].ID()
+				if repeated {
+					want = ""
+				}
+				if block != want || cleared != wasCleared {
+					t.Errorf("%s the comment names the block %q and records the cleared id %q, want %q and %q", when, block, cleared, want, wasCleared)
+				}
+				if block == "" {
+					return
+				}
+				path, err := full.service.BlockPath(t.Context(), full.id, block)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path.Path[0].Index != at {
+					t.Errorf("%s a read shows the comment on block %d, want %d, where its mark lies", when, path.Path[0].Index, at)
+				}
+			}
+			written := func() (rows string) {
+				t.Helper()
+				if err := full.database.Pool.QueryRow(t.Context(), `
+					select format('%s updates, %s events, comment %s', (select count(*) from doc_updates where artifact_id = $1),
+						(select count(*) from events), (select xmin from comments where id = $2))
+				`, full.id, anchoredStageComment).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+
+			settleNow(full.service, full.id)
+			full.requireOwed(true, "after the refused settlement")
+			requireAnchor("after the refused settlement", test.refusedIDs > 0)
+			if recorded := recordedAskAuthors(t, full.database, full.id); !maps.Equal(recorded, authors) {
+				t.Errorf("after the refused settlement the recorded ask authors are %+v, want %+v", recorded, authors)
+			}
+			before := written()
+			settleNow(full.service, full.id)
+			full.requireOwed(true, "after a second refused settlement")
+			if after := written(); after != before {
+				t.Errorf("a second refused settlement left %s, want %s", after, before)
+			}
+			full.requireLoads(0, test.refusedIDs)
+
+			full.service.roomItemLimit += 64
+			settleNow(full.service, full.id)
+			full.requireOwed(false, "once its repairs fit")
+			requireAnchor("once its repairs fit", false)
+		})
+	}
+}
+
+func TestARefusedSettlementReadsAnAnchorInWordsStoredAheadOfTheirParagraph(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, "Alpha.\n", "Outro.\n", 512)
+	settleNow(full.service, full.id)
+	if err := full.service.Evict(t.Context(), full.id); err != nil {
+		t.Fatal(err)
+	}
+	full.fillStored(40)
+	versioned := NewPgVersioned(full.database)
+	state := crdt.EncodeStateAsUpdateV1(loadDocument(t, versioned, full.id).Doc, nil)
+	typed := func(client crdt.ClientID, change func(*pmdoc.Node)) (update []byte) {
+		t.Helper()
+		page := copyPageDocument(t, state, client)
+		fragment := page.GetXmlFragment(fragmentName)
+		update = docspeer.Transact(page, func(transaction *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(tree)
+			if err := pmdoc.Update(transaction, fragment, tree); err != nil {
+				t.Fatal(err)
 			}
 		})
+		state = crdt.EncodeStateAsUpdateV1(page, nil)
+		return update
+	}
+	paragraph := typed(7101, func(tree *pmdoc.Node) {
+		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "No id."}}}, paragraphNode("typed", "Typed "))
+	})
+	words := typed(7102, func(tree *pmdoc.Node) {
+		block := tree.Children[len(tree.Children)-1]
+		block.Children = append(block.Children, &pmdoc.Node{Type: "text", Text: "mine", Marks: []pmdoc.Mark{{
+			Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(anchoredStageComment), By: pmdoc.Some("user:alice")}},
+		}}})
+	})
+	if _, _, err := versioned.AppendGuardedUpdate(t.Context(), full.id, words); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, versioned, full.id, paragraph)
+	if guardedMarkerCount(t, full.database, full.id) == 0 {
+		t.Fatal("the words stored ahead of their paragraph have no marker, so no reader has a part to put back")
+	}
+	insertAnchorRow(t, full.service, full.id, "comment", anchoredStageComment, anchoredStageComment, "mine")
+	pinAnchorBlock(t, full.service, "comments", anchoredStageComment, "typed")
+	full.service.roomItemLimit = loadDocument(t, versioned, full.id).Doc.StructCount()
+
+	settleNow(full.service, full.id)
+	full.requireOwed(true, "after the settlement whose block id does not fit")
+	block, _ := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment)
+	if orphaned := loadCommentAnchor(t, full.service, anchoredStageComment).Orphaned; orphaned || block != "typed" {
+		t.Errorf("after the settlement the comment on the shown words names the block %q, and is orphaned: %t; want it on the block typed", block, orphaned)
 	}
 }
 
@@ -174,6 +337,33 @@ func TestTheResumptionLetsAFullDocumentRest(t *testing.T) {
 			full.waitedSinceRefusal(time.Minute)
 			full.requireResumed(true, "once its wait ended")
 		})
+	}
+}
+
+func TestARefusedStepLeavesAFullDocumentsNextTry(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, limitedText, typedThree, 1)
+	for _, test := range []struct {
+		name      string
+		refusal   error
+		postponed bool
+	}{
+		{name: "refused at its commit", refusal: errors.New("a step refused the transaction")},
+		{name: "let through at its commit", postponed: true},
+	} {
+		ctx := store.WithFenceStep(t.Context(), func(context.Context, pgx.Tx) error { return test.refusal })
+		if err := full.service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, test.refusal) {
+			t.Fatalf("%s: settle the issue's documents: %v, want %v", test.name, err, test.refusal)
+		}
+		var postponed bool
+		if err := full.database.Pool.QueryRow(t.Context(), `
+			select tried_at is not null from doc_settlements_pending where artifact_id = $1
+		`, full.id).Scan(&postponed); err != nil {
+			t.Fatal(err)
+		}
+		if postponed != test.postponed {
+			t.Errorf("%s: the full document's next try is postponed: %t, want %t", test.name, postponed, test.postponed)
+		}
 	}
 }
 

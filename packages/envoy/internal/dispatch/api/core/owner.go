@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 type Owner struct {
@@ -28,19 +29,12 @@ func DocumentOwner(artifactID string) Owner {
 	return Owner{ArtifactID: new(artifactID)}
 }
 
-func ProjectOwner(key string) Owner {
-	return Owner{ProjectKey: new(key)}
-}
-
 func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
 
-func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
-	return model.Event{
-		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
-		Type: eventType, Actor: actor, Payload: payload,
-	}
+func (o Owner) Event(actor model.Actor) model.Event {
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {
@@ -48,6 +42,19 @@ func OwnerForArtifact(artifact model.Artifact) Owner {
 		return IssueOwner(*artifact.IssueKey)
 	}
 	return DocumentOwner(artifact.ID)
+}
+
+// ClaimDocument claims artifact for a write that changes it, in the write's opening (store.ClaimDocument).
+func ClaimDocument(tx pgx.Tx, artifact model.Artifact) error {
+	return store.ClaimDocument(tx, *store.OwnerOf(artifact.IssueKey, &artifact.ID), artifact.ID)
+}
+
+// ClaimCommented is ClaimDocument for the document that comment stands in, if it stands in one.
+func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
+	if comment.Anchor == nil {
+		return nil
+	}
+	return store.ClaimDocument(tx, *store.OwnerOf(comment.IssueKey, comment.ArtifactID), comment.Anchor.ArtifactID)
 }
 
 type DeletedDocument bool
@@ -58,7 +65,7 @@ const (
 )
 
 func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
-	artifact, err := s.LoadArtifact(ctx, q, id)
+	artifact, err := LoadArtifactRowByID(ctx, q, id)
 	if err == nil && deleted == RefusesDeleted {
 		err = ArtifactDeletedError(artifact)
 	}
@@ -119,22 +126,22 @@ func ErrProjectNotFound() error {
 }
 
 func (s *Server) RequireOpenOwner(ctx context.Context, tx pgx.Tx, owner Owner) error {
-	_, err := s.requireOpenOwnerStatus(ctx, tx, owner)
+	_, err := s.RequireOpenOwnerStatus(ctx, tx, owner)
 	return err
 }
 
-func (s *Server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
+func (s *Server) RequireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Owner) (*string, error) {
 	return s.LockOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
 }
 
 func (s *Server) LockOwnerForWrite(
-	ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite,
+	ctx context.Context, tx pgx.Tx, owner Owner, write ClosedWrite,
 ) (*string, error) {
 	_, status, err := HoldOwnerForWrite(ctx, tx, owner, write)
 	return status, err
 }
 
-func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite) (store.OwnerLock, *string, error) {
+func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write ClosedWrite) (store.OwnerLock, *string, error) {
 	lock, status, open, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
 	if err != nil {
 		return store.OwnerLock{}, nil, err
@@ -213,16 +220,18 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
-// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
-func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return Errorf(apicode.DatabaseUnavailable, "database unavailable")
+// refuseOwnerBeforeLocking answers, from the pool and locking nothing, the refusal that the locked
+// check would give, before a comment's mentions are resolved or an upload's file is stored. The
+// locked check still decides, since the owner can close in between.
+func (s *Server) RefuseOwnerBeforeLocking(ctx context.Context, owner Owner, write ClosedWrite) error {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
 	}
-	return OpenOwnerRefusal(ctx, s.Deps.Store.Pool, owner, write)
+	return OpenOwnerRefusal(ctx, pool, owner, write)
 }
 
-func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {
+func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write ClosedWrite) error {
 	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(q), RefusesDeleted)
 	if err != nil {
 		return err
@@ -256,4 +265,8 @@ func IssueNotFoundOf(err error, key string) error {
 		return IssueNotFoundV2(key)
 	}
 	return err
+}
+
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
+	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

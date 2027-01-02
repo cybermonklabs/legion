@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 const (
@@ -103,7 +104,14 @@ func (t *SharedAgentTokens) notePreviousToken(r *http.Request, entry int) {
 		return
 	}
 	slog.Warn("dispatch: request authenticated with a previous shared agent token",
-		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(r.URL.Path))
+		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(logform.Path(servedPath(r), r.URL.EscapedPath())))
+}
+
+func servedPath(r *http.Request) string {
+	if _, path, method := strings.Cut(r.Pattern, " "); method {
+		return path
+	}
+	return r.Pattern
 }
 
 func ForwardedAddress(r *http.Request) string {
@@ -115,7 +123,7 @@ func ForwardedAddress(r *http.Request) string {
 }
 
 func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string, error) {
-	peer := peerAddress(r)
+	peer := PeerAddress(r)
 	forwarded := r.Header.Values("X-Forwarded-For")
 	if inRanges(peer, configured) {
 		return cipheraddr.ForwardedClient(forwarded)
@@ -138,7 +146,8 @@ func WithForwardedAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, forwardedAddressKey{}, address)
 }
 
-func peerAddress(r *http.Request) string {
+// PeerAddress is the address of r's connection, without its port where it has one.
+func PeerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}

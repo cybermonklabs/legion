@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The architect's instructions now close a child whose work was abandoned or superseded with `dispatch issue-update --status done --ended --reason`, which sends Dispatch's reasoned close, from the architect of the current parent or of the nearest issue above it in its tree that has a proven architect.
+  They state the tree the walk stays in: each issue's tree is the one the daemon reports for it or for its nearest reporting ancestor, and the walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the child's tree, and before an ancestor whose tree differs from the child's, where an ancestor whose key is the child's tree counts as reporting it, and an ancestor whose tree is unknown counts as another tree while the child's tree is known; the parent's architect may not end a child that reports itself as a tree root, whose key is its own tree, or whose tree differs from the parent's.
+  They say not to end delivered work whose checks fail, and to move or remove each dependent's link before the close, since Dispatch counts a cancelled blocker as met, so waiting work can start after the close.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

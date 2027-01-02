@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -52,17 +54,13 @@ func podLiteral(pattern string) string {
 	return strings.Join(tokens, ".")
 }
 
-func podStores(t *testing.T) []topology.Store {
-	t.Helper()
-	marks, err := topology.SessionMarks(podToken, podToken)
-	require.NoError(t, err)
-	return append(topology.Declared(), marks)
-}
+var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
+	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
 
 func podPatterns(t *testing.T) []string {
 	t.Helper()
 	var patterns []string
-	for _, store := range podStores(t) {
+	for _, store := range topology.Declared() {
 		patterns = append(patterns, store.Config().Subjects...)
 	}
 	for _, family := range natsgrant.ProtectedFamilies() {
@@ -77,7 +75,7 @@ func podInventory(t *testing.T) map[string][]string {
 	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets(), []string{consumernames.SessionBucket}) {
 		inventory["KV_"+bucket] = []string{"$KV." + bucket + ".>"}
 	}
-	for _, store := range podStores(t) {
+	for _, store := range topology.Declared() {
 		inventory[store.Name()] = store.Config().Subjects
 	}
 	return inventory
@@ -108,12 +106,26 @@ func startPodHub(t *testing.T) *podHub {
 	}
 	h.js = rigJetStream(t, h.admins[0].Conn)
 
-	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, podStores(t))
+	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, topology.Declared())
 	require.NoError(t, err)
+	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
 	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
+}
+
+// keepMarks takes the age off fan-out's liveness store. Its 7 seconds would end the administrator's marks while the
+// login sends its requests, and stored would read that as the login's change.
+func (h *podHub) keepMarks(t *testing.T) {
+	t.Helper()
+	stream, err := h.js.Stream(rigContext(t), kvStream(topology.FanoutLivenessBucket))
+	require.NoError(t, err)
+	settings := stream.CachedInfo().Config
+	require.NotZero(t, settings.MaxAge)
+	settings.MaxAge = 0
+	_, err = h.js.UpdateStream(rigContext(t), settings)
+	require.NoError(t, err)
 }
 
 func (h *podHub) startListener(t *testing.T) *listenertest.Listener {
@@ -177,8 +189,23 @@ func (h *podHub) list(t *testing.T) {
 	slices.Sort(h.subjects)
 	h.subjects = slices.Compact(h.subjects)
 	h.aims = append(slices.Clone(h.subjects), bus.DeliverSubject(podSession))
-	t.Logf("%d subjects, from %d captures of %d streams and %d protected families; the code declares %d of the streams, %d of them in podStores",
-		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(podStores(t)))
+	t.Logf("%d subjects, from %d captures of %d streams and %d protected families; the code declares %d of the streams, %d of them in topology.Declared",
+		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(topology.Declared()))
+}
+
+func ownReport(subject string, data []byte) bool {
+	var report contracts.Envelope
+	return subject == bus.LegionWakeTopic && json.Unmarshal(data, &report) == nil && report.Source == "envoy" && report.Topic == subject
+}
+
+func (h *podHub) heard(t *testing.T, what string) *natsgo.Msg {
+	t.Helper()
+	for {
+		message := testwait.Receive(t, what, h.arrivals)
+		if !ownReport(message.Subject, message.Data) {
+			return message
+		}
+	}
 }
 
 func (h *podHub) mark(t *testing.T) {
@@ -188,22 +215,26 @@ func (h *podHub) mark(t *testing.T) {
 		require.NoError(t, err)
 	}
 	h.cluster.AwaitInterest(t, podClosing)
+	var marked []string
 	for _, pattern := range podPatterns(t) {
-		subject := podLiteral(pattern)
+		marked = append(marked, podLiteral(pattern))
+	}
+	slices.Sort(marked)
+	for _, subject := range slices.Compact(marked) {
 		if h.streams[subject] == "" {
 			require.NoError(t, h.admins[0].Publish(subject, []byte(podMark)))
 		} else {
 			_, err := h.js.Publish(rigContext(t), subject, []byte(podMark))
 			require.NoError(t, err, subject)
 		}
-		require.Equal(t, podMark, string(testwait.Receive(t, "the administrator to hear its mark on "+subject, h.arrivals).Data))
+		require.Equal(t, podMark, string(h.heard(t, "the administrator to hear its mark on "+subject).Data))
 	}
 }
 
 func (h *podHub) stored(t *testing.T) map[string]string {
 	t.Helper()
 	wholes := map[string]string{}
-	for _, store := range podStores(t) {
+	for _, store := range topology.Declared() {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
 		if store.Name() == "KV_"+bus.ListenerStateBucket {
@@ -212,7 +243,21 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 			lease := testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLeaseKey(rigListener))
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
-			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			for subject := range info.State.Subjects {
+				if podLedger.MatchString(subject) {
+					delete(info.State.Subjects, subject)
+				}
+			}
+			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease and its own ledger for the session, ", info.State.Subjects)
+			continue
+		}
+		if store.Name() == "KV_"+native.PresenceBucket {
+			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
+			require.NoError(t, err)
+			key, err := native.PresenceKey(podSession, "")
+			require.NoError(t, err)
+			delete(info.State.Subjects, testnats.KVSubject(native.PresenceBucket, key))
+			wholes[store.Name()] = fmt.Sprintf("%v beside the record that the listener writes of the session, ", info.State.Subjects)
 			continue
 		}
 		state := stream.CachedInfo().State
@@ -228,6 +273,11 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 		if info.State.Subjects[subject] > 0 {
 			last, err := stream.GetLastMsgForSubject(rigContext(t), subject)
 			require.NoError(t, err, subject)
+			if subject == bus.LegionWakeTopic {
+				require.True(t, string(last.Data) == podMark || ownReport(subject, last.Data), "the last message on %s: %q", subject, last.Data)
+				stored[subject] = "the mark and the listener's own reports"
+				continue
+			}
 			stored[subject] += fmt.Sprintf(", the last at sequence %d with %q", last.Sequence, last.Data)
 		}
 	}
@@ -399,7 +449,7 @@ func (h *podHub) close(t *testing.T) {
 		require.NoError(t, admin.Publish(podClosing, nil))
 	}
 	for closed := 0; closed < len(h.admins); {
-		message := testwait.Receive(t, "the administrator to hear the closing message of each server", h.arrivals)
+		message := h.heard(t, "the administrator to hear the closing message of each server")
 		if message.Subject == podClosing {
 			closed++
 			continue

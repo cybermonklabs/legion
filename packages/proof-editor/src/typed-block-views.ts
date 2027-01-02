@@ -3,13 +3,12 @@ import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
-import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { blockIdOf } from "./editor/schema/block-ids";
 
 let nextHostKey = 0;
 
 export interface AnchoredBlockHost {
   readonly blockId: string;
-  readonly key: number;
   readonly slot: HTMLElement;
 }
 
@@ -75,42 +74,76 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   slot.className = "not-prose";
   slot.contentEditable = "false";
   slot.dataset[dataKey] = value;
+  slot.dataset.portalSlot = "";
   return slot;
 }
 
-export class AnchoredBlockView extends SlottedBlockView {
+class SpecBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
+  protected readonly slots: readonly HTMLElement[] = [];
+
+  constructor(node: ProseMirrorNode, document: Document) {
+    super(node);
+    const drawn = renderBlockSpec(node, document);
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
+  }
+}
+
+export class AnchoredBlockView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
   private readonly key = nextHostKey++;
+  private readonly slot: HTMLElement | undefined;
 
   constructor(
     node: ProseMirrorNode,
     document: Document,
-    blockId: string,
+    private readonly blockId: string,
     private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
+    private readonly publish: () => void,
+    private readonly block: NodeView = new SpecBlockView(node, document)
   ) {
-    super(node);
-    const drawn = renderBlockSpec(node, document);
-    this.contentDOM = drawn.contentDOM;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
-      this.dom = drawn.dom;
-      this.slots = [];
+    this.contentDOM = block.contentDOM ?? undefined;
+    if (blockIdOf(node) !== blockId) {
+      this.dom = block.dom as HTMLElement;
       return;
     }
     const slot = portalSlot(document, "dispatchThreadSlot", blockId);
+    slot.dataset.quoteSkip = "";
     const frame = document.createElement("div");
     frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
+    frame.append(block.dom, slot);
     this.dom = frame;
-    this.slots = [slot];
-    this.registry.set(this.key, { blockId, key: this.key, slot });
+    this.slot = slot;
+    this.registry.set(this.key, { blockId, slot });
     this.publish();
   }
 
+  update(...drawing: Parameters<NonNullable<NodeView["update"]>>): boolean {
+    const anchored = blockIdOf(drawing[0]) === this.blockId;
+    return anchored === (this.slot !== undefined) && this.block.update?.(...drawing) === true;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    return (
+      this.slot?.contains(mutation.target) === true ||
+      this.block.ignoreMutation?.(mutation) === true
+    );
+  }
+
+  stopEvent(event: Event): boolean {
+    const { target } = event;
+    return (
+      (target instanceof Node && this.slot?.contains(target) === true) ||
+      this.block.stopEvent?.(event) === true
+    );
+  }
+
   destroy(): void {
-    if (this.slots.length === 0) {
+    this.block.destroy?.();
+    if (this.slot === undefined) {
       return;
     }
     this.registry.delete(this.key);
@@ -164,11 +197,11 @@ export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf)
     if (node.type.name !== "ask") {
       return true;
     }
-    const ask = String(node.attrs[BLOCK_ID_ATTR]);
-    if (askStateOf(ask) === "open") {
+    const ask = blockIdOf(node);
+    if (ask !== null && askStateOf(ask) === "open") {
       node.forEach((child) => {
         if (child.type.name === "reading") {
-          found.add(`${ask}/${String(child.attrs[BLOCK_ID_ATTR])}`);
+          found.add(`${ask}/${blockIdOf(child)}`);
         }
       });
     }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -55,6 +54,24 @@ func (r *recordReader) object(what string, value json.RawMessage) *recordReader 
 
 func (r *recordReader) apart() *recordReader {
 	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
+}
+
+func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
+	if r.failed() != nil {
+		return
+	}
+	named := map[string]bool{}
+	for _, member := range jsonMembers(raw) {
+		name, found := member.name, named[member.name]
+		if !found && !slices.Contains(apart, name) {
+			name, found = member.repeated, member.repeats
+		}
+		if found {
+			r.fail("repeated member %s", name)
+			return
+		}
+		named[member.name] = true
+	}
 }
 
 func (r *recordReader) failed() error {
@@ -152,6 +169,10 @@ func (r *recordReader) text(key string, max int, nonEmpty bool) string {
 	return value
 }
 
+func (r *recordReader) word(key string, words []string) string {
+	return oneOf(r, key, words)
+}
+
 func (r *recordReader) matching(key string, valid func(string) bool, what string) string {
 	var value string
 	if r.decode(key, &value, what) && !valid(value) {
@@ -235,55 +256,4 @@ func encodeRecord(v any, texts ...string) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
-type markObject struct {
-	out []byte
-}
-
-func newMarkObject() *markObject {
-	return &markObject{out: []byte{'{'}}
-}
-
-func (o *markObject) key(name string) *markObject {
-	if len(o.out) > 1 {
-		o.out = append(o.out, ',')
-	}
-	o.out = append(appendJSONString(o.out, name), ':')
-	return o
-}
-
-func (o *markObject) text(name, value string) *markObject {
-	o.key(name).out = appendJSONString(o.out, value)
-	return o
-}
-
-func (o *markObject) number(name string, value uint64) *markObject {
-	o.key(name).out = strconv.AppendUint(o.out, value, 10)
-	return o
-}
-
-func (o *markObject) boolean(name string, value bool) *markObject {
-	o.key(name).out = strconv.AppendBool(o.out, value)
-	return o
-}
-
-func (o *markObject) raw(name string, value []byte) *markObject {
-	o.key(name).out = append(o.out, value...)
-	return o
-}
-
-func (o *markObject) bytes() []byte {
-	return append(o.out, '}')
-}
-
-func markList[T any](items []T, write func(T) []byte) []byte {
-	out := []byte{'['}
-	for i, item := range items {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, write(item)...)
-	}
-	return append(out, ']')
 }

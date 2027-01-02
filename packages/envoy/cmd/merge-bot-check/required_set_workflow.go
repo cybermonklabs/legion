@@ -2,25 +2,40 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const stagingBranches = "automation/merge-bot/**"
+var workflowJobKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
+const ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
+
+// The partitioned layout main added names its two helper jobs and their conditions here. They
+// are left as main wrote them until the INFRA-7964 spec decides how a deployment names them: the
+// layout the check accepts is which checks a test branch needs.
 const (
-	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
-	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
-
-	ciPrepareJob       = "prepare-packages"
-	ciPartJob          = "package-part"
-	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')"
-	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
-	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
+	ciPrepareJob            = "prepare-packages"
+	ciPartJob               = "package-part"
+	ciPlannedReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')"
+	ciPrepareCondition      = "github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.draft || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')"
+	ciPartCondition         = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
+	ciJoinCondition         = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciPlannedReadyCondition + ")"
 )
+
+// ciReadyName is the draft-skipping job name for the configured check: the check's own name on a
+// staging push or a ready pull request, and the check's name with " (not run)" on a draft.
+func ciReadyName(check string) string {
+	quoted := strings.ReplaceAll(check, "'", "''")
+	return "${{ (" + ciReadyCondition + ") && '" + quoted + "' || '" + quoted + " (not run)' }}"
+}
+
+func ciPlannedName(check string) string {
+	quoted := strings.ReplaceAll(check, "'", "''")
+	return "${{ (" + ciPlannedReadyCondition + ") && '" + quoted + "' || '" + quoted + " (not run)' }}"
+}
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
@@ -57,6 +72,7 @@ func workflowTriggers(top evidence.Value) (events []string, config evidence.Valu
 }
 
 func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top evidence.Value, triggers []string, config evidence.Value, profile string, wantStagingPush bool) {
+	stagingBranches := target.RefPrefix + "**"
 	var hasPullRequest, hasPush, hasStagingPush bool
 	pushRead := true
 	for _, event := range triggers {
@@ -68,7 +84,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		case "push":
 			hasPush = true
 			pushRead = judgeEvidence(out, func() {
-				staging, alone := stagingPushFilter(config.Field("push"))
+				staging, alone := stagingPushFilter(config.Field("push"), stagingBranches)
 				hasStagingPush = staging
 				if !alone {
 					out.fail("%s has a push trigger other than branches: ['%s'] alone", target.Workflow, stagingBranches)
@@ -89,10 +105,13 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	}
 	jobs := top.Field("jobs")
 	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
+	if partitioned && (target.CIJob == ciPrepareJob || target.CIJob == ciPartJob) {
+		out.fail("%s job %q cannot be both the CI job and a package helper; the partitioned layout needs a separate CI job with needs: [%s, %s]", target.Workflow, target.CIJob, ciPrepareJob, ciPartJob)
+	}
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != mergebot.CICheck && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
-			out.fail("%s has unexpected job %q; expected ci alone or ci with both prepare-packages and package-part", target.Workflow, job)
+		if job != target.CIJob && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
+			out.fail("%s has unexpected job %q; expected %s alone or %s with both %s and %s", target.Workflow, job, target.CIJob, target.CIJob, ciPrepareJob, ciPartJob)
 			continue
 		}
 		judgeEvidence(out, func() {
@@ -110,7 +129,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				checkCIExecution(fields)
 			}
 		})
-		if job != mergebot.CICheck {
+		if job != target.CIJob {
 			continue
 		}
 		draftName, nameRead := partitioned, true
@@ -123,8 +142,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
 	}
-	if jobs.Field(mergebot.CICheck).Missing() {
-		out.fail("%s has no job %s", target.Workflow, mergebot.CICheck)
+	if jobs.Field(target.CIJob).Missing() {
+		out.fail("%s has no job %s", target.Workflow, target.CIJob)
 	}
 }
 
@@ -133,7 +152,7 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
 	}
 	name, needs, strategy := fields.Field("name"), fields.Field("needs"), fields.Field("strategy")
-	if job != mergebot.CICheck && !name.Missing() {
+	if job != target.CIJob && !name.Missing() {
 		out.fail("%s job %q must not set a name", target.Workflow, job)
 	}
 	if job != ciPartJob && !strategy.Missing() {
@@ -154,10 +173,10 @@ func (target requiredSetTarget) checkPackageJob(out *result, job string, fields 
 		if !hasPackagePartMatrix(strategy) {
 			out.fail("%s job %q must have strategy.matrix.part as its only matrix dimension", target.Workflow, job)
 		}
-	case mergebot.CICheck:
+	case target.CIJob:
 		wantCondition = ciJoinCondition
-		if name.OptionalText() != ciReadyName {
-			out.fail("%s job %q must use the name %s", target.Workflow, job, ciReadyName)
+		if plannedName := ciPlannedName(target.CICheck); name.OptionalText() != plannedName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, plannedName)
 		}
 		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{ciPrepareJob, ciPartJob}) {
 			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, ciPrepareJob, ciPartJob)
@@ -188,16 +207,35 @@ func checkCIExecution(job evidence.Value) {
 	}
 	rows := steps.Items(false, "a job must declare non-empty steps or use a reusable workflow")
 	runner := job.Field("runs-on")
-	if runner.IsList() {
+	switch {
+	// GitHub also selects a runner by group, `runs-on: {group: …, labels: […]}`, which is how a
+	// workflow names a self-hosted runner group:
+	// https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idruns-on
+	case runner.IsObject():
+		group, labels := runner.Field("group"), runner.Field("labels")
+		if group.Missing() && labels.Missing() {
+			runner.Unread("a runs-on mapping must name a runner group, runner labels, or both")
+		}
+		if !group.Missing() {
+			group.RequireText("the audit requires a recorded runner group name")
+		}
+		if !labels.Missing() {
+			if labels.IsList() {
+				labels.TextList(false, "the runs-on mapping has no recorded runner labels")
+			} else {
+				labels.RequireText("the audit requires a recorded runner label or list of labels")
+			}
+		}
+	case runner.IsList():
 		runner.TextList(false, "the job has no recorded runner labels")
-	} else {
-		runner.RequireText("the audit requires a recorded runner label or list of labels")
+	default:
+		runner.RequireText("the audit requires a recorded runner label, list of labels, or runner group")
 	}
 	for _, step := range rows {
 		run, action, wait := step.Field("run"), step.Field("uses"), step.Field("wait")
 		switch {
 		// A wait step names the step it waits for and executes nothing of its own, so it
-		// emits no check and carries neither run nor uses (ci.yaml's `- wait: free-disk`).
+		// emits no check and carries neither run nor uses (`- wait: <step id>`).
 		case run.Missing() && action.Missing() && !wait.Missing():
 			wait.Text()
 		case run.Missing():
@@ -212,23 +250,28 @@ func checkCIExecution(job evidence.Value) {
 
 func (target requiredSetTarget) checkCIJob(out *result, job string, fields evidence.Value) bool {
 	name, condition := fields.Field("name"), fields.Field("if")
+	readyName := ciReadyName(target.CICheck)
 	text := name.OptionalText()
-	draftName := text == ciReadyName
+	effectiveName := text
+	if effectiveName == "" {
+		effectiveName = job
+	}
+	draftName := text == readyName
 	if hasCondition := !condition.Missing(); hasCondition {
-		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && (text == "" || text == mergebot.CICheck) {
-			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
+		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && effectiveName == target.CICheck {
+			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, target.CICheck, readyName)
 			return draftName
 		}
 	}
 	switch {
 	case draftName:
 		if condition.Missing() || !condition.MatchesText(ciReadyCondition, "is not a readable condition") {
-			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, mergebot.CICheck, ciReadyCondition)
+			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, target.CICheck, ciReadyCondition)
 		}
-	case text != "" && text != mergebot.CICheck:
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
+	case effectiveName != target.CICheck:
+		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, target.CICheck, readyName)
 	case !condition.Missing():
-		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", target.Workflow, job, stagingBranches, ciReadyCondition)
+		out.fail("%s job %q must run on every pull request and every push to %s**, with no if, or skip only a draft with if: %s", target.Workflow, job, target.RefPrefix, ciReadyCondition)
 	}
 	return draftName
 }
@@ -297,7 +340,7 @@ func workflowTypes(value evidence.Value) ([]string, bool) {
 	}
 }
 
-func stagingPushFilter(push evidence.Value) (staging, alone bool) {
+func stagingPushFilter(push evidence.Value, stagingBranches string) (staging, alone bool) {
 	if push.Missing() || push.Null() {
 		return true, false
 	}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  On Kubernetes, a task agent whose pod was replaced by an update round, or ended by something outside
+  the daemon such as a node eviction, no longer holds its issue. Its claim kept reading as running in
+  the pod that was gone, so the daemon read the issue as running in two pods and opened no further
+  update round, and the next agent's launch waited for ever. Such a claim now runs nothing: a task that
+  had reported starts nothing more, and a task that had not reported starts again once in the new pod,
+  with the recovery notice that hands its work back.
+time: 2026-12-31T07:58:06Z
+custom:
+  Issue: INFRA-3570

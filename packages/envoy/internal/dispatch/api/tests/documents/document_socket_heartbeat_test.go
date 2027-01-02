@@ -15,13 +15,16 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +48,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	rig := testserver.NewDocumentSocketTokenRig(t, heartbeat, fake, withBrokerTokenServer)
 	rig.CreateSpec(t)
-	read := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.ArtifactID+"/text", nil)
+	read := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+rig.ArtifactID+"?include=text", nil)
 	read.AddCookie(rig.Cookie)
 	response := httptest.NewRecorder()
 	rig.Api.ServeHTTP(response, read)
@@ -126,7 +129,8 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 // A broker-issued token's heartbeat on a document socket stands on the caller its upgrade decided
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
-// (callerStillResolves), which keeps the token.
+// (callerStillResolves), which keeps the token. That check compares the broker's answer with the one
+// the socket was opened with, so it refuses a request that kept none.
 func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -134,16 +138,23 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 	const token = "a-token-the-broker-issued"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 	request := caller.Presenting(t, http.MethodGet, "/ws/doc/0193b4c2-7d1e-7a00-8000-000000000001", token, nil)
+	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); !errors.Is(err, core.ErrNoAdmittedCaller) {
+		t.Fatalf("the check of a token with no kept answer to compare answered %v, want ErrNoAdmittedCaller", err)
+	}
+	request = request.WithContext(context.WithValue(request.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
+	if _, _, err := api.ServerOptionalActorForTest(rig.Served, request); err != nil {
+		t.Fatalf("resolve the token: %v", err)
+	}
 	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
-	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, api.ErrSocketNotAdmittedForTest) {
+	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, documents.ErrSocketNotAdmittedForTest) {
 		t.Fatalf("a broker token's heartbeat with no caller decided answered %v, want errSocketNotAdmitted", err)
 	}
 }
 
 // A document socket's heartbeat runs from its upgrade's decision of its caller
-// (whileCallerResolves), on what that decision admitted, and its read of the room's project only
+// (WhileCallerResolves), on what that decision admitted, and its read of the room's project only
 // from the admission's hand-off (seenDocumentSocket), so an admission that takes longer than a
 // heartbeat, or than the project read's interval, is checked while it waits and decided, not cut
 // short. Here a broker token's upgrade waits in its sight gate's read of the caller's viewer
@@ -153,7 +164,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 // socket stays open through two heartbeats after that and still serves. Controls, each a planted
 // edit: documentSocketStillResolves answering errSocketNotAdmitted for a broker token whatever its
 // decided caller refuses the slow admission at its first heartbeat, which arms no heartbeat after
-// it, and the row fails at its wait for the next; whileCallerResolves arming the project read's
+// it, and the row fails at its wait for the next; WhileCallerResolves arming the project read's
 // timer at its loop's start, not at the hand-off, starts a read on the lock at roomReadInterval,
 // and the row fails at its count of project reads.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
@@ -165,7 +176,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-token-whose-admission-waits"
 	answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says(token, answer)
 	rig.CreateSpec(t)
 	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); err != nil {
@@ -227,7 +238,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	})
 
 	at := opened
-	for past := opened.Add(api.RoomReadIntervalForTest + heartbeat); at.Before(past); {
+	for past := opened.Add(requestkit.RoomReadIntervalForTest + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
 		apitest.AwaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
@@ -289,7 +300,7 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			if socket.document {
 				rig.CreateSpec(t)
 				if socket.withCookie {
-					answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+					answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 					if err := rig.Sessions.RevokeSessions(context.Background(), apitest.DocumentSocketPerson); err != nil {
 						t.Fatalf("sign out: %v", err)
 					}
@@ -371,7 +382,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
+			return from.Add(beats * (cipheroauth.MaxValidFor + time.Second))
 		}
 	}))
 	rig.CreateSpec(t)

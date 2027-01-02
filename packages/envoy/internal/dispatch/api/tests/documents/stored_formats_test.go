@@ -139,13 +139,17 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 	form := `delete from artifact_version_forms f using version where f.version_id = version.id`
 	formColumns := storedColumns(t, database, "artifact_version_forms", "version_id")
 	if slices.ContainsFunc(formColumns, func(column string) bool { _, held := row[column]; return held }) {
-		names, values, updates := make([]string, len(formColumns)), make([]string, len(formColumns)), make([]string, len(formColumns))
+		names, values, updates := []string{"version_id"}, []string{"version.id"}, make([]string, len(formColumns))
 		for index, column := range formColumns {
 			name := pgx.Identifier{column}.Sanitize()
-			names[index], values[index], updates[index] = name, "captured."+name, name+" = excluded."+name
+			updates[index] = name + " = default"
+			if _, held := row[column]; held {
+				names, values = append(names, name), append(values, "captured."+name)
+				updates[index] = name + " = excluded." + name
+			}
 		}
-		form = `insert into artifact_version_forms (version_id, ` + strings.Join(names, ", ") + `)
-			select version.id, ` + strings.Join(values, ", ") + `
+		form = `insert into artifact_version_forms (` + strings.Join(names, ", ") + `)
+			select ` + strings.Join(values, ", ") + `
 			  from version, jsonb_populate_record(null::artifact_version_forms, $3::jsonb) captured
 			on conflict (version_id) do update set ` + strings.Join(updates, ", ")
 	}
@@ -196,7 +200,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	apitest.AwaitDatabasePast(t, database, d.cut.Time())
 	d.Upload(t, 2)
 	testserver.AwaitSettled(t, database, d.id)
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+d.id+"/versions",
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+d.id+"/versions",
 		map[string]string{"summary": rows[2].Text(t, "summary")}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name version 3: status=%d body=%s", named.Code, named.Body.String())
@@ -241,8 +245,11 @@ func storedFormatNumber(value *int) string {
 
 func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.UploadedArtifact {
 	t.Helper()
-	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
-		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}, "alice")
+	upload := map[string]any{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}
+	if d.id != "" {
+		upload["precondition"] = apitest.UploadBase(t, d.handler, d.id)
+	}
+	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/issues/"+d.issue+"/artifacts", upload, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
@@ -284,7 +291,7 @@ func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) sto
 		t.Errorf("the signed-in fixture answer carries Dispatch-Caller %q, want one resolved caller", values)
 	}
 	delete(answer.Header, "Dispatch-Caller")
-	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
+	if contentType := response.Header().Get("Content-Type"); strings.HasPrefix(contentType, "application/json") || strings.HasPrefix(contentType, "application/problem+json") {
 		body, err := apitest.DecodeAsOfBody(response.Body.Bytes())
 		if err != nil {
 			t.Fatalf("decode the answer %s: %v", apitest.AbbreviateAnswer(response.Body.Bytes()), err)
@@ -319,6 +326,7 @@ func (d *storedFormatDocument) Answers(t *testing.T) map[string]storedFormatAnsw
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
 			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].Text(t, "markdown"),
+			"precondition": apitest.UploadBase(t, d.handler, d.id),
 		}))
 	testserver.AwaitSettled(t, d.database, d.id)
 	answers["GET /api/v1/artifacts/{id}/reviews"] = d.get(t, document+"/reviews", false)
@@ -593,8 +601,8 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 				storedFormatNumber(form), storedFormatNumber(schemaVersion), pmdoc.SchemaVersion()+1)
 		}
 
-		document := "/api/v1/artifacts/" + d.id
-		for _, target := range []string{document + "/versions/1?blocks=true", document + "/changes?from=1&to=2"} {
+		document := "/api/v2/artifacts/" + d.id
+		for _, target := range []string{document + "/versions/1?include=blocks", document + "/changes?version_from=1&version_to=2"} {
 			answer := d.get(t, target, false)
 			code := answer.member("code")
 			if answer.Status != http.StatusConflict || code != "DOC_NEWER_CONTENT" {

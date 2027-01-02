@@ -4,6 +4,12 @@ import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
 import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-values";
 import {
+  OWNER_CASES_ARMS,
+  OWNER_CASES_SETS,
+  type OwnerCasesSet,
+  ownerCaseName,
+} from "./run-name-parts";
+import {
   approvalPath,
   DispatchCodeRefusal,
   family,
@@ -16,12 +22,8 @@ import {
   positive,
 } from "./scored-runs-contracts";
 
-export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
+export { OWNER_CASES_ARMS, OWNER_CASES_SETS, type OwnerCasesSet };
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
-export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-const ownerCaseName = (key: string, set: OwnerCasesSet) =>
-  `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;
 
 export const OwnerCase = z
   .strictObject({
@@ -235,6 +237,8 @@ export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
+  "/api/v2/markdown-round-trips",
+  "/api/v2/markdown-file-round-trips",
 ] as const;
 export const DispatchReadLine = z
   .strictObject({
@@ -328,7 +332,7 @@ export const DispatchWritesLine = z.union([
 
 export const ReadPath = z
   .string()
-  .regex(/^\/api\/v1\/[!-~]+$/)
+  .regex(/^\/api\/v[12]\/[!-~]+$/)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
     return (

@@ -32,9 +32,6 @@ type taskWaitingNotice struct {
 	Launch  uint64 `json:"launch"`
 }
 
-// taskNoticeState is what the daemon said about one launch, and when it says it again. A launch
-// whose text Dispatch records as read is done: nothing says it again, and no end of a turn brings
-// it back.
 type taskNoticeState struct {
 	session string
 	nextAt  time.Time
@@ -43,19 +40,17 @@ type taskNoticeState struct {
 	done    bool
 }
 
-func (s *taskNoticeState) due(now time.Time) bool {
-	return !s.done && (s.sent == 0 || !now.Before(s.nextAt))
+func (s *taskNoticeState) due(now time.Time, wanted bool) bool {
+	return (!s.done || wanted) && !now.Before(s.nextAt)
 }
 
-// taskwayNotices tells the agent of a run that a task waits for it. A launcher of an agent run never
-// hands its agent a task: the agent asks for it where it is ready, so a task saved in Dispatch would
-// lie there unread until the agent happens to look. The daemon says that it is there, and says it
-// again, until Dispatch records that the agent read it.
 type taskwayNotices struct {
 	registry  *taskway.Registry
+	agents    *taskway.Agents
 	launches  taskwayLaunchReader
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
+	waits     func(context.Context, []store.SavedTaskLaunch) (bool, error)
 	send      func(context.Context, notify.Message) error
 	project   string
 	now       func() time.Time
@@ -68,11 +63,11 @@ type taskwayNotices struct {
 	taken chan struct{}
 }
 
-func newTaskwayNotices(registry *taskway.Registry, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
-	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
-	project string, now func() time.Time, log *slog.Logger,
+func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
+	hold func(context.Context, string) (taskWorkHold, error), waits func(context.Context, []store.SavedTaskLaunch) (bool, error),
+	send func(context.Context, notify.Message) error, project string, now func() time.Time, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, launches: launches, authority: authority, hold: hold, send: send,
+	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, waits: waits, send: send,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
 		refusals: &taskCustodyRefusals{},
 		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
@@ -95,18 +90,17 @@ func (n *taskwayNotices) run(ctx context.Context) {
 	}
 }
 
-// shorten brings the next notice of each unfinished launch of the claim back to the first repeat,
-// because the agent just ended a turn: it is awake now, and a task that waits is worth saying again
-// at once. A launch whose text the agent read stays finished.
 func (n *taskwayNotices) shorten(token claim.Token) {
-	now := n.now()
+	now, wanted := n.now(), n.agents.WantsTask(token)
 	n.mu.Lock()
 	for _, held := range n.told[token] {
-		if held.done {
+		if held.done && !wanted {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
-		held.nextAt = now.Add(taskNoticeFirstRepeat)
+		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
+			held.nextAt = soon
+		}
 	}
 	n.mu.Unlock()
 	select {
@@ -138,6 +132,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
+	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
 		hold, err := n.hold(ctx, row.Issue)
@@ -149,20 +144,35 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			continue
 		}
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
+		read := word.TaskText != nil && word.TaskText.ReadAt != nil
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
+			n.askLater(token, row.TaskLaunch)
+			sendErrors = errors.Join(sendErrors, n.refusals.refused(ctx, token, row, err))
 			continue
 		case err != nil:
-			return err
-		case word.TaskText != nil && word.TaskText.ReadAt != nil:
+			sendErrors = errors.Join(sendErrors, err, n.refusals.refused(ctx, token, row, err))
+			continue
+		case read && !n.agents.WantsTask(token):
 			n.finished(token, row.TaskLaunch)
 			continue
-		case !word.Eligible || !taskTextWaitsUnread(word):
+		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
 		}
-		if err := n.sendOne(ctx, token, row); err != nil {
-			sendErrors = errors.Join(sendErrors, err)
+		ready = append(ready, row)
+	}
+	if len(ready) == 0 {
+		return sendErrors
+	}
+	// A message would end a wait that the agent declared, so it goes out after the end of that wait.
+	waits, err := n.waits(ctx, open)
+	sendErrors = errors.Join(sendErrors, err)
+	for _, row := range ready {
+		if waits || err != nil {
+			n.askLater(token, row.TaskLaunch)
+		} else {
+			sendErrors = errors.Join(sendErrors, n.sendOne(ctx, token, row))
 		}
 	}
 	return sendErrors
@@ -171,7 +181,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
 // answers the launches whose notice is due now.
 func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) []store.SavedTaskLaunch {
-	now := n.now()
+	now, wanted := n.now(), n.agents.WantsTask(token)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(open) == 0 {
@@ -181,12 +191,15 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 	held, kept := n.told[token], map[claim.TaskLaunch]*taskNoticeState{}
 	var due []store.SavedTaskLaunch
 	for _, row := range open {
+		if n.refusals.isOver(row.TaskLaunch) {
+			continue
+		}
 		state, ok := held[row.TaskLaunch]
 		if !ok || state.session != row.Session {
 			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
 		}
 		kept[row.TaskLaunch] = state
-		if state.due(now) {
+		if state.due(now, wanted) {
 			due = append(due, row)
 		}
 	}
@@ -194,18 +207,19 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 	return due
 }
 
-// taskTextWaitsUnread says whether Dispatch holds a text for this launch that the worker never asked
-// for. A read text is no reason to say anything: the agent has the task, and what it does with it is
-// its own work.
-func taskTextWaitsUnread(word dispatch.TaskLaunchWord) bool {
-	return word.TaskText != nil && word.TaskText.BoundAt != nil && word.TaskText.ReadAt == nil
-}
-
 func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if state, ok := n.told[token][launch]; ok {
 		state.done = true
+	}
+}
+
+func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if state, ok := n.told[token][launch]; ok {
+		state.nextAt = n.now().Add(taskNoticeFirstRepeat)
 	}
 }
 
@@ -226,7 +240,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
+	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRun `dispatch task start` when you are ready: it starts the task and prints its text.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
 	now := n.now()
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())

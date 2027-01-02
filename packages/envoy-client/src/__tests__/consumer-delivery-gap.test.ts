@@ -169,6 +169,15 @@ describe("keyed gaps", () => {
     });
   }
 
+  test("the key of a relay's own start goes back exactly as the listener sent it", async () => {
+    const sent = '{"stream_id":"front:start:stream-gap","sequence":1798696800123456}';
+    const { delivery, registration } = setup(async () => {});
+    registration();
+    delivery.receive(frame(200, true, JSON.parse(sent)));
+    await turn();
+    expect(JSON.stringify(registration().confirmed_gap)).toBe(sent);
+  });
+
   test("a pending gap does not block first handling, ordered admission or frame progress", async () => {
     const writing = Promise.withResolvers<void>();
     const placing = Promise.withResolvers<void>();

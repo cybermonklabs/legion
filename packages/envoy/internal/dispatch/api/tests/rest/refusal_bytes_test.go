@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -28,13 +29,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,23 +50,47 @@ var updateRefusalGoldens = flag.Bool("updateRefusalGoldens", false, "rewrite tes
 var refusalFixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 type apiRefusalBytes struct {
-	Status      int         `json:"status"`
-	ContentType string      `json:"content_type"`
-	Headers     http.Header `json:"headers"`
-	Body        string      `json:"body"`
+	Status        int           `json:"status"`
+	ContentType   string        `json:"content_type"`
+	Headers       http.Header   `json:"headers"`
+	Body          string        `json:"body"`
+	MessageChange messageChange `json:"message_change,omitzero"`
 }
+
+type messageChange struct {
+	Kind        string `json:"kind"`
+	PullRequest int    `json:"pull_request"`
+}
+
+var (
+	upstreamTextReplaced        = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 16247}
+	brokerMalformedCodeReplaced = messageChange{Kind: "fixed message and declared code in place of the broker's malformed code (R2, R7)", PullRequest: 16247}
+	brokerPageReplaced          = messageChange{Kind: "fixed message and declared code in place of the broker's page, which has no code (R2, R7)", PullRequest: 16247}
+	testHookTextReplaced        = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
+	limitedTokenRoutesNamed     = messageChange{Kind: "limited-token message", PullRequest: 6997}
+	introspectionRoutesNamed    = messageChange{Kind: "limited-token message", PullRequest: 10744}
+	parentStatusRuleRestated    = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
+)
 
 type apiRefusalRows map[string]apiRefusalBytes
 
 func captureAPIRefusal(response *httptest.ResponseRecorder) apiRefusalBytes {
 	header := response.Result().Header
 	kept := make(http.Header)
-	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Idempotency-Replayed"} {
 		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
 			kept[key] = values
 		}
 	}
 	return apiRefusalBytes{Status: response.Code, ContentType: header.Get("Content-Type"), Headers: kept, Body: response.Body.String()}
+}
+
+func (rows apiRefusalRows) RecordChanged(t *testing.T, change messageChange, name, code string, status int, response *httptest.ResponseRecorder) {
+	t.Helper()
+	rows.Record(t, name, code, status, response)
+	row := rows[name]
+	row.MessageChange = change
+	rows[name] = row
 }
 
 func (rows apiRefusalRows) Record(t *testing.T, name, code string, status int, response *httptest.ResponseRecorder) {
@@ -104,11 +133,12 @@ func compareRefusalRows[T any](t *testing.T, got, want map[string]T) {
 // refusal it brings about to its row of testdata/refusal-bytes.json. The rows hold refusals of the
 // layers routes share (identity and tokens, the query and body decoders, the body drain, the keyed
 // layer, the closed-issue upload layer and the test hooks), a kept refusal's replay, the refusals
-// the secrets broker answers, and each rich body a handler writes, each on the versions its rows
-// name. A refusal whose bytes change on every run, as an upstream's error text with a random port
-// does, has no row. Rewrite the file with -updateRefusalGoldens only where an answer is meant to
-// change; the test compares or writes it only once every group of rows ran to its end and no row
-// failed.
+// the secrets broker answers, each fixed message that stands in place of an upstream's text
+// (TestEachFixedMessageHasARefusalRow), and each rich body a handler writes, each on the versions
+// its rows name. A row whose message was changed on purpose names the reason and the pull request.
+// A refusal whose bytes change on every run, as an upstream's error text with a random port does,
+// has no row. Rewrite the file with -updateRefusalGoldens only where an answer is meant to change;
+// the test compares or writes it only once every group of rows ran to its end and no row failed.
 func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	storetest.SkipWithoutDatabase(t)
@@ -117,6 +147,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		rows func(*testing.T, apiRefusalRows)
 	}{
 		{"tokens, subscribers and one server", onOneRefusalDatabase(apiBrokerRefusalRows, apiBoxSignInRefusalRows,
+			apiBrokerFixedMessageRows, apiKeptUpstreamRefusalRows,
 			apiLimitedTokenRefusalRows, apiINFRA979TokenRefusalRows, apiSubscriberRefusalRows, apiOneServerRefusalRows)},
 		{"linked read, claim and map", onOneRefusalDatabase(apiLinkedReadRefusalRows, apiClaimListenerRefusalRows,
 			apiIssueMapRefusalRows)},
@@ -235,15 +266,21 @@ func apiBasicRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	decoded.Header.Set("Content-Type", "application/json")
 	rows.Record(t, "v2/decode", "INVALID_JSON", 400, serveRefusalRequest(handler, decoded))
 
-	drain := func(size int64) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/NOPE-1/messages", apitest.EndlessBody(size))
+	drain := func(target string, size int64) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, target, apitest.EndlessBody(size))
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(contracts.DispatchLoginHeader, "bob")
 		request.Header.Set("Content-Type", "application/json")
 		return serveRefusalRequest(handler, request)
 	}
-	requireRefusalSetup(t, drain(512), http.StatusConflict)
-	rows.Record(t, "v1/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413, drain(core.MaxJSONRequestBytesForTest+1))
+	const message, create = "/api/v1/issues/NOPE-1/messages", "/api/v2/issues"
+	requireRefusalSetup(t, drain(message, 512), http.StatusConflict)
+	rows.Record(t, "v1/drain-replaces-refusal", "REQUEST_TOO_LARGE", 413, drain(message, core.MaxJSONRequestBytesForTest+1))
+	requireRefusalSetup(t, drain(create, 512), http.StatusConflict)
+	rows.Record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", 413, drain(create, testserver.TableRoute(t, http.MethodPost+" "+create).BodyLimit.Bytes+1))
+
+	reader := apitest.MintPersonalToken(t, handler, "alice", "scope-missing", []string{model.ScopeRead})
+	rows.Record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", 403, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token))
 }
 
 func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -267,6 +304,15 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	if !apitest.Replayed(again) || rig.Runs.Load() != 1 {
 		t.Fatal("the oversized keyed answer was not replayed as its original status")
 	}
+	largeV2 := rig.V2Writes(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, strings.Repeat("x", core.KeyedAnswerKeptForTest+1))
+	})
+	sendV2 := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, largeV2, http.MethodPost, "/api/v2/test/a/writes", nil, "alice", "large-fixed-v2-answer")
+	}
+	requireRefusalSetup(t, sendV2(), http.StatusCreated)
+	rows.Record(t, "v2/answer-not-kept-2xx", "ANSWER_NOT_KEPT", 201, sendV2())
 
 	refuse := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "GOLD"}, "alice", "fixed-kept-refusal")
@@ -278,6 +324,11 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		t.Fatal("the keyed refusal did not replay the first refusal's bytes")
 	}
 	rows.Record(t, "v1/kept-refusal-replayed", "INVALID_ISSUE", 400, again)
+	createV2 := func(body map[string]any) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice", "fixed-v2-reused-key")
+	}
+	requireRefusalSetup(t, createV2(map[string]any{"project": "GOLD"}), http.StatusBadRequest)
+	rows.Record(t, "v2/key-reused", "KEY_REUSED", 422, createV2(map[string]any{"project": "GOLD", "title": "Another"}))
 
 	const statusPattern = "/api/v1/issues/{key}/status-change"
 	const target = "/api/v1/issues/GOLD-1/status-change"
@@ -308,7 +359,7 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 			key, []byte(stored), []byte(`{"Content-Type":["application/json"]}`))
 		return apitest.KeyedRequest(t, handler, http.MethodPost, target, body, "alice", key)
 	}
-	rows.Record(t, "v1/kept-broker-refusal-replayed", "DECIDE_ON_BROKER_PAGE", http.StatusForbidden, keptRefusal(
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/kept-broker-refusal-replayed", "DECIDE_ON_BROKER_PAGE", http.StatusForbidden, keptRefusal(
 		"/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", map[string]string{"id": "rec1"},
 		"fixed-kept-broker-refusal", http.StatusForbidden, refusalBrokerDeclared))
 	rows.Record(t, "v1/kept-own-broker-route-refusal-replayed", "INVALID_DECISION", http.StatusBadRequest, keptRefusal(
@@ -322,9 +373,16 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rule := testserver.RuleRig{Handler: handler, Database: database}
 	parent := rule.File(t, "Refusal parent", "in_progress", "")
 	_ = rule.File(t, "Open child in the same project", "in_progress", parent)
-	rows.Record(t, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.PatchOf(parent, map[string]any{"status": "done"})))
+	rows.RecordChanged(t, parentStatusRuleRestated, "v1/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + parent, Body: map[string]any{"status": "done"}}))
 	statusPath := "/api/v1/issues/" + parent + "/status-change"
-	rows.Record(t, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.StatusChangeOf(parent, map[string]any{"status": "done"})))
+	rows.RecordChanged(t, parentStatusRuleRestated, "v1/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, rule.Send(t, apitest.StatusChangeOf(parent, map[string]any{"status": "done"})))
+	patch := func(key string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, "alice")
+	}
+	rows.RecordChanged(t, parentStatusRuleRestated, "v2/parent-status-conflict", "PARENT_STATUS_CONFLICT", 409, patch(parent, map[string]any{"status": "done"}))
+	rows.RecordChanged(t, parentStatusRuleRestated, "v2/status-change-conflict", "PARENT_STATUS_CONFLICT", 409, patch(parent, map[string]any{"status": "done", "dry_run": true}))
+	rows.Record(t, "v2/status-change-refusal", "STATUS_CHANGE_INPUT", 400, patch(parent, map[string]any{"include_children": true}))
+	rows.Record(t, "v2/issue-changed", "ISSUE_CHANGED", 409, patch(parent, map[string]any{"title": "Renamed", "expected_sequence": 1}))
 	rows.Record(t, "v1/status-change-refusal", "STATUS_CHANGE_INPUT", 400, rule.Send(t, apitest.StatusChangeOf(parent, map[string]any{})))
 	rows.Record(t, "v1/status-change-layer-refusal", "NO_IDENTITY", 401, apitest.DispatchRequest(t, handler, http.MethodPost, statusPath, map[string]any{"status": "done"}, ""))
 
@@ -332,7 +390,9 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	apitest.CreateTestProject(t, handler, "SIDE")
 	foreignChild := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SIDE", "title": "Open child in another project"}, "alice")).Key
 	apitest.SeedExec(t, database, "a foreign child", `update issues set parent_key = $1 where key = $2`, foreignParent, foreignChild)
-	rows.Record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.Send(t, apitest.PatchOf(foreignParent, map[string]any{"status": "retro", "refuse_open_foreign_children": true})))
+	retro := map[string]any{"status": "retro", "refuse_open_foreign_children": true}
+	rows.Record(t, "v1/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, rule.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + foreignParent, Body: retro}))
+	rows.Record(t, "v2/foreign-child-open", "FOREIGN_CHILD_OPEN", 409, patch(foreignParent, retro))
 
 	for i := 1; i <= 2; i++ {
 		askID, documentID := apitest.ChosenID("a0000002", i), apitest.ChosenID("f0000100", i+6)
@@ -341,15 +401,19 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 			 values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`,
 			documentID, parent, apitest.RuleProject, fmt.Sprintf("refusal-question-%d-md", i), fmt.Sprintf("refusal-question-%d.md", i), apitest.IdPrefixAuthor)
 		apitest.SeedAsk(t, database, parent, askID, fmt.Sprintf("Which path %d?", i))
-		apitest.SeedExec(t, database, "the ask's fixed question document",
+		facts.ExecItems(t, database.Pool,
 			`update asks set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1::uuid`,
 			askID, documentID)
 	}
-	rows.Record(t, "v1/id-prefix-candidates", contracts.IDAmbiguous, 409, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/a0000002", nil, "alice"))
+	for _, version := range []string{"v1", "v2"} {
+		rows.Record(t, version+"/id-prefix-candidates", contracts.IDAmbiguous, 409,
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/asks/a0000002", nil, "alice"))
+	}
 
 	duplicate := map[string]any{"project": "GOLD", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe}
-	requireRefusalSetup(t, apitest.CreateIssueRequest(t, handler, duplicate), http.StatusCreated)
-	rows.Record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, apitest.CreateIssueRequest(t, handler, duplicate))
+	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicate, "alice"), http.StatusCreated)
+	rows.Record(t, "v1/issue-duplicate", "POSSIBLE_DUPLICATE", 409, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicate, "alice"))
+	rows.Record(t, "v2/issue-duplicate", "POSSIBLE_DUPLICATE", 409, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", duplicate, "alice"))
 
 	statePath := "/api/v1/me/issues/" + parent + "/state"
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"kept"}}, "alice"), http.StatusOK)
@@ -362,9 +426,11 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	live.Set("session-one", "session-two")
 	claimHandler, claimDB, _ := testserver.ClaimHandlerOn(t, live, testserver.TestServerOptions{Store: database, IssuesTestOptions: apitest.IssuesTestOptions{ClaimWalkBound: apitest.PastTheRun}})
 	apitest.SeedExec(t, claimDB, "an existing claim at a fixed time", `update issues set claimed_by = '{"kind":"session","id":"session-one"}', claimed_at = $1 where key = $2`, refusalFixtureTime, parent)
-	rows.Record(t, "v1/issue-claimed", "ISSUE_CLAIMED", 409, apitest.BearerRequest(t, claimHandler, http.MethodPost, "/api/v1/issues/"+parent+"/claim", map[string]any{
-		"actor": apitest.ClaimActorBody("session-two", "Second agent"),
-	}))
+	for version, method := range map[string]string{"v1": http.MethodPost, "v2": http.MethodPut} {
+		rows.Record(t, version+"/issue-claimed", "ISSUE_CLAIMED", 409, apitest.BearerRequest(t, claimHandler, method, "/api/"+version+"/issues/"+parent+"/claim", map[string]any{
+			"actor": apitest.ClaimActorBody("session-two", "Second agent"),
+		}))
+	}
 }
 
 type lostRefusalEdit struct{ docs.API }
@@ -391,25 +457,24 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 		`insert into doc_updates (artifact_id, version, update)
 		 select $1, version, update from doc_updates where artifact_id = $2`,
 		editID, issue.PrimaryArtifactID)
-	path := "/api/v1/artifacts/" + editID + "/edits"
+	edit := func(version string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+editID+"/edits", body)
+	}
 	body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "Changed."}}, "actor": apitest.SessionActor()}
 	stale := maps.Clone(body)
 	stale["precondition"] = map[string]string{"document": "sha256:" + strings.Repeat("0", 64)}
-	rows.Record(t, "v1/edit-precondition", "PRECONDITION_FAILED", 409, apitest.SessionRequest(t, handler, http.MethodPost, path, stale))
 	ambiguous := maps.Clone(body)
 	ambiguous["ops"] = []map[string]any{{"op": "replace", "find": "Shared line.", "with": "Changed."}}
-	rows.Record(t, "v1/ambiguous-target", "TARGET_AMBIGUOUS", 409, apitest.SessionRequest(t, handler, http.MethodPost, path, ambiguous))
 	original := api.ServerDepsForTest(served).Docs
-	api.ServerDepsForTest(served).Docs = lostRefusalEdit{original}
-	response := apitest.SessionRequest(t, handler, http.MethodPost, path, body)
-	api.ServerDepsForTest(served).Docs = original
-	rows.Record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
-	api.ServerDepsForTest(served).Docs = lostSuggestionEdit{original}
 	for _, version := range []string{"v1", "v2"} {
-		rows.Record(t, version+"/edit-lost-suggestion", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409,
-			apitest.SessionRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+editID+"/edits", body))
+		rows.Record(t, version+"/edit-precondition", "PRECONDITION_FAILED", 409, edit(version, stale))
+		rows.Record(t, version+"/ambiguous-target", "TARGET_AMBIGUOUS", 409, edit(version, ambiguous))
+		api.ServerDepsForTest(served).Docs = lostRefusalEdit{original}
+		rows.Record(t, version+"/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, edit(version, body))
+		api.ServerDepsForTest(served).Docs = lostSuggestionEdit{original}
+		rows.Record(t, version+"/edit-lost-suggestion", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, edit(version, body))
+		api.ServerDepsForTest(served).Docs = original
 	}
-	api.ServerDepsForTest(served).Docs = original
 
 	apitest.SeedExec(t, api.ServerDepsForTest(served).Store, "a delete mark at a fixed time",
 		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
@@ -436,6 +501,8 @@ func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	fault := testserver.FormFaults[0]
 	apitest.SeedExec(t, form.Database, "a broken version of the spec", `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, fault.Document(fault.Broken))
 	rows.Record(t, "v1/spec-form", "SPEC_FORM", 409, apitest.ReviewFormVersion(t, form.Handler, id, 1, "approved"))
+	rows.Record(t, "v2/spec-form", "SPEC_FORM", 409,
+		apitest.DispatchRequest(t, form.Handler, http.MethodPost, "/api/v2/artifacts/"+id+"/approval-requests", map[string]any{}, "alice"))
 }
 
 const (
@@ -453,18 +520,21 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 		name, method, target, body, code string
 		status, result                   int
 		input                            any
+		change                           messageChange
 	}{
-		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
-		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
-		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
-		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
+		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil, upstreamTextReplaced},
+		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil, upstreamTextReplaced},
+		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil, brokerMalformedCodeReplaced},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/credential-grants?approver=me", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil, brokerPageReplaced},
+		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}, upstreamTextReplaced},
+		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil, upstreamTextReplaced},
 	} {
 		broker.Refuse(row.status, row.body, "")
 		response := apitest.DispatchRequest(t, handler, row.method, row.target, row.input, "alice")
 		if calls := broker.Calls(); len(calls) != 1 {
 			t.Fatalf("%s: got %v broker calls, want one", row.name, calls)
 		}
-		rows.Record(t, row.name, row.code, row.result, response)
+		rows.RecordChanged(t, row.change, row.name, row.code, row.result, response)
 	}
 
 	own := func(name, key, code string, status int, body any) {
@@ -483,6 +553,18 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 	own("v1/broker-route-too-large", "own-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)))
 	if calls := broker.Calls(); len(calls) != 0 {
 		t.Errorf("Dispatch's own refusals called the broker: %v", calls)
+	}
+	installation := testserver.AppInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}`)
+	})
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/v1/github/app-installation/acme/widgets"
+		if version == "v2" {
+			path = "/api/v2/repositories/acme/widgets/app-installation"
+		}
+		rows.RecordChanged(t, upstreamTextReplaced, version+"/github-app-installation-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
+			apitest.DispatchRequest(t, installation, http.MethodGet, path, nil, "alice"))
 	}
 }
 
@@ -539,7 +621,7 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	issue := testserver.IssueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
 	apitest.UploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
-	rows.Record(t, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
 		testserver.RecordResult(t, linked, issue, apitest.ResultBody("k1", "pass", commit, nil)))
 }
 
@@ -550,22 +632,22 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	options.Store = database
 	architecture, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, architecture, "CORE")
-	rows.Record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+	rows.RecordChanged(t, upstreamTextReplaced, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
-	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice"))
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
+		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
 	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
 	}
 	first, again := syncKept(), syncKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
-	rows.Record(t, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
-	rows.Record(t, "v1/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
+	rows.RecordChanged(t, upstreamTextReplaced, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
+		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
 			"production_job_names":    []string{"widgets-release / widgets-release"},
 			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
@@ -575,8 +657,8 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Store: database})
-	rig.Github.CheckRunStatus = http.StatusNotFound
-	rows.Record(t, "v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusForbidden, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.BuildCheck)))
+	unrecorded := rig.Token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "98" })
+	rows.Record(t, "v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, rig.Post(t, apitest.SpecResultsProject, unrecorded, apitest.PassOf(apitest.BuildCheck)))
 }
 
 func refusalListenerOutage(w http.ResponseWriter) {
@@ -610,7 +692,7 @@ func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 		return true
 	})
 	broadcast, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: recipients.URL, Relay: true, Store: database})
-	rows.Record(t, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, apitest.PostBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice"))
 }
@@ -630,10 +712,10 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
-	rows.Record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
-	rows.Record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }
 
@@ -651,7 +733,7 @@ func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	claim := "/api/v1/issues/" + testserver.ClaimIssueKey(t, claims, "todo") + "/claim"
 	requireRefusalSetup(t, apitest.BearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": apitest.ClaimActorBody("planner", "planner")}), http.StatusOK)
 	holderUnread.Store(true)
-	rows.Record(t, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.BearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": apitest.ClaimActorBody("tester", "tester")}))
 }
 
@@ -758,7 +840,7 @@ func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	seeded := apitest.ReadPageWriteState(t, database, document.ID)
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"),
 		http.StatusNoContent)
-	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+	apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 	rows.Record(t, "v1/doc-schema", "DOC_SCHEMA", http.StatusConflict,
@@ -770,7 +852,7 @@ func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentsTestOptions: testserver.AgentsTestOptions{AgentStream: agentstream.NewMemory()}, Store: database})
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
+			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "absent"}, "alice"))
 	}
 }
 
@@ -798,7 +880,7 @@ func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 		t.Fatalf("the role mention's attempts = %#v, want one kept for the role", settled)
 	}
 	keptRoleUnread.Store(true)
-	rows.Record(t, "v1/kept-role-reply-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/kept-role-reply-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		withLinkID(apitest.BearerRequest(t, mentions, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "first-reviewer"}, "attempt": 1, "target": target, "body": "Answered.",
 		}), comment.ID))
@@ -823,9 +905,9 @@ func apiMessageReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 	rig := &testserver.RoleRouteReplies{Listener: routes, Handler: replies, Database: replyDatabase, Issue: replied.Key}
 	toRole, toSession := rig.Message(t, role, previous, "Who reviewed this?"), rig.Direct(t, previous, "Did this reach you?")
 	repliesUnread.Store(true)
-	rows.Record(t, "v1/message-reply-role-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/message-reply-role-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		withLinkID(rig.ReplyMessage(t, toRole, replier, map[string]any{"body": "A reply"}, false), toRole.ID))
-	rows.Record(t, "v1/message-reply-successors-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+	rows.RecordChanged(t, upstreamTextReplaced, "v1/message-reply-successors-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		withLinkID(rig.ReplyMessage(t, toSession, replier, map[string]any{"body": "A reply"}, false), toSession.ID))
 }
 
@@ -839,21 +921,18 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 	rig.Broker.Says(results, apitest.ResultsOnlyToken(rig.Caller.Jkt, apitest.ResultsTokenProject))
 	rig.Broker.Says(read, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	rig.Broker.Says(deploys, apitest.DeploysOnlyToken(rig.Caller.Jkt))
-	rows.Record(t, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.Send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil))
-	rows.Record(t, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.Send(t, rig.ApproveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}))
-	rows.Record(t, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.Send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}))
-	for _, row := range []struct {
-		name, method, path string
-		body               any
-	}{
-		{"v1/deploys-only-token", http.MethodGet, "/api/v1/issues/NOPE-1", nil},
-		{"v2/deploys-only-token", http.MethodGet, "/api/v2/issues/NOPE-1", nil},
-		{"ws/deploys-only-token", http.MethodGet, "/ws/live", nil},
-		{"v1/deploys-recorder-ownership", http.MethodPost, "/api/v1/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
-		{"v2/deploys-recorder-ownership", http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)},
+	rows.RecordChanged(t, limitedTokenRoutesNamed, "v1/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.Send(t, results, http.MethodGet, "/api/v1/issues/NOPE-1", nil))
+	rows.RecordChanged(t, limitedTokenRoutesNamed, "v1/approve-only-token", "APPROVE_ONLY_TOKEN", 403, rig.Send(t, rig.ApproveOnly, http.MethodPost, "/api/v1/issues", map[string]any{}))
+	rows.RecordChanged(t, introspectionRoutesNamed, "v1/read-only-token", "READ_ONLY_TOKEN", 403, rig.Send(t, read, http.MethodPost, "/api/v1/issues", map[string]any{}))
+	for name, path := range map[string]string{
+		"v1/deploys-only-token": "/api/v1/issues/NOPE-1",
+		"v2/deploys-only-token": "/api/v2/issues/NOPE-1",
+		"ws/deploys-only-token": "/ws/live",
 	} {
-		rows.Record(t, row.name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, row.method, row.path, row.body))
+		rows.RecordChanged(t, introspectionRoutesNamed, name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, http.MethodGet, path, nil))
 	}
+	rows.Record(t, "v2/deploys-recorder-ownership", apicode.DeploysOnlyToken.Name(), http.StatusForbidden,
+		rig.Send(t, deploys, http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)))
 }
 
 func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -912,13 +991,13 @@ func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	const results, machine = "infra979-results-token", "infra979-machine-token"
 	rig.Broker.Says(results, apitest.ResultsOnlyToken(rig.Caller.Jkt, apitest.ResultsTokenProject))
 	rig.Broker.Says(machine, apitest.ServiceOnlyToken(rig.Caller.Jkt))
-	rows.Record(t, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.Send(t, results, http.MethodGet, settings, nil))
+	rows.RecordChanged(t, limitedTokenRoutesNamed, "v2/infra979/results-only-token", "RESULTS_ONLY_TOKEN", 403, rig.Send(t, results, http.MethodGet, settings, nil))
 	rows.Record(t, "v2/infra979/settings-scope-required", "OAUTH_SCOPE_REQUIRED", 403, rig.Send(t, machine, http.MethodPut, settings, map[string]any{}))
 }
 
 type hookRefusalDocs struct{ *docs.Service }
 
-var _ core.DocumentTestHooks = hookRefusalDocs{}
+var _ documentkit.DocumentTestHooks = hookRefusalDocs{}
 
 func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]pmdoc.BlockValues, error) {
 	return nil, errors.New("fixed document hook read failure")
@@ -933,8 +1012,26 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+hooked+"/ask-attributes", nil, "alice")
 	v1Response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+hooked+"/_test/ask-attributes", nil, "alice")
 	api.ServerDepsForTest(served).Docs = originalDocs
-	rows.Record(t, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response)
-	rows.Record(t, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response)
+	rows.RecordChanged(t, testHookTextReplaced, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response)
+	rows.RecordChanged(t, testHookTextReplaced, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response)
+	issue := apitest.CreateInteractionIssue(t, handler, "HOOK", "Documents a hook cannot read", "Spec.\n")
+	hooking := docs.New(docs.Deps{Store: database, Persistence: docs.NewPgVersioned(database), Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
+	apitest.ShutDownAtEnd(t, hooking)
+	for _, unreadable := range []struct {
+		name    string
+		corrupt func(context.Context, *store.Store, string) error
+	}{
+		{"newer-content", docs.AppendUnknownElementForTest},
+		{"outside-schema", docs.OutsideSchemaCorruptionsForTest[0].Corrupt},
+	} {
+		document := testserver.CreateCorruptedDocument(t, handler, database, deps, issue.Key, unreadable.name+".md", unreadable.corrupt)
+		api.ServerDepsForTest(served).Docs = hooking
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+document.ID+"/ask-attributes", nil, "alice")
+		v1Response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/_test/ask-attributes", nil, "alice")
+		api.ServerDepsForTest(served).Docs = originalDocs
+		rows.Record(t, "v2/test-hook-"+unreadable.name, "TEST_HOOK_FAILED", 500, response)
+		rows.Record(t, "v1/test-hook-"+unreadable.name, "TEST_HOOK_FAILED", 500, withLinkID(v1Response, document.ID))
+	}
 
 	frame := map[string]any{"responding": true}
 	v1Stream := "/api/v1/agents/" + apitest.PlannerSessionID + "/stream/_test/publish?as=responder"
@@ -960,5 +1057,5 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows, database *store.S
 	closed := storetest.SecondProcess(t, database)
 	closed.Pool.Close()
 	api.ServerDepsForTest(fanoutServer).Store = closed
-	rows.Record(t, "v2/test-hook-unavailable", "TEST_HOOK_UNAVAILABLE", 503, apitest.DispatchRequest(t, handler, http.MethodPost, disconnect, nil, "alice"))
+	rows.RecordChanged(t, upstreamTextReplaced, "v2/test-hook-unavailable", "TEST_HOOK_UNAVAILABLE", 503, apitest.DispatchRequest(t, handler, http.MethodPost, disconnect, nil, "alice"))
 }

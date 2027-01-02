@@ -135,15 +135,14 @@ func WriteCutChains(t *testing.T, database *store.Store) {
 		projectRows = append(projectRows, SeededProject(key, numbered[key], at))
 	}
 	CopySeededRows(t, database, "projects", SeededProjectColumns, projectRows)
-	SeedExec(t, database, "the three readers", `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted'), ($3, 'restricted')`,
+	SeedExec(t, database, "the three readers", `insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'full')`,
 		CutChainWholeReader, CutChainSeenReader, CutChainHiddenReader)
-	SeedExec(t, database, "the restricted readers' access lists", `
+	SeedExec(t, database, "the private projects of the reader who sees every project", `
+		update projects set owner = $1, visibility = 'private' where key not in ('SEEN', 'SIDE')`, CutChainWholeReader)
+	SeedExec(t, database, "the access lists for the reader of every project but HIDE", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
-		select p.key, 'person', r.login, jsonb_build_object('kind', 'user', 'id', 'alice')
-		from projects p
-		join (values ($1::text), ($2::text)) r (login)
-		  on (r.login = $1 and p.key in ('SEEN', 'SIDE')) or (r.login = $2 and p.key <> 'HIDE')`,
-		CutChainSeenReader, CutChainHiddenReader)
+		select key, 'person', $1, jsonb_build_object('kind', 'user', 'id', 'alice')
+		from projects where key not in ('SEEN', 'SIDE', 'HIDE')`, CutChainHiddenReader)
 	SeedExec(t, database, "the issues", `
 		insert into issues (key, project_key, number, title, status, parent_key, priority, created_by, rank)
 		select r.key, r.project, r.number, 'Cut chain ' || r.key, 'todo', r.parent, r.priority, $7::jsonb, r.rank

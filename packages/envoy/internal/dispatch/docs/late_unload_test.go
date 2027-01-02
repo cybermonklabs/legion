@@ -8,15 +8,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -477,12 +480,17 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 
 	locked, waiting := make(chan struct{}, 1), make(chan struct{}, 1)
 	var started, reachedLock, waited atomic.Bool
-	var settledOn atomic.Pointer[crdt.Doc]
+	var settledOn, committedOn atomic.Pointer[crdt.Doc]
 	r.service.afterSettleLock = func(room string) {
 		if room == r.room && started.Load() {
 			reachedLock.Store(true)
 			settledOn.CompareAndSwap(nil, r.service.srv.GetDoc(room))
 			signal(locked)
+		}
+	}
+	r.service.beforeSettleCommit = func(room string) {
+		if room == r.room && started.Load() {
+			committedOn.Store(r.service.srv.GetDoc(room))
 		}
 	}
 	r.service.awaitingRetirement = func(room string) {
@@ -531,8 +539,8 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 	if room == nil {
 		t.Fatalf("the settlement that started as the room retired took no room (it ended: %v), so nothing here is tested", settleErr)
 	}
-	if got := r.service.srv.GetDoc(r.room); got != room {
-		t.Errorf("the settlement that started as the room retired settled on room %p, and ygo holds %p once it has ended: the retirement closed the room under the settlement holding it", room, got)
+	if got := committedOn.Load(); got != room {
+		t.Errorf("the settlement that started as the room retired settled on room %p, and ygo held %p as it committed: the retirement closed the room under the settlement holding it", room, got)
 	}
 	owed, err := settlementPending(context.Background(), r.service.store.Pool, r.room)
 	if settleErr != nil || err != nil || owed {
@@ -667,6 +675,110 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
+func TestADocumentThatClosedWithItsSettlementDueClosesAgainOnceItHasSettled(t *testing.T) {
+	t.Parallel()
+	for _, use := range []struct {
+		name string
+		page bool
+	}{
+		{name: "nobody uses it"},
+		{name: "a page joins it while it settles", page: true},
+	} {
+		t.Run(use.name, func(t *testing.T) {
+			t.Parallel()
+			service, server := newTestServiceInstance(t, storetest.Open(t))
+			room := createDocuments(t, service.store, 1)[0]
+			holdRoomsResident(t, service)
+			opened, resume := make(chan struct{}, 1), make(chan struct{})
+			letSettle := sync.OnceFunc(func() { close(resume) })
+			testcleanup.Add(t, letSettle)
+			service.afterSettleWarm = func(settling string) {
+				if settling == room {
+					signal(opened)
+					<-resume
+				}
+			}
+			seedServiceText(t, service, room, "before")
+			editLiveTree(t, service, room, replaceRun("before", "after"))
+			waitForLandedAppends(t, service, room)
+			closeDocumentRoom(t, service, room)
+
+			armSettlement(service, room)
+			testwait.Receive(t, "the settlement to open the closed document", opened)
+			reopened := service.srv.GetDoc(room)
+			if reopened == nil {
+				t.Fatal("the settlement opened no document, so nothing here is tested")
+			}
+			var page *docstest.Peer
+			if use.page {
+				page = connectWriter(t, server.URL, room, "alice")
+			}
+			letSettle()
+			testwait.Returns(t, "the settlement to end", func() { service.waitSettles(context.Background()) })
+			if version := latestVersionMarkdown(t, service, room); !strings.Contains(version, "after") {
+				t.Errorf("the latest version reads %q once the settlement has ended, want the edit that it was due for", version)
+			}
+
+			open := service.srv.GetDoc(room)
+			if !use.page {
+				if open != nil {
+					t.Error("the document stays open after the settlement that opened it again, want it closed: nobody uses it, and it takes its part of the limit on open documents")
+				}
+				return
+			}
+			if open != reopened {
+				t.Fatalf("the open document is %p after the settlement, want the %p that the page joined", open, reopened)
+			}
+			const typed = "An edit of the page that joined."
+			if _, err := page.Send(limitParagraph(typed)); err != nil {
+				t.Fatalf("edit as the page that joined: %v", err)
+			}
+			waitForRoomToHold(t, service, room, page.Doc)
+			waitForLandedAppends(t, service, room)
+			if stored := storedMarkdown(t, service.store, room); !strings.Contains(stored, typed) {
+				t.Errorf("the stored document reads %q, want the edit of the page that joined", stored)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the failed room's document to be collected).
+func TestTheRecordOfAFailedRoomKeepsNoDocumentForAnEditThatWaitedForItsStore(t *testing.T) {
+	service, room, writer, _, history, _ := openGuardedPageRoom(t, false)
+	storing, resume := make(chan struct{}, 1), make(chan struct{})
+	storeIt := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, storeIt)
+	service.beforeParkedAppend = func(string) {
+		signal(storing)
+		<-resume
+	}
+	writer.sendSync(ygsync.EncodeUpdate(history.update))
+	testwait.Receive(t, "the first waiting edit to be on its way to its row", storing)
+	writer.sendSync(ygsync.EncodeUpdate(history.later))
+	record := service.room(room)
+	waiting := func() int {
+		record.mu.Lock()
+		defer record.mu.Unlock()
+		return len(record.parked)
+	}
+	testwait.Until(t, "the second waiting edit to wait for its store", func() (int, bool) { return waiting(), waiting() > 0 })
+	closed := weak.Make(service.srv.GetDoc(room))
+
+	service.failRoom(room, errors.New("injected room failure"))
+	testwait.Until(t, "the failed room's record to be let go", func() (bool, bool) {
+		record.mu.Lock()
+		defer record.mu.Unlock()
+		return record.released, record.released
+	})
+	storeIt()
+	testwait.Returns(t, "the stores of the waiting edits to end", service.parkedAppends.Wait)
+	testwait.Until(t, "the failed room's document to be collected while its record is still held, as a page's context holds it", func() (bool, bool) {
+		runtime.GC()
+		return closed.Value() != nil, closed.Value() == nil
+	})
+	runtime.KeepAlive(record)
+}
+
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -796,7 +908,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 			r.unloaded <- struct{}{}
 		}
 	}
-	go func() { r.closed <- service.srv.CloseRoom(r.room, true) }()
+	go func() { r.closed <- service.srv.closeRoom(context.Background(), r.room, true) }()
 	testwait.Receive(t, "the first room to reach its unload", entering)
 
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")
@@ -843,7 +955,10 @@ func (r *reloadedRoom) closeUnderHeldDeparture() func() {
 	held, letDeparture := r.holdDeparture()
 	_ = r.socket.Close()
 	r.awaitHeld(held, "the second room's browser")
-	if err := r.awaitSecondClose(r.service.srv.CloseRoom); err != nil {
+	closeRoom := func(room string, force bool) error {
+		return r.service.srv.closeRoom(context.Background(), room, force)
+	}
+	if err := r.awaitSecondClose(closeRoom); err != nil {
 		r.t.Fatalf("close the second room: %v", err)
 	}
 	r.awaitUnload("the second room")
@@ -962,4 +1077,56 @@ func (r *reloadedRoom) requireNothingCounted(when string) {
 	if len(slot.loads) != 0 {
 		r.t.Errorf("the document still counts %d loads %s, want none", len(slot.loads), when)
 	}
+}
+
+func TestAWriteReturnsWhereItsIssuesCloseTakesTheRoomBeforeItPublishes(t *testing.T) {
+	t.Parallel()
+	service, database := newRetiringRoomService(t, nil)
+	loads := watchRoomLoads(service)
+	artifactID := createDocument(t, database, "# First")
+	seedServiceText(t, service, artifactID, "before")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	publish := holdPublish(t, service, artifactID)
+	written := make(chan error, 1)
+	go func() {
+		_, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"})
+		written <- err
+	}()
+	testwait.Receive(t, "the write to commit", publish.committed)
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the document has no room before its issue closes, so nothing here is tested")
+	}
+	closed := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`)
+		if err == nil {
+			service.issueOpenChanged(context.Background(), "DOC-1")
+		}
+		closed <- err
+	}()
+	if err := testwait.Receive(t, "the close to return while the write has not published", closed); err != nil {
+		t.Fatalf("close the issue: %v", err)
+	}
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("the close returned with the document's room still resident")
+	}
+	loadsBeforePublish := loads.count()
+	publish.release()
+	if err := testwait.Receive(t, "the write to return once its room is gone", written); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if again := loads.count() - loadsBeforePublish; again != 0 {
+		t.Errorf("the write loaded its closed room %d times as it published, want 0", again)
+	}
+	if text := strings.TrimSpace(storedMarkdown(t, database, artifactID)); text != "after" {
+		t.Fatalf("the store holds %q once the write returned, want its text", text)
+	}
+	testwait.Until(t, "the document's persistence-suppression slots to empty once its write returned", func() (int, bool) {
+		service.suppressMu.Lock()
+		defer service.suppressMu.Unlock()
+		queued := len(service.suppressed[artifactID])
+		return queued, queued == 0
+	})
 }

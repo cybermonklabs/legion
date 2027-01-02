@@ -11,7 +11,7 @@ import (
 )
 
 // TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack: a batch gives an owner's lane
-// back as soon as the last chain of that owner has finished (settleOwner), and a chain held
+// back once the last chain of that owner has finished (settleOwners), and a chain held
 // behind a send that will be retried finishes at once, while the relays it launched ahead of that
 // send may still be running: their turn stops them before their listener sends, but they may
 // still be claiming, resolving, or taking back what they wrote. Were the lane given back then,

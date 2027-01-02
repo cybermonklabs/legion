@@ -3,8 +3,15 @@ import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { createContext, type RefObject, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
+  type DialogBackdrop,
+  type DialogPlacement,
+  type DialogWidth,
+  dialogBackdropLook,
+  dialogLook,
+  dialogTitleLook,
+} from "./dialog-look";
+import {
   isInputMethodKey,
-  MODAL_LAYER,
   ModalPortal,
   PANEL_MARKER,
   type PortalContainer,
@@ -13,6 +20,7 @@ import {
   usePopupFinalFocus,
 } from "./layers";
 import { useModalElement } from "./modals";
+import { usePaletteMark } from "./PaletteScope";
 
 const DialogContext = createContext<{
   modal: boolean;
@@ -98,9 +106,11 @@ export function DialogTrigger<Payload = unknown>({
   render,
   ...props
 }: DialogTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -118,9 +128,11 @@ export function AlertDialogTrigger<Payload = unknown>({
   render,
   ...props
 }: AlertDialogTriggerProps<Payload>) {
+  const palette = usePaletteMark();
   return (
     <BaseAlertDialog.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -128,41 +140,38 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPlacement = "center" | "left" | "right" | "bottom";
-const PLACEMENTS: Record<DialogPlacement, string> = {
-  center:
-    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
-  left: "inset-y-0 left-0 w-full max-w-md rounded-none",
-  right: "inset-y-0 right-0 w-full max-w-md rounded-none",
-  bottom: "inset-x-0 bottom-0 rounded-b-none",
-};
-
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
+  backdrop?: DialogBackdrop;
   className?: string;
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;
+  width?: DialogWidth;
 };
 
 export function DialogPopup({
+  backdrop,
   className,
   container,
   keepMounted,
-  placement = "center",
+  placement,
+  width,
   children,
   onKeyDown,
   ref,
   ...props
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
-  const modalElement = useModalElement(modal && open);
+  const popupRef = useModalElement(modal && open, ref);
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
-        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`} />
+        <BaseDialog.Backdrop {...palette} className={dialogBackdropLook(backdrop)} forceRender />
       )}
       <BaseDialog.Popup
         {...props}
+        {...palette}
         {...PANEL_MARKER}
         aria-modal={modal || undefined}
         finalFocus={finalFocus}
@@ -170,12 +179,8 @@ export function DialogPopup({
           onKeyDown?.(event);
           if (!modal) stopPopupKey(event);
         }}
-        ref={(node) => {
-          modalElement(node);
-          if (typeof ref === "function") return ref(node);
-          if (ref != null) ref.current = node;
-        }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
+        ref={popupRef}
+        className={`${dialogLook(placement, width)} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>
@@ -193,7 +198,7 @@ export function AlertDialogPopup({ cancelRef, ...props }: AlertDialogPopupProps)
 
 export type DialogTitleProps = Omit<BaseDialog.Title.Props, "className"> & { className?: string };
 export function DialogTitle({ className, ...props }: DialogTitleProps) {
-  return <BaseDialog.Title {...props} className={`text-xl font-semibold ${className ?? ""}`} />;
+  return <BaseDialog.Title {...props} className={`${dialogTitleLook} ${className ?? ""}`} />;
 }
 
 export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "className"> & {
@@ -201,15 +206,21 @@ export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "classNa
 };
 export function DialogDescription({ className, ...props }: DialogDescriptionProps) {
   return (
-    <BaseDialog.Description {...props} className={`text-sm text-text-muted ${className ?? ""}`} />
+    <BaseDialog.Description
+      {...props}
+      {...usePaletteMark()}
+      className={`text-sm text-text-muted ${className ?? ""}`}
+    />
   );
 }
 
 export type DialogCloseProps = Omit<BaseDialog.Close.Props, "className"> & { className?: string };
 export function DialogClose({ className, render, ...props }: DialogCloseProps) {
+  const palette = usePaletteMark();
   return (
     <BaseDialog.Close
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}

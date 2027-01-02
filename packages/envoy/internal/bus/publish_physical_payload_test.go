@@ -116,6 +116,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 								header.Set(nats.MsgIdHdr, msgID)
 							}
 							headerBytes = (&nats.Msg{Header: header}).Size()
+							dataSize = int(limit) - headerBytes + 1
 							if int64(dataSize+headerBytes) <= limit {
 								t.Fatalf("the keep headers leave the envelope at %d bytes against %d", dataSize+headerBytes, limit)
 							}
@@ -137,7 +138,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 						if transport.explicit {
 							ack, err = client.PublishStoredAckKeptFor(ctx, transport.subject, item, msgID, keep)
 						} else {
-							ack, err = client.PublishAckWithinKeptFor(ctx, item, keep)
+							ack, err = client.PublishAckAsKeptFor(ctx, item.Topic, item, StoredMsgID(item), keep)
 						}
 						sent := size == "at-limit" && ended == nil
 						switch {
@@ -148,8 +149,9 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if ended != nil && errors.Is(err, ended) {
 								t.Fatalf("size refusal wraps %v, want the size verdict alone: %v", ended, err)
 							}
-							if want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", len(data)+headerBytes, limit); !strings.Contains(err.Error(), want) {
-								t.Fatalf("size refusal = %v, want it to name %q, the data with every header against the server's limit", err, want)
+							wantSize := len(data) + MessageBytes(&nats.Msg{Header: withMsgID(keep.header(), physicalMessageID(msgID))})
+							if want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", wantSize, limit); !strings.Contains(err.Error(), want) {
+								t.Fatalf("size refusal = %v, want %q", err, want)
 							}
 						case ended != nil:
 							if !errors.Is(err, ended) || errors.Is(err, ErrRefused) {
