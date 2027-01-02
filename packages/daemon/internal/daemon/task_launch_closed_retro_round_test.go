@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -71,7 +70,7 @@ func (p *pacedLaunchRig) anotherWorkerIsIdleInThePod() {
 
 func (p *pacedLaunchRig) waitsForItsPodsRound() *supervise.Machine {
 	p.t.Helper()
-	read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
+	read := p.storedNotice("task.readiness_changed")
 	p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
 	testwait.Receive(p.t, "the read to reach the launch", p.applied)
 	machine := p.closeReachesTheMachine()
@@ -315,7 +314,7 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 			p := newTwoRetrosRig(t, root)
 			p.w.dispatch = retiringLaunchDispatch{pacedLaunchDispatch: p.dispatch}
 			p.podsAreBuiltForTheirLaunch(func(slot claim.Token) bool { return slot == p.rt.CallsOf("Spawn")[0].Spec.Claim })
-			read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
+			read := p.storedNotice("task.readiness_changed")
 			p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
 			testwait.Receive(t, "the read to reach both launches", p.applied)
 			s := p.firstRetroIsAtWork()
@@ -638,7 +637,7 @@ func (p *pacedLaunchRig) awaitedPod(token claim.Token) string {
 func (p *pacedLaunchRig) startIsHeldByItsPod() *supervise.Machine {
 	p.t.Helper()
 	p.sup.deps.TaskStartDue, p.w.life = p.w.taskStartDue, p.ctx
-	read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
+	read := p.storedNotice("task.readiness_changed")
 	p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
 	testwait.Receive(p.t, "the read to reach the launch", p.applied)
 	m, held := p.sup.Machine(p.launch().Claim)

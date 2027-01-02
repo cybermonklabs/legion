@@ -76,9 +76,10 @@ func TestANativeRecoveredOwnStopLeavesARunReadmittedWhileTheWorkerReadItsLog(t *
 		return seen[root].BySeq
 	}
 	backlog := event(2, controller, "backlog", "status", parked)
-	log := []json.RawMessage{event(1, person, "in_progress", "title", nil), backlog, event(3, person, "backlog", "title", nil)}
+	titleEdit := event(3, person, "backlog", "title", nil)
+	log := []json.RawMessage{event(1, person, "in_progress", "title", nil), backlog, titleEdit}
 	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 3}
-	inner := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: backlog}},
+	inner := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: backlog, 1003: titleEdit}},
 		log: map[string][]json.RawMessage{root: log}, snapshot: &snapshot}
 	readmitted := running
 	readmitted.Generation, readmitted.ReadmittedGeneration, readmitted.ReadmittedSeq, readmitted.LastDispatchSeq = 2, 2, 5, 5

@@ -59,6 +59,7 @@ type pacedLaunchDispatch struct {
 	team     func() (dispatch.WorkflowSnapshot, error)
 	unread   error
 	event    json.RawMessage
+	stored   map[int64]json.RawMessage
 	refuse   func(sent report.Binding) error
 	worktree bool
 	sent     []report.Binding
@@ -105,7 +106,24 @@ func (d *pacedLaunchDispatch) IssueEvent(ctx context.Context, issue string, id i
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if raw, ok := d.stored[id]; ok {
+		return raw, true, nil
+	}
 	return d.event, d.event != nil, nil
+}
+
+func (d *pacedLaunchDispatch) storeHinted(hint intake.IssueHint) {
+	d.storeEvent(hint.Event, issueEventWithID(hint.Event, hint.Issue, hint.Revision, hint.Kind,
+		dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession("LEGION")}, map[string]any{}))
+}
+
+func (d *pacedLaunchDispatch) storeEvent(id int64, raw json.RawMessage) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stored == nil {
+		d.stored = make(map[int64]json.RawMessage)
+	}
+	d.stored[id] = raw
 }
 
 func (d *pacedLaunchDispatch) IssueRow(ctx context.Context, issue string) (dispatch.Issue, error) {
@@ -212,6 +230,7 @@ type pacedLaunchRig struct {
 	mu       sync.Mutex
 	now      time.Time
 	wait     time.Duration
+	notices  int64
 }
 
 func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *pacedLaunchRig {
@@ -284,10 +303,17 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	return p
 }
 
+func (p *pacedLaunchRig) storedNotice(kind string) intake.IssueHint {
+	p.notices++
+	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: p.notices, Kind: kind}
+	p.dispatch.storeHinted(hint)
+	return hint
+}
+
 func (p *pacedLaunchRig) deliver() error {
 	p.t.Helper()
 	settled := make(chan error, 2)
-	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: report.TaskGitHubReadinessChangedEvent}
+	hint := p.storedNotice(report.TaskGitHubReadinessChangedEvent)
 	if !p.w.taskIssues.offer(p.ctx, hint, func(err error) { settled <- err }) {
 		p.t.Fatal("the queue did not take the event")
 	}

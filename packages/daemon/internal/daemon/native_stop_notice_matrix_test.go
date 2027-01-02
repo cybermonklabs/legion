@@ -180,7 +180,8 @@ func TestNoticeMatrixReplayedNotice(t *testing.T) {
 					t.Logf("%s: event %d of %s at its own sequence %d was applied before the replay: %t", settled, hint.Event, nmX, hint.Revision, r.applied(hint))
 				}
 				const replayed = "after the same notice again and another notice at the same source sequence"
-				r.requireChecks(replayed, r.deliver(r.notice)+r.deliver(r.twin), 2)
+				r.requireChecks(replayed+" (the same notice, settled before)", r.deliver(r.notice), 0)
+				r.requireChecks(replayed+" (the other notice)", r.deliver(r.twin), 1)
 				after := r.counts()
 				if after.marks != before.marks || after.ends != before.ends || after.successorEnds != before.successorEnds {
 					t.Errorf("%s: %s took %d stop marks, %d end_session rows and %d requests that end its run's session from the replay; want none",

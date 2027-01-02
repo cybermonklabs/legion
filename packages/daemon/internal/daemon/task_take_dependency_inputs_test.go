@@ -212,6 +212,7 @@ func testTaskTakeAfterReadinessChange(t *testing.T, grantFirst, refuseFresh bool
 	})
 	settled := make(chan error, 1)
 	hint := intake.IssueHint{Issue: custodyTestIssue, Revision: current, Event: current, Kind: report.TaskChangedEvent, Reload: true}
+	r.dispatch.storeHinted(hint)
 	if !r.w.taskIssues.offer(ctx, hint, func(err error) { settled <- err }) {
 		t.Fatal("the queue refused the readiness event")
 	}

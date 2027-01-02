@@ -193,19 +193,25 @@ func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error 
 }
 
 func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload string) error {
+	_, err := putEnvelopeAt(js, subject, source, eventID, payload)
+	return err
+}
+
+func putEnvelopeAt(js jetstream.JetStream, subject, source, eventID, payload string) (uint64, error) {
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
 	})
 	if err != nil {
-		return fmt.Errorf("encode the %s envelope: %w", subject, err)
+		return 0, fmt.Errorf("encode the %s envelope: %w", subject, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := js.Publish(ctx, subject, envelope); err != nil {
-		return fmt.Errorf("publish %s: %w", subject, err)
+	ack, err := js.Publish(ctx, subject, envelope)
+	if err != nil {
+		return 0, fmt.Errorf("publish %s: %w", subject, err)
 	}
-	return nil
+	return ack.Sequence, nil
 }
 
 func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) error {
