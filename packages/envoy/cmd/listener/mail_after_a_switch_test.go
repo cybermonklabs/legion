@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -423,4 +424,25 @@ func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *tes
 	private.refresh(t.Context())
 	r.requireJudged(t, "without the bucket", allowed, privEvent, frameGiveBack)
 	r.requireJudged(t, "without the bucket", allowed, infraEvent, framePass)
+}
+
+// The read right after a reconnect comes before JetStream is up again more often than not. Where it gets no answer, what
+// the listener answers stays as it was until the next timed read.
+func TestAFailedReadRightAfterAReconnectTakesNothingFromARequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		private := newPrivateProjects(nil, logging.New("test"))
+		private.view.Store(&privateProjectsView{readAt: time.Now(), known: true, absent: true})
+		ticks := make(chan time.Time)
+		go private.run(t.Context(), ticks)
+		private.reconnected <- struct{}{}
+		synctest.Wait()
+		if _, ok := private.current(); !ok {
+			t.Error("the failed read right after a reconnect left requests without a list")
+		}
+		ticks <- time.Now()
+		synctest.Wait()
+		if _, ok := private.current(); ok {
+			t.Error("control: a failed timed read left a list, want none where the last one was absent")
+		}
+	})
 }
