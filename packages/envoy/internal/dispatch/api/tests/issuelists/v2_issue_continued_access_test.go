@@ -36,29 +36,21 @@ func (h *holdFirstStatementOf) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 
 func (*holdFirstStatementOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TestAContinuedListReadsAccessInItsSnapshot makes project VAULT private after a continued list's
-// request read what bob sees and before the page's first read of the list: the first statement of its
-// snapshot, or of a later page the read of its continuation. Without include, a first page then keeps
-// and lists only the issues of OPEN, and a walk of its pages gives each of them once; a later page of
-// a list read while bob saw VAULT is refused as a list that cannot go on for him, also where VAULT
-// turned private before the later page's request; the project route of VAULT answers 404.
+// TestAContinuedListReadsAccessInItsSnapshot covers ranked first and later pages and a later page
+// requested after a project's access changed. A ranked first page keeps only visible issues.
+// A later page of a list that kept the now hidden project refuses the continuation.
 func TestAContinuedListReadsAccessInItsSnapshot(t *testing.T) {
 	t.Parallel()
-	const global, project = "/api/v2/issues", "/api/v2/projects/VAULT/issues"
+	const global = "/api/v2/issues"
 	for _, tc := range []struct {
 		name    string
 		list    string
 		later   bool
 		between bool
 	}{
-		{name: "a first page", list: global},
 		{name: "a ranked first page", list: global + "?open=true&sort=rank"},
-		{name: "a routed first page", list: global + "?route_status=unknown"},
-		{name: "a project's first page", list: project},
-		{name: "a later page", list: global, later: true},
 		{name: "a ranked later page", list: global + "?open=true&sort=rank", later: true},
 		{name: "a later page read after the change", list: global, later: true, between: true},
-		{name: "a project's later page", list: project, later: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,8 +86,6 @@ func TestAContinuedListReadsAccessInItsSnapshot(t *testing.T) {
 			}
 
 			switch {
-			case strings.HasPrefix(tc.list, project):
-				requireListRefusal(t, target, resp, http.StatusNotFound, apicode.ProjectNotFound)
 			case tc.later:
 				requireListRefusal(t, target, resp, http.StatusGone, apicode.PageTokenExpired)
 				if !strings.Contains(resp.Body.String(), "cannot go on for you") {

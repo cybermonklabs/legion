@@ -55,12 +55,12 @@ type issueContinuationRow struct {
 	projects []string
 }
 
-func newIssueContinuationRow(r *http.Request, owner string, sees []string) issueContinuationRow {
+func newIssueContinuationRow(r *http.Request, owner string) issueContinuationRow {
 	var id uuid.UUID
 	_, _ = rand.Read(id[:])
 	return issueContinuationRow{
 		id: id, owner: owner, route: r.Pattern, path: r.PathValue("key"),
-		filters: continuation.FilterDigest(core.SentQuery(r)), projects: sees,
+		filters: continuation.FilterDigest(core.SentQuery(r)),
 	}
 }
 
@@ -103,11 +103,13 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	} else {
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
-			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+			read.referenceHasKeys(r),
+			func(tx pgx.Tx) (context.Context, error) {
 				var err error
-				if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
-					return nil, err
-				}
+				ctx, err = read.continuedSnapshotViewer(r, tx, &row)
+				return ctx, err
+			},
+			func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
 				return readContinuedRouteCandidates(ctx, tx, read)
 			},
 			func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error) {
@@ -504,6 +506,12 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	include := apiissues.IssueListIncludesOf(filters.Include)
 	var page laterIssuePage
+	routed := filters.RouteStatus != ""
+	var roster core.RouteRoster
+	var rosterErr error
+	if routed {
+		roster, rosterErr = s.ReadRouteRosterOnArrival(ctx)
+	}
 	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		snapshotCtx, viewer, err := issueListSnapshotViewer(r, tx)
 		if err != nil {
@@ -513,9 +521,15 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 			return err
 		}
-		return s.addListedIssueFields(ctx, tx, page.items, include)
+		if err := s.addListedIssueFields(ctx, tx, page.items, include); err != nil {
+			return err
+		}
+		if routed {
+			s.judgeKeptIssueRoutes(ctx, tx, page.items, roster, rosterErr)
+		}
+		return nil
 	})
-	if err == nil {
+	if err == nil && !routed {
 		err = s.enrichIssueListV2(ctx, page.items, nil)
 	}
 	if err != nil {

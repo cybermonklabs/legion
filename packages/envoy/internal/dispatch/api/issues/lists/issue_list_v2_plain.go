@@ -262,6 +262,8 @@ type v2PlainRead struct {
 	fetched     *core.RouteRoster
 	fetchErr    error
 	include     apiissues.IssueListIncludes
+
+	restrictAdvances func([]any)
 }
 
 func (read v2PlainRead) text(count, routes bool) (string, error) {
@@ -302,7 +304,7 @@ func (read v2PlainRead) arguments(page bool) []any {
 }
 
 func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, error) {
-	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
+	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer, read.restrictAdvances)
 	if err != nil {
 		return ctx, err
 	}
@@ -315,8 +317,17 @@ func (read *v2PlainRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Con
 	return ctx, nil
 }
 
+func (read *v2PlainRead) useRouteRoster(roster core.RouteRoster) error {
+	argument, err := RouteStatusArgumentOf(roster, read.routeStatus)
+	if err != nil {
+		return err
+	}
+	read.listed, read.roster = &roster, argument
+	return nil
+}
+
 func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
-	if read.routeStatus != "" {
+	if read.routeStatus != "" && !(read.texts.routed && read.texts.order.ofColumns()) {
 		s.answerPlainRouteStatusListV2(w, r, read)
 		return
 	}
@@ -329,6 +340,15 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		ctx, err = read.snapshotViewer(r, tx)
 		if err != nil {
 			return err
+		}
+		if read.routeStatus != "" {
+			roster, err := s.listingRosterIn(ctx, tx, *read.fetched, read.fetchErr, read.routeStatus)
+			if err != nil {
+				return err
+			}
+			if err := read.useRouteRoster(roster); err != nil {
+				return err
+			}
 		}
 		first := read.window.After == nil
 		counted := read.texts.counted && first
@@ -383,11 +403,18 @@ func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	var total int
 	var next *string
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+		nil,
+		func(tx pgx.Tx) (context.Context, error) {
 			var err error
 			ctx, err = read.snapshotViewer(r, tx)
-			if err != nil {
-				return nil, err
+			return ctx, err
+		},
+		func(tx pgx.Tx, roster core.RouteRoster, judges bool) ([]v2IssueRouteCandidate, error) {
+			read.texts.routed = read.texts.routed && judges
+			if read.texts.routed {
+				if err := read.useRouteRoster(roster); err != nil {
+					return nil, err
+				}
 			}
 			routesText, err := read.text(false, true)
 			if err != nil {

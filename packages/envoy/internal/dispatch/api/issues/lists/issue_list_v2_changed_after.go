@@ -230,24 +230,36 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
+	include := apiissues.IssueListIncludes{CheckIn: read.include.CheckIn, BillingOwner: read.include.BillingOwner}
 	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
-		s.writeChangedAfterPageV2(w, r, read, nil, horizon, true)
-		return
-	}
-	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
-		read.filters.ProjectScan = true
-	}
-	examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	noProjectSeen := false
+	empty := func() bool { return cursor >= horizon || noProjectSeen || read.filters.Key && len(read.keys) == 0 }
+	snapshotViewer := func(tx pgx.Tx) (context.Context, error) {
+		snapshotCtx, viewer, err := read.snapshotViewer(r, tx)
+		if err != nil {
+			return snapshotCtx, err
+		}
+		ctx = snapshotCtx
+		if len(read.projects) > 0 && !viewer.All {
+			read.projects = slices.DeleteFunc(slices.Clone(read.projects), func(project string) bool { return !viewer.Reads(project) })
+			read.common[0] = read.projects
+			noProjectSeen = len(read.projects) == 0
+		}
+		read.filters.ProjectScan = !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1
+		return ctx, nil
 	}
 	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
+		if empty() {
+			return horizon, true, nil
+		}
+		examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
+		if err != nil {
+			return 0, false, err
+		}
 		var examined, largest int64
 		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
 			return 0, false, err
@@ -256,14 +268,17 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return through, complete, nil
 	}
 
-	if read.routeStatus == "" {
+	if read.routeStatus == "" || cursor >= horizon {
 		var items []issueListItemV2
 		var through int64
 		var complete bool
 		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
+			if _, err := snapshotViewer(tx); err != nil {
 				return err
+			}
+			if empty() {
+				through, complete = horizon, true
+				return nil
 			}
 			text, err := read.text(false)
 			if err != nil {
@@ -272,7 +287,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
 				return err
 			}
-			if err := s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn}); err != nil {
+			if err := s.addListedIssueFields(ctx, tx, items, include); err != nil {
 				return err
 			}
 			if len(items) == read.page.Limit {
@@ -297,10 +312,11 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	var through int64
 	var complete bool
 	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
-		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
-			var err error
-			if ctx, _, err = read.snapshotViewer(r, tx); err != nil {
-				return nil, err
+		nil,
+		snapshotViewer,
+		func(tx pgx.Tx, _ core.RouteRoster, _ bool) ([]v2IssueRouteCandidate, error) {
+			if empty() {
+				return nil, nil
 			}
 			routesText, err := read.text(true)
 			if err != nil {
@@ -329,7 +345,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 				position[candidate.key] = index
 			}
 			slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
-			return items, s.addListedIssueFields(ctx, tx, items, apiissues.IssueListIncludes{CheckIn: read.include.CheckIn})
+			return items, s.addListedIssueFields(ctx, tx, items, include)
 		})
 	if !ok {
 		return

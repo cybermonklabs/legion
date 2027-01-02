@@ -62,12 +62,6 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 //carry:part issue_list_v2_changed_after.go
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include apiissues.IssueListIncludes, link string) {
-	if include.BillingOwner && !include.InSnapshot() {
-		if err := readIssueBillingOwners(r.Context(), s.Deps.Store.Pool, page.Items); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	for index := range page.Items {
 		core.WithholdPriorities(r.Context(), &page.Items[index].Advances, &page.Items[index].AdvancesRevision)
 	}
@@ -109,13 +103,16 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte, restrictAdvances func([]any)) (context.Context, model.Viewer, error) {
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
 	*argument = access.VisibilityArgument(viewer)
 	common[issueListViewerArgument] = *argument
+	if !viewer.Open && restrictAdvances != nil {
+		restrictAdvances(common)
+	}
 	return ctx, viewer, nil
 }
 
@@ -125,7 +122,7 @@ func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []is
 			return err
 		}
 	}
-	if !include.InSnapshot() || len(items) == 0 {
+	if !include.Any() || len(items) == 0 {
 		return nil
 	}
 	if _, held := core.ViewerFrom(ctx); !held {
@@ -662,11 +659,15 @@ func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2,
 			return err
 		}
 	}
+	s.judgeIssueListV2(items, roster)
+	return nil
+}
+
+func (s *Server) judgeIssueListV2(items []issueListItemV2, roster core.RouteRoster) {
 	now := s.Clock().Now()
 	for i := range items {
 		roster.Judge(&items[i].IssueSummary, now)
 	}
-	return nil
 }
 
 //carry:part issue_list_v2_filtered.go
