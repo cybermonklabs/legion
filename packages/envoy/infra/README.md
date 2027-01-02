@@ -381,6 +381,7 @@ Do these steps in this order:
 2. Update the auth service to the release of this plugin or a later one, and then [the read service](#deploy-the-read-service-on-aws).
 3. Make the stores with the hub's `topology` input, which needs a hub of three servers.
    In `topology.stores`, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records`.
+   They count for 109 GiB of the hub's `maxFileStoreGb`, whose default is 9, so raise that input first and leave room for the log.
    The listener makes the log, `ENVOY_NOTIFICATIONS`.
 4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
    It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
