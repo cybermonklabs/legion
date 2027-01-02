@@ -255,9 +255,11 @@ jobs:
           remote=$(bash "$driver/.github/scripts/build-service.sh" sign-in)
           if [[ -n $remote ]]; then
             umask 077
+            chmod 600 "$HOME/.bazelrc"
             while IFS= read -r option; do
               printf 'build:check-proofs-remote %s\n' "$option"
-            done <<< "$remote" > "$RUNNER_TEMP/check-proofs.bazelrc"
+            done <<< "$remote" >> "$HOME/.bazelrc"
+            echo 'CHECK_PROOFS_BAZEL_STARTUP=--host_jvm_args=-Xmx8g' >> "$GITHUB_ENV"
           fi
 
       - name: Run named cases and replay their faults
@@ -284,10 +286,7 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export CHECK_PROOFS_BAZEL_FLAGS='--config=test-env --config=ci-test-env --test_timeout=60,300,900,4200 --package_path=%workspace% --repository_cache= --jobs=8'
           CHECK_PROOFS_BAZEL_FLAGS+=" --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
-          rc="$RUNNER_TEMP/check-proofs.bazelrc"
-          if [[ -s $rc ]]; then
-            printf -v CHECK_PROOFS_BAZEL_STARTUP '%q %q' "--bazelrc=$rc" --host_jvm_args=-Xmx8g
-            export CHECK_PROOFS_BAZEL_STARTUP
+          if [[ -n ${CHECK_PROOFS_BAZEL_STARTUP:-} ]]; then
             export CHECK_PROOFS_BAZEL_FLAGS="$CHECK_PROOFS_BAZEL_FLAGS --config=check-proofs-remote"
           fi
           runner="$driver/scripts/check-proofs/check_proofs.py"
@@ -308,10 +307,7 @@ jobs:
       - name: Stop isolated test Docker
         if: always() && steps.test-docker.outcome != 'skipped'
         run: |
-          startup=()
-          if [[ -s $RUNNER_TEMP/check-proofs.bazelrc ]]; then
-            startup=("--bazelrc=$RUNNER_TEMP/check-proofs.bazelrc" --host_jvm_args=-Xmx8g)
-          fi
+          read -r -a startup <<< "${CHECK_PROOFS_BAZEL_STARTUP:-}"
           if ! timeout --kill-after=5s 30s bazel "${startup[@]}" shutdown; then
             echo '::warning::Bazel did not shut down; leaving isolated test Docker until runner cleanup.'
             exit 0
