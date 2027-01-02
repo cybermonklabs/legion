@@ -559,7 +559,7 @@ func TestTheReadinessRepairsOwnReadWakesNobody(t *testing.T) {
 	readinessPassTime(t, r, clk, wait)
 	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
 	reads := readinessReadsOfSeven(fake)
-	next, err := r.refreshGitHubReadiness(ctx)
+	next, err := readinessRefresh(ctx, t, r)
 	if err != nil || readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not read #7, due then: %v", clk.Now(), err)
 	}

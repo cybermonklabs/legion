@@ -109,7 +109,10 @@ func TestGitHubReadinessCensusListsOnlyOnItsStartGrid(t *testing.T) {
 			f.push(t, "main", "base", "base-2")
 		case 6 * time.Minute, 8 * time.Minute:
 			f.fake.mu.Lock()
-			f.fake.pulls[0]["reviewDecision"] = map[time.Duration]string{6 * time.Minute: "APPROVED", 8 * time.Minute: "REVIEW_REQUIRED"}[minute]
+			pull := f.fake.pulls[0]
+			pull["reviewDecision"] = map[time.Duration]string{6 * time.Minute: "APPROVED", 8 * time.Minute: "REVIEW_REQUIRED"}[minute]
+			pull["statusCheckRollup"] = nil
+			pull["potentialMergeCommit"].(map[string]any)["statusCheckRollup"] = nil
 			f.fake.mu.Unlock()
 		}
 		if listed, _ := f.runDue(t); listed {
