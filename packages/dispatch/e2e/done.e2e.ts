@@ -999,12 +999,6 @@ async function doneLabelOptions(page: Page): Promise<Locator> {
   return options;
 }
 
-function optionNames(options: Locator): Promise<string[]> {
-  return options
-    .getByRole("option")
-    .evaluateAll((all) => all.map((option) => option.getAttribute("aria-label") ?? ""));
-}
-
 const doneShown = (page: Page) => drawnIds(inboxList(page));
 
 // SLOW(>=2s): fifty-two answers seeded, Done read at 1440 px by the field and by the address, then on a phone by touch.
@@ -1017,11 +1011,10 @@ test("Done's Labels field finds the answer under a label that stands past Done's
     await page.goto("/?show=done");
     await expect(row(page, seed.newest)).toBeVisible();
     const options = await doneLabelOptions(page);
-    await expect
-      .poll(() => optionNames(options), {
-        message: "1440 px: the labels of Done's first page, with no count beside them",
-      })
-      .toEqual(["ops"]);
+    await expect(
+      options.getByRole("option"),
+      "1440 px: the labels of Done's first page, with no count beside them"
+    ).toHaveText(["ops"]);
     await options.getByRole("option", { name: /^ops$/i }).click();
     await expect(page).toHaveURL(/[?&]label=ops(&|$)/);
     await expect
@@ -1077,7 +1070,9 @@ test("Done on an older server, whose rows carry no labels, offers no Labels fiel
   const labeled: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.searchParams.has("label")) labeled.push(`${url.pathname}${url.search}`);
+    if (url.pathname.startsWith("/api/") && url.searchParams.has("label")) {
+      labeled.push(`${url.pathname}${url.search}`);
+    }
   });
   for (const address of ["**/api/v2/me/answers**", "**/api/v2/me/threads**"]) {
     await page.route(address, async (route) => {
