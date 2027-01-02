@@ -19,6 +19,7 @@ import { stepRecord } from "../steps/step-record-fixture";
 import PlanPanel from "./PlanPanel";
 import * as planSteps from "./plan-steps";
 import type { PlanTreePage } from "./plan-tree";
+import { CHILD_PLANS_UNREADABLE } from "./words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -367,15 +368,13 @@ test("a refused read of the children's plans keeps the plan's own tasks, says th
       act(() => {
         client.setQueryData(issueQuery("CORE-1").queryKey, issue);
       });
-      expect(await screen.findByText(STATE_LINES.child_plans_unreadable)).toBeDefined();
+      expect(await screen.findByText(CHILD_PLANS_UNREADABLE)).toBeDefined();
       expect(screen.queryByText(EMPTY_STATE_LINES.plan)).toBeNull();
       if (blocks.length > 0) {
         expect(pressed(PLAN_WORDS.chart)).toBe("true");
       }
       await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
-      await waitFor(() =>
-        expect(screen.queryByText(STATE_LINES.child_plans_unreadable)).toBeNull()
-      );
+      await waitFor(() => expect(screen.queryByText(CHILD_PLANS_UNREADABLE)).toBeNull());
       if (blocks.length === 0) {
         expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
       }
