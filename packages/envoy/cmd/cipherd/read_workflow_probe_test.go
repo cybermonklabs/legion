@@ -341,6 +341,12 @@ func TestReadProbeBootRefusals(t *testing.T) {
 		{name: "the runbook BROKER_EXCHANGE_JOB_WORKFLOWS lists", env: []string{rpSetting(rpEntry(rpRepository, rpWorkflow, rpRef)),
 			"BROKER_EXCHANGE_JOB_WORKFLOWS=" + rpRepository + "=" + rpWorkflow + "=refs/heads/other=public"}},
 		{name: "the runbook listed twice", env: []string{rpSetting(rpEntry(rpRepository, rpWorkflow, rpRef), rpEntry(rpRepository, rpWorkflow, "refs/heads/other"))}},
+		{name: "a read entry fixing the session a BROKER_EXCHANGE_READ_ACCOUNTS entry fixes", env: []string{
+			"BROKER_EXCHANGE_READ_WORKFLOWS=" + strings.Join([]string{rpRepository, rpWorkflow, rpRef, rpEvent, rpService, readerSession}, "=")}},
+		{name: "a read entry without the GitHub issuer and audience", env: []string{rpSetting(rpEntry(rpRepository, rpWorkflow, rpRef)),
+			"BROKER_EXCHANGE_WORKFLOWS=", "BROKER_EXCHANGE_GITHUB_ISSUER=", "BROKER_EXCHANGE_GITHUB_AUDIENCE="}},
+		{name: "a read entry whose ref is a wildcard", env: []string{rpSetting(rpEntry(rpRepository, rpWorkflow, "refs/heads/*"))}},
+		{name: "a read entry with a blank event", env: []string{"BROKER_EXCHANGE_READ_WORKFLOWS=" + strings.Join([]string{rpRepository, rpWorkflow, rpRef, "", rpService, rpSession}, "=")}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -362,9 +368,10 @@ func TestReadProbeBootRefusals(t *testing.T) {
 				return "", false
 			})
 			said := ""
-			for line := range strings.Lines(broker.Log()) {
-				if strings.Contains(line, "READ_WORKFLOWS") || strings.Contains(line, "exchange:") {
-					said += line
+			lines := strings.Split(strings.TrimSpace(broker.Log()), "\n")
+			for i, line := range lines {
+				if strings.Contains(line, "READ_WORKFLOWS") || strings.Contains(line, "exchange:") || (outcome == "exited" && i >= len(lines)-3) {
+					said += line + "\n"
 				}
 			}
 			t.Logf("PROBE boot %q: %s; log lines naming it:\n%s", c.name, outcome, said)
