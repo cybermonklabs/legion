@@ -192,16 +192,24 @@ test("every fact of a done issue can be read in its row and in what its cells op
 });
 
 test("another order reads the whole list once, and then the facts of the rows on screen", async () => {
-  const server = answerDoneReads({ issues: doneIssues(60) });
+  const numbers = Array.from({ length: 60 }, (_, index) => index + 1);
+  const titleOf = (number: number) => `Work ${10 + ((number * 7) % 61)}`;
+  const server = answerDoneReads({
+    issues: numbers.map((number) => doneIssue(number, { title: titleOf(number) })),
+  });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");
 
-  await waitFor(() => expect(keysShown()[0]).toBe("CORE-1"));
+  const byTitle = numbers
+    .toSorted((left, right) => titleOf(left).localeCompare(titleOf(right)))
+    .map((number) => `CORE-${number}`);
+  await waitFor(() => expect(keysShown()[0]).toBe(byTitle[0]));
+  expect(keysShown()).toEqual(byTitle.slice(0, keysShown().length));
   await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(1));
   expect(server.wholes.map((params) => params.getAll("status"))).toEqual([["done"]]);
   const asked = pagesWithFacts(server)[0]?.getAll("key");
   expect(asked).toHaveLength(25);
   expect(asked).toEqual(expect.arrayContaining(keysShown()));
-  expect(await within(rowOf("CORE-1")).findByText("30m")).toBeVisible();
+  expect(await within(rowOf(byTitle[0] ?? "")).findByText("30m")).toBeVisible();
 });
 
 const agentOf = (number: number) => ({ id: `agent-of-${number}`, kind: "session" }) as const;
