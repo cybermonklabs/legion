@@ -83,6 +83,12 @@
 20270101222820_search_tables_closed.up.sql
 20270101230000_request_keys_closed.up.sql
 20270101230001_request_key_steps_closed.up.sql
+20270102055001_doc_settlements_pending_closed.up.sql
+20270102055002_meaning_vectors_closed.up.sql
+20270102055003_doc_compaction_owed_closed.up.sql
+20270102055004_text_trees_legacy_closed.up.sql
+20270102055005_text_trees_closed.up.sql
+20270102055006_owed_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql

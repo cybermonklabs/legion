@@ -91,6 +91,8 @@ var contentPolicies = tableStage{
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
 	"agreements",
+	"artifact_version_pass_owed", "doc_compaction_owed", "doc_settlements_pending", "embedding_queue", "meaning_vectors",
+	"meaning_vectors_default", "meaning_vectors_fill", "reference_excerpt_backoff", "text_trees", "text_trees_legacy",
 	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
 	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
 	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
