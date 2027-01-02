@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // journalLines is every line the attempts journal in dir holds for one attempt, in order.
@@ -106,8 +108,8 @@ func TestAFailedExecInItsLeafKeepsTheLeafEmptyAcrossARestart(t *testing.T) {
 		t.Fatalf("%v is classified as preceding the fork, but Start had already cloned", err)
 	}
 	got := attemptOf(s, id)
-	if got == nil || got.State != StateFailed || !got.Cloned || got.Child.PID != 0 || got.ExecError == "" {
-		t.Fatalf("the failed exec is recorded as %+v; want failed, cloned, no child, with its exec error", got)
+	if got == nil || got.State != StateFailed || !got.Cloned || got.Child.PID != 0 || !strings.Contains(got.ExecError, "exec format error") {
+		t.Fatalf("the failed exec is recorded as %+v; want failed, cloned, no child, with its exec format error", got)
 	}
 	if got.LeafID == 0 || got.LeafID == instanceID || !got.LeafEmpty {
 		t.Fatalf("the failed exec keeps leaf %d empty=%v; want its own leaf, not instance %d, read empty", got.LeafID, got.LeafEmpty, instanceID)
@@ -162,6 +164,11 @@ func TestAFailedExecInItsLeafKeepsTheLeafEmptyAcrossARestart(t *testing.T) {
 // not read empty, the leaf is kept pinned under the attempt for the drain to kill and read, and a
 // restart still proves nothing. A build that kept the proof without reading the leaf, or that
 // read any cgroup but this one, fails here.
+//
+// The kept leaf is also one the drain must read although no child of the attempt is recorded:
+// callsEnded answers not ended while the process runs in it, before a restart and after one that
+// pins the leaf again from the journal, and KillCalls ends that process. Restrict callsEnded's
+// leaf reading to started attempts, as it was, and this fails at "callsEnded answered true".
 func TestAFailedExecBesideALiveProcessInItsLeafProvesNothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -172,6 +179,7 @@ func TestAFailedExecBesideALiveProcessInItsLeafProvesNothing(t *testing.T) {
 	}
 	leafPath := filepath.Join(instance, callLeafPrefix+id.String())
 	var planted error
+	var plant *exec.Cmd
 	s.beforeClone = func(uuid.UUID) {
 		fd, err := unix.Open(leafPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -185,6 +193,7 @@ func TestAFailedExecBesideALiveProcessInItsLeafProvesNothing(t *testing.T) {
 			planted = err
 			return
 		}
+		plant = inside
 		t.Cleanup(func() {
 			_ = inside.Process.Kill()
 			_, _ = inside.Process.Wait()
@@ -199,14 +208,20 @@ func TestAFailedExecBesideALiveProcessInItsLeafProvesNothing(t *testing.T) {
 		t.Fatal("a file in no executable format started a process")
 	}
 	got := attemptOf(s, id)
-	if got == nil || got.State != StateFailed || !got.Cloned || got.LeafID == 0 || got.LeafEmpty {
-		t.Fatalf("the failed exec beside a live process is %+v; want failed, cloned, its leaf named, not read empty", got)
+	if got == nil || got.State != StateFailed || !got.Cloned || got.LeafID == 0 || got.LeafEmpty || !strings.Contains(got.ExecError, "exec format error") {
+		t.Fatalf("the failed exec beside a live process is %+v; want failed with its exec format error, cloned, its leaf named, not read empty", got)
 	}
 	if failed := journalLine(t, dir, id, opFailed); failed.LeafID != got.LeafID || failed.LeafEmpty {
 		t.Fatalf("the failed line is %+v; want leaf %d not read empty", failed, got.LeafID)
 	}
 	if _, err := os.Stat(leafPath); err != nil {
 		t.Fatalf("the populated leaf of the failed exec was retired: %v", err)
+	}
+	if err := s.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := s.callsEnded(); err != nil || ended {
+		t.Fatalf("callsEnded answered %v, %v while a process runs in a failed exec's leaf; want false, nil", ended, err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -215,6 +230,26 @@ func TestAFailedExecBesideALiveProcessInItsLeafProvesNothing(t *testing.T) {
 	if after := attemptOf(again, id); after == nil || after.State != StateFailed || after.LeafEmpty {
 		t.Fatalf("after a restart the failed exec is %+v; want failed with no proof", after)
 	}
+	if ended, err := again.callsEnded(); err != nil || ended {
+		t.Fatalf("after a restart callsEnded answered %v, %v while a process runs in a failed exec's leaf; want false, nil", ended, err)
+	}
+	// The kill reaches the leaf the restart pinned again, and the drain then answers ended.
+	if err := again.KillCalls(); err != nil {
+		t.Fatal(err)
+	}
+	reaped := make(chan error, 1)
+	go func() {
+		_, err := plant.Process.Wait()
+		reaped <- err
+	}()
+	testwait.Receive(t, "the kill to end the process in the failed exec's leaf", reaped)
+	testwait.Eventually(t, "the drain to answer that the calls ended", func() bool {
+		ended, err := again.callsEnded()
+		if err != nil {
+			t.Logf("read the calls: %v", err)
+		}
+		return ended
+	})
 }
 
 // A standalone reaper clones into no leaf, so its failed exec has no reading to keep: the lines
@@ -232,8 +267,8 @@ func TestAStandaloneFailedExecKeepsNoLeafProof(t *testing.T) {
 		t.Fatal("a file in no executable format started a process")
 	}
 	got := attemptOf(s, id)
-	if got == nil || got.State != StateFailed || !got.Cloned || got.LeafID != 0 || got.LeafEmpty {
-		t.Fatalf("the standalone failed exec is %+v; want failed, cloned, no leaf and no proof", got)
+	if got == nil || got.State != StateFailed || !got.Cloned || got.LeafID != 0 || got.LeafEmpty || !strings.Contains(got.ExecError, "exec format error") {
+		t.Fatalf("the standalone failed exec is %+v; want failed with its exec format error, cloned, no leaf and no proof", got)
 	}
 	for _, line := range journalLines(t, dir, id) {
 		if line.LeafID != 0 || line.LeafEmpty {

@@ -49,9 +49,23 @@ type attemptLine struct {
 
 func attemptsPath(socket string) string { return filepath.Join(filepath.Dir(socket), attemptsName) }
 
+// ErrJournalBroken is a transition refused because an earlier append to the attempts journal
+// failed and the journal could not be cut back to where it was. A line appended after a torn one
+// would join it into a line nobody can read, and a restart would then refuse the whole journal, so
+// nothing more is kept, or acted on, by this process.
+var ErrJournalBroken = errors.New("reaper: the attempts journal could not be repaired after a failed append")
+
 // keepAttempt appends one transition durably. The caller holds s.mu. The first append also syncs
 // the directory, so the journal's name survives a crash as well as its lines.
+//
+// An append that fails or falls short, or whose sync fails, is cut back off the file, which is
+// synced again, so the journal ends on its last whole line and the next append starts a line of
+// its own. When that repair fails too, the journal is broken for this process: every later
+// transition is refused with ErrJournalBroken and none is acted on.
 func (s *Supervisor) keepAttempt(line attemptLine) error {
+	if s.journalBroken != nil {
+		return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, s.journalBroken)
+	}
 	f, err := os.OpenFile(s.attemptsPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
@@ -60,11 +74,17 @@ func (s *Supervisor) keepAttempt(line attemptLine) error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
 	}
-	if _, err := f.Write(append(body, '\n')); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
 	}
-	if err := f.Sync(); err != nil {
-		return errors.Join(fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err), f.Close())
+	if err := s.appendSynced(f, append(body, '\n')); err != nil {
+		failed := fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
+		if repairErr := cutBack(f, info.Size()); repairErr != nil {
+			s.journalBroken = fmt.Errorf("%w: the append failed (%v) and cutting it back failed (%v)", ErrJournalBroken, err, repairErr)
+			failed = fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, s.journalBroken)
+		}
+		return errors.Join(failed, f.Close())
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("reaper: keep attempt %s: %w", line.AttemptID, err)
@@ -76,6 +96,32 @@ func (s *Supervisor) keepAttempt(line attemptLine) error {
 		s.attemptsSynced = true
 	}
 	return nil
+}
+
+// appendSynced writes one whole line at the end of the journal and syncs it. A write that
+// reports fewer bytes than the line, with or without an error, is a failed append.
+func (s *Supervisor) appendSynced(f *os.File, line []byte) error {
+	write := (*os.File).Write
+	if s.writeJournal != nil {
+		write = s.writeJournal
+	}
+	n, err := write(f, line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// cutBack truncates the journal to the size it had before a failed append and syncs it, so the
+// part of the line that reached the file, if any, is gone from the disk as well.
+func cutBack(f *os.File, size int64) error {
+	if err := f.Truncate(size); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // readAttempts reads back every attempt an earlier reaper on this socket held.

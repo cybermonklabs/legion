@@ -72,9 +72,13 @@ func TestASealBeforeTheCloneStopsTheClone(t *testing.T) {
 	if err := s.Claim(id); err != nil {
 		t.Fatal(err)
 	}
-	s.beforeClone = func(uuid.UUID) { s.Seal() }
+	var sealed error
+	s.beforeClone = func(uuid.UUID) { sealed = s.Seal() }
 	mark := filepath.Join(dir, "ran")
 	_, err := s.startWith(id, []string{"/bin/touch", mark}, dir, nullStdio(t), false)
+	if sealed != nil {
+		t.Fatalf("the seal inside the window was refused: %v", sealed)
+	}
 	if !errors.Is(err, ErrNotSealed) {
 		t.Fatalf("a launch sealed out before its clone answered %v; want ErrNotSealed", err)
 	}
@@ -242,5 +246,126 @@ func TestATornLastJournalLineIsDropped(t *testing.T) {
 	}
 	if proof, err := s.NoFork(id); err != nil || proof {
 		t.Fatalf("a torn abort was read as a proof: %v, %v", proof, err)
+	}
+}
+
+// halfWrite writes the first half of a journal line and reports it, with err, as the append a
+// full disk can give: some bytes on the file, and no whole line.
+func halfWrite(err error) func(*os.File, []byte) (int, error) {
+	return func(f *os.File, line []byte) (int, error) {
+		n, writeErr := f.Write(line[:len(line)/2])
+		if writeErr != nil {
+			return n, writeErr
+		}
+		return n, err
+	}
+}
+
+func journalSize(t *testing.T, dir string) int64 {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(dir, attemptsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// An append that lands only part of its line is cut back off the journal, so the next append
+// starts a line of its own and a restart reads every line that was kept. Without the cut, the
+// next line joins the torn one into a line nobody can read, and the restarted reaper refuses the
+// whole journal.
+//
+// Control: remove the cutBack call in keepAttempt (attempts_linux.go) and this fails at "the
+// journal is N bytes after the failed append"; past that check, the restart could not read the
+// journal at all.
+func TestAShortJournalAppendIsCutBack(t *testing.T) {
+	t.Parallel()
+	for name, short := range map[string]error{
+		"a short write that reports no error": nil,
+		"a short write that reports an error": errors.New("no space left on the test's device"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			s := listenTest(t, dir, 7)
+			kept, torn, after := uuid.New(), uuid.New(), uuid.New()
+			if err := s.Claim(kept); err != nil {
+				t.Fatal(err)
+			}
+			size := journalSize(t, dir)
+			s.writeJournal = halfWrite(short)
+			if err := s.Claim(torn); err == nil {
+				t.Fatal("a claim whose journal line was cut short was granted")
+			}
+			s.writeJournal = nil
+			if got := journalSize(t, dir); got != size {
+				t.Fatalf("the journal is %d bytes after the failed append; it was %d before it", got, size)
+			}
+			if err := s.Claim(after); err != nil {
+				t.Fatalf("the journal refused an append after a failed one was cut back: %v", err)
+			}
+			s = restart(t, s, dir)
+			for _, id := range []uuid.UUID{kept, after} {
+				if got := attemptOf(s, id); got == nil || got.State != StateClaimed {
+					t.Fatalf("after a restart the kept claim %s is %+v; want claimed", id, got)
+				}
+			}
+			if got := attemptOf(s, torn); got != nil {
+				t.Fatalf("after a restart the refused claim is %+v; want none", got)
+			}
+		})
+	}
+}
+
+// An append that fails and cannot be cut back leaves a torn line at the end of the journal. Any
+// line appended after it would join it, so this process keeps nothing more: every later
+// transition is refused and none is acted on. A restart is a new process, which drops the torn
+// tail as a crash's and holds every line before it.
+//
+// Control: remove the journalBroken check at the top of keepAttempt (attempts_linux.go) and the
+// later claim is granted, failing at "a claim after the journal broke".
+func TestAJournalThatCannotBeCutBackRefusesEveryLaterTransition(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := listenTest(t, dir, 7)
+	kept := uuid.New()
+	if err := s.Claim(kept); err != nil {
+		t.Fatal(err)
+	}
+	// The write closes the journal after landing half its line, so the truncation that would
+	// repair it fails too.
+	s.writeJournal = func(f *os.File, line []byte) (int, error) {
+		n, err := halfWrite(errors.New("the test's device failed"))(f, line)
+		_ = f.Close()
+		return n, err
+	}
+	if err := s.Claim(uuid.New()); err == nil {
+		t.Fatal("a claim whose journal line was cut short was granted")
+	}
+	s.writeJournal = nil
+	size := journalSize(t, dir)
+	later := uuid.New()
+	if err := s.Claim(later); !errors.Is(err, ErrJournalBroken) {
+		t.Fatalf("a claim after the journal broke answered %v; want ErrJournalBroken", err)
+	}
+	if got := attemptOf(s, later); got != nil {
+		t.Fatalf("the refused claim is held as %+v", got)
+	}
+	// An abort is refused too, and so proves nothing: it could not be kept.
+	if err := s.Abort(kept); !errors.Is(err, ErrJournalBroken) {
+		t.Fatalf("an abort after the journal broke answered %v; want ErrJournalBroken", err)
+	}
+	if proof, err := s.NoFork(kept); err != nil || proof {
+		t.Fatalf("NoFork answered %v, %v for an abort that was never kept; want false", proof, err)
+	}
+	if got := journalSize(t, dir); got != size {
+		t.Fatalf("the broken journal grew from %d to %d bytes", size, got)
+	}
+	s = restart(t, s, dir)
+	if got := attemptOf(s, kept); got == nil || got.State != StateClaimed {
+		t.Fatalf("after a restart the kept claim is %+v; want claimed", got)
+	}
+	if got := attemptOf(s, later); got != nil {
+		t.Fatalf("after a restart the refused claim is %+v; want none", got)
 	}
 }
