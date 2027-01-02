@@ -185,6 +185,33 @@ func filteredServerOptions(t testing.TB, database *store.Store) testserver.TestS
 	return options
 }
 
+var phaseMu sync.Mutex
+var phaseSum = map[string]time.Duration{}
+var phaseCount = map[string]int{}
+
+func phase(name string) func() {
+	started := time.Now()
+	return func() {
+		phaseMu.Lock()
+		defer phaseMu.Unlock()
+		phaseSum[name] += time.Since(started)
+		phaseCount[name]++
+	}
+}
+
+func phaseReport(at string) {
+	phaseMu.Lock()
+	defer phaseMu.Unlock()
+	names := make([]string, 0, len(phaseSum))
+	for name := range phaseSum {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		fmt.Printf("PHASE %s | %-34s n=%4d sum=%8.3fs\n", at, name, phaseCount[name], phaseSum[name].Seconds())
+	}
+}
+
 func filteredBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, filteredBaseUsers)
@@ -200,6 +227,8 @@ func filteredBaseFilled(t testing.TB) storetest.Filled {
 				return err
 			}
 			t.Logf("wrote the filtered template in %v", time.Since(started).Round(time.Millisecond))
+			fmt.Printf("PHASE fill | whole %8.3fs\n", time.Since(started).Seconds())
+			phaseReport("fill")
 			return nil
 		},
 	}
@@ -227,9 +256,13 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 		case filteredHiddenRole:
 			login = "alice"
 		}
+		end := phase("fill 1 comment writes")
 		comment := apitest.SearchComment(t, handler, issue, login, filteredCommentText(seed.hamming, seed.similarity))
+		end()
+		end = phase("fill 1 document writes")
 		document := filteredUpload(t, handler, issue, login, filteredDocumentName(seed.project, seed.hamming, seed.similarity),
 			filteredDocumentText(seed.hamming, seed.similarity))
+		end()
 		switch {
 		case seed.deleted:
 			deletedComments, deletedDocuments = append(deletedComments, comment), append(deletedDocuments, document)
@@ -241,24 +274,40 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 			distances[comment], distances[document] = seed.hamming, seed.hamming
 		}
 	}
+	end := phase("fill 2 background+window")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
+	end()
+	end = phase("fill 3 embed")
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	end()
+	end = phase("fill 4 deletes")
 	for _, comment := range deletedComments {
 		apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
 	}
 	for _, document := range deletedDocuments {
 		apitest.MarkDeleted(t, database, document, 1)
 	}
+	end()
+	end = phase("fill 5 redate+background")
 	facts.ExecItems(t, database.Pool,
 		`update comments set created_at = $2, edited_at = null where id = any($1::uuid[])`, failingComments, filteredOld)
 	apitest.SeedExec(t, database, "the failing documents written long ago",
 		`update document_search set created_at = $2 where artifact_id = any($1::uuid[])`, failingDocuments, filteredOld)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
+	end()
+	end = phase("fill 6 embed again")
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	end()
+	end = phase("fill 7 drain items")
 	apitest.DrainSearchItems(t, ctx, database)
+	end()
+	end = phase("fill 8 graphs")
 	buildWalkTwinGraphs(t, database, filteredFar, filteredNear, filteredHidden)
+	end()
+	end = phase("fill 9 private+checks")
+	defer func() { end() }()
 	testserver.MakeProjectPrivate(t, database, deps, filteredHidden)
 	if err := checkFilteredFirstSearch(ctx, database, distances, []string{filteredFar, filteredNear}, []int{filteredDepth, filteredDepth + 1}); err != nil {
 		return err
@@ -486,6 +535,7 @@ type filteredWorld struct {
 
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
+	defer phase("row 1 new world")()
 	database := storetest.OpenFilled(t, filteredBaseFilled(t))
 	markMeaningVectorGraphsResident(t, database)
 	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
@@ -709,6 +759,7 @@ func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult
 
 func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) filteredResult {
 	t.Helper()
+	defer phase("search whole")()
 	running := w.prepare(t, of)
 	var drive, finish func()
 	if hold != nil {
@@ -718,7 +769,10 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 	if drive != nil {
 		drive()
 	}
+	endAnswer := phase("search a answer")
 	ran := testwait.Receive(t, "the filtered search's answer", running.answered)
+	endAnswer()
+	defer phase("search b record")()
 	if finish != nil {
 		finish()
 	}

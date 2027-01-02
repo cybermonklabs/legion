@@ -79,6 +79,7 @@ func (w *filteredWorld) addPrivateProject(t *testing.T) {
 
 func (w *filteredWorld) takeAdded(t *testing.T) {
 	t.Helper()
+	defer phase("row 3 take added")()
 	w.settle(t)
 	apitest.DrainSearchItems(t, t.Context(), w.database)
 	graphs(t, w.database)
@@ -88,6 +89,7 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 
 func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
 	t.Helper()
+	defer phase("row 5 marksOf")()
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
 	if err != nil {
 		t.Fatalf("resolve what %s may read: %v", login, err)
@@ -127,6 +129,7 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks {
 	t.Helper()
+	defer phase("row 4 marksOfEach whole")()
 	var each []filteredMarks
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
@@ -150,12 +153,15 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 				for _, of.exact = range []int64{1, 4} {
 					mark()
 				}
+				endTrial := phase("row 6 trial searches for R")
 				completes := sort.Search(filteredRowsBound, func(rows int) bool {
 					bounded := of
 					bounded.rows = 1 + int64(rows)
 					got := w.search(t, bounded)
 					return len(got.passes) == 1 && core.MeaningFilteredEventOutcomeForTest(&got.passes[0]) == core.MeaningFilteredComplete
 				})
+				endTrial()
+				fmt.Printf("PHASE R | %s completes at %d\n", form, 1+completes)
 				if completes == 0 || completes == filteredRowsBound {
 					t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
 				}
@@ -201,8 +207,11 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			subject := newFilteredWorld(t)
+			end := phase("row 2 add rows")
 			row.add(t, subject)
+			end()
 			subject.takeAdded(t)
+			t.Cleanup(func() { phaseReport(row.name) })
 			var without []filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
