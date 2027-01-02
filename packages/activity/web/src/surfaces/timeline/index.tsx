@@ -19,6 +19,7 @@ import {
   type Selection,
   sessionCutCoverageSources,
   sessionsBeingAddedSource,
+  spanMembershipSource,
   type Window,
 } from "../../../../shared/contract";
 import {
@@ -774,6 +775,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
             source === "activity buckets" ||
             source === "experiment membership" ||
             source === "legacy trial membership" ||
+            source === spanMembershipSource ||
             source === sessionsBeingAddedSource)
       ));
 

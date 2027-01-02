@@ -543,6 +543,8 @@ export type Experiment = z.infer<typeof experimentSchema>;
  * One offset page of confirmed experiments, most sessions first, then by ID. The total is
  * unknown when membership could not be checked or unverified candidates may change it.
  * A listed experiment's session count can also be unknown while more sessions are being added.
+ * `sessions_partial`, when set, says why every count and the total can be too low: the detail of
+ * the span membership line, which is partial whenever the refresh read the span view.
  */
 export const experimentListSchema = z.strictObject({
   items: z.array(
@@ -563,6 +565,7 @@ export const experimentListSchema = z.strictObject({
       detail: z.string().min(1),
     })
     .nullable(),
+  sessions_partial: z.string().min(1).nullable(),
 });
 
 export type ExperimentList = z.infer<typeof experimentListSchema>;
