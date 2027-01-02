@@ -79,6 +79,7 @@ with_tools_test(
         "$${TEST_TMPDIR}/pmdoc-differential",
         "--rendering-reported",
     ],
+    command_case = True,
     data = [
         "args.ts",
         "differential.sh",

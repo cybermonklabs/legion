@@ -2,6 +2,7 @@ package events
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -41,6 +42,10 @@ func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 		directPostEvent("comment.withdrawn", model.CommentWithdrawnEventPayload{
 			CommentID: "a-post", Attempt: 1, SessionID: session, Target: "session:" + session, TurnID: "a-turn",
 			DirectSessionID: session,
+		}),
+		directPostEvent("comment.written", model.CommentWrittenEventPayload{
+			CommentID: "a-post", Attempt: 1, SessionID: session, Target: "session:" + session, DirectSessionID: session,
+			WriteReceipt: model.WriteReceiptWritten, WriteReceiptAt: time.Unix(0, 0).UTC(),
 		}),
 	} {
 		key, err := eventOwnerKey(event)
@@ -106,6 +111,24 @@ func TestACommentWithdrawalIsQuiet(t *testing.T) {
 	} {
 		if !Quiet(event) || broker.Notify(event) {
 			t.Errorf("comment.withdrawn (issue %v): quiet %t, notify %t; want quiet and no wake", event.IssueKey, Quiet(event), broker.Notify(event))
+		}
+	}
+}
+
+// TestACommentWriteReceiptIsQuiet: every comment.written is quiet and wakes nobody, as a
+// withdrawal is: the session's receipt that it saved the post is bookkeeping of the delivery.
+func TestACommentWriteReceiptIsQuiet(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	for _, event := range []model.Event{
+		directPostEvent("comment.written", model.CommentWrittenEventPayload{
+			CommentID: "a-post", Attempt: 1, SessionID: "s-alpha", Target: "session:s-alpha", DirectSessionID: "s-alpha",
+			WriteReceipt: model.WriteReceiptWritten, WriteReceiptAt: time.Unix(0, 0).UTC(),
+		}),
+		directPostEvent("comment.written", map[string]any{"comment_id": "a-post", "attempt": 1, "direct_session_id": "s-alpha"}),
+	} {
+		if !Quiet(event) || broker.Notify(event) {
+			t.Errorf("comment.written (%T): quiet %t, notify %t; want quiet and no wake", event.Payload, Quiet(event), broker.Notify(event))
 		}
 	}
 }

@@ -357,7 +357,9 @@ const rewrites = [
   },
   {
     table: "document_block_text_compaction",
-    set: "paused = DEFAULT, changed_since = NULL, changed_due_at = NULL, changed_began = NULL, changed_artifact = NULL, whole_due_at = NULL, whole_artifact = NULL, whole_block = NULL, whole_version = NULL",
+    set:
+      "paused = DEFAULT, changed_since = NULL, changed_due_at = NULL, changed_began = NULL, changed_artifact = NULL, " +
+      "whole_due_at = NULL, whole_artifact = NULL, whole_block = NULL, whole_version = NULL",
   },
 ];
 

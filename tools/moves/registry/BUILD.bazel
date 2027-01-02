@@ -3,6 +3,7 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load(":head_bazel_test.bzl", "patch_build_files_test", "registry_head_files_test")
 load(":inputs.bzl", "registry_format_report", "registry_gazelle_cache", "registry_test_files")
 load(":inputs_test.bzl", "registry_test_files_test")
@@ -60,7 +61,8 @@ write_file(
     ],
 )
 
-diff_test(
+command_rule_test(
+    diff_test,
     name = "inputs_loads_test",
     size = "small",
     failure_message = "inputs.bzl, or a .bzl file it loads, loads a file of @legion_workspace_packages: ci would select every target that uses @bun whenever a package is added or removed (the docstring of inputs.bzl)",
@@ -92,12 +94,14 @@ registry_gazelle_cache(
     "vendor",
 ]]
 
-patch_build_files_test(
+command_rule_test(
+    patch_build_files_test,
     name = "patch_build_files_test",
     size = "small",
 )
 
-registry_head_files_test(
+command_rule_test(
+    registry_head_files_test,
     name = "registry_head_files_test",
     size = "small",
 )
