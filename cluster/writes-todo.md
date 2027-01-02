@@ -43,3 +43,4 @@ Run it once more at the final head of the writes, with the new scratch base.
 - `writes7` passes: the lost answer of an outage, with both controls red, tests/legion:all and the side-by-side program's tests.
 - The callers (1312523ae3) are joined into the writes without a conflict: df66ce9fd6 on INFRA-10582/project-writes-build. Not built yet. The next run on the cluster builds and vets it, best after the kit's new head is in.
 - The draft of the description: pr/writes.md. Open places: @@SBS@@, @@NOT@@, @@CHAIN@@, @@RUNS@@, @@HEAD@@.
+- #22782 has a new head, a3eead785c5050e15c29bf492f085f4e66ec0740 (11:10 UTC): it holds #22841, which checks a module's keyed write before its run. It joins the writes without a conflict (`git merge-tree` at df66ce9fd6). Join it with the kit's new head, in one run on the cluster. It does not hold #21731 yet: `recovery.go` stands without a build line.
