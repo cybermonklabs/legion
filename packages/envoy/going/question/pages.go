@@ -61,24 +61,12 @@ func ofAll(counted bool, total int) string {
 
 type pageReader func(ctx context.Context, label, path string, into any) (Read, bool, error)
 
-// PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
-// Limit rows a page and Pages pages at most, each row known by Key. After, where the list takes it, is
-// the query key that starts a page above a Key in byte order, in the order that Values give.
-type PagedList[T any] struct {
-	Path   string
-	Values url.Values
-	Limit  int
-	Pages  int
-	Key    func(T) string
-	After  string
-}
-
 // ListOf is how a plan and a row read list at path with values: pages of the largest page the list
 // gives, at most ListedPage rows, up to ListedRows rows, each row known by its whole text. A list
 // that pages by After is read in the order of the member that its Of names, above the last row of
 // each page, each row known by that member.
-func ListOf(list goingapi.Operation, path string, values url.Values) PagedList[map[string]any] {
-	paged := PagedList[map[string]any]{Path: path, Values: values, Limit: goingapi.PageOf(list, ListedPage), Key: func(row map[string]any) string {
+func ListOf(list goingapi.Operation, path string, values url.Values) goingapi.PagedList[map[string]any] {
+	paged := goingapi.PagedList[map[string]any]{Path: path, Values: values, Limit: goingapi.PageOf(list, ListedPage), Key: func(row map[string]any) string {
 		raw, _ := json.Marshal(row)
 		return string(raw)
 	}}
@@ -102,7 +90,7 @@ func ListOf(list goingapi.Operation, path string, values url.Values) PagedList[m
 // read is read again, three times at most. It read not every row where a page could not be read, the
 // list moved in each reading, the list says neither its total nor whether more rows follow, or l.Pages
 // pages do not reach its end.
-func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T]) ([]T, bool, error) {
+func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T]) ([]T, bool, error) {
 	got, err := readPages(ctx, func(ctx context.Context, _, path string, into any) (Read, bool, error) {
 		found, err := read(ctx, path, into)
 		return Read{}, found, err
@@ -118,7 +106,7 @@ func ReadList[T any](ctx context.Context, read func(ctx context.Context, path st
 // reaches id or a page ends the list, l.Pages pages at most, so rows that share all but their last
 // byte with id cannot hide it. It answers the row, whether the list holds it, and whether it read far
 // enough to know; a page that could not be read is not far enough.
-func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T], id string) (T, bool, bool, error) {
+func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T], id string) (T, bool, bool, error) {
 	var none T
 	if id == "" || l.After == "" {
 		return none, false, false, nil

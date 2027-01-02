@@ -464,10 +464,15 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
 
   const { fresh, gone, lost, reading, run } = useRunRead(id);
-  const [following, setFollowing] = useState(0);
+  const [following, setFollowing] = useState(() => ({ id }));
+  let stream = following;
+  if (following.id !== id) {
+    stream = { id };
+    setFollowing(stream);
+  }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger to follow the stream again from its start
   useEffect(() => {
+    const { id } = stream;
     if (id === undefined) return;
     const controller = new AbortController();
     const key = [RUN_READS, id];
@@ -572,7 +577,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       clearTimeout(slow);
       if (said) sayReconnecting(false);
     };
-  }, [id, queryClient, following]);
+  }, [queryClient, stream]);
 
   const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
   useEffect(() => {
@@ -599,7 +604,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           }
         : current
     );
-    setFollowing((count) => count + 1);
+    setFollowing({ id });
   }, [endedReply, id, local.streamed, local.streamedRead]);
 
   const phase = phaseOf(run);

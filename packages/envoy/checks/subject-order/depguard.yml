@@ -1952,6 +1952,14 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "going may not reach a subject through specgraph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "going may not reach a subject through telemetry/telemetrytest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "going may not reach a subject through texttreefill"}
+        going-store:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/goingplan/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/going/question$", desc: "goingplan stands below the agent's planner: its caller gives it the readers of a paged list"}
+            - {pkg: "github.com/sjawhar/envoy/going/question/", desc: "goingplan stands below the agent's planner: its caller gives it the readers of a paged list"}
         usecases:
           list-mode: lax
           files:
@@ -2042,6 +2050,12 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/going/", desc: "api/core stands below api/going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "api/core stands below api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases/", desc: "api/core stands below api/usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan$", desc: "api/core stands below the agent's planner: it holds only whether the agent has a writing model"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/changeplan/", desc: "api/core stands below the agent's planner: it holds only whether the agent has a writing model"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent$", desc: "api/core stands below the agent's planner"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingagent/", desc: "api/core stands below the agent's planner"}
+            - {pkg: "github.com/sjawhar/envoy/going/question$", desc: "api/core stands below the agent's planner"}
+            - {pkg: "github.com/sjawhar/envoy/going/question/", desc: "api/core stands below the agent's planner"}
         api-platform:
           list-mode: lax
           files:

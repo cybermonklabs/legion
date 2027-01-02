@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { AppDialog } from "../../shell/AppDialog";
 import { AgentStatusBlock } from "./AgentStatusBlock";
@@ -119,16 +120,11 @@ export function AnswerBlocks({
 }): ReactNode {
   const [whole, setWhole] = useState<number | undefined>(undefined);
   const shown = whole === undefined ? undefined : blocks[whole];
+  const keys = occurrenceKeys(blocks, (block) => `${block.kind}\n${block.title}`);
   return (
     <>
       {blocks.map((block, at) => (
-        <AnswerBlock
-          asOf={asOf}
-          block={block}
-          // biome-ignore lint/suspicious/noArrayIndexKey: an answer's blocks carry no id and never reorder.
-          key={`${at}-${block.kind}`}
-          onShowAll={() => setWhole(at)}
-        />
+        <AnswerBlock asOf={asOf} block={block} key={keys[at]} onShowAll={() => setWhole(at)} />
       ))}
       {shown === undefined ? null : (
         <WholeBlock asOf={asOf} block={shown} onClose={() => setWhole(undefined)} />

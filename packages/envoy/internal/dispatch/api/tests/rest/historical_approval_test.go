@@ -274,8 +274,9 @@ func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key strin
 	}
 }
 
-// Present reads keep each request's complete documents and turn for narrow and wide target sets,
-// whether the caller supplies document IDs or asks the approval gate to resolve them.
+// Present reads keep each request's complete documents, the documents it names, and its turn for
+// narrow and wide target sets, whether the caller supplies document IDs or asks the approval gate to
+// resolve them.
 func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "ACME")
@@ -350,6 +351,7 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 						for _, document := range documents {
 							if document.ArtifactID == id {
 								expected := *core.NewOpenApprovalRequestForTest(core.OpenApprovalRequestFieldsForTest{Id: ask.ID, Author: ask.Author, WaitingOn: turn})
+								(*core.OpenApprovalRequestAskedForTest(&expected)) = documents
 								if len(documents) > 1 {
 									(*core.OpenApprovalRequestDocumentsForTest(&expected)) = documents
 								}

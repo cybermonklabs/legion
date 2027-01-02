@@ -3,6 +3,7 @@ package goingapi
 import (
 	"encoding/json"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -175,4 +176,16 @@ func RecordOf(list Operation, records []map[string]any, id string) (map[string]a
 		}
 	}
 	return nil, false
+}
+
+// PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
+// Limit rows a page and Pages pages at most, each row known by Key. After, where the list takes it, is
+// the query key that starts a page above a Key in byte order, in the order that Values give.
+type PagedList[T any] struct {
+	Path   string
+	Values url.Values
+	Limit  int
+	Pages  int
+	Key    func(T) string
+	After  string
 }

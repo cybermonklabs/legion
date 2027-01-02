@@ -9,7 +9,7 @@ import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { endWords } from "../run-states";
 import { type RunModel, RunView, TurnView } from "./PlanCard";
-import { changePlan, planRow } from "./plan-fixture";
+import { callRow, changePlan, planRow } from "./plan-fixture";
 import { resultWords } from "./result-words";
 
 beforeAll(async () => {
@@ -284,6 +284,57 @@ test("a row whose item changed since the plan names the value now", () => {
     })
   );
   expect(rowOf(turn, 0).textContent).toContain("Changed since the plan: now P3");
+});
+
+test("a call row whose read moved since the plan names the value it now sends, and not one the plan gives", () => {
+  const path = "/api/v2/artifacts/a1/reviews";
+  const review = (body: Readonly<Record<string, unknown>>) =>
+    callRow(
+      0,
+      "POST",
+      path,
+      [
+        { editable: false, in: "path", label: "document", name: "id", type: "string", value: "a1" },
+        {
+          editable: true,
+          in: "body",
+          label: "verdict",
+          name: "verdict",
+          type: "string",
+          value: "approved",
+        },
+        {
+          editable: false,
+          in: "body",
+          label: "version",
+          name: "version",
+          type: "integer",
+          value: 2,
+        },
+      ],
+      {
+        arguments: { body, method: "POST", path },
+        says: "Review: document a1; verdict approved; version 2",
+      }
+    );
+  const sent = drawn(
+    turnModel({
+      changed: new Set([0]),
+      phase: "review",
+      plan: changePlan([review({ verdict: "approved" })]),
+    })
+  );
+  expect(rowOf(sent, 0).textContent).toContain("Changed since the plan: now version 2");
+  cleanup();
+  const given = drawn(
+    turnModel({
+      changed: new Set([0]),
+      phase: "review",
+      plan: changePlan([review({ verdict: "approved", version: 2 })]),
+    })
+  );
+  expect(rowOf(given, 0).textContent).toContain("Changed since the plan");
+  expect(rowOf(given, 0).textContent).not.toContain("now version");
 });
 
 test("in Auto-review a row that ran says it passed review, and a row that waits says why in words", () => {

@@ -10,6 +10,7 @@ go_library(
         "execution_store.go",
         "kept.go",
         "kept_words.go",
+        "lists.go",
         "observation_values.go",
         "observe.go",
         "plan.go",
@@ -23,10 +24,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -47,6 +48,7 @@ go_test(
     embed = [":goingplan"],
     deps = [
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",

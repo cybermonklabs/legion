@@ -78,7 +78,7 @@ func TestThePartsOfAnArgumentKeepTheirSpelling(t *testing.T) {
 	if _, named := object["z"]; !named || object.Given("z") || !object.Given("n") || string(object.JSON()) != `{"n":{"x":[],"y":1},"z":null}` {
 		t.Errorf("the object %s is written %s", args["object"], object.JSON())
 	}
-	object["z"] = ArgumentString("changed")
+	object["z"] = json.RawMessage(`"changed"`)
 	want, err := json.Marshal(args)
 	if err != nil || string(args.JSON()) != string(want) || args.Text("text") != "/" {
 		t.Errorf("the call is written %s; want %s (%v)", args.JSON(), want, err)

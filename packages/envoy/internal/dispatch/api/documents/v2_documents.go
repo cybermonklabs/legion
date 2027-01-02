@@ -507,7 +507,8 @@ func (s *Server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 
 type artifactReviewV2Input struct {
 	createArtifactReviewInput
-	Version *int `json:"version"`
+	Version   *int                        `json:"version"`
+	Documents []model.AskApprovalDocument `json:"documents"`
 }
 
 func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -524,7 +525,7 @@ func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.InvalidReview, "version must name a version of the document, 1 or more")
 		return
 	}
-	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version)
+	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version, input.Documents)
 }
 
 type artifactSubscribersV2Query struct {

@@ -71,6 +71,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 	if err != nil {
 		return nil, false, err
 	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	landings, err := goingplan.Landings(ctx, pool, run)
 	if err != nil {
 		return nil, false, err
@@ -331,6 +332,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return unless(err, "the run's person can no longer make this change")
 	}
 	calls, err := goingplan.Translate(ctx, backend.Lookups, resolved)
+	if errors.Is(err, goingplan.ErrNothingShown) {
+		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
+	}
 	if err != nil {
 		return unless(err, "the approved row no longer translates to one route")
 	}
@@ -423,6 +427,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if worded {
 			if err := words.lostIn(ctx, reader, request.Run); err != nil {
 				return err
+			}
+		}
+		if kept.Effect != nil && kept.Effect.Kind == "claim" {
+			if held := kept.Effect.Before["claim"]; string(held) != "null" && !goingplan.SameValue(held, core.GoingValue(before.Claim)) {
+				return core.ErrIssueChanged()
 			}
 		}
 		if autoReviewed {

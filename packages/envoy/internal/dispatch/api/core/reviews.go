@@ -36,6 +36,7 @@ type OpenApprovalRequest struct {
 	author           model.Actor
 	waitingOn        string
 	documents        []model.AskApprovalDocument
+	asked            []model.AskApprovalDocument
 	documentsUnknown bool
 }
 
@@ -94,6 +95,7 @@ func ScanOpenApprovalRequest(row pgx.Row) (string, OpenApprovalRequest, error) {
 			return "", OpenApprovalRequest{}, fmt.Errorf("decode approval ask documents: %w", err)
 		}
 	}
+	request.asked = named
 	if len(named) > 1 {
 		request.documents = named
 	}
@@ -103,6 +105,29 @@ func ScanOpenApprovalRequest(row pgx.Row) (string, OpenApprovalRequest, error) {
 type ApprovalFacts struct {
 	Reviews  map[string]model.ArtifactReview `json:"-" dispatch:"private"`
 	Requests map[string]OpenApprovalRequest  `json:"-" dispatch:"private"`
+}
+
+// ReviewedDocument is the entry a review of the document id records, whose latest version is
+// latest: the entry that open, its open approval request, names for it, else the document at its
+// latest version. It reports false when open names no entry for the document.
+func ReviewedDocument(id, name string, latest int, open *model.AskApproval) (model.AskApprovalDocument, bool) {
+	if open == nil {
+		return model.AskApprovalDocument{ArtifactID: id, Name: name, Version: latest}, true
+	}
+	if entry := open.Document(id); entry != nil {
+		return *entry, true
+	}
+	return model.AskApprovalDocument{}, false
+}
+
+// ReviewedDocuments are the documents a review records besides or with the document it names, each
+// at the version open, its open approval request, names for it: the documents of a request that
+// names more than one, and none otherwise.
+func ReviewedDocuments(open *model.AskApproval) []model.AskApprovalDocument {
+	if open == nil || len(open.Documents) < 2 {
+		return nil
+	}
+	return open.Documents
 }
 
 func ApplyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *model.ArtifactApproval {
@@ -130,6 +155,14 @@ func ApplyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *m
 			approval.State = "stale"
 		}
 	}
+	var open *model.AskApproval
+	if request, ok := facts.Requests[id]; ok {
+		open = &model.AskApproval{Documents: request.asked}
+	}
+	if reviewed, named := ReviewedDocument(id, "", latest, open); named {
+		approval.ReviewVersion = reviewed.Version
+	}
+	approval.ReviewDocuments = ReviewedDocuments(open)
 	if request, ok := facts.Requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
 		author := request.author
 		askID := request.id

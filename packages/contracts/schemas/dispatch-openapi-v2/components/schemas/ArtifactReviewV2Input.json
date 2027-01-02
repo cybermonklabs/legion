@@ -10,6 +10,15 @@
         }
       ]
     },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "reason": {
       "type": [
         "null",
