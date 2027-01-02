@@ -10,8 +10,8 @@ import {
   listIssueAsks,
   requestApproval,
   reviewArtifact,
-  setGatedSteps,
 } from "./api";
+import { setGatedSteps } from "./fake-broker-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";

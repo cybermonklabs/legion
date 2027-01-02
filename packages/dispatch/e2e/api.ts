@@ -5,14 +5,13 @@ import {
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
-  type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
-import { type Cookie, test } from "@playwright/test";
+import type { Cookie } from "@playwright/test";
 import {
   type Answer,
   type Body,
@@ -27,9 +26,7 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import { brokerProof, newBrokerKey, projectDaemonToken } from "./fake-broker-proof";
 import { recordRepositoryIds } from "./fake-github-helpers";
-import { usesFakeBroker } from "./harness-broker";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
@@ -58,7 +55,6 @@ interface ApiOptions {
   actor?: Actor;
   as?: "agent" | "user";
   baseUrl?: string;
-  daemonOf?: string;
   idempotencyKey?: string;
   login?: string;
   token?: string;
@@ -239,14 +235,7 @@ async function requestResponse(
         ? { ...body, actor: options.actor ?? seedActor }
         : body;
 
-  const url = new URL(path, options.baseUrl ?? baseUrl);
-  if (options.daemonOf !== undefined) {
-    const key = await newBrokerKey();
-    const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice").email : "alice";
-    const token = await projectDaemonToken(key, options.daemonOf, person);
-    headers.Authorization = `DPoP ${token}`;
-    headers.DPoP = await brokerProof(key, method, url.toString(), token);
-  } else if (as === "agent") {
+  if (as === "agent") {
     headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
@@ -258,7 +247,7 @@ async function requestResponse(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(url, {
+  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
@@ -412,19 +401,6 @@ export function getDashboardBuilds(options: ApiOptions = {}) {
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
   return post("/api/v1/projects", { body: input }, options);
-}
-
-export function setGatedSteps(
-  project: string,
-  steps: GatedStep[]
-): Promise<{ project: string; steps: GatedStep[] }> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
-  return request<{ project: string; steps: GatedStep[] }>(
-    `/api/v1/projects/${encodeURIComponent(project)}/gated-steps`,
-    "PUT",
-    { steps },
-    { daemonOf: project }
-  );
 }
 
 export function putProjectDefaultRepository(

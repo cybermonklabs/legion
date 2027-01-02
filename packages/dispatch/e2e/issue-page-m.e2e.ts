@@ -77,7 +77,6 @@ import {
   resolveAsk,
   resolveComment,
   reviewArtifact,
-  setGatedSteps,
   syncArchitectureSource,
   unfollowAsk,
   uploadIssueFile,
@@ -86,6 +85,7 @@ import {
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
+import { setGatedSteps } from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
