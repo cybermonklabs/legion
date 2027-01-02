@@ -149,7 +149,7 @@ func TestALinuxFlushServiceReadsTheStreamAndAcknowledgesItsDurableThroughTheHub(
 			return nil
 		})
 		require.Equal(t, uint64(1), stream.State.FirstSeq, "the first sequence that the flush reads for a gap")
-		require.Equal(t, uint64(1+len(reads)), stream.State.LastSeq)
+		require.Equal(t, uint64(2+len(reads)), stream.State.LastSeq, "the hub's stored message, the push the durable does not filter and the six pushes")
 
 		consumer, _ := readsDurable(t, flush, natsgrant.LinuxFlushDurable)
 		var msgs []jetstream.Msg
