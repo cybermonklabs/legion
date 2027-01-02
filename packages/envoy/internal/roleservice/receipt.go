@@ -13,8 +13,8 @@ import (
 // is done too: a caller does not learn that a hidden copy exists.
 func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask, native.RoleCallVerbReceipt,
-		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) error {
-			_, err := e.mail.Confirm(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref)
+		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
+			_, err := e.mail.Confirm(ctx, of, r, ends, ref)
 			return err
 		})
 }
@@ -22,8 +22,8 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 // Refuse ends a copy that the holder can never take, and tells its sender. It is answered as a receipt.
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse,
-		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) error {
-			_, err := e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, loggedCase(ask.Reason))
+		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
+			_, err := e.mail.Refuse(ctx, of, r, ends, ref, loggedCase(ask.Reason))
 			return err
 		})
 }
@@ -35,7 +35,7 @@ func loggedCase(reason native.DeadLetterReason) string {
 	return "other"
 }
 
-type endCopy = func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) error
+type endCopy = func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error
 
 func (e *Engine) settle(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest, call string, end endCopy) native.RoleEndAnswer {
 	err := e.endCopy(ctx, by, ask, end)
@@ -58,9 +58,10 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 		return err
 	}
 	defer done()
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return err
 	}
-	return end(ctx, role, &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch}, rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch}
+	return end(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
 }

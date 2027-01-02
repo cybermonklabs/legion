@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
@@ -58,8 +59,11 @@ func storeAccount(judged *judge, step natslayout.Step, pattern string) string {
 		stream = kvStream + bucket
 	} else if pattern == bus.MailboxHoldBarrier {
 		stream = native.MailboxStream
-	} else if pattern == bus.RoleMailboxHoldBarrier {
-		stream = native.RoleMailboxStream
+	}
+	for n := range topology.RoleMailStreams {
+		if pattern == n.HoldBarrier() {
+			stream = n.Name()
+		}
 	}
 	if account := judged.holder(stream); account != "" {
 		return account
