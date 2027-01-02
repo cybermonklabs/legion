@@ -193,6 +193,48 @@ func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 	}
 }
 
+// TestALargeTableOfADirectorysArchiveIsLoadedOverSeveralSessions restores with 8 jobs a directory whose archive
+// pg_dump wrote to a file, as loadgen dump does, and compares it with its restore by one job, which splits no table.
+// The places that the archive's contents name are those at which a reading of the whole archive finds the blocks.
+func TestALargeTableOfADirectorysArchiveIsLoadedOverSeveralSessions(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), sealedTestArchive)
+	pipeSealedTestDump(t, makeSealedTestSource(t), "--compress=zstd:1", "--file="+file)
+	archive, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := readArchive(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if places, err := readArchivePlaces(file); err != nil || !slices.Equal(places, index.blocks) {
+		t.Errorf("the archive's contents name the blocks %v (%v), and its bytes hold %v", places, err, index.blocks)
+	}
+	dir := writeSealedTestDumpOf(t, archive)
+	restore := func(jobs int) (string, string) {
+		t.Helper()
+		target := restoreTestTarget(t)
+		var log bytes.Buffer
+		if _, err := restoreDump(t.Context(), target, restoreOptions{Dir: dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: jobs, OutputDir: t.TempDir()}, newLogger("restore-test", &log)); err != nil {
+			t.Fatalf("restore with %d jobs: %v; it logged:\n%s", jobs, err, log.String())
+		}
+		return target, log.String()
+	}
+	one, oneLog := restore(1)
+	eight, eightLog := restore(8)
+	if line := sealedTestNotes + ": 4000 rows over 6 sessions"; strings.Count(eightLog, " sessions in ") != 1 || !strings.Contains(eightLog, line) {
+		t.Errorf("with 8 jobs the log lacks %q, or names another table too:\n%s", line, eightLog)
+	}
+	if strings.Contains(oneLog, " sessions in ") {
+		t.Errorf("one job loaded a table over several sessions:\n%s", oneLog)
+	}
+	want, got := readSealedTestFacts(t, one), readSealedTestFacts(t, eight)
+	if !reflect.DeepEqual(got, want) || !strings.HasPrefix(got["table sealed_notes"], "4000 rows") {
+		t.Errorf("with 8 jobs the database holds %v, with one %v", got, want)
+	}
+}
+
 // TestASplitTableIsTakenWholeOrTheRestoreEnds gives copySplit the text that pg_restore writes for one table. A text
 // that ends early, a pg_restore that fails after its last row and a row that the server refuses leave no row
 // behind, and a row that the server leaves out is counted.
@@ -234,7 +276,7 @@ func TestASplitTableIsTakenWholeOrTheRestoreEnds(t *testing.T) {
 		if tc.fails != nil {
 			text = io.MultiReader(text, iotest.ErrReader(tc.fails))
 		}
-		err := copySplit(t.Context(), conn.Config(), text)
+		given, err := copySplit(t.Context(), conn.Config(), text)
 		if (err == nil) != (tc.want == "") || !strings.Contains(fmt.Sprint(err), tc.want) || strings.Contains(fmt.Sprint(err), sealedTestRow) {
 			t.Errorf("%s gives %v, want %q and no text of a row", tc.name, err, tc.want)
 		}
@@ -242,8 +284,8 @@ func TestASplitTableIsTakenWholeOrTheRestoreEnds(t *testing.T) {
 		if err := conn.QueryRow(t.Context(), `with gone as (delete from split_rows returning 1) select count(*) from gone`).Scan(&kept); err != nil {
 			t.Fatal(err)
 		}
-		if kept != tc.kept {
-			t.Errorf("%s leaves %d rows, want %d", tc.name, kept, tc.kept)
+		if kept != tc.kept || err == nil && given != int64(tc.kept) {
+			t.Errorf("%s leaves %d rows and counts %d, want %d", tc.name, kept, given, tc.kept)
 		}
 	}
 }

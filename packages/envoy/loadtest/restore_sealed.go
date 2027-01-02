@@ -266,10 +266,7 @@ func (d *sealedDump) loadRows(ctx context.Context, conn *pgx.Conn, target restor
 	if err != nil {
 		return err
 	}
-	var all int64
-	for _, block := range blocks {
-		all += block.end - block.start
-	}
+	large := len(largeBlocks(blocks, jobs)) // the blocks stand by their size
 	loads, running := errgroup.WithContext(ctx)
 	loads.SetLimit(jobs)
 	for i, block := range blocks {
@@ -279,9 +276,8 @@ func (d *sealedDump) loadRows(ctx context.Context, conn *pgx.Conn, target restor
 			from := target
 			from.stdin = io.MultiReader(bytes.NewReader(index.head), body)
 			var err error
-			// A table that holds more than one job's share of the bytes would load on after all the others have ended.
-			if (block.end-block.start)*int64(jobs) > all {
-				err = from.restoreSplit(running, conn.Config(), logger, lists[i])
+			if i < large {
+				err = from.restoreSplit(running, conn.Config(), logger, block.name, lists[i])
 			} else {
 				err = from.restoreSection(running, logger, "data", lists[i], 1)
 			}
@@ -297,32 +293,79 @@ func (d *sealedDump) loadRows(ctx context.Context, conn *pgx.Conn, target restor
 	return target.restoreSection(ctx, logger, "data", rest, jobs, d.headFile(part))
 }
 
+// largeBlocks gives the tables that hold more than one job's share of the bytes: over one session each of them would
+// load on after all the others have ended.
+func largeBlocks(blocks []archiveBlock, jobs int) []archiveBlock {
+	var all int64
+	for _, block := range blocks {
+		all += block.end - block.start
+	}
+	var large []archiveBlock
+	for _, block := range blocks {
+		if (block.end-block.start)*int64(jobs) > all {
+			large = append(large, block)
+		}
+	}
+	return large
+}
+
+// restoreRows loads the rows of an archive in a file, its large tables beside the others.
+func (t restoreTarget) restoreRows(ctx context.Context, database *pgx.ConnConfig, logger *log.Logger, list string, jobs int, archive string) error {
+	blocks, err := readArchivePlaces(archive)
+	if err != nil {
+		return err
+	}
+	large := largeBlocks(blocks, jobs)
+	lists, rest, err := splitRestoreList(list, large)
+	if err != nil {
+		return err
+	}
+	loads, running := errgroup.WithContext(ctx)
+	for i, block := range large {
+		loads.Go(func() error {
+			if err := t.restoreSplit(running, database, logger, block.name, lists[i], archive); err != nil {
+				return fmt.Errorf("%s: %w", block.name, err)
+			}
+			return nil
+		})
+	}
+	loads.Go(func() error {
+		return t.restoreSection(running, logger, "data", rest, jobs-len(large), archive)
+	})
+	return loads.Wait()
+}
+
 // restoreSplit loads one table's rows over several sessions, since a server compresses long values in the one process
 // of the session that brings them. pg_restore writes the rows as text here, in which each line is one row.
-func (t restoreTarget) restoreSplit(ctx context.Context, database *pgx.ConnConfig, logger *log.Logger, list string) error {
+func (t restoreTarget) restoreSplit(ctx context.Context, database *pgx.ConnConfig, logger *log.Logger, table, list string, archive ...string) error {
+	started := time.Now()
 	text, script := io.Pipe()
 	t.stdout = script
 	loads, running := errgroup.WithContext(ctx)
 	loads.Go(func() error {
-		err := t.run(running, logger, "pg_restore", "--section=data", "--use-list="+list, "--no-owner", "--no-privileges", "--exit-on-error", "--file=-")
+		err := t.run(running, logger, "pg_restore", append([]string{"--section=data", "--use-list=" + list, "--no-owner", "--no-privileges", "--exit-on-error", "--file=-"}, archive...)...)
 		_ = script.CloseWithError(err)
 		return err
 	})
 	loads.Go(func() error {
 		defer func() { _ = text.Close() }()
-		return copySplit(running, database, text)
+		rows, err := copySplit(running, database, text)
+		if err == nil {
+			logger.Printf("%s: %d rows over %d sessions in %s", table, rows, sealedSplitSessions, time.Since(started).Round(time.Millisecond))
+		}
+		return err
 	})
 	return loads.Wait()
 }
 
-func copySplit(ctx context.Context, database *pgx.ConnConfig, text io.Reader) error {
+func copySplit(ctx context.Context, database *pgx.ConnConfig, text io.Reader) (int64, error) {
 	rows := &splitRows{in: bufio.NewReaderSize(text, sealedSplitPiece)}
 	var settings, statement string
 	for statement == "" {
 		line, err := rows.in.ReadString('\n')
 		switch {
 		case err != nil:
-			return fmt.Errorf("pg_restore's text ends before its rows: %w", err)
+			return 0, fmt.Errorf("pg_restore's text ends before its rows: %w", err)
 		case strings.HasPrefix(line, "COPY "):
 			statement = line
 		case !strings.HasPrefix(line, `\`): // such a line is a command to psql
@@ -333,11 +376,11 @@ func copySplit(ctx context.Context, database *pgx.ConnConfig, text io.Reader) er
 	for i := range sessions {
 		conn, err := pgx.ConnectConfig(ctx, database.Copy())
 		if err != nil {
-			return fmt.Errorf("connect to the target: %w", err)
+			return 0, fmt.Errorf("connect to the target: %w", err)
 		}
 		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 		if err := conn.PgConn().Exec(ctx, settings).Close(); err != nil {
-			return fmt.Errorf("give a session pg_restore's settings: %w", err)
+			return 0, fmt.Errorf("give a session pg_restore's settings: %w", err)
 		}
 		sessions[i] = conn
 	}
@@ -359,13 +402,13 @@ func copySplit(ctx context.Context, database *pgx.ConnConfig, text io.Reader) er
 	defer rows.mu.Unlock()
 	switch {
 	case rows.broken != nil:
-		return rows.broken
+		return 0, rows.broken
 	case err != nil:
-		return err
+		return 0, err
 	case taken.Load() != rows.given:
-		return fmt.Errorf("pg_restore gave %d rows, and the target took %d", rows.given, taken.Load())
+		return 0, fmt.Errorf("pg_restore gave %d rows, and the target took %d", rows.given, taken.Load())
 	}
-	return nil
+	return rows.given, nil
 }
 
 type splitRows struct {
