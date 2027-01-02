@@ -1104,7 +1104,7 @@ func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, gene
 		    and exists (select 1 from slots where issue = i.key)))
 		  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 		  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
-		  and l.ended_at is null and (l.process_generation in (0, $5) or (l.process_generation < $5
+		  and l.ended_at is null and (l.process_generation <= $5 or (l.process_generation < $5
 		    and l.process_locator is null and l.session <> '' and l.session = c.session
 		    and exists (select 1 from task_workflow_recovery m where m.issue = l.issue and m.imported_at is not null
 		      and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text,

@@ -1372,9 +1372,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
-	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-		return nil
-	}
 	if !m.claim.ProcessEndedAt().IsZero() && m.owedWrite != nil {
 		if err := m.persist(ctx); err != nil {
 			return err

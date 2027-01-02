@@ -465,7 +465,9 @@ func heldMessage(f StartFacts, free, byCommand bool) (step StartStep, decided bo
 		return waits(messageOfOther)
 	case sessionOwed && w.Session != "" && w.OwnsLaunch:
 		return StartStep{NoticeOnly: true}, false
-	case l.Generation != 0 || l.Process || l.Session != "" || l.NoticeDiffers:
+	case l.Generation != 0 || l.Process:
+		return StartStep{}, false
+	case l.Session != "" || l.NoticeDiffers:
 		return waits(messageOfOther)
 	}
 	switch f.Predecessor {
@@ -538,7 +540,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	case keyed && !w.KeyRegistered:
 		return startWaits(MissingKey)
 	}
-	awaits := l.Generation != 0 || replace == "" && !restart && runs
+	awaits := false
 	if !attach && !resume && awaits && f.Dispatch.ReportRoute {
 		return startWaits(MissingRegistration)
 	}
