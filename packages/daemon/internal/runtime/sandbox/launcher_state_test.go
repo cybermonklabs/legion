@@ -55,6 +55,19 @@ func TestNativeScopeUsesTheExactStoredEndAfterLauncherReuse(t *testing.T) {
 	}
 }
 
+func TestNativeScopeDoesNotAcceptAnExitWithoutProofWhenALaterGenerationRuns(t *testing.T) {
+	t.Parallel()
+	g := runningIssuePod(t)
+	loc := rolesLocator(workerToken, recorded)
+	g.reportLauncher(workerToken, shimwire.LauncherState{
+		Child:    &shimwire.LauncherChild{Generation: loc.Sandbox.Generation + 1, PID: 42},
+		LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation},
+	})
+	if ended, err := g.r.NativeTaskScopeEnd(g.ctx, loc, loc.Sandbox.Generation, nil); err != nil || ended {
+		t.Fatalf("unproved native scope = %t, %v; want it still pending", ended, err)
+	}
+}
+
 func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}

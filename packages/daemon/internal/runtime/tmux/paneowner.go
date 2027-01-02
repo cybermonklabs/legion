@@ -103,7 +103,7 @@ func (r *Runtime) reconcilePaneUsers(ctx context.Context, located []retainedPane
 		if err := r.recordPaneUserStop(ctx, p, uid, account); err != nil {
 			failures = append(failures, err)
 		}
-		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): this daemon stopped that pane and relaunches the claim as the pane user on its recorded session", uid, account.Name, account.UID)
+		detail := fmt.Sprintf("its pane's worker shim ran as uid %d, and runtime.tmux.pane_user is %s (uid %d): the daemon stopped that pane", uid, account.Name, account.UID)
 		r.log.Warn("tmux runtime: stopping a pane whose agent runs as another Unix user than the pane user",
 			"claim", loc.Claim, "pane", p.pane, "uid", uid, "pane_user", account.Name)
 		if err := r.stop(ctx, loc); err != nil {

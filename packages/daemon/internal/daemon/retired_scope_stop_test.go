@@ -67,6 +67,7 @@ func TestUnprovedTmuxStopKeepsTheStartWaitingWithAReason(t *testing.T) {
 	t.Parallel()
 	for name, cause := range map[string]error{
 		"timeout": context.DeadlineExceeded, "crashed": errors.New("the launcher disappeared without a receipt"),
+		"pane user": errors.New("the pane user is no longer allowed"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
@@ -97,6 +98,10 @@ func TestUnprovedTmuxStopKeepsTheStartWaitingWithAReason(t *testing.T) {
 				stored.InfrastructureFailure.PendingStop == nil || stored.InfrastructureFailure.PendingStop.Generation != c.Generation ||
 				stored.Budgets != c.Budgets {
 				t.Fatalf("the unproved Stop reason is missing or charged the worker: %+v, found %t, %v", stored.InfrastructureFailure, found, err)
+			}
+			view := api.ClaimViewOf(stored).InfrastructureFailure
+			if view == nil || !strings.Contains(view.Detail, cause.Error()) {
+				t.Fatalf("claim view did not show the reason the Stop is pending: %+v", view)
 			}
 			if err := m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil); !errors.Is(err, supervise.ErrLaunchWaits) {
 				t.Fatalf("start before the scope ended = %v, want a wait", err)
