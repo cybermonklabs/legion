@@ -83,7 +83,7 @@ export function unmarkedNoteLines(
 ): string[] {
   if (!note || comment.note === true) return [];
   return [
-    "This Dispatch server predates note, so the comment has no mark: unless it names a person, it stands under Agents in the issue's Conversation, not under All. To reach a person, name them with dispatch comment --mention-person <login>.",
+    "This Dispatch server predates note, so the comment has no mark: unless it names a person, it stands under Agents in the issue's Threads, not under All. To reach a person, name them with dispatch comment --mention-person <login>.",
   ];
 }
 

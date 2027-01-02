@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   `dispatch comment --issue <KEY> --note` writes a note for everyone on the issue, as
-  `dispatch message --issue` did: it stands under All in the issue's Conversation and comes to
+  `dispatch message --issue` did: it stands under All in the issue's Threads and comes to
   nobody's Inbox. The flag goes with no mention, reply or quote. Where the server does not know it
   yet, the comment is stored under Agents, and the command says so in one line.
 time: 2027-01-02T11:30:00Z

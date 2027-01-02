@@ -39,7 +39,7 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Issue | One deliverable, its goal and current state. |
 | Document | The current spec or design and other text a person needs to understand or decide the work. |
 | Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block. To answer a person or tell them something they need now, add `--mention-person <their lowercase email>`, which puts the thread in their Inbox; link to the recorded decisions. For a note on an issue that is for everyone there, add `--note`: it stands under **All** in the issue's Conversation and in nobody's Inbox. With neither, a comment on the issue stands under **Agents**. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. To answer a person or tell them something they need now, add `--mention-person <their lowercase email>`, which puts the thread in their Inbox; link to the recorded decisions. For a note on an issue that is for everyone there, add `--note`: it stands under **All** in the issue's Threads and in nobody's Inbox. With neither, a comment on the issue stands under **Agents**. |
 | Ask | A question, approval or act needed from a person; ask for an act only when no agent credential can do it. Read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 

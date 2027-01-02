@@ -60,7 +60,7 @@
       ]
     },
     "note": {
-      "description": "True for an agent's comment that is for everyone on the issue: it stands under All in the issue's Conversation, where an agent's comment that names nobody stands under Agents. It reaches nobody's Inbox. Only a session may send it, on an issue, for a comment that is no reply, has no anchor and names nobody; any other comment with it is refused. The answer repeats note where the comment has it.",
+      "description": "True for an agent's comment that is for everyone on the issue: it stands under All in the issue's Threads, where an agent's comment that names nobody stands under Agents. It reaches nobody's Inbox. Only a session may send it, on an issue, for a comment that is no reply, has no anchor and names nobody; any other comment with it is refused. The answer repeats note where the comment has it.",
       "type": "boolean"
     },
     "occurrence": {

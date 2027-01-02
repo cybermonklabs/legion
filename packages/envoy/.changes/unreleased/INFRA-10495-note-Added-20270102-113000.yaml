@@ -2,7 +2,7 @@ kind: Added
 body: |-
   `POST /api/v2/issues/{key}/comments` and `POST /api/v1/issues/{key}/comments` take `note: true`. It
   marks an agent's comment that is for everyone on the issue: the comment stands under All in the
-  issue's Conversation and comes to nobody's Inbox. The answer repeats `note`. Any other comment with
+  issue's Threads and comes to nobody's Inbox. The answer repeats `note`. Any other comment with
   it is refused, `400 INVALID_COMMENT`, and the refusal says why: one of a person, a reply, one on a
   document or its text, and one that names a person or an agent. An older Dispatch ignores the member
   and answers without it.
