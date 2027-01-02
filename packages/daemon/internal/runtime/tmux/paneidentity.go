@@ -638,8 +638,6 @@ func (r *Runtime) adoptedPaneRuns(ctx context.Context, loc runtime.Locator) (run
 		return false, false
 	case !v.verified():
 		return false, true
-	case inc.launcher && r.agentEnded(loc):
-		return false, true
 	}
 	return true, false
 }
