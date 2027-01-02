@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
 import { importFaults, type StartDefinitions } from "@legion/pi-shared/test/lazy-schema-checks";
 
 const USED_AT_START: StartDefinitions = {
@@ -54,5 +53,7 @@ const USED_AT_START: StartDefinitions = {
 };
 
 test("importing the Legion entry builds the schemas a start uses and no other", async () => {
-  expect(await importFaults(join(import.meta.dir, "legion.ts"), USED_AT_START)).toEqual([]);
+  expect(
+    await importFaults(Bun.resolveSync("./legion.ts", import.meta.dir), USED_AT_START)
+  ).toEqual([]);
 });

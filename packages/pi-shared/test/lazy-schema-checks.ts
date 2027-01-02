@@ -1,7 +1,7 @@
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import { runReportingProcess } from "./report-process";
-import { type ImportReport, REPORT_MARKER } from "./schemas-at-import";
+import { type ImportReport, REPORT_MARKER } from "./schemas-at-import-report";
 
 export type StartDefinitions = Readonly<Record<string, readonly string[]>>;
 
@@ -11,7 +11,7 @@ export async function importFaults(
 ): Promise<readonly string[]> {
   const what = `the import of ${basename(dirname(dirname(entry)))}/${basename(entry)}`;
   const { definitions, lazy } = (await runReportingProcess({
-    script: join(import.meta.dir, "schemas-at-import.ts"),
+    script: Bun.resolveSync("./schemas-at-import.ts", import.meta.dir),
     args: [entry],
     marker: REPORT_MARKER,
     what,

@@ -2,19 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { plugin } from "bun";
-
-export const REPORT_MARKER = "schemas-at-import ";
-
-export interface ImportReport {
-  readonly definitions: readonly BuiltDefinition[];
-  readonly lazy: readonly string[];
-}
-
-export interface BuiltDefinition {
-  readonly file: string;
-  readonly name: string;
-  readonly schemas: number;
-}
+import { type BuiltDefinition, type ImportReport, REPORT_MARKER } from "./schemas-at-import-report";
 
 const REPOSITORY = join(import.meta.dir, "../../..");
 
