@@ -1566,9 +1566,9 @@ func oneRole(t *testing.T, cfg Config, role, token string) Config {
 	return cfg
 }
 
-const roleInitWithoutMounts = `exec 4>&3 3>&-
+const roleInitWithoutMounts = `exec 4>&3 3>&- 5<&0
 trap 'kill -TERM -- "-$first" 2>/dev/null || kill -TERM "$first"' TERM INT
-/usr/bin/setsid "$@" 4>&- &
+/usr/bin/setsid "$@" 4>&- <&5 5<&- &
 first=$!
 wait "$first"
 code=$?

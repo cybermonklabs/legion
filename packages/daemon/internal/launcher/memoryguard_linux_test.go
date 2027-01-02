@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -621,8 +620,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 		testwait.Holds(5*time.Second, testwait.Poll, func() bool {
 			return strings.Contains(log.String(), "role-init:") || strings.Contains(log.String(), "controller guard test")
 		})
-		end, err := os.ReadFile(filepath.Join(dir, "agent-end"))
-		return fmt.Sprintf("the agent's own end: %q (%v)\n%s", end, err, log.String())
+		return log.String()
 	}
 	childWith := func(parent int, argument string, below bool) int {
 		seen := map[int]string{}
@@ -708,18 +706,11 @@ func controllerGuardAgent() error {
 		}
 		go func() { _ = c.cmd.Wait() }()
 	}
-	ends := make(chan os.Signal, 1)
-	signal.Notify(ends, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
-	go func() {
-		got := <-ends
-		_ = os.WriteFile(filepath.Join(dir, "agent-end"), []byte("the signal "+got.String()), 0o644)
-		os.Exit(1)
-	}()
 	if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
 		return err
 	}
 	untilStdinEnds()
-	return os.WriteFile(filepath.Join(dir, "agent-end"), []byte("the end of its stdin"), 0o644)
+	return nil
 }
 
 func controllerGuardEval() error {
