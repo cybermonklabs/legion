@@ -11,12 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +33,10 @@ func (p *sessionConsumerRig) showsSignsOfLife(t *testing.T, logs io.Writer) *sta
 	t.Helper()
 	p.readsListEntries(t)
 	now := &stateClock{}
-	p.deps.signs = &signsOfLife{client: p.harness.client, clock: clocktest.WithNow(clock.Real(), now.Now), logger: logging.NewWithWriter("test", logs)}
+	p.deps.signs = &signsOfLife{
+		client: p.harness.client, sessions: p.deps.sessions, known: p.deps.known,
+		clock: clocktest.WithNow(clock.Real(), now.Now), logger: logging.NewWithWriter("test", logs),
+	}
 	return now
 }
 
@@ -51,9 +58,9 @@ func (p *sessionConsumerRig) loseSigns(t *testing.T) {
 	p.deps.signs.client = closed
 }
 
-func (p *privateRig) putRegistration(t *testing.T, sessionID string) {
+func (p *privateRig) putRegistration(t *testing.T, sessionID, project string) {
 	t.Helper()
-	entry := session.SessionEntry{MachineID: "test-machine", Title: "registered", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: sessionID, Delivery: session.DeliveryConsumer, Epoch: "e"}
+	entry := session.SessionEntry{MachineID: "test-machine", Title: "registered", SelfSubscribed: true, Projects: []string{project}, AdmissionToken: sessionID, Delivery: session.DeliveryConsumer, Epoch: "e"}
 	if err := p.deps.sessions.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
@@ -94,6 +101,20 @@ func (p *privateRig) requireLookedUp(t *testing.T, when, token, sessionID, query
 	}
 }
 
+func (p *privateRig) requireToldAsUnknown(t *testing.T, when, token string, lookup, list int, hidden ...string) {
+	t.Helper()
+	for path, want := range map[string]int{"/v1/registry/": lookup, "/v1/sessions?ids=": list} {
+		unknown := p.call(t, http.MethodGet, token, path+noTarget, "")
+		requireStatus(t, unknown, want, when+", GET "+path+noTarget)
+		for _, sessionID := range hidden {
+			answer := p.call(t, http.MethodGet, token, path+sessionID, "")
+			if got := strings.ReplaceAll(answer.Body.String(), sessionID, noTarget); answer.Code != unknown.Code || got != unknown.Body.String() {
+				t.Errorf("%s, GET %s%s, which the caller may not see, is answered %d %s, want the answer of an unknown one, %d %s", when, path, sessionID, answer.Code, got, unknown.Code, unknown.Body.String())
+			}
+		}
+	}
+}
+
 func TestAnAgentWithOnlyASignOfLifeIsInTheListAndTheLookup(t *testing.T) {
 	t.Parallel()
 	const (
@@ -107,10 +128,10 @@ func TestAnAgentWithOnlyASignOfLifeIsInTheListAndTheLookup(t *testing.T) {
 	later := rig.showsSignsOfLife(t, io.Discard)
 	caller := rig.personToken(privIntruder, "INFRA", "PRIV")
 
-	rig.putRegistration(t, stale)
+	rig.putRegistration(t, stale, "INFRA")
 	rig.harness.sessionClock.Advance(session.LiveWindow + time.Minute)
-	rig.putRegistration(t, registered)
-	rig.putRegistration(t, marked)
+	rig.putRegistration(t, registered, "INFRA")
+	rig.putRegistration(t, marked, "INFRA")
 	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), marked, marked, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -190,19 +211,15 @@ func TestAnAgentWithOnlyASignOfLifeIsInTheListAndTheLookup(t *testing.T) {
 	rig.requireListed(t, "to a caller who may not see PRIV", outsider, "", runs, registered, marked, stale)
 	rig.requireListed(t, "to a caller who may see PRIV", caller, "", runs, listless, registered, marked, stale, hidden)
 	rig.requireLookedUp(t, "to a caller who may see PRIV", caller, hidden, "", http.StatusOK)
-	missing := rig.lookUp(t, outsider, noTarget, "")
-	for _, sessionID := range []string{hidden, listless} {
-		answer := rig.lookUp(t, outsider, sessionID, "")
-		if got := strings.ReplaceAll(answer.Body.String(), sessionID, noTarget); answer.Code != http.StatusNotFound || got != missing.Body.String() {
-			t.Errorf("the lookup of %s, which the caller may not see, is answered %d %s, want the answer of an unknown one, %d %s", sessionID, answer.Code, got, missing.Code, missing.Body.String())
-		}
-	}
+	rig.requireToldAsUnknown(t, "while each store can be read", outsider, http.StatusNotFound, http.StatusOK, hidden, listless)
 
 	later.advance(session.LiveWindow + time.Minute)
 	rig.requireListed(t, "once the signs are old", caller, "", registered)
 	rig.requireListed(t, "once the signs are old", caller, unresponsive, runs, listless, registered, marked, stale, hidden)
-	rig.requireLookedUp(t, "once its sign and the read service's record are old", caller, runs, "", http.StatusServiceUnavailable)
-	rig.requireLookedUp(t, "once its sign is old", caller, runs, unresponsive, http.StatusOK)
+	for _, query := range []string{"", unresponsive} {
+		rig.requireLookedUp(t, "once its sign and the read service's record are old", caller, runs, query, http.StatusServiceUnavailable)
+	}
+	rig.requireLookedUp(t, "once the sign of an agent without a list is old", caller, listless, unresponsive, http.StatusOK)
 	later.advance(session.GoneHorizon)
 	rig.requireListed(t, "once the signs have run out", caller, unresponsive, registered, stale)
 	rig.requireLookedUp(t, "once its sign has run out", caller, listless, unresponsive, http.StatusNotFound)
@@ -220,7 +237,7 @@ func TestAListenerWithoutTheRightToListTheSignsAnswersFromTheRegistrationsAndSay
 	logs := &logtest.Buffer{}
 	later := rig.showsSignsOfLife(t, logs)
 	caller := rig.personToken(privIntruder, "INFRA")
-	rig.putRegistration(t, registered)
+	rig.putRegistration(t, registered, "INFRA")
 	rig.putSign(t, native.Presence{SessionID: runs, MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "signed"})
 
 	rig.requireListed(t, "at the first refusal", caller, "", registered)
@@ -240,7 +257,7 @@ func TestSignsOfLifeThatCannotBeReadAnswer503(t *testing.T) {
 	rig := newPrivateRig(t)
 	rig.showsSignsOfLife(t, io.Discard)
 	caller := rig.personToken(privIntruder, "INFRA")
-	rig.putRegistration(t, registered)
+	rig.putRegistration(t, registered, "INFRA")
 	rig.requireListed(t, "while the signs can be read", caller, "", registered)
 	rig.loseSigns(t)
 	answer := rig.call(t, http.MethodGet, caller, "/v1/sessions", "")
@@ -252,15 +269,113 @@ func TestSignsOfLifeThatCannotBeReadAnswer503(t *testing.T) {
 	rig.requireListed(t, "for sessions that are all registered", caller, "?ids="+registered, registered)
 }
 
+func TestAHiddenRegistrationIsToldAsAnUnknownSessionWhileTheSignsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const shown, hidden = "ses_lost_shown", "ses_lost_hidden"
+	rig := newPrivateRig(t)
+	rig.showsSignsOfLife(t, io.Discard)
+	rig.putRegistration(t, shown, "INFRA")
+	rig.putRegistration(t, hidden, "PRIV")
+	rig.makePrivate(t, "PRIV")
+	outsider := rig.namedToken(privIntruder, "INFRA")
+
+	rig.requireToldAsUnknown(t, "while the signs can be read", outsider, http.StatusNotFound, http.StatusOK, hidden)
+	rig.loseSigns(t)
+	rig.requireToldAsUnknown(t, "while the signs cannot be read", outsider, http.StatusServiceUnavailable, http.StatusServiceUnavailable, hidden)
+	rig.requireLookedUp(t, "while the signs cannot be read", outsider, shown, "", http.StatusOK)
+	rig.requireListed(t, "while the signs cannot be read", outsider, "?ids="+shown, shown)
+}
+
+func TestNoAnswerTellsOfAHiddenAgentWhileTheListsOfTheAgentsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const registered, runs = "ses_unplaced_registered", "ses_unplaced_runs"
+	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{"$JS.API.STREAM.MSG.GET." + bus.Stream}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	})
+	rig := newPrivateRigWith(t, privateRigOptions{url: server.URL()})
+	rig.showsSignsOfLife(t, io.Discard)
+	rig.putRegistration(t, registered, "PRIV")
+	rig.putSign(t, native.Presence{SessionID: runs, MachineID: "machine-a", Host: "host-a", Dir: "/secret/dir", Title: "secret plan"})
+	rig.putListEntry(t, runs, "PRIV", nil)
+	rig.makePrivate(t, "PRIV")
+	outsider := rig.namedToken(privIntruder, "INFRA")
+
+	rig.requireToldAsUnknown(t, "while no list can be read", outsider, http.StatusServiceUnavailable, http.StatusServiceUnavailable, registered, runs)
+	for _, query := range []string{"?title=secret", "?title=public", "?dir=/secret", "?dir=/public", "?machine=host-a", "?machine=host-b"} {
+		answer := rig.call(t, http.MethodGet, outsider, "/v1/sessions"+query, "")
+		requireStatus(t, answer, http.StatusServiceUnavailable, "while no list can be read, GET /v1/sessions"+query)
+	}
+}
+
+func TestAnAgentWhoseOwnListCannotBeReadIsHiddenAndKeepsNoOtherFromTheList(t *testing.T) {
+	t.Parallel()
+	const damaged, runs = "ses_damaged_list", "ses_whole_list"
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newPrivateRigWith(t, privateRigOptions{url: reads.URL()})
+	rig.showsSignsOfLife(t, io.Discard)
+	for _, sessionID := range []string{damaged, runs} {
+		rig.putSign(t, native.Presence{SessionID: sessionID, MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "signed"})
+		rig.putListEntry(t, sessionID, "INFRA", nil)
+	}
+	rig.makePrivate(t, "PRIV")
+	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
+	rig.requireListed(t, "while each list can be read", outsider, "", damaged, runs)
+
+	reads.Fail(bustest.LastRead, native.SessionListPrefix+damaged, -1)
+	rig.requireListed(t, "to a caller who may not see PRIV", outsider, "", runs)
+	rig.requireToldAsUnknown(t, "while one list cannot be read", outsider, http.StatusNotFound, http.StatusOK, damaged)
+	rig.requireListed(t, "to a caller who may see PRIV", insider, "", damaged, runs)
+	rig.requireLookedUp(t, "to a caller who may see PRIV", insider, damaged, "", http.StatusOK)
+}
+
+func TestASessionThatStoppedCleanlyIsGoneBesideTheSignOfAKilledProcess(t *testing.T) {
+	t.Parallel()
+	const sessionID, killed, last = "ses_killed_then_stopped", "process-killed", "process-last"
+	rig := newPrivateRig(t)
+	rig.showsSignsOfLife(t, io.Discard)
+	rig.deps.presence = &presenceWriter{client: rig.harness.client, clock: clock.Real(), logger: rig.harness.config.logger, writes: newPresenceWrites(metrics.New())}
+	caller := rig.personToken(privIntruder, "INFRA")
+	for _, instance := range []string{killed, last} {
+		requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", instanceRegistration(t, sessionID, "epoch-1", instance)), http.StatusOK, "the registration of "+instance)
+	}
+	rig.requireLookedUp(t, "while its last process runs", caller, sessionID, "", http.StatusOK)
+	rig.requireListed(t, "while its last process runs", caller, "", sessionID)
+	registered := time.Now().UnixMilli()
+	testwait.Eventually(t, "the clock to pass the killed process's sign", func() bool { return time.Now().UnixMilli() > registered })
+	rig.harness.sessionClock.Advance(time.Minute)
+
+	requireStatus(t, rig.callShared(t, http.MethodDelete, "/v1/sessions/"+sessionID+"?client_instance_id="+last, ""), http.StatusOK, "the clean stop")
+	js, err := jetstream.New(rig.harness.client.Connection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := presence.ReadSession(testwait.Context(t), js, sessionID); err != nil || len(held.Entries) != 1 || held.Entries[0].ClientInstanceID != killed {
+		t.Fatalf("after the clean stop the bucket holds %+v (%v), want the sign of %s alone", held.Entries, err, killed)
+	}
+	rig.requireLookedUp(t, "after the clean stop", caller, sessionID, "", http.StatusNotFound)
+	rig.requireListed(t, "after the clean stop", caller, "")
+	answer := rig.lookUp(t, caller, sessionID, "?include=unresponsive,stopped")
+	requireStatus(t, answer, http.StatusOK, "the lookup of a stopped session")
+	if state := string(decodeSessionInfo(t, answer).State); state != sessionStateStopped {
+		t.Errorf("after the clean stop the lookup says %q, want %q", state, sessionStateStopped)
+	}
+
+	rig.putSign(t, native.Presence{SessionID: sessionID, MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "signed"})
+	rig.requireLookedUp(t, "once it runs on the native path", caller, sessionID, "", http.StatusOK)
+	rig.requireListed(t, "once it runs on the native path", caller, "", sessionID)
+}
+
 func TestAPublishCountsAnAgentWithOnlyASignOfLifeAsRunningUntilTheSignIsOld(t *testing.T) {
 	t.Parallel()
 	const topic, moved, registered, stopped = "notifications.team.moved-agents", "ses_count_moved", "ses_count_registered", "ses_count_stopped"
 	rig := newRecipientRig(t)
 	later := rig.showsSignsOfLife(t, io.Discard)
 	rig.register(t, registered, []string{topic})
-	for _, sessionID := range []string{moved, stopped} {
-		recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: moved, Topics: []string{topic}})
+	rig.putSign(t, native.Presence{SessionID: stopped, MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "stopped since"})
+	rig.clock.Advance(time.Minute)
+	recordKnown(t, rig.known, session.KnownSession{SessionID: stopped, Topics: []string{topic}})
 	testwait.Eventually(t, "the listener to know the topic's three followers", func() bool {
 		return slices.Equal(knownMatchedIDs(rig.known, topic), []string{moved, registered, stopped})
 	})

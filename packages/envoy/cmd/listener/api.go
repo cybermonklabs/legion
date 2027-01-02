@@ -1511,7 +1511,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeListRefilling(w)
 			return
 		}
-		entries, bySign, err := d.signs.join(r.Context(), sessions, hold, query, entries)
+		entries, bySign, err := d.signs.join(r.Context(), hold, query, entries)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

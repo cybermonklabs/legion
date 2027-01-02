@@ -40,10 +40,11 @@ var errNoResults = errors.New("the copy of the stream that answered holds none o
 // ListSessions reads every session that is live or unresponsive at now, in the order of their ids. An
 // error means what it means for ReadSession, and comes with no session.
 //
-// It serves lists of agents alone: Dispatch's two and the listener's. The leader lists the keys, and
-// any copy of the stream that holds what the leader held then may answer for the records, so the list
-// can be a moment behind the leader and a decision about one session takes ReadSession. It makes no
-// consumer, since a right to make one under a free name covers each other reader of the bucket too.
+// It serves lists of agents, Dispatch's two and the listener's, and the listener's count of the agents
+// that run among the followers of a topic. The leader lists the keys, and any copy of the stream that
+// holds what the leader held then may answer for the records, so the list can be a moment behind the
+// leader and a decision about one session takes ReadSession. It makes no consumer, since a right to make
+// one under a free name covers each other reader of the bucket too.
 //
 // ctx alone does not bound it: a caller with a deadline bounds the call from outside, for the reason
 // that ReadSession gives.

@@ -1533,7 +1533,7 @@ func main() {
 
 	var signs *signsOfLife
 	if edge == nil && !cfg.HostListener {
-		signs = &signsOfLife{client: client, clock: clock.Real(), logger: logger}
+		signs = &signsOfLife{client: client, sessions: sessions, known: known, clock: clock.Real(), logger: logger}
 	}
 	ready := &listenerDeps{
 		sides:             sides,

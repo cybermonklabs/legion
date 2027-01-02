@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -35,6 +36,8 @@ var errSignsUnread = errors.New("the listener cannot read now which agents run w
 
 type signsOfLife struct {
 	client     *bus.Client
+	sessions   *session.SessionRegistry
+	known      *session.KnownSessions
 	clock      clock.Clock
 	logger     *logging.Logger
 	every, one signsRight
@@ -68,6 +71,9 @@ func readSigns[T any](ctx context.Context, s *signsOfLife, right *signsRight, bo
 	if right.heldOff(s.clock.Now()) {
 		return held, false, nil
 	}
+	if errors.Is(s.known.Look().Err(), kvwatch.ErrRefilling) {
+		return held, false, errSignsUnread
+	}
 	js, err := jetstream.New(s.client.Connection())
 	if err != nil {
 		return held, false, err
@@ -98,6 +104,20 @@ func registrationCounts(entry session.SessionEntry, state, sign session.State) b
 	return !entry.ServedElsewhere() && (state == session.Live || state == session.Unresponsive && sign != session.Live)
 }
 
+func registrationAnswers(hold *privateHold, sessionID string, entry session.SessionEntry, state, sign session.State) bool {
+	return registrationCounts(entry, state, sign) && hold.unseen(sessionID, entryScope(entry)) == nil
+}
+
+func (s *signsOfLife) sinceStop(sign presence.SessionPresence) presence.SessionPresence {
+	if entry, _ := s.sessions.Lookup(sign.SessionID); weighsEntry(entry) {
+		return sign
+	}
+	record, _ := s.known.Get(sign.SessionID)
+	stopped := time.UnixMilli(record.LastSeen)
+	sign.Entries = slices.DeleteFunc(sign.Entries, func(process presence.PresenceEntry) bool { return process.StoredAt.Before(stopped) })
+	return sign
+}
+
 func (s *signsOfLife) reading(ids []string) (*signsRight, func(context.Context, jetstream.JetStream) ([]presence.SessionPresence, error)) {
 	if ids == nil || len(ids) > listenerwire.MaxSessionQueryIDs {
 		return &s.every, func(ctx context.Context, js jetstream.JetStream) ([]presence.SessionPresence, error) {
@@ -123,20 +143,20 @@ func (s *signsOfLife) running(ctx context.Context, ids []string) (count int, kno
 	}
 	slices.Sort(ids)
 	for _, sign := range signs {
-		if _, asked := slices.BinarySearch(ids, sign.SessionID); asked && sign.StateAt(now) == session.Live {
+		if _, asked := slices.BinarySearch(ids, sign.SessionID); asked && s.sinceStop(sign).StateAt(now) == session.Live {
 			count++
 		}
 	}
 	return count, true
 }
 
-func (s *signsOfLife) join(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, query listenerwire.SessionsQuery, entries []session.ListEntry) ([]session.ListEntry, map[string]bool, error) {
+func (s *signsOfLife) join(ctx context.Context, hold *privateHold, query listenerwire.SessionsQuery, entries []session.ListEntry) ([]session.ListEntry, map[string]bool, error) {
 	if s == nil {
 		return entries, nil, nil
 	}
 	ids := slices.DeleteFunc(slices.Clone(query.IDs), func(id string) bool {
-		entry, state := sessions.Lookup(id)
-		return !native.ValidNativeSessionID(id) || registrationCounts(entry, state, session.Live)
+		entry, state := s.sessions.Lookup(id)
+		return !native.ValidNativeSessionID(id) || registrationAnswers(hold, id, entry, state, session.Live)
 	})
 	if query.IDs != nil && len(ids) == 0 {
 		return entries, nil, nil
@@ -148,19 +168,19 @@ func (s *signsOfLife) join(ctx context.Context, sessions *session.SessionRegistr
 	}
 	now, bySign, rows := s.clock.Now(), map[string]bool{}, []session.ListEntry(nil)
 	for _, sign := range signs {
+		sign = s.sinceStop(sign)
 		state := sign.StateAt(now)
-		entry, registered := sessions.Lookup(sign.SessionID)
+		entry, registered := s.sessions.Lookup(sign.SessionID)
 		if state == session.Gone || registrationCounts(entry, registered, state) {
 			continue
 		}
 		bySign[sign.SessionID] = true
-		row := session.ListEntry{SessionID: sign.SessionID, SessionEntry: signEntry(sign), State: state}
-		if (state == session.Live || query.IncludeUnresponsive) && sessionNamed(query, row) && sessionSelected(query, row) {
-			rows = append(rows, row)
+		if state == session.Live || query.IncludeUnresponsive {
+			rows = append(rows, session.ListEntry{SessionID: sign.SessionID, SessionEntry: signEntry(sign), State: state})
 		}
 	}
 	if hold.mayHide() {
-		if err := s.placeEach(ctx, rows); err != nil {
+		if rows, err = s.placeEach(ctx, rows, ids); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -170,18 +190,24 @@ func (s *signsOfLife) join(ctx context.Context, sessions *session.SessionRegistr
 	return entries, bySign, nil
 }
 
-func (s *signsOfLife) placeEach(ctx context.Context, rows []session.ListEntry) error {
+func (s *signsOfLife) placeEach(ctx context.Context, rows []session.ListEntry, asked []string) ([]session.ListEntry, error) {
+	read := rows
+	for _, id := range asked {
+		if !slices.ContainsFunc(rows, func(row session.ListEntry) bool { return row.SessionID == id }) {
+			read = append(read, session.ListEntry{SessionID: id})
+		}
+	}
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
 	reads, ctx := errgroup.WithContext(ctx)
 	reads.SetLimit(listProbeConcurrency)
-	for i := range rows {
+	for i := range read {
 		reads.Go(func() error {
-			_, err := s.place(ctx, rows[i].SessionID, &rows[i].SessionEntry)
+			_, err := s.place(ctx, read[i].SessionID, &read[i].SessionEntry)
 			return err
 		})
 	}
-	return reads.Wait()
+	return read[:len(rows)], reads.Wait()
 }
 
 func (s *signsOfLife) place(ctx context.Context, sessionID string, entry *session.SessionEntry) (*loggedEntry, error) {
@@ -195,7 +221,7 @@ func (s *signsOfLife) place(ctx context.Context, sessionID string, entry *sessio
 	}
 	if err != nil {
 		s.logger.Warn("listener could not read which projects an agent's list names", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		if errors.Is(err, errMalformedSessionList) {
+		if errors.Is(err, errMalformedSessionList) || errors.Is(err, bus.ErrUnreadableSubject) {
 			return nil, nil
 		}
 		return nil, errSignsUnread
@@ -207,7 +233,7 @@ func (s *signsOfLife) place(ctx context.Context, sessionID string, entry *sessio
 
 func (s *signsOfLife) lookup(ctx context.Context, hold *privateHold, sessionID string, found session.SessionEntry, state session.State, err error, accept func(session.State) bool) (session.SessionEntry, session.State, []string, error) {
 	if s == nil || err != nil && !errors.Is(err, nats.ErrKeyNotFound) ||
-		!native.ValidNativeSessionID(sessionID) || registrationCounts(found, state, session.Live) {
+		!native.ValidNativeSessionID(sessionID) || registrationAnswers(hold, sessionID, found, state, session.Live) {
 		return found, state, nil, err
 	}
 	held, known, readErr := readSigns(ctx, s, &s.one, sendSessionReadTimeout, func(ctx context.Context, js jetstream.JetStream) (heardPresence, error) {
@@ -216,9 +242,13 @@ func (s *signsOfLife) lookup(ctx context.Context, hold *privateHold, sessionID s
 	if readErr != nil {
 		return session.SessionEntry{}, session.Gone, nil, readErr
 	}
+	if !known {
+		return found, state, nil, err
+	}
 	now := s.clock.Now()
+	held.SessionPresence = s.sinceStop(held.SessionPresence)
 	sign := held.StateAt(now)
-	if !known || registrationCounts(found, state, sign) {
+	if registrationAnswers(hold, sessionID, found, state, sign) {
 		return found, state, nil, err
 	}
 	var entry session.SessionEntry
@@ -231,17 +261,19 @@ func (s *signsOfLife) lookup(ctx context.Context, hold *privateHold, sessionID s
 	switch {
 	case readErr != nil:
 		return session.SessionEntry{}, session.Gone, nil, readErr
+	case registrationCounts(found, state, sign):
+		return found, state, nil, err
+	case sign != session.Live && last != nil && last.Kind() != listentry.MoveEnd && !held.service.AbsenceKnown(now) && hold.unseen(sessionID, entryScope(entry)) == nil:
+		if held.serviceErr != nil {
+			s.logger.Warn("listener could not read whether the service that hears the sessions runs", slog.String("error", held.serviceErr.Error()))
+		}
+		return session.SessionEntry{}, session.Gone, nil, errRecipientAbsenceUnknown
 	case accept(sign):
 		topics := []string{}
 		if last != nil {
 			topics = append(topics, last.List.Topics...)
 		}
 		return entry, sign, topics, nil
-	case last != nil && last.Kind() != listentry.MoveEnd && !held.service.AbsenceKnown(now) && hold.unseen(sessionID, entryScope(entry)) == nil:
-		if held.serviceErr != nil {
-			s.logger.Warn("listener could not read whether the service that hears the sessions runs", slog.String("error", held.serviceErr.Error()))
-		}
-		return session.SessionEntry{}, session.Gone, nil, errRecipientAbsenceUnknown
 	case sign != session.Gone:
 		return entry, sign, nil, nats.ErrKeyNotFound
 	}

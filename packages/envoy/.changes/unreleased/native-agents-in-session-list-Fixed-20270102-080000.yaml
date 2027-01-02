@@ -3,8 +3,8 @@ body: |-
   `GET /v1/sessions` and `GET /v1/registry/<id>` also show an agent on the native path, which registers
   at no listener: they read its presence record. The fields are those of a registered session. In the
   list its `topics` are empty, and the lookup gives the topics that it follows.
-  A session with a registration too is listed once. A caller who may not see an agent's projects does
-  not see the agent.
+  A session with a registration too is listed once. A record that a killed process left does not count
+  once the session has stopped. A caller who may not see an agent's projects does not see the agent.
   While the presence records cannot be read, both routes answer 503. The lookup also answers 503 for an
   agent on the native path that has no fresh record while the read service was away.
   A publish counts such an agent in `recipients_connected` too, and leaves that number out while it

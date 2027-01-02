@@ -5671,13 +5671,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The record of a move counts before that entry, because a move that runs or has just ended can be newer than the last list.
   Where the listener remembers that a session came back, it reads the record again first: the session can have moved once more through another listener, and a hand-off would then bring the message twice.
   The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader.
-  The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it: they find a session on the native path by its presence record (`signsOfLife`).
-  A registration counts before that record, unless it is marked as served on the other path, or is past the live window while the record is not.
-  Where the presence records cannot be read, both routes answer 503, since a short list would say that the agents are gone.
-  Where the listener's login may not list the records, the list has the registrations alone, and one ERROR line says so.
-  The NATS client learns of such a refusal only when the time of the read is up, so the listener asks again a minute later and not at each request.
-  A missing or old record says that the session stopped only if the read service was there to hear it (`presence.ServiceRecord.AbsenceKnown`).
-  So while that is not known, the lookup of a session that the log places on the native path answers 503, and the list leaves the session out once its record is past the live window.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
   The projects that decide who may reach the session come from the entry, and a session that the sender may not see is answered as one that does not exist.
   For that session the listener asks the same stores as for an id that nobody has, and answers "try again" wherever it would for that id.
@@ -5692,6 +5685,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The same holds for an old or missing presence while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`), since every session at work has an old presence once that service has stopped.
   The shared consumer then wakes the session at once: a wait would send back each message for each session on the native path for as long as the service is away.
   A host's listener may not read presences, since its user is that of the host's sessions, so it always answers by these rules for a presence that cannot be read.
+
+- The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask `nativeRecipients`: they find a session on the native path by its presence record (`signsOfLife`).
+  A registration counts before that record, unless it is marked as served on the other path, or is past the live window while the record is not.
+  A record from before the session's last clean stop does not count: a stop removes the record of the process that stops alone, and a process that was killed leaves its own.
+  The known-session record holds the time of that stop.
+  Where the presence records cannot be read, or the listener's copy of the known-session records fills again, both routes answer 503, since a short list would say that the agents are gone.
+  Where the listener's login may not list the records, the list has the registrations alone, and one ERROR line says so.
+  The NATS client learns of such a refusal only when the time of the read is up, so the listener asks again a minute later and not at each request.
+  A missing or old record says that the session stopped only if the read service was there to hear it (`presence.ServiceRecord.AbsenceKnown`).
+  So while that is not known, the lookup of a session that the log places on the native path answers 503, and the list leaves the session out once its record is past the live window.
+  A session that the caller may not see is answered as one that does not exist, also while a store cannot be read, so the listener reads the same stores for both.
+  It therefore reads the last list entry of each id that the caller names, and that of each agent before the filters of the query apply.
+  An agent whose own entry alone cannot be read is hidden from each caller from whom some project is hidden, and keeps no other agent from the list.
 
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
