@@ -2880,16 +2880,19 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	directArtifact := r.uploadSuppliedPlan(direct, planText(direct))
 	r.createProject(rigHiddenProject, "The rig's second private project")
 	hiddenIssue := r.createIssue(rigHiddenProject, "An issue of a private project the public reader's grant leaves out", "")
-	conn, err := pgx.Connect(ctx, r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
+	setVisibility := func(visibility string, projects ...string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, r.dispatch.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err := conn.Exec(ctx, `update projects set visibility = $1 where key = any($2)`, visibility, projects)
+		closeErr := conn.Close(ctx)
+		if err != nil || closeErr != nil || updated.RowsAffected() != int64(len(projects)) {
+			t.Fatalf("set the projects %v %s: %v %v", projects, visibility, err, closeErr)
+		}
 	}
-	private := []string{rigP, rigHiddenProject}
-	updated, err := conn.Exec(ctx, `update projects set visibility = 'private' where key = any($1)`, private)
-	closeErr := conn.Close(ctx)
-	if err != nil || closeErr != nil || updated.RowsAffected() != int64(len(private)) {
-		t.Fatalf("set the isolated issuer project and the second private project private: %v %v", err, closeErr)
-	}
+	setVisibility("private", rigP, rigHiddenProject)
 	architect := r.registeredRole("supplied-plan-architect")
 	worker := r.registeredRole("supplied-plan-worker")
 	reviewer := r.registeredRole("supplied-plan-reviewer")
@@ -3384,7 +3387,31 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		t.Fatalf("read the direct issue's review start: %v", err)
 	}
 	directReviewReceipt := reviewed(direct, view.Attempts[second], directReviewBinding)
+	recordScratchProtectedMergesIn(t, r.dispatch.database, rigDeliveryRepository, rigDeliveryRepositoryID,
+		scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: direct})
 	closes := map[string]dispatch.CloseRecord{}
+	for _, key := range []string{issue, direct} {
+		row, err := writer.IssueRow(ctx, key)
+		if err != nil {
+			t.Fatalf("read %s before its close: %v", key, err)
+		}
+		closed, err := writer.RequestClose(ctx, key, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: row.LastSeq})
+		if err != nil || closed.Outcome != "closed" {
+			state, stateErr := writer.ReadCloseState(ctx, key)
+			t.Fatalf("the daemon's verified close of %s answered %+v (%v); its close state is %+v (%v)", key, closed, err, state, stateErr)
+		}
+		state, err := writer.ReadCloseState(ctx, key)
+		if err != nil || state.State != "closed" || state.Disposition != "verified" {
+			t.Fatalf("the close state of %s is %+v, want closed verified: %v", key, state, err)
+		}
+		closes[key] = closed
+	}
+	for _, refused := range []string{r.url + "/api/v2/issues/" + issue, documentURL(artifact)} {
+		if status := readSuppliedPlanProof(t, public, refused, nil); status != http.StatusNotFound {
+			t.Fatalf("the public-scope reader could read %s of the private project %s: status %d", refused, rigP, status)
+		}
+	}
+	setVisibility("public", rigP)
 	senderReads, publicReads := map[string]map[string][]byte{}, map[string]map[string][]byte{}
 	for _, arm := range []suppliedPlanWitness{sealed, directWitness} {
 		sender := r.captureSuppliedPlan("the authenticated reader", reader, arm)
