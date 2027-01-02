@@ -21,7 +21,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { useTableAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
-  type ForecastTimelineReads,
+  type ForecastQueryResults,
   type MilestoneForecast,
   useMilestoneForecasts,
   useMinute,
@@ -116,15 +116,15 @@ function ForecastReader({
   milestones,
   now,
   onForecast,
-  timelineReads,
+  reads,
 }: {
   issue: string;
   milestones: readonly MilestoneRead[];
   now: number;
   onForecast: (issue: string, forecasts: Forecasts) => void;
-  timelineReads: ForecastTimelineReads;
+  reads: ForecastQueryResults;
 }): ReactNode {
-  const forecasts = useMilestoneForecasts(issue, milestones, now, undefined, timelineReads);
+  const forecasts = useMilestoneForecasts(issue, milestones, now, undefined, reads);
   useEffect(() => onForecast(issue, forecasts), [forecasts, issue, onForecast]);
   return null;
 }
@@ -178,22 +178,23 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
       return { ...options, queryFn: inTurn(options.queryFn) };
     }),
   });
-  const timelines = useMemo(() => {
-    const reads = new Map<string, (typeof timelineReads)[number] | undefined>(
+  const reads = useMemo(() => {
+    const milestones = new Map(keys.map((key, at) => [key, milestoneReads[at]]));
+    const timelines = new Map<string, (typeof timelineReads)[number] | undefined>(
       timelineKeys.map((key, at) => [key, timelineReads[at]])
     );
-    keys.forEach((key, at) => {
-      if (milestoneReads[at]?.isPending !== false) reads.set(key, undefined);
-    });
-    return reads;
+    for (const [key, read] of milestones) {
+      if (read?.isPending !== false) timelines.set(key, undefined);
+    }
+    return { milestones, timelines };
   }, [keys, milestoneReads, timelineKeys, timelineReads]);
   const milestones = useMemo(() => {
     return new Map(
-      keys.map((key, at) => [
+      keys.map((key) => [
         key,
         issueMilestonesOf(
-          milestoneReads[at],
-          timelines.get(key),
+          reads.milestones.get(key),
+          reads.timelines.get(key),
           now,
           clock,
           reader,
@@ -202,7 +203,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
         ),
       ])
     );
-  }, [clock, days, forecasts, keys, milestoneReads, now, reader, timelines]);
+  }, [clock, days, forecasts, keys, now, reader, reads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -317,8 +318,8 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
   const visibleColumns = table.getVisibleLeafColumns().length;
   return (
     <section aria-label="Priority issues" className="space-y-3">
-      {keys.map((key, index) => {
-        const read = milestoneReads[index];
+      {keys.map((key) => {
+        const read = reads.milestones.get(key);
         if (read?.isError !== false || !read.data?.length) return null;
         return (
           <ForecastReader
@@ -327,7 +328,7 @@ function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
             milestones={read.data}
             now={now}
             onForecast={onForecast}
-            timelineReads={timelines}
+            reads={reads}
           />
         );
       })}

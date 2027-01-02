@@ -8,7 +8,7 @@ export {
   waitedAsks,
 } from "./milestone-asks";
 export {
-  type ForecastTimelineReads,
+  type ForecastQueryResults,
   type MilestoneForecast,
   milestoneForecastWords,
   useMilestoneForecasts,

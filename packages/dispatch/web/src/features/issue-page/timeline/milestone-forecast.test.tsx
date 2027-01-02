@@ -648,15 +648,9 @@ test("forecasts observe a timeline the priority table reads and preserve its ret
       retry: 1,
       retryDelay: 0,
     });
-    const tableTimelines = new Map([[CORE, timeline]]);
-    const ownForecast = useMilestoneForecasts(CORE, [own], TIMELINE_NOW, undefined, tableTimelines);
-    const linkedForecast = useMilestoneForecasts(
-      "OPS-1",
-      [linked],
-      TIMELINE_NOW,
-      undefined,
-      tableTimelines
-    );
+    const reads = { timelines: new Map([[CORE, timeline]]), milestones: new Map() };
+    const ownForecast = useMilestoneForecasts(CORE, [own], TIMELINE_NOW, undefined, reads);
+    const linkedForecast = useMilestoneForecasts("OPS-1", [linked], TIMELINE_NOW, undefined, reads);
     return (
       <>
         <output>{milestoneForecastWords(ownForecast.get("deliver"), "UTC")}</output>
@@ -679,6 +673,54 @@ test("forecasts observe a timeline the priority table reads and preserve its ret
       expect(view.getAllByText("At the speed so far: Tue 24 Nov")).toHaveLength(2)
     );
     expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("a linked forecast preserves the priority table's milestone read retry on mount", async () => {
+  const client = new QueryClient();
+  const key = "OPS-1";
+  const linked = forecastMilestone({
+    waits_for: { ...forecastMilestone().waits_for, milestones: [`${key}/deliver`] },
+  });
+  const read = spyOn(api, "getIssueMilestones")
+    .mockRejectedValueOnce(new Error("temporarily unavailable"))
+    .mockResolvedValue([forecastMilestone({ tasks: ["finish"] })]);
+  client.setQueryData(issueTimelineQuery(key).queryKey, work(key, 2));
+
+  function Forecast({ roster }: { roster: ReturnType<typeof useRoster> }) {
+    const reads = { timelines: new Map(), milestones: new Map([[key, roster]]) };
+    const forecast = useMilestoneForecasts(CORE, [linked], TIMELINE_NOW, undefined, reads).get(
+      "deliver"
+    );
+    return <output>{milestoneForecastWords(forecast, "UTC")}</output>;
+  }
+  function useRoster() {
+    return useQuery({ ...issueMilestonesQuery(key), retry: 1, retryDelay: 0 });
+  }
+  function Page() {
+    const roster = useRoster();
+    return (
+      <>
+        <Forecast roster={roster} />
+        <output>
+          {roster.isError ? "Could not read milestones" : roster.data && "Milestones read"}
+        </output>
+      </>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Page />
+    </QueryClientProvider>
+  );
+  try {
+    expect(await view.findByText("Milestones read")).toBeDefined();
+    expect(await view.findByText("At the speed so far: Tue 24 Nov")).toBeDefined();
+    expect(read.mock.calls.map(([issue]) => issue)).toEqual([key, key]);
   } finally {
     view.unmount();
     client.clear();
