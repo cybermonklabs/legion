@@ -1,5 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import { memo, type ReactNode } from "react";
-import type { DisplayTree } from "../../api/types";
 import { usePaintMark } from "../../components/list/paint-mark";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";

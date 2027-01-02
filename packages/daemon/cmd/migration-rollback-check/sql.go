@@ -183,10 +183,11 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, name
 		}
 		// settled names the added columns with a CHECK that, after an earlier refused statement, take
 		// this statement's finding: each one but a column with a CHECK the evaluator decides is false.
-		// Their undecided CHECKs need no refusal of their own.
+		// A statement refused for another reason names them in its refusal. In one that is not, or that
+		// refuses only for what shadowOf finds, their undecided CHECKs need no refusal of their own.
 		var settled []string
 		settledColumns := make(map[column]bool)
-		if (refusal == nil || onlyShadow) && unsettled != "" {
+		if unsettled != "" {
 			falseFor := make(map[column]bool)
 			for _, change := range changes {
 				if change.evaluated != (column{}) && !change.undecided {
@@ -200,8 +201,8 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, name
 				}
 			}
 		}
-		settle := len(settled) > 0
-		if settle {
+		settle := refusal == nil && len(settled) > 0
+		if settle || onlyShadow {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
 		domains := domainTypes(stmt)
@@ -220,16 +221,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, name
 		if refusal == nil && len(part.indexes) == 0 && !settle && !ownFinding {
 			continue
 		}
-		start := int(statement.GetStmtLocation())
-		end := start + int(statement.GetStmtLen())
-		if end <= start || end > len(sql) {
-			end = len(sql)
-		}
-		if end < len(sql) && sql[end] == ';' {
-			end++
-		}
-		// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
-		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
+		text := statementText(sql, statement)
 		finding := statementFinding(stmt, text)
 		for i := first; i < len(result.changes); i++ {
 			if result.changes[i].statementFinding {
@@ -248,18 +240,17 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, name
 		}
 		if settle {
 			risk := fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(settled, ", "), unsettled)
-			if onlyShadow {
-				refusal = fmt.Errorf("%w; the statement also %s", refusal, risk)
-			} else {
-				if domains != "" {
-					risk += "; the statement also " + domains
-				}
-				result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding, risk: risk})
+			if domains != "" {
+				risk += "; the statement also " + domains
 			}
+			result.changes = append(result.changes, columnChange{column: column{relation: checks[0].column.relation}, finding: finding, risk: risk})
 		}
 		if refusal != nil {
 			if domains != "" && unrecordable == "" {
 				refusal = fmt.Errorf("%w; the statement also %s", refusal, domains)
+			}
+			if len(settled) > 0 && unrecordable == "" {
+				refusal = fmt.Errorf("%w; the statement also adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", refusal, strings.Join(settled, ", "), unsettled)
 			}
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
@@ -320,6 +311,20 @@ func ownTemporary(stmt *pgquery.Node, changes []columnChange, temporary map[stri
 			mark(&changes[0])
 		}
 	}
+}
+
+// statementText returns a statement's exact text in its migration, with its semicolon.
+func statementText(sql string, statement *pgquery.RawStmt) string {
+	start := int(statement.GetStmtLocation())
+	end := start + int(statement.GetStmtLen())
+	if end <= start || end > len(sql) {
+		end = len(sql)
+	}
+	if end < len(sql) && sql[end] == ';' {
+		end++
+	}
+	// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
+	return strings.Trim(sql[start:end], " \t\n\r\f\v")
 }
 
 // addedCheck is a column that an ALTER TABLE adds with a CHECK constraint, and the column's type

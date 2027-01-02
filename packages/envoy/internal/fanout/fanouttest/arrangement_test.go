@@ -14,6 +14,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestSetSubjectNamesTheSetInTheTokenThatTellsWhoseMailItIs(t *testing.T) {
@@ -57,7 +58,7 @@ func TestTheNamesOfASetsSessionsAndSoTheirSlicesStayFixed(t *testing.T) {
 	for _, a := range Arrangements {
 		sets[a.Name] = a.Sets
 	}
-	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-15m-one-set": 1, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
+	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-15m-one-set": 1, "busiest-1h": 10, "before-return-4h": 10, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
 		t.Errorf("the arrangements have the sets %v, want %v", sets, want)
 	}
 }
@@ -71,6 +72,23 @@ func TestTheWindowAsOneSetIsTheTenSetsWindowWithItsOwnBars(t *testing.T) {
 	want.Name, want.Sets, want.ReadBar, want.JudgeQuiet, want.OldBlocks = "busiest-15m-one-set", 1, 0, true, true
 	if one, err := ArrangementOf(want.Name); err != nil || one != want {
 		t.Errorf("the window as one set is %+v, %v; want %+v", one, err, want)
+	}
+}
+
+func TestTheBusiestHourIsHeldToItsTimesAndTheHoursBeforeTheReturnSayWhyTheyAreNot(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		span time.Duration
+		bars Bars
+		away bool
+	}{{"busiest-1h", time.Hour, CopyBars, false}, {"before-return-4h", 4 * time.Hour, NoBars, true}} {
+		a, err := ArrangementOf(c.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.away || a.Away != c.away || a.JudgeQuiet == c.away {
+			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and with its sessions away, a reason for no time bar and its quiet copies not judged: %v", c.name, a, c.span, c.bars, c.away)
+		}
 	}
 }
 
@@ -232,6 +250,54 @@ func TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad
 				t.Errorf("left out: %+v, want %+v", w.EndedBefore, want)
 			}
 		})
+	}
+}
+
+const issueTopic = "notifications.dispatch.issue."
+
+func listAt(at time.Duration, session, kind string, topics ...string) ReplayRecord {
+	return ReplayRecord{List: &ReplayList{Time: stageDay.Add(at), Session: session, Kind: kind, Topics: append([]string{}, topics...)}}
+}
+
+func messageAt(seq uint64, at time.Duration, subject string, to ...int32) ReplayRecord {
+	return ReplayRecord{Message: &ReplayMessage{Seq: seq, Time: stageDay.Add(at), Subject: subject, DataBytes: 40, HeaderNames: []string{native.HeaderNatsMsgID}, To: append([]int32{}, to...)}}
+}
+
+func TestALoadWhoseSessionsAreAwayIsOwedByTheListsAtItsStart(t *testing.T) {
+	records := []ReplayRecord{
+		listAt(0, "stays", ListKind, issueTopic+"DEMO.>"), listAt(0, "changes", ListKind, issueTopic+"DEMO.DEMO-1.>"), listAt(0, "ends", ListKind, issueTopic+"DEMO.>"),
+		listAt(0, "returns", ListKind, issueTopic+"RETURN.>"), listAt(30*time.Minute, "returns", OwnEndKind),
+		messageAt(1, 61*time.Minute, issueTopic+"DEMO-1.comment.created", 1),
+		listAt(62*time.Minute, "changes", ListKind, issueTopic+"OTHER.>"), listAt(62*time.Minute, "ends", OwnEndKind), listAt(62*time.Minute, "comes", ListKind, issueTopic+"DEMO.>"), listAt(62*time.Minute, "returns", ListKind, issueTopic+"RETURN.>"),
+		messageAt(2, 63*time.Minute, issueTopic+"DEMO.DEMO-1.comment.created", 0, 3),
+		messageAt(3, 64*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 1),
+		messageAt(4, 65*time.Minute, "notifications.agent.ends", 2),
+		messageAt(5, 66*time.Minute, "notifications.agent.comes", 3),
+		messageAt(6, 67*time.Minute, "notifications.agent.returns", 4),
+	}
+	a := Arrangement{Name: "test", From: time.Hour, Span: time.Hour, Sets: 2, Paced: true, NoConditions: true, Away: true}
+	w, err := ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes", "returns"}, records...), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var to [][]int32
+	for _, r := range w.Records {
+		if r.List != nil {
+			t.Fatalf("the load holds the list %+v, which nobody writes while the sessions are away", r.List)
+		}
+		if to = append(to, r.Message.To); len(r.Rested) != len(r.Message.To) || len(r.Omitted) != len(r.Message.To) {
+			t.Errorf("message %d is for %d sessions and says of %d whether they rested", r.Message.Seq, len(r.Message.To), len(r.Rested))
+		}
+	}
+	if want := [][]int32{{1}, {0, 1, 2}, nil, {2}, nil, nil}; !slices.EqualFunc(to, want, slices.Equal[[]int32]) {
+		t.Errorf("the messages are for %v, want %v: by the three lists at the start, and mail to a session itself where it has one", to, want)
+	}
+	if want := (Away{At: stageDay.Add(time.Hour), LeftOut: 8, DayCopies: 14}); w.Away != want || len(w.Standing) != 3 || w.Lists != 0 {
+		t.Errorf("beside the day: %+v with %d lists at the start and %d later ones, want %+v with 3 and none", w.Away, len(w.Standing), w.Lists, want)
+	}
+	a.Away = false
+	if w, err = ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes", "returns"}, records...), a); err != nil || w.Lists != 4 || w.Away != (Away{}) || !slices.Equal(w.Records[len(w.Records)-1].Message.To, []int32{4}) {
+		t.Errorf("with its sessions there: %v, %+v; want the day's own four lists and recipients", err, w)
 	}
 }
 

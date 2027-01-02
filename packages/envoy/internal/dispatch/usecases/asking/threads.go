@@ -227,8 +227,8 @@ type Completing struct {
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.
 	OfOne bool
-	// Routed asks for the Routes of the asks' issues.
-	Routed bool
+	// Routed are the routes of the asks' issues whose holders the Routes of the answer know.
+	Routed []string
 	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
 	At    func(index int) string
 	Trees bool
@@ -237,7 +237,7 @@ type Completing struct {
 func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
 	completing.At = func(int) string { return "" }
-	routed := false
+	var routed []string
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
 		places := make([]string, len(threads.Replies.All))
 		for index, id := range threads.ids {
@@ -251,11 +251,15 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Comp
 		completing.At = func(index int) string { return places[index] }
 	} else if !past {
 		for _, history := range threads.of {
-			routed = routed || history.Route != nil
+			if history.Route != nil {
+				routed = append(routed, *history.Route)
+			}
 		}
 	}
 	complete := func(withoutRoutes bool) error {
-		completing.Routed = routed && !withoutRoutes
+		if completing.Routed = routed; withoutRoutes {
+			completing.Routed = nil
+		}
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
 	}
