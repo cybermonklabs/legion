@@ -14,9 +14,21 @@ go_test(
     data = glob(
         ["testdata/**"],
         allow_empty = True,
-    ) + API_DATA + ["//packages/contracts:fixtures/agent-stream-stop.json"],  # keep
+    ) + API_DATA + [
+        "//packages/contracts:fixtures/agent-stream-stop.json",
+        "//packages/envoy/cmd/listener",
+    ],  # keep
     deadline = 300,  # keep
-    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -115,6 +127,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",

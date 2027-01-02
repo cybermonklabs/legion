@@ -8,14 +8,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func sightMadeAt(response *httptest.ResponseRecorder, path ...string) string {
@@ -269,6 +273,40 @@ func (w *sightWalk) documents(writer sightCaller) {
 	w.reset()
 }
 
+const (
+	sightGitHubUnsubscribe        = "/api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe"
+	sightGitHubUnsubscribeMissing = "GitHub unsubscribe for a missing session"
+)
+
+func (w *sightWalk) githubUnsubscribe() {
+	w.t.Helper()
+	listener := w.tour.Listener
+	listener.Mu.Lock()
+	if listener.StoppedSessions == nil {
+		listener.StoppedSessions = make(map[string]listenerwire.StoppedSessionInfo)
+	}
+	listener.StoppedSessions[sightVisibleIssueFollower] = listenerwire.StoppedSessionInfo{
+		SessionID: sightVisibleIssueFollower, State: envoy.StateStopped, LastSeen: time.Now().UnixMilli(),
+	}
+	listener.Mu.Unlock()
+
+	on := "/api/v2/issues/" + w.routed.visible.Key + "/subscribers/"
+	write := sightWrite{
+		step: "GitHub unsubscribe for a known session", method: http.MethodPost, pattern: sightGitHubUnsubscribe,
+		path: on + sightVisibleIssueFollower + "/github-unsubscribe",
+		twin: on + sightNobodysFollower + "/github-unsubscribe",
+		body: map[string]any{"topics": []string{"notifications.github.acme.visible.pr.70.>"}},
+	}
+	visible := w.try(w.member, "", write)
+	hidden := w.try(w.outsider, "", write)
+	apitest.WantAccess(w.t, "GitHub unsubscribe for a hidden session", hidden, http.StatusNotFound, apicode.SubscriberNotFound)
+
+	write.step, write.path, write.twin = sightGitHubUnsubscribeMissing, write.twin, ""
+	missing := w.try(w.member, "", write)
+	apitest.WantAccess(w.t, write.step, missing, http.StatusNotFound, apicode.SubscriberNotFound)
+	apitest.RequireTaken(w.t, "GitHub unsubscribe for a visible session", visible, http.StatusAccepted)
+}
+
 func (w *sightWalk) walkDocuments() {
 	w.t.Helper()
 	w.reset()
@@ -280,6 +318,7 @@ func (w *sightWalk) walkDocuments() {
 	for _, reader := range w.some(w.nobodysDaemon) {
 		w.observed(reader)
 	}
+	w.githubUnsubscribe()
 }
 
 func (w *sightWalk) observed(reader sightCaller) {

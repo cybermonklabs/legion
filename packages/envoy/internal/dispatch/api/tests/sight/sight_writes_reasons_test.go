@@ -92,6 +92,7 @@ var sightWriteReasons = map[string]string{
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                         "every caller is refused here: the project's proven daemon alone writes it",
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                         "every caller is refused here: the project's proven daemon alone writes it",
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":                   "whether the session that the call names stopped following",
+	"POST " + sightGitHubUnsubscribe:                                         "the GitHub pull request topics that the request already named",
 	"DELETE /api/v2/machine-logins/{id}":                                     "the secrets broker's answer to the caller's own name, relayed as it comes; TestSignInRoutesNameTheCallerNeverTheBrowser holds that name",
 	"POST /api/v2/markdown-file-round-trips":                                 "the text that the call sent, in another form",
 	"POST /api/v2/markdown-round-trips":                                      "the text that the call sent, in another form",
@@ -165,6 +166,7 @@ var sightWriteReasons = map[string]string{
 
 var sightRefusedSteps = map[string]string{
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id} a hidden agent's end on the visible issue": "the hidden agent does not follow the visible issue; it has to be refused as a session that nobody holds is",
+	"POST " + sightGitHubUnsubscribe + " " + sightGitHubUnsubscribeMissing:                           "the listener knows no session of that name",
 	"POST /api/v1/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
@@ -314,6 +316,7 @@ var sightWriteParts = map[string]int{
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                         3,
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                         3,
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":                   3,
+	"POST " + sightGitHubUnsubscribe:                                         3,
 	"DELETE /api/v2/machine-logins/{id}":                                     12,
 	"POST /api/v2/markdown-file-round-trips":                                 12,
 	"POST /api/v2/markdown-round-trips":                                      12,
