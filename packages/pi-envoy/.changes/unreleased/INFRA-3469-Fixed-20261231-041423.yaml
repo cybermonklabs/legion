@@ -8,7 +8,9 @@ body: |-
   JSON is re-encoded or a value is trimmed. For example, Dispatch trims an `artifact --name-file`
   name and the query value from `issues --parent-file` after it receives them. Before, the
   command read the whole input first, so `--body-file /dev/zero` read until memory ran out.
-  `artifact --path` and `--image` keep their own bounds.
+  `artifact --path` and `--image` keep their own bounds. `report --body-file` and
+  `declare-wait --body-file` read at most 1,048,576 bytes too; their refusal names `--body-file`
+  on stderr and exits 2 before the command contacts the launcher or Dispatch.
 time: 2026-12-31T04:14:23Z
 custom:
   Issue: INFRA-3469

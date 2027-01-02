@@ -52,7 +52,7 @@ export function readBody(
       raw = io.readText(file);
     } catch (error) {
       return {
-        error: `could not read ${file === "-" ? "stdin" : file}: ${error instanceof Error ? error.message : String(error)}`,
+        error: `--body-file could not read ${file === "-" ? "stdin" : file}: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   }

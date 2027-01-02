@@ -231,6 +231,8 @@ The default read limit for a `-file` flag is 1,048,576 raw bytes from a file or 
 `api --body-file` has a read limit of 27,262,976 bytes, the largest upload request it can send.
 With longer input, such as `--body-file /dev/zero`, the command stops reading at the first excess byte and exits 2 before any request.
 The refusal names the flag and its limit.
+`report --body-file` and `declare-wait --body-file` also read at most 1,048,576 bytes.
+Their refusal names `--body-file` on stderr and exits 2 before the command contacts the launcher or Dispatch.
 
 The 1,048,576-byte limit also applies to inputs that can become smaller after the read.
 
