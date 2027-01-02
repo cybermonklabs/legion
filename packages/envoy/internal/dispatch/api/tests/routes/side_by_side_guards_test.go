@@ -141,7 +141,7 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld
 func TestTheRecorderGuardsADocumentOrResultWriteByWhatItJustRead(t *testing.T) {
 	t.Parallel()
 	const (
-		edits, uploads, rebuilds     = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v1/artifacts/{id}/rebuild"
+		edits, uploads, rebuilds     = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v2/artifacts/{id}/rebuilds"
 		retracts, deliveries, unread = "POST /api/v1/results/{id}/retract", "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
 	)
 	got := requireGuardsByWhatWasJustRead(t, []string{edits, uploads, rebuilds, retracts, deliveries}, map[string]int{

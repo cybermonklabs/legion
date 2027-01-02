@@ -176,8 +176,6 @@ func (f everyKindFixture) Path(pattern string) string {
 			return "nobody"
 		case "{id}":
 			switch {
-			case strings.HasSuffix(before, "/artifacts/") && strings.HasSuffix(pattern, "/rebuild"):
-				return f.unloadable
 			case strings.HasSuffix(before, "/artifacts/"):
 				return f.document
 			case strings.HasSuffix(before, "/asks/"):
@@ -291,8 +289,7 @@ var v1PostCalls = map[string]postCall{
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":   askBlockEdit("every-create-spec-edit", "Does an edited spec's ask name its project?"),
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits": askBlockEdit("every-create-slug-edit", "Does an ask edited in by slug name its project?"),
 	"POST /api/v1/comments/{id}/accept":                  {succeeds: true, askBlock: acceptedAskBlock},
-	"POST /api/v1/artifacts/{id}/rebuild": {succeeds: true, askBlock: rebuiltAskBlock, body: map[string]any{
-		"markdown": "# Unloadable\n\n" + apitest.AskBlockMarkdown(rebuiltAskBlock, "Does a rebuilt document's ask name its project?")}},
+
 	"POST /api/v1/artifacts/{id}/versions":                  {succeeds: true, body: map[string]any{"summary": "The project document, named."}},
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {succeeds: true, body: map[string]any{"summary": "The spec, named."}},
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named by its slug."}},

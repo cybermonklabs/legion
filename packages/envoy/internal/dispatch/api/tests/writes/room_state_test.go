@@ -593,7 +593,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			t.Fatalf("row before rebuild route = %+v, want none", before)
 		}
 		rig.broken.FailNextLoad(art.ID)
-		rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+		rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 		if rebuilt.Code != http.StatusOK {
 			t.Fatalf("rebuild route (no row): status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 		}
@@ -603,7 +603,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireHeadSignal(t, "rebuild route from no row", notes, art.ID, 1, head1)
 
 		rig.broken.FailNextLoad(art.ID)
-		rebuilt2 := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+		rebuilt2 := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 		if rebuilt2.Code != http.StatusOK {
 			t.Fatalf("rebuild route (second): status=%d body=%s", rebuilt2.Code, rebuilt2.Body.String())
 		}
@@ -996,7 +996,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 
 			arm(t, database, art.ID)
 			rig.broken.FailNextLoad(art.ID)
-			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 			if resp.Code == http.StatusOK {
 				t.Fatalf("rebuild route succeeded (200) with the deferred abort armed, want error")
 			}

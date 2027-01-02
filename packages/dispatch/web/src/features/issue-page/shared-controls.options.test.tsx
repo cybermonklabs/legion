@@ -4,7 +4,6 @@ import type {
   AnswerAskInput,
   ArchitectureSource,
   Artifact,
-  ArtifactRebuildReport,
   ArtifactReview,
   Ask,
   AskRead,
@@ -16,6 +15,7 @@ import type {
   IssueDetails,
   UserIssueState,
 } from "@legion/contracts";
+import type { ArtifactRebuildReport } from "@legion/contracts/dispatch-api-v2";
 import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
