@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,6 +62,8 @@ func propagationStatements(classes RowSecurityList, tables []string) (rowSecurit
 
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
+	classes = maps.Clone(classes)
+	maps.DeleteFunc(classes, func(name string, _ RowSecurityTable) bool { _, dropped := droppedTables[name]; return dropped })
 	statements, err := propagationStatements(classes, tables)
 	if err != nil {
 		t.Fatal(err)

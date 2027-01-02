@@ -140,7 +140,7 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				changeRow(t, database, down)
+				changeRow(t, database, "set local check_function_bodies = off;\n"+down)
 			}
 			for _, child := range []struct{ table, insert string }{
 				{"comment_blocks", insertRacedBlock},

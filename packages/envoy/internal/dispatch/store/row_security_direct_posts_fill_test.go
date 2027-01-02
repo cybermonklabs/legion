@@ -126,10 +126,12 @@ func stepsThatLeft() []string {
 }
 
 // setKeyFillSteps stores how far the steps of a key fill have come, beside the row that a server gives each step at its
-// start. Of those that have begun, the walk goes on at block next.
+// start; a table that is gone has none. Of those that have begun, the walk goes on at block next.
 func setKeyFillSteps(t *testing.T, database *Store, begun []string, next int, ended []string) {
 	t.Helper()
-	changeRow(t, database, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
+	changeRow(t, database, `insert into key_fills (table_name) select step from unnest($1::text[]) step
+		where step <> all($2::text[]) or exists (select from pg_tables where schemaname = 'public' and tablename = step)
+		on conflict (table_name) do nothing`, stepsOfTheReleaseBefore(), slices.Collect(maps.Keys(droppedTables)))
 	changeRow(t, database, `insert into key_fills (table_name, started_at, next_block) select unnest($1::text[]), now(), $2::int
 		on conflict (table_name) do update set started_at = now(), next_block = excluded.next_block, done_at = null`, begun, next)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
