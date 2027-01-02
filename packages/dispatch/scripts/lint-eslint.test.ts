@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
-import { grownRules, shareOf, writeSuppressions } from "../web/scripts/lint-eslint";
+import { grownRules, main, shareOf } from "../web/scripts/lint-eslint";
 
 test("the shares hold each file once, those of one TypeScript program together", () => {
   const [app, build, tests, reviews] = [
@@ -28,23 +28,60 @@ test("a rule with more breaches than the list held is named, and a moved file is
   ]);
 });
 
-test("--write for a deleted file takes its entries out, and ESLint gets only files that exist", () => {
-  const dir = mkdtempSync(join(tmpdir(), "lint-eslint-"));
-  try {
-    const path = join(dir, "list.json");
-    const kept = { "here.ts": { refs: { count: 1 } } };
-    const given: string[][] = [];
-    const eslint = (files: readonly string[]) => {
-      given.push([...files]);
-      return files.includes("gone.ts") ? 2 : 0;
-    };
-    for (const named of [["gone.ts"], ["gone.ts", "clean.ts"]]) {
-      writeFileSync(path, JSON.stringify({ ...kept, "gone.ts": { refs: { count: 2 } } }));
-      expect(writeSuppressions(named, ["clean.ts", "here.ts"], path, eslint)).toBe(0);
-      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(kept);
+describe("--write", () => {
+  const SOURCES = "packages/dispatch/web/src";
+  const LIST = "packages/dispatch/eslint-suppressions.json";
+  const entry = { refs: { count: 1 } };
+  const listed = { [`${SOURCES}/going/gone.ts`]: entry, [`${SOURCES}/inbox/here.ts`]: entry };
+  let root = "";
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "lint-eslint-"));
+    for (const name of ["going/a.ts", "going/deep/b.tsx", "inbox/here.ts"]) {
+      mkdirSync(dirname(join(root, SOURCES, name)), { recursive: true });
+      writeFileSync(join(root, SOURCES, name), "");
     }
-    expect(given).toEqual([["clean.ts"]]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(join(root, LIST), JSON.stringify(listed));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function write(...names: string[]) {
+    const given: string[] = [];
+    const eslint = (files: readonly string[]) => {
+      given.push(...files.map((file) => relative(SOURCES, file)));
+      return 0;
+    };
+    const status = main(
+      ["--write", ...names.map((name) => join(root, SOURCES, name))],
+      root,
+      eslint
+    );
+    return { status, given, list: JSON.parse(readFileSync(join(root, LIST), "utf8")) };
   }
+
+  test("a folder or a pattern is each file in it", () => {
+    for (const named of ["going", "going/**/*.{ts,tsx}"]) {
+      const { status, given } = write(named);
+      expect({ named, status, given }).toEqual({
+        named,
+        status: 0,
+        given: ["going/a.ts", "going/deep/b.tsx"],
+      });
+    }
+  });
+
+  test("a name that is neither on disk nor in the list is refused, and the list stays", () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(write("going/a.ts", "inbxo")).toEqual({ status: 1, given: [], list: listed });
+      expect(error.mock.calls.join()).toContain(`${SOURCES}/inbxo`);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  test("a deleted file loses its entries, and ESLint does not get it", () => {
+    const list = { [`${SOURCES}/inbox/here.ts`]: entry };
+    expect(write("going/gone.ts")).toEqual({ status: 0, given: [], list });
+  });
 });

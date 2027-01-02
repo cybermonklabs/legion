@@ -1,69 +1,119 @@
-import { PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Icon, IconButton, PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
+import {
+  Fragment,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { type BarActionProps, PanelAction } from "./BarAction";
+import { type MoreRowProps, PanelAction } from "./BarAction";
+import { CopyNote } from "./CopyNote";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";
+import { bringAnchorIntoSight } from "./panel-room";
+import { useTooltips } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
 const LABEL = "More";
 
-function words({ icon, label, refusal }: BarActionProps): ReactNode {
+function words({ children, copied, icon, label, refusal }: MoreRowProps): ReactNode {
   return (
     <>
       <ToolbarGlyph glyph={icon} />
-      <span className="flex flex-col">
-        {label}
+      <span className="flex min-w-0 flex-col wrap-anywhere">
+        {children ?? label}
         {refusal === undefined ? null : <span className="max-w-56 text-xs">{refusal.words}</span>}
       </span>
+      {copied === undefined ? null : (
+        <span className="ms-auto shrink-0">
+          <Icon name={copied === "copied" ? "check" : "copy"} />
+        </span>
+      )}
     </>
   );
 }
 
-export interface MoreMenuProps {
-  readonly actions: readonly BarActionProps[];
-  readonly display?: DisplayMenuProps;
-  readonly size?: ControlSize;
+export interface MenuSection {
+  readonly children: ReactNode;
+  readonly id: string;
+  readonly kind: "section";
 }
 
-export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
-  const [entry, setEntry] = useState<MenuEntry | null>(null);
+export type MoreMenuProps = {
+  readonly actions: readonly (MoreRowProps | MenuSection)[];
+  readonly display?: DisplayMenuProps;
+  readonly name?: string;
+  readonly place?: "bar" | "head";
+  readonly size?: ControlSize;
+} & (
+  | { readonly onOpenChange: (open: boolean) => void; readonly open: boolean }
+  | { readonly onOpenChange?: never; readonly open?: never }
+);
+
+export function MoreMenu({
+  actions,
+  display,
+  name = LABEL,
+  onOpenChange,
+  open: shown,
+  place = "bar",
+  size = "comfortable",
+}: MoreMenuProps): ReactNode {
+  const [ownOpen, setOwnOpen] = useState(false);
+  const [entry, setEntry] = useState<MenuEntry>({ row: 0 });
+  const isOpen = shown ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
   const shut = () => {
-    setEntry(null);
+    setOpen(false);
     if (display?.open === true) display.onOpenChange(false);
   };
   const displayOpen = useRef(false);
-  const displayShown = display !== undefined;
-  const displayNowOpen = display?.open === true;
   useLayoutEffect(() => {
-    if (!displayShown && displayOpen.current) setEntry(null);
-    displayOpen.current = displayNowOpen;
-  }, [displayShown, displayNowOpen]);
+    if (display === undefined && displayOpen.current) setOpen(false);
+    displayOpen.current = display?.open === true;
+  });
   const trigger = useRef<HTMLButtonElement>(null);
+  const tooltips = useTooltips();
   const parts = usePanelParts();
   const close = () => {
     shut();
     trigger.current?.focus();
   };
-  const place = { anchorRef: trigger, label: LABEL };
+  const open = (row: MenuEntry["row"], byKey: boolean) => {
+    if (byKey) bringAnchorIntoSight(trigger.current);
+    setEntry({ row });
+    setOpen(true);
+  };
+  const hung = { anchorRef: trigger, label: name };
   let menu: ReactNode = null;
-  if (entry !== null && parts === undefined)
-    menu = <WaitingPanel {...place} align="right" onOpenChange={shut} />;
-  if (entry !== null && parts !== undefined) {
+  if (isOpen && parts === undefined)
+    menu = <WaitingPanel {...hung} align="right" onOpenChange={shut} />;
+  if (isOpen && parts !== undefined) {
     const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
     const appearance = { Item: MorePanelItem, kind: "item" } as const;
     menu = (
-      <MoreMenuBody {...place} entry={entry} onClose={shut}>
+      <MoreMenuBody {...hung} entry={entry} onClose={shut}>
         {display === undefined ? null : (
           <DisplayMenu {...display} appearance={appearance} size={size} />
         )}
         {actions.map((action) => {
-          const { checked, label, onPress, panel } = action;
+          if ("kind" in action) return <Fragment key={action.id}>{action.children}</Fragment>;
+          const {
+            checked,
+            copied,
+            label,
+            id = label,
+            panel,
+            stays = checked !== undefined,
+          } = action;
           if (panel !== undefined) {
             return (
               <PanelAction action={action} appearance={appearance} key={label} panel={panel}>
@@ -71,19 +121,24 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
               </PanelAction>
             );
           }
-          const pressed = () => {
-            close();
+          const leave = () => {
+            shut();
+            trigger.current?.focus({ preventScroll: true });
             if (trigger.current !== null) armHandOff(trigger.current);
-            onPress();
           };
           return (
-            <MoreMenuItem
-              {...action}
-              key={label}
-              onPress={checked === undefined ? pressed : onPress}
-            >
-              {words(action)}
-            </MoreMenuItem>
+            <Fragment key={id}>
+              <MoreMenuItem
+                {...action}
+                onLeave={stays ? undefined : leave}
+                title={tooltips && copied !== undefined ? action.name : undefined}
+              >
+                {words(action)}
+              </MoreMenuItem>
+              {copied === undefined ? null : (
+                <CopyNote className="block max-w-64 px-2 wrap-anywhere" marked status={copied} />
+              )}
+            </Fragment>
           );
         })}
       </MoreMenuBody>
@@ -93,23 +148,40 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
     if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || inputMethodKey(event)) return;
     event.preventDefault();
     armHeldControl(event.currentTarget);
-    setEntry({ row: event.key === "ArrowDown" ? 0 : -1 });
+    open(event.key === "ArrowDown" ? 0 : -1, true);
+  };
+  const openOnPress = (event: MouseEvent<HTMLButtonElement>) =>
+    heldPress(false, () => open(0, event.detail === 0)).onClick(event);
+  const own = {
+    "aria-expanded": isOpen,
+    "aria-haspopup": "menu" as const,
+    onClick: isOpen ? close : openOnPress,
+    onKeyDown: openOnArrow,
+    ref: trigger,
   };
   return (
     <>
-      <ToolbarButton
-        aria-expanded={entry !== null}
-        aria-haspopup="menu"
-        data-control={CONTROL.moreMenu}
-        glyph="dots"
-        glyphOnly
-        label={LABEL}
-        onClick={entry === null ? heldPress(false, () => setEntry({ row: 0 })).onClick : close}
-        onKeyDown={openOnArrow}
-        ref={trigger}
-        size={size}
-      />
-      <PaletteScope name={null}>{menu}</PaletteScope>
+      {place === "head" ? (
+        <PaletteScope name={tooltips ? null : "page"}>
+          <IconButton
+            {...own}
+            data-ask-more=""
+            icon="more"
+            label={name}
+            title={tooltips ? name : undefined}
+          />
+        </PaletteScope>
+      ) : (
+        <ToolbarButton
+          {...own}
+          data-control={CONTROL.moreMenu}
+          glyph="dots"
+          glyphOnly
+          label={name}
+          size={size}
+        />
+      )}
+      <PaletteScope name={place === "head" ? "page" : null}>{menu}</PaletteScope>
     </>
   );
 }

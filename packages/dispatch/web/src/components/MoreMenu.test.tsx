@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createRef, type ReactNode, type Ref, useImperativeHandle, useState } from "react";
 
 import type { BarActionProps } from "./BarAction";
-import { MoreMenu } from "./MoreMenu";
+import { MoreMenu, type MoreMenuProps } from "./MoreMenu";
 import * as loader from "./panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
 
@@ -556,3 +556,9 @@ test("an item whose own press takes it away hands the focus to the next one", as
     view.unmount();
   }
 });
+
+// @ts-expect-error a caller that says whether the menu is open also hears when it opens and shuts
+void ({ actions: [], open: true } satisfies MoreMenuProps);
+
+// @ts-expect-error a caller that hears when the menu opens and shuts also says whether it is open
+void ({ actions: [], onOpenChange: () => undefined } satisfies MoreMenuProps);

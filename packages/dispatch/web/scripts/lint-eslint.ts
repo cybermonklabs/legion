@@ -34,6 +34,12 @@ export function grownRules(before: List, after: List): string[] {
     .map((rule) => `${rule}: ${countOf(before, rule)} -> ${countOf(after, rule)}`);
 }
 
+function filesNamed(name: string, candidates: readonly string[]): string[] {
+  if (candidates.includes(name)) return [name];
+  const pattern = new Bun.Glob(name);
+  return candidates.filter((file) => file.startsWith(`${name}/`) || pattern.match(file));
+}
+
 function lint(files: readonly string[], options: readonly string[] = []): number {
   const { exitCode } = Bun.spawnSync(
     [
@@ -56,11 +62,11 @@ function lint(files: readonly string[], options: readonly string[] = []): number
   return exitCode;
 }
 
-export function writeSuppressions(
+function writeSuppressions(
   files: readonly string[],
   all: readonly string[],
-  path = join(ROOT, SUPPRESSIONS),
-  eslint = lint
+  path: string,
+  eslint: typeof lint
 ): number {
   const before = readFileSync(path, "utf8");
   const listed: List = JSON.parse(before);
@@ -85,31 +91,44 @@ export function writeSuppressions(
   return good ? 0 : status || 1;
 }
 
-function main(args: readonly string[]): number {
-  const all = readdirSync(join(ROOT, SOURCES), { recursive: true, withFileTypes: true })
+export function main(args: readonly string[], root = ROOT, eslint = lint): number {
+  const all = readdirSync(join(root, SOURCES), { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name))
-    .map((entry) => relative(ROOT, join(entry.parentPath, entry.name)))
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
     .sort();
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
     options: { write: { type: "boolean" }, shard: { type: "string", default: "0/1" } },
   });
-  const named = positionals.map((path) => relative(ROOT, resolve(path)));
+  const listed: List = JSON.parse(readFileSync(join(root, SUPPRESSIONS), "utf8"));
+  const candidates = [...new Set([...all, ...Object.keys(listed)])].sort();
+  const named = new Set<string>();
+  for (const path of positionals) {
+    const name = relative(root, resolve(path));
+    const found = filesNamed(name, candidates);
+    if (found.length === 0) {
+      console.error(`${name}: no file of ${SOURCES} and no entry of ${SUPPRESSIONS}`);
+      return 1;
+    }
+    for (const file of found) named.add(file);
+  }
   const [index, total] = values.shard.split("/").map(Number);
-  const files = shareOf(named.length > 0 ? named : all, index, total);
+  const files = shareOf(positionals.length > 0 ? [...named] : all, index, total);
   if (files.length === 0) {
     console.error(`UNKNOWN: no file of ${SOURCES} to lint`);
     return 1;
   }
-  if (values.write) return writeSuppressions(files, all);
-  const status = lint(files);
-  console.log(`ESLint read ${files.length} files.`);
-  const listed: object = JSON.parse(readFileSync(join(ROOT, SUPPRESSIONS), "utf8"));
+  if (values.write) return writeSuppressions(files, all, join(root, SUPPRESSIONS), eslint);
+  const present = files.filter((file) => all.includes(file));
+  const status = present.length === 0 ? 0 : eslint(present);
+  console.log(`ESLint read ${present.length} files.`);
   const gone = Object.keys(listed).filter((path) => index === 0 && !all.includes(path));
   for (const path of gone) console.error(`${SUPPRESSIONS}: ${path} does not exist`);
   if (status === 0 && gone.length === 0) return 0;
-  console.error("After a repair, a move or a deletion: bun run lint:eslint --write <file>...");
+  console.error(
+    "After a repair, a move or a deletion: bun run lint:eslint --write <file or folder>..."
+  );
   return status || 1;
 }
 

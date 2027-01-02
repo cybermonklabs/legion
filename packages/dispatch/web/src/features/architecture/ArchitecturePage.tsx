@@ -474,6 +474,7 @@ function ArchitectureTreeView({
               selected={view === count.view}
               size="page"
               smallOnPhone
+              wrap
             />
           ))}
         </p>
@@ -481,7 +482,7 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] xl:any-pointer-coarse:pt-1 ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>
