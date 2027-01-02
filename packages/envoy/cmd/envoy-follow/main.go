@@ -2,6 +2,9 @@
 // a POST (package follow). envoy-follow --help has its arguments and settings.
 //
 // It exits 2 for arguments or settings that it refuses, 1 where it cannot go on, and 0 at SIGTERM or an interrupt.
+//
+// It never waits for whoever reads its output. A parent that does not read it would else hold up the messages and the
+// end at SIGTERM. So a line is left out where a thousand lines wait, and the last ones have a second.
 package main
 
 import (
@@ -20,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
-	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -44,8 +46,11 @@ Settings, from the environment:
 
 func main() {
 	ctx, stop := serviceboot.SignalContext(context.Background())
-	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr)
+	stdout, stderr := newLines(os.Stdout, clock.Real()), newLines(os.Stderr, clock.Real())
+	code := run(ctx, os.Args[1:], os.LookupEnv, stdout, stderr)
 	stop()
+	stdout.end()
+	stderr.end()
 	os.Exit(code)
 }
 
@@ -59,7 +64,7 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 		fmt.Fprintf(stderr, "envoy-follow: %v\n\n%s", err, usage)
 		return 2
 	}
-	s.SignIn, s.Rights, s.Out, s.Clock = byToken(reader), program.Rights, stdout, clock.Real()
+	s.SignIn, s.Out, s.Clock = byToken(reader), stdout, clock.Real()
 	s.Log = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if err := follow.Run(ctx, s); err != nil {
 		fmt.Fprintf(stderr, "envoy-follow: %v\n", err)

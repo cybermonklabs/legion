@@ -56,8 +56,8 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	case m.Unreadable != nil:
 		i.project = m.Unreadable.Mail.OriginProject
 	}
-	if given.Mail.Message == nil {
-		h.say(gapLine(given.Mail))
+	if line := gapLine(given.Mail); line != "" {
+		h.say(line)
 	}
 	h.out.add(i)
 	return nil
@@ -68,12 +68,18 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	changes := h.list.takes(n)
 	report, isSettled, isEmpty := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty()
 	isNews := isSettled && report != h.shown
+	var refusals []string
 	if isNews {
 		h.shown = report
+	} else if !isSettled {
+		refusals = h.list.saysRefused(n.Refused)
 	}
 	h.mu.Unlock()
 	if len(changes) > 0 {
 		h.session().Change(changes...)
+	}
+	for _, refusal := range refusals {
+		h.say(refusal)
 	}
 	if isNews {
 		h.say(strings.TrimSuffix(report, "\n"))
@@ -129,6 +135,7 @@ func gapOf(missing nativeclient.MissingMail) *nativeclient.SessionGap {
 	gap := native.SessionMailPageGap{GapID: uuid.Must(uuid.NewV7()).String(), Kind: native.SessionMailGapKindLost, OpenStart: missing.Since.IsZero()}
 	if !gap.OpenStart {
 		gap.Since = uint64(missing.Since.UnixMilli())
+		gap.GapID = uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "%s %d %d", missing.Project, gap.Since, missing.Until.UnixMilli())).String()
 	}
 	return &nativeclient.SessionGap{Gap: gap}
 }

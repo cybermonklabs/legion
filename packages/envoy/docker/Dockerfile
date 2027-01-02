@@ -98,6 +98,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && go version -m /out/envoy-probe | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-follow ./cmd/envoy-follow \
+    && go version -m /out/envoy-follow | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-admin ./cmd/envoy-admin \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \

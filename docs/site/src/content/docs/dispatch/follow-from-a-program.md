@@ -166,16 +166,19 @@ is handled. A program that must not act on it twice keeps the `event_id` of what
 
 **A `gap` says: look once at everything that you watch.** It comes at the first start of a new program,
 after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
-cannot be read.
+cannot be read or whose text Envoy does not have any more.
 
-One gap is not told: where a project was private for a time and became public again while the command was not running,
-its messages of that time are missing without a word.
+One gap is not told: where a project was private for a time and is public again, the messages of that time do not come,
+and the program is not told. If a topic names that project, start the command again.
 
 ## What it can follow
 
 A program can follow every topic that an agent can follow. It gets no message of a private project, and no mail to one
 agent or role. The command says at its start what it does not follow and why, and follows the other topics all the same.
 [Envoy](/legion/dispatch/envoy/) describes the topics.
+
+The command asks for a refused topic again only at its next start. So start it again once the reason is gone, for example
+once the project is public.
 
 The list in the command is the whole list. To change it, start the command with the new topics. What was already on its
 way for a topic that you took out still comes.
@@ -194,3 +197,16 @@ share one list and one place in it, so a message can go to either of them or to 
 | `Envoy does not let in the account …` and it ends | The line names the fault, such as an account that several programs share. Give the program an account of its own |
 | `no topic is left to follow` and it ends | The lines above it name the reason for each topic |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
+
+## If you run Envoy
+
+Wherever programs run, set `ENVOY_CATCHUP_OLD_MAIL_GIB` to 2 or more in each replica of Envoy's read service,
+`envoy-catchup`. One of them then reads old mail for all programs and agents. Two kinds of programs need it:
+
+- one that lacks more than 256 messages, which a busy topic can send during a short stop;
+- one that was away for more than 72 hours.
+
+Without it, such a program gets none of its messages and no `gap`, and the alert `envoy_catchup_reader_silent` fires. A
+replica with this setting needs more memory, and the message servers need the consumer `catchup-old-mail`:
+[Old mail](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/catchup/README.md#old-mail) has the
+numbers and says what makes that consumer.
