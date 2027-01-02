@@ -61,14 +61,15 @@ func clearStats(ctx context.Context, q pgx.Tx) error {
 	return nil
 }
 
-// daemonLock is one advisory lock a daemon holds, as pg_locks shows it.
+// daemonLock is one advisory lock a daemon holds, as pg_locks shows it, and the statement that takes
+// it for a transaction without waiting (tryDaemonXact, tryLeaderXact or tryClaimIndexBuildXact),
+// with its arguments.
 type daemonLock struct {
 	project, lock  string
 	classid, objid uint32
 	objsubid       int32
-	// key and pair are the arguments of the lock's functions: one bigint, or two integers.
-	key  int64
-	pair [2]int32
+	try            string
+	args           []any
 }
 
 // claimIndexBuildKey is the key of tryClaimIndexBuild.
@@ -84,11 +85,11 @@ func daemonLocks(ctx context.Context, q pgx.Tx, projects []string) ([]daemonLock
 			return nil, fmt.Errorf("compute the locks of project %s: %w", project, err)
 		}
 		locks = append(locks,
-			daemonLock{project: project, lock: "daemon", classid: uint32(uint64(key) >> 32), objid: uint32(key), objsubid: 1, key: key},
-			daemonLock{project: project, lock: "leader gate", classid: uint32(NamespaceLeader), objid: uint32(leader), objsubid: 2, pair: [2]int32{NamespaceLeader, leader}})
+			daemonLock{project: project, lock: "daemon", classid: uint32(uint64(key) >> 32), objid: uint32(key), objsubid: 1, try: tryDaemonXact, args: []any{project}},
+			daemonLock{project: project, lock: "leader gate", classid: uint32(NamespaceLeader), objid: uint32(leader), objsubid: 2, try: tryLeaderXact, args: []any{project}})
 	}
 	claims := claimIndexBuildKey
-	return append(locks, daemonLock{lock: "claim index build", classid: uint32(uint64(claims) >> 32), objid: uint32(claims), objsubid: 1, key: claims}), nil
+	return append(locks, daemonLock{lock: "claim index build", classid: uint32(uint64(claims) >> 32), objid: uint32(claims), objsubid: 1, try: tryClaimIndexBuildXact}), nil
 }
 
 type grantedLock struct {
@@ -200,12 +201,7 @@ func (t *MigrationTx) HoldDaemonsOff(ctx context.Context, projects []string) ([]
 	var refused []daemonLock
 	for _, lock := range locks {
 		var took bool
-		if lock.objsubid == 2 {
-			err = t.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1::int4, $2::int4)`, lock.pair[0], lock.pair[1]).Scan(&took)
-		} else {
-			err = t.tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1::bigint)`, lock.key).Scan(&took)
-		}
-		if err != nil {
+		if err = t.tx.QueryRow(ctx, lock.try, lock.args...).Scan(&took); err != nil {
 			return nil, fmt.Errorf("take the %s lock of %q: %w", lock.lock, lock.project, err)
 		}
 		if !took {

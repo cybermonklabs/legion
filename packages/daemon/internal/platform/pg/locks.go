@@ -45,6 +45,16 @@ const (
 	leaderHash = `hashtext($1::text)`
 )
 
+// tryDaemonXact, tryLeaderXact and tryClaimIndexBuildXact take for the transaction, without waiting,
+// the lock of the class daemon of project $1 (tryDaemon's), the leader gate of project $1
+// exclusively (takeLeader's) and the claim index build's lock (tryClaimIndexBuild's): the ways back
+// hold the daemons off with them (HoldDaemonsOff).
+const (
+	tryDaemonXact          = `select pg_try_advisory_xact_lock(` + daemonKey + `)`
+	tryLeaderXact          = `select pg_try_advisory_xact_lock(1208002, ` + leaderHash + `)`
+	tryClaimIndexBuildXact = `select pg_try_advisory_xact_lock(4849322681856246872)`
+)
+
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 const takeAgentSessionDescendants = `select pg_advisory_xact_lock(hashtext('legion.agentsession.descendants'), hashtext($1::text))`
 
