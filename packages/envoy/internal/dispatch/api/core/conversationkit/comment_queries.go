@@ -477,7 +477,7 @@ type commentScopes struct {
 
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, ` +
 	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
-	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
+	`null::timestamptz, null::text, null::boolean, null::text, null::boolean, null::text, null::timestamptz`
 
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
