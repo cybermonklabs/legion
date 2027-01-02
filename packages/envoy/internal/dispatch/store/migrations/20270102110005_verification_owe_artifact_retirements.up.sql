@@ -14,8 +14,5 @@ set local lock_timeout = '3s';
 
 create trigger verification_owe_artifact_retirements_insert after insert on artifact_retirements
   for each row execute function verification_owe_on_verification_document();
-create trigger verification_owe_artifact_retirements_update after update on artifact_retirements
-  for each row when (old.artifact_id is distinct from new.artifact_id)
-  execute function verification_owe_on_verification_document();
 create trigger verification_owe_artifact_retirements_delete after delete on artifact_retirements
   for each row execute function verification_owe_on_verification_document();
