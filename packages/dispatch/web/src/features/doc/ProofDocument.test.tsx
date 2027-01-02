@@ -21,6 +21,7 @@ import {
   artifact,
   createQueryClient,
   documentSurfaceHandlers,
+  flushLoadFailure,
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -155,6 +156,66 @@ test("ProofDocument builds its editor once its connection has the whole document
     expect(builds, "the editors built once it is there").toBe(1);
     expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
     expect(article.textContent).toContain("Paragraph 2.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument says it has settled once its editor has drawn the whole document, and only once", async () => {
+  const fake = fakeDocumentRuntime();
+  let settles = 0;
+  const { callbacks, connections, rerender, view } = renderProofDocument({
+    fake,
+    onSettled: () => {
+      settles += 1;
+    },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const arriving = connections[0];
+    if (arriving === undefined) throw new Error("the document opened no connection");
+    withParagraphs(arriving.doc, 3);
+    await act(async () => {
+      callbacks[0]?.onAdmission(false);
+      callbacks[0]?.onStatus("connected");
+      await settle();
+    });
+    expect(settles, "settled while the document still arrives").toBe(0);
+
+    act(() => callbacks[0]?.onSynced());
+    const article = within(view.container).getByRole("article");
+    await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+    expect(settles, "settled once the editor has drawn").toBe(1);
+
+    rerender({ highlightTerm: "Paragraph" });
+    await act(async () => {
+      await settle();
+    });
+    expect(settles, "settled again on a later render").toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument says it has settled when the document cannot load, so what waits below it shows", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const rejection = Promise.reject(new TypeError("Failed to fetch"));
+  rejection.catch(() => undefined);
+  fake.runtime.loadTransport = () => rejection;
+  let settles = 0;
+  const { view } = renderProofDocument({
+    fake,
+    onSettled: () => {
+      settles += 1;
+    },
+  });
+
+  try {
+    expect(settles, "settled before the load failed").toBe(0);
+    await flushLoadFailure(rejection);
+    expect(within(view.container).getByRole("alert")).toHaveTextContent("Failed to fetch");
+    expect(settles).toBe(1);
   } finally {
     view.unmount();
   }
