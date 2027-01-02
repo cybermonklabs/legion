@@ -36,13 +36,6 @@ const HOLDS_BLOCKS: ReadonlySet<string> = new Set([
 
 const NUMBERED_LINE = /((?:^|: |that at )line )([0-9]+)/;
 
-interface Landing {
-  readonly next: ProseMirrorNode;
-  readonly written: Nodes;
-  readonly holder?: ProseMirrorNode;
-  readonly field?: string;
-}
-
 function isEmptyParagraph(node: ProseMirrorNode | null): boolean {
   return node?.type.name === "paragraph" && node.childCount === 0;
 }
@@ -51,21 +44,21 @@ function isBlankLine(line: string | undefined): boolean {
   return line !== undefined && /^[ \t\r]*$/.test(line);
 }
 
-function unfit(refusal: Cause | undefined, field = FIELD): void {
-  if (refusal !== undefined) throw invalidOp(field, refusal.message);
+function unfit(refusal: Cause | undefined): void {
+  if (refusal !== undefined) throw invalidOp(FIELD, refusal.message);
 }
 
-function refuseHeldIds(run: Run, ids: readonly string[], field = FIELD): void {
+function refuseHeldIds(run: Run, ids: readonly string[]): void {
   const held = ids.find((id) => run.holds(id));
-  if (held !== undefined) throw invalidOp(field, repeatedId(held));
+  if (held !== undefined) throw invalidOp(FIELD, repeatedId(held));
 }
 
-function landed(run: Run, { next, written, holder, field = FIELD }: Landing): Step {
+function landed(run: Run, next: ProseMirrorNode, written: Nodes): Step {
   const before = run.doc;
   const step = run.step(next);
   for (const id of written.flatMap(idsIn)) run.wrote.add(id);
-  if (refersAhead(run, written)) run.deferred = field;
-  else refuseMisread(run, before, { field, inAnItem: holder?.type.name === "list_item" });
+  if (refersAhead(run, written)) run.deferred = FIELD;
+  else refuseMisread(run, before, FIELD);
   return step;
 }
 
@@ -140,7 +133,7 @@ function insertRows(run: Run, anchor: Anchor, markdown: string): Step | undefine
     ...children.slice(index),
   ]);
   unfit(shapeRefusal(run.doc, next));
-  return landed(run, { next, written: rows });
+  return landed(run, next, rows);
 }
 
 function enclosingItem(run: Run, pos: number): ProseMirrorNode | undefined {
@@ -203,7 +196,7 @@ function insertBeside(run: Run, anchor: Anchor, markdown: string): Step {
     const written = holdsText ? blocks : [run.schema.nodes.paragraph.create()];
     const next = withChildren(run.doc, undefined, () => written);
     unfit(shapeRefusal(run.doc, next));
-    return landed(run, { next, written });
+    return landed(run, next, written);
   }
   refuseHeldIds(run, ids);
   const { index, outer } = boundary;
@@ -230,7 +223,7 @@ function insertBeside(run: Run, anchor: Anchor, markdown: string): Step {
       : withChildren(run.doc, holder?.pos, () => [...before, ...written, ...after]);
   const refusal = shapeRefusal(run.doc, next);
   unfit(refusal && !standsInside ? outsideSchema("replacement does not fit document") : refusal);
-  return landed(run, { next, written, holder: holder?.node });
+  return landed(run, next, written);
 }
 
 function insertInto(run: Run, change: AgentChange, id: string, markdown: string): Step {
@@ -251,7 +244,7 @@ function insertInto(run: Run, change: AgentChange, id: string, markdown: string)
   unfit(shapeRefusal(held.node, filled));
   if (typed !== undefined) unfit(typedContentRefusal(filled));
   refuseHeldIds(run, ids);
-  return landed(run, { next, written: blocks });
+  return landed(run, next, blocks);
 }
 
 export function insertBlocks(run: Run, change: AgentChange): Step {

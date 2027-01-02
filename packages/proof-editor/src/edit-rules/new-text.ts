@@ -1,7 +1,15 @@
 import type { SourceBlock } from "@legion/contracts/dispatch-editor-text";
 import { Fragment, type Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withoutUnwrittenMarks } from "../read-back.js";
-import { footnotesFor, notADocument, refusedIn, spend } from "./fragment.js";
+import type { Reading } from "../server-text.js";
+import {
+  footnotesFor,
+  notADocument,
+  type Refuse,
+  refusedIn,
+  type SentPiece,
+  spend,
+} from "./fragment.js";
 import { spaceAtTheEnd, spaceAtTheStart, trimmed } from "./matches.js";
 import type { AgentChange } from "./messages.js";
 import { quoted } from "./quoted.js";
@@ -26,6 +34,20 @@ interface OwnMarker {
 interface Edges {
   readonly start: boolean;
   readonly end: boolean;
+}
+
+export interface Words {
+  readonly markdown: string;
+  readonly place: "opening" | "inside";
+  readonly footnotes: readonly string[];
+  readonly edges: Edges;
+  readonly blockHTML?: () => Nodes;
+  readonly spaceOf?: (written: string) => string;
+}
+
+export interface WordsRead {
+  readonly reading: Reading;
+  readonly line?: Nodes;
 }
 
 export interface NewText {
@@ -126,7 +148,8 @@ function withoutTheMarker(
   run: Run,
   find: string,
   found: FoundQuote,
-  words: string
+  words: string,
+  isText: boolean
 ): { readonly words: string; readonly level?: number } {
   const own = ownMarker(run, found);
   const marker = markerAtTheStart(words);
@@ -145,6 +168,7 @@ function withoutTheMarker(
       `with ${quoted(words)} is the selected item's marker with no text after it, which would empty the item; give the item's new text after the marker, or pass an empty with to delete the item's text on purpose`
     );
   }
+  if (isText) return { words };
   const rendered = markerRendered(run, found, own);
   throw invalidOp(
     "with",
@@ -182,17 +206,17 @@ function continued(run: Run, line: Nodes, written: string, { start, end }: Edges
   return Fragment.fromArray([...opening, ...line, ...ending]).content;
 }
 
+function behindAWord(markdown: string, footnotes: readonly string[]): SentPiece {
+  return { markdown: `x ${markdown.replace(/^[ \t\n]+/, "")}`, place: "inside", footnotes };
+}
+
 function htmlLine(run: Run, markdown: string, footnotes: readonly string[]): Nodes {
   const refused = (reason: string) =>
     invalidOp(
       "with",
       `with ${quoted(markdown)} is HTML that opens a block where it lands, and the Proof schema carries no block HTML, so the with writes one textblock's text, which the text beside the HTML is more than (${reason}); keep the HTML inside a line, where it opens no block, or insert the blocks you mean as blocks of their own`
     );
-  const piece = {
-    markdown: `x ${markdown.replace(/^[ \t\n]+/, "")}`,
-    place: "inside",
-    footnotes,
-  } as const;
+  const piece = behindAWord(markdown, footnotes);
   const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
   const { blocks } = spend(run, piece, reading, ({ message }) => refused(message));
   if (blocks.length > 1) {
@@ -205,6 +229,36 @@ function isLine([first, ...others]: Nodes): boolean {
   return first === undefined || (others.length === 0 && first.type.name === "paragraph");
 }
 
+function standOnPartOfALine(words: string, { start, end }: Edges): boolean {
+  return !(start && end) && !/[\n\r]/.test(words);
+}
+
+export function readWords(run: Run, words: Words, refuse: Refuse): WordsRead {
+  const { markdown, place, footnotes, edges, blockHTML, spaceOf = (written) => written } = words;
+  const lineOf = (nodes: Nodes, written: string) =>
+    continued(run, nodes.map(withoutUnwrittenMarks), written, edges);
+  const piece = { markdown, place, footnotes } as const;
+  const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
+  const { blocks, links } = reading;
+  const refused = refusedIn(reading);
+  if (refused?.kind === "html" && !links && blockHTML) {
+    return { reading, line: lineOf(blockHTML(), markdown) };
+  }
+  const opensABlock = refused !== undefined || links || !isLine(blocks);
+  if (opensABlock && refused?.kind !== "html" && standOnPartOfALine(markdown, edges)) {
+    const behind = behindAWord(markdown, footnotes);
+    const [asText] = run.text.readPieces([{ ...behind, source: "sent" }]);
+    if (refused === undefined || refusedIn(asText) === undefined) {
+      spend(run, behind, asText, refuse);
+      return { reading: asText, line: lineOf(asText.blocks[0].cut(2).children, markdown) };
+    }
+  }
+  if (refused === undefined && !isLine(blocks)) return { reading };
+  spend(run, piece, reading, refuse);
+  const line = blocks[0]?.children ?? [];
+  return { reading, line: lineOf(line, links ? spaceOf(edgeSpaceOf(reading, markdown)) : markdown) };
+}
+
 export function readNewText(
   run: Run,
   change: AgentChange,
@@ -213,12 +267,11 @@ export function readNewText(
 ): NewText {
   const { find = "", with: asked = "" } = change;
   const matched = matchedText(found);
-  const { words, level } = withoutTheMarker(
-    run,
-    find,
-    found,
-    withoutDroppedSpace(find, asked, matched)
-  );
+  const { block, start, from, to } = found;
+  const edges = { start: from === start, end: to === start + block.content.size };
+  const sent = withoutDroppedSpace(find, asked, matched);
+  const isText = standOnPartOfALine(sent, edges);
+  const { words, level } = withoutTheMarker(run, find, found, sent, isText);
   const box = opensATask(run, found) ? CHECKBOX.exec(words) : null;
   const markdown = words.slice(box?.[0].length ?? 0);
   if (box !== null && trimmed(markdown) === "") {
@@ -232,32 +285,26 @@ export function readNewText(
     ...(level !== undefined && { level }),
     ...(box !== null && { checked: box[1] !== " " }),
   };
-  const { block, start, from, to } = found;
-  const edges = { start: from === start, end: to === start + block.content.size };
   const inCode = marks.some(({ type }) => type.name === "inlineCode");
   const footnotes = inCode ? [] : footnotesFor(run);
-  const lineOf = (nodes: Nodes, written: string) =>
-    continued(run, nodes.map(withoutUnwrittenMarks), written, edges);
-  const place = opensTheDocument(run, found) ? "opening" : "inside";
-  const piece = { markdown, place, footnotes } as const;
-  const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
-  const { blocks, links } = reading;
-  const refused = refusedIn(reading);
-  if (refused?.kind === "html" && !links) {
-    return { ...own, line: lineOf(htmlLine(run, markdown, footnotes), markdown) };
-  }
-  if (refused === undefined && !isLine(blocks)) return { ...own, blocks };
-  spend(run, piece, reading, (refusal) => notADocument("with", refusal));
-  const line = blocks[0]?.children ?? [];
-  if (links) {
-    const written = withoutDroppedSpace(find, edgeSpaceOf(reading, markdown), matched);
-    return { ...own, line: lineOf(line, written) };
-  }
-  if (line.length === 0 && markdown !== "") {
+  const { reading, line } = readWords(
+    run,
+    {
+      markdown,
+      place: opensTheDocument(run, found) ? "opening" : "inside",
+      footnotes,
+      edges,
+      blockHTML: () => htmlLine(run, markdown, footnotes),
+      spaceOf: (written) => withoutDroppedSpace(find, written, matched),
+    },
+    (refusal) => notADocument("with", refusal)
+  );
+  if (line === undefined) return { ...own, blocks: reading.blocks };
+  if (line.length === 0 && markdown !== "" && !reading.links) {
     throw invalidOp(
       "with",
       `with ${quoted(markdown)} is whitespace alone, which renders to no text, so there would be nothing to put in the match's place; write the new text, or pass an empty with to delete the matched text`
     );
   }
-  return { ...own, line: lineOf(line, markdown) };
+  return { ...own, line };
 }

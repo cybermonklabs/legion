@@ -7,6 +7,9 @@
 // `many` stands for each @MANY@ of the changes. `refused` is the refusal as the editor's code gives it.
 // Where EDITS_RECORD is 1, TestTheRecordedEdits writes that file again, and takes a line that gives
 // `markdown` in place of a document.
+// `asText` names the changes whose new words the editor's code takes as text of their paragraph where
+// the server's rules in Go open a block with them: words on one line for a part of a paragraph, a
+// heading or a cell. The answer is then Go's answer to the same words with a backslash before their sign.
 //
 // TestEachEditGetsOneAnswer answers each edit by the server's rules in Go and by the editor's code, and
 // leaves out the operations that testdata/ruled.json does not name, since the editor's code has no rule
@@ -27,6 +30,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -50,6 +54,7 @@ type edit struct {
 	Document json.RawMessage        `json:"document,omitempty"`
 	Times    int                    `json:"times,omitempty"`
 	Ops      []model.EditOp         `json:"ops"`
+	AsText   []int                  `json:"asText,omitempty"`
 	Many     many                   `json:"many,omitzero"`
 	Guard    guard                  `json:"guard,omitzero"`
 	Shapes   []string               `json:"shapes,omitempty"`
@@ -111,6 +116,29 @@ func (e edit) answeredBy(ctx context.Context, codec doctext.Codec) (answer docs.
 	return docs.AnswerEditForTest(ctx, codec, tree, e.changes(), model.EditPrecondition(e.Guard))
 }
 
+var blockSign = regexp.MustCompile("^([ \t]*(?:[0-9]{1,9})?)([!-/:-@\\[-`{-~])")
+
+func (e edit) answeredInGo(ctx context.Context) (docs.EditAnswerForTest, error) {
+	e.Ops = slices.Clone(e.Ops)
+	for _, index := range e.AsText {
+		e.Ops[index].With = blockSign.ReplaceAllString(e.Ops[index].With, `${1}\${2}`)
+	}
+	return e.answeredBy(ctx, doctext.Go())
+}
+
+func (e edit) opensBlocks() []int {
+	var opens []int
+	for index, op := range e.Ops {
+		if op.Op != "replace" || strings.ContainsAny(op.With, "\r\n") || !blockSign.MatchString(op.With) {
+			continue
+		}
+		if tree, err := pmdoc.Parse(op.With); err != nil || len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" {
+			opens = append(opens, index)
+		}
+	}
+	return opens
+}
+
 func (e edit) line() string {
 	var out strings.Builder
 	encoder := json.NewEncoder(&out)
@@ -169,7 +197,7 @@ func TestTheRecordedEdits(t *testing.T) {
 		}
 		t.Run(asked.Name, func(t *testing.T) {
 			t.Parallel()
-			answer, err := asked.answeredBy(t.Context(), doctext.Go())
+			answer, err := asked.answeredInGo(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -203,7 +231,7 @@ func record(t *testing.T, edits []edit) {
 			}
 			asked.Markdown = ""
 		}
-		answer, err := asked.answeredBy(t.Context(), doctext.Go())
+		answer, err := asked.answeredInGo(t.Context())
 		if err != nil {
 			t.Fatalf("the edit %q: %v", asked.Name, err)
 		}
@@ -329,25 +357,53 @@ type judged struct {
 }
 
 func (s secondSide) judged(ctx context.Context, asked edit, recorded bool) (made judged) {
-	timed := func(at int, codec doctext.Codec) (answer docs.EditAnswerForTest) {
+	timed := func(at int, answered func() (docs.EditAnswerForTest, error)) (answer docs.EditAnswerForTest) {
 		if made.err != nil {
 			return answer
 		}
 		started := time.Now()
-		answer, made.err = asked.answeredBy(ctx, codec)
+		answer, made.err = answered()
 		made.took[at] = time.Since(started)
 		return answer
 	}
 	if !recorded {
-		asked.Answer = timed(0, doctext.Go())
+		asked.AsText = nil
+		asked.Answer = timed(0, func() (docs.EditAnswerForTest, error) { return asked.answeredInGo(ctx) })
 	}
-	second := timed(1, s.codec)
+	second := timed(1, func() (docs.EditAnswerForTest, error) { return asked.answeredBy(ctx, s.codec) })
 	made.asked, made.recorded = asked, recorded
-	if made.err == nil {
-		made.differs = judge(asked, side{asked.Answer, goCopy{}}, side{second, s.text})
-		made.accepted = asked.Answer.Refusal == "" && second.Refusal == ""
+	if made.err != nil {
+		return made
+	}
+	made.compare(s, second)
+	if recorded || made.agrees() {
+		return made
+	}
+	opens := asked.opensBlocks()
+	for chosen := 1; chosen < 1<<len(opens); chosen++ {
+		other := made
+		for at, index := range opens {
+			if chosen&(1<<at) != 0 {
+				other.asked.AsText = append(other.asked.AsText, index)
+			}
+		}
+		if other.asked.Answer, other.err = other.asked.answeredInGo(ctx); other.err != nil {
+			return other
+		}
+		if other.compare(s, second); other.agrees() {
+			return other
+		}
 	}
 	return made
+}
+
+func (j *judged) compare(s secondSide, second docs.EditAnswerForTest) {
+	j.differs = judge(j.asked, side{j.asked.Answer, goCopy{}}, side{second, s.text})
+	j.accepted = j.asked.Answer.Refusal == "" && second.Refusal == ""
+}
+
+func (j *judged) agrees() bool {
+	return j.differs.kind == sameAnswer || j.differs.kind == spellingDiffers
 }
 
 type tally struct {
@@ -356,6 +412,7 @@ type tally struct {
 	forms           map[string]int
 	shapes          map[string]int
 	shortest        map[kind]judged
+	asText          int
 	took            [2]time.Duration
 }
 
@@ -376,6 +433,9 @@ func (c *tally) add(made judged) {
 	}
 	for _, shape := range made.asked.Shapes {
 		c.shapes[shape]++
+	}
+	if len(made.asked.AsText) > 0 {
+		c.asText++
 	}
 	for at, took := range made.took {
 		c.took[at] += took
@@ -405,6 +465,9 @@ func (c *tally) table() string {
 		_, _ = fmt.Fprintf(table, "%s\t%d\t%d\t%s\n", operation, c.edits[operation], c.accepted[operation], strings.Join(counts, "\t"))
 	}
 	_ = table.Flush()
+	if c.asText > 0 {
+		_, _ = fmt.Fprintf(&out, "edits whose new words are text where Go opens a block: %d\n", c.asText)
+	}
 	for _, counted := range []struct {
 		title string
 		by    map[string]int

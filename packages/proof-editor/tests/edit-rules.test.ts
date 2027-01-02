@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createEditRules } from "../src/edit-rules/index.js";
-import type { EditRequest } from "../src/edit-rules/messages.js";
+import type { EditAnswer, EditRequest } from "../src/edit-rules/messages.js";
 import { createServerText, type ServerText } from "../src/server-text.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { compareEdit, type RecordedEdit, recordedEdit } from "./recorded-edits.js";
@@ -33,36 +33,121 @@ describe.each(["whole", "named", "parts"] as const)("a recorded edit from %s blo
   test.each(recorded)("%s", (_, edit) => compareEdit(text, edit, way));
 });
 
-test("an edit keeps the spelling of the words beside a footnote that another block defines", () => {
-  const words = (said: string) => ({ type: "text", text: said });
-  const blocks = [
-    {
-      type: "paragraph",
-      attrs: { blockId: "p1" },
-      content: [
-        words("a_b see"),
-        { type: "footnote_reference", attrs: { label: "note" } },
-        words(" end"),
-      ],
-    },
-    {
-      type: "footnote_definition",
-      attrs: { blockId: "p2", label: "note" },
-      content: [{ type: "paragraph", attrs: { blockId: "p3" }, content: [words("Said.")] }],
-    },
-  ];
-  const texts = ["a_b see[^note] end\n\n", "[^note]: Said.\n"];
-  const answer = createEditRules(text)({
+type Block = ReturnType<typeof paragraph>;
+
+function words(said: string) {
+  return { type: "text", text: said };
+}
+
+function paragraph(blockId: string, ...content: readonly object[]) {
+  return { type: "paragraph", attrs: { blockId } as Record<string, unknown>, content };
+}
+
+function replaced(
+  blocks: readonly Block[],
+  texts: readonly string[],
+  change: { readonly find: string; readonly with: string },
+  footnotes: readonly string[] = []
+) {
+  return createEditRules(text)({
     op: "edit document",
-    changes: [{ op: "replace", find: "end", with: "done" }],
+    changes: [{ op: "replace", ...change }],
     given: blocks.map((node, at) => ({ is: "block", unit: { at, node, markdown: texts[at] } })),
     blockCount: blocks.length,
-    footnotes: ["note"],
-    freshIds: [],
+    footnotes,
+    freshIds: ["fresh0", "fresh1", "fresh2", "fresh3"],
     heldIds: {},
     words: [],
     limits: { elements: 65_536, cells: 10_000 },
   } as unknown as EditRequest);
-  const written = answer.is === "settled" ? answer.settled.map(({ markdown }) => markdown) : answer;
-  expect(written).toEqual(["a_b see[^note] done\n"]);
+}
+
+function writtenIn(answer: EditAnswer) {
+  if (answer.is !== "settled") throw new Error(JSON.stringify(answer));
+  return answer.settled.map(({ put, markdown, same }) => ({
+    blocks: put.nodes.map(({ type }) => type),
+    markdown,
+    same,
+  }));
+}
+
+const SIGNS = ["31. May", "- item", "* item", "# title", "> said", "- [x] done", "```", "---"];
+
+describe.each(SIGNS)("new words %p on one line for a part of a paragraph", (said) => {
+  test.each([
+    ["start", "Am"],
+    ["middle", "met"],
+    ["end", "there."],
+  ])("are text at its %s", (_, find) => {
+    const sentence = "Am we met there.";
+    const answer = replaced(
+      [paragraph("p1", words(sentence))],
+      [`${sentence}\n`],
+      { find, with: said }
+    );
+    const [{ blocks, markdown, same }] = writtenIn(answer);
+    expect({ blocks, same }).toEqual({ blocks: ["paragraph"], same: true });
+    const [{ blocks: back }] = text.readPieces([{ markdown, place: "opening", source: "stored" }]);
+    expect(back.map(({ textContent }) => textContent)).toEqual([sentence.replace(find, said)]);
+  });
+});
+
+test.each([
+  ["the whole paragraph", "We met.", "- item", ["bullet_list"]],
+  ["a part, behind a line break", "met.", "\n- item", ["paragraph", "bullet_list"]],
+])("a sign still opens a block in new words for %s", (_, find, said, blocks) => {
+  const answer = replaced([paragraph("p1", words("We met."))], ["We met.\n"], { find, with: said });
+  expect(writtenIn(answer).map((written) => written.blocks)).toEqual([blocks]);
+});
+
+test.each([
+  ["a heading", { type: "heading", attrs: { blockId: "h1", level: 2 }, content: [words("Old end")] }, "## Old end\n"],
+  [
+    "a list item that its own sign opens",
+    {
+      type: "bullet_list",
+      attrs: { blockId: "l1", spread: false },
+      content: [
+        {
+          type: "list_item",
+          attrs: { blockId: "i1", label: "•", listType: "bullet", spread: false, checked: null },
+          content: [paragraph("p1", words("Old end"))],
+        },
+      ],
+    },
+    "- Old end\n",
+  ],
+])("new words with a sign are text at the start of %s", (_, block, stored) => {
+  const answer = replaced([block], [stored], { find: "Old", with: "- item" });
+  const [{ blocks, markdown, same }] = writtenIn(answer);
+  expect({ blocks, same }).toEqual({ blocks: [block.type], same: true });
+  const [{ blocks: back }] = text.readPieces([{ markdown, place: "opening", source: "stored" }]);
+  expect(back.map(({ textContent }) => textContent)).toEqual(["- item end"]);
+});
+
+test("HTML that opens a block is refused for a part of a paragraph too", () => {
+  const answer = replaced([paragraph("p1", words("We met."))], ["We met.\n"], {
+    find: "We",
+    with: "<div>x</div>",
+  });
+  expect(answer).toMatchObject({ is: "refused", refused: { refusal: { kind: "invalid op" } } });
+});
+
+test("an edit keeps the spelling of the words beside a footnote that another block defines", () => {
+  const blocks = [
+    paragraph(
+      "p1",
+      words("a_b see"),
+      { type: "footnote_reference", attrs: { label: "note" } },
+      words(" end")
+    ),
+    {
+      type: "footnote_definition",
+      attrs: { blockId: "p2", label: "note" },
+      content: [paragraph("p3", words("Said."))],
+    },
+  ];
+  const texts = ["a_b see[^note] end\n\n", "[^note]: Said.\n"];
+  const answer = replaced(blocks, texts, { find: "end", with: "done" }, ["note"]);
+  expect(writtenIn(answer).map(({ markdown }) => markdown)).toEqual(["a_b see[^note] done\n"]);
 });

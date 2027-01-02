@@ -10,12 +10,13 @@ export function eachBlock(node: ProseMirrorNode, visit: (block: ProseMirrorNode)
   if (!node.isTextblock) for (const child of node.children) eachBlock(child, visit);
 }
 
-export function opensWithItsFrontmatter({ children }: ProseMirrorNode): boolean {
-  return !children.some(({ type }, index) => index > 0 && type.name === "frontmatter");
-}
-
 function isEmptyParagraph(node: ProseMirrorNode): boolean {
   return node.type.name === "paragraph" && node.childCount === 0;
+}
+
+export function opensWithItsFrontmatter({ children }: ProseMirrorNode): boolean {
+  const written = children.filter((child) => !isEmptyParagraph(child));
+  return written.slice(1).every(({ type }) => type.name !== "frontmatter");
 }
 
 function isList({ type: { name } }: ProseMirrorNode): boolean {

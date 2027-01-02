@@ -82,7 +82,7 @@ function answeredOnce(run: Run): SettledAnswer | RefusedAnswer {
   }
   if (deferred !== undefined) {
     try {
-      refuseMisread(run, run.start, { field: deferred.field, inAnItem: true });
+      refuseMisread(run, run.start, deferred.field);
     } catch (error) {
       if (!(error instanceof EditRefused)) throw error;
       return { is: "refused", steps, refused: { change: deferred.change, refusal: error.refusal } };

@@ -126,6 +126,7 @@ var refusals = []refusal{
 	{"table-column-out-of-range", "ErrInvalidOp", "index", `column index \d+ is out of range for row \d+`},
 	{"table-last-column", "ErrInvalidOp", "index", `column index \d+ would remove the last remaining column from row \d+`},
 	{"table-block-is-no-table", "ErrInvalidOp", "block", `outside Proof schema: block ".*" is \w+, not a table`},
+	{"a-delete-column-of-an-uneven-table", "ErrInvalidOp", "block", `field "block": outside Proof schema: the markdown the document would be stored as reads back otherwise \(the table row's end reads back as a table cell\)`},
 	{"insert-table-row-too-wide", "errorString", "", `table row exceeds table width: got \d+ cells, table has \d+`},
 	{"retype-to-unknown-type", "ErrInvalidOp", "type", `field "type": outside Proof schema: unknown typed block `},
 	{"retype-of-a-heading", "ErrInvalidOp", "block", `block cannot be retyped: block ".*" is a \w+; retype accepts a paragraph or a typed block`},

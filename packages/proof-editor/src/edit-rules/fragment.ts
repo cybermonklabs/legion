@@ -21,7 +21,7 @@ import {
 import { eachBlock, footnotesOf } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
-type SentPiece = Pick<TextPiece, "markdown" | "place" | "footnotes">;
+export type SentPiece = Pick<TextPiece, "markdown" | "place" | "footnotes">;
 type Answered = Exclude<Reading, { kind: "refused" }>;
 
 interface Where {
@@ -47,7 +47,7 @@ export function footnotesFor(run: Run): readonly string[] {
   return [...footnotesOf(run, run.doc), ...run.labels];
 }
 
-type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
+export type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
 
 export function refusedIn(reading: Reading): TextRefusal | undefined {
   return "refused" in reading ? reading.refused : undefined;
