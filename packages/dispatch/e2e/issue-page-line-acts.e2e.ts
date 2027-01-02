@@ -15,6 +15,8 @@ import { expectRoomOfLateLine } from "./sends";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
+test.use({ conversation: "rule" });
+
 interface Talk {
   readonly key: string;
   readonly reply: string;

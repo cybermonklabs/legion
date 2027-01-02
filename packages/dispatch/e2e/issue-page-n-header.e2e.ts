@@ -35,6 +35,8 @@ const test = dispatchTest.extend({
   },
 });
 
+test.use({ conversation: "rule" });
+
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];

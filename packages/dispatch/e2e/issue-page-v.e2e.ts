@@ -76,6 +76,8 @@ import { pressChord } from "./keyboard";
 import { expect, type Request, type Route, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
+test.use({ conversation: "rule" });
+
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";
 
 function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: string[]) {

@@ -13,8 +13,8 @@ import { pressFaults } from "./design-audits";
 import { nextFrames } from "./frames";
 import { issueFootReferences } from "./issue-details";
 import { viewportAt } from "./issue-page";
-import { expectOpeningLanded, focusRow } from "./issue-page-g";
-import { focusedRowFacts } from "./issue-page-m";
+import { expectOpeningLanded } from "./issue-page-g";
+import { focusedRowFacts, treeRow } from "./issue-page-m";
 import { pressChord } from "./keyboard";
 import {
   COUNT_ROUTE,
@@ -32,6 +32,8 @@ import {
 import { atRest, topsOf } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
+
+test.use({ conversation: "rule" });
 
 declare global {
   interface Window {
@@ -176,94 +178,106 @@ async function expectTheFootOpensInPlace(
   await expect(panel).toHaveCount(0);
 }
 
-for (const [name, surface] of [
-  ["today's page", "header"],
-  ["the new page", "details"],
+for (const [name, surface, conversation] of [
+  ["today's page", "header", "today"],
+  ["the new page", "details", "rule"],
 ] as const) {
-  // SLOW(>=2s): an issue with more than 45 links to it written, and up to seven loads of it.
-  test(`${name} ends with one Referenced by, but not in Threads or on Artifacts, below the first window and under no docked box, that reads nothing until it is pressed @phone`, async ({
-    page,
-  }, testInfo) => {
-    test.setTimeout(90_000);
-    await expectTheFootOfEachView(page, surface, testInfo);
-  });
+  test.describe(() => {
+    test.use({ conversation });
+    // SLOW(>=2s): an issue with more than 45 links to it written, and up to seven loads of it.
+    test(`${name} ends with one Referenced by, but not in Threads or on Artifacts, below the first window and under no docked box, that reads nothing until it is pressed @phone`, async ({
+      page,
+    }, testInfo) => {
+      test.setTimeout(90_000);
+      await expectTheFootOfEachView(page, surface, testInfo);
+    });
 
-  // SLOW(>=2s): an issue with more than 45 links to it written, one load, and two pages of its list.
-  test(`the foot of ${name} opens its list where it stands, and its next page, from a press or a touch @phone`, async ({
-    page,
-  }, testInfo) => {
-    await expectTheFootOpensInPlace(page, surface, testInfo);
+    // SLOW(>=2s): an issue with more than 45 links to it written, one load, and two pages of its list.
+    test(`the foot of ${name} opens its list where it stands, and its next page, from a press or a touch @phone`, async ({
+      page,
+    }, testInfo) => {
+      await expectTheFootOpensInPlace(page, surface, testInfo);
+    });
   });
 }
 
-// SLOW(>=2s): an issue with one comment written, and one load of it.
-test("a closed foot leaves today's short conversation where it landed without one @phone", async ({
-  page,
-}, testInfo) => {
-  await page.setViewportSize(viewportAt(widthOf(testInfo)));
-  const project = await createProject({ key: "LAND", name: "Landing" });
-  const issue = await createIssue({ project: project.key, title: "A short conversation" });
-  await createComment(issue.key, { body: "The only comment." });
-  const traffic = watchApiRequests(page);
-  await page.goto(`/issues/${issue.key}/conversation`);
-  await expectQueriesSettled(page, traffic, () =>
-    expect(page.getByText("The only comment.")).toBeVisible()
-  );
-  await nextFrames(page);
-  const foot = issueFootReferences(page);
-  const added = await foot.evaluate((box) => {
-    const list = document.querySelector('[aria-label="Conversation"]');
-    if (list === null) throw new Error("the page draws no conversation");
-    return box.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
-  });
-  expect(added, "the foot adds no height to the page").toBeGreaterThan(0);
-  const { end, landed } = await page.evaluate(() => ({
-    end: document.documentElement.scrollHeight - window.innerHeight,
-    landed: window.scrollY,
-  }));
-  expect(landed, "the page landed in the room that the foot adds").toBeLessThanOrEqual(
-    Math.max(Math.ceil(end - added), 0)
-  );
-});
+test.describe(() => {
+  test.use({ conversation: "today" });
 
-for (const [name, surface] of [
-  ["today's page", "header"],
-  ["the new page", "details"],
-] as const) {
-  // SLOW(>=2s): an issue with more than 45 links to it written, and every page of its list read twice.
-  test(`the last row of the foot of ${name}, at the page's very end, has the focus again where it stood once a change of access has the list read again @phone`, async ({
+  // SLOW(>=2s): an issue with one comment written, and one load of it.
+  test("a closed foot leaves today's short conversation where it landed without one @phone", async ({
     page,
   }, testInfo) => {
-    test.setTimeout(60_000);
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
-    const { issue } = await seedReferencedBy();
+    const project = await createProject({ key: "LAND", name: "Landing" });
+    const issue = await createIssue({ project: project.key, title: "A short conversation" });
+    await createComment(issue.key, { body: "The only comment." });
     const traffic = watchApiRequests(page);
-    await page.goto(`/issues/${issue}/${VIEWS[surface][0]}`);
-    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
-    await controlOf(page).press("Enter");
-    const panel = page.locator(LIST_PANEL);
-    const rows = panel.locator(LIST_ROWS);
-    const showMore = panel.locator(LIST_SHOW_MORE);
-    for (const shown of [PAGE_ROWS, 2 * PAGE_ROWS]) {
-      await expect(rows).toHaveCount(shown);
-      await showMore.press("Enter");
-    }
-    await expect(showMore).toHaveCount(0);
-    const drawn = await rows.count();
-    expect(drawn).toBeGreaterThan(2 * PAGE_ROWS);
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expectQueriesSettled(page, traffic, () =>
+      expect(page.getByText("The only comment.")).toBeVisible()
+    );
+    await nextFrames(page);
+    const foot = issueFootReferences(page);
+    const added = await foot.evaluate((box) => {
+      const list = document.querySelector('[aria-label="Conversation"]');
+      if (list === null) throw new Error("the page draws no conversation");
+      return box.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+    });
+    expect(added, "the foot adds no height to the page").toBeGreaterThan(0);
+    const { end, landed } = await page.evaluate(() => ({
+      end: document.documentElement.scrollHeight - window.innerHeight,
+      landed: window.scrollY,
+    }));
+    expect(landed, "the page landed in the room that the foot adds").toBeLessThanOrEqual(
+      Math.max(Math.ceil(end - added), 0)
+    );
+  });
+});
 
-    const link = linkOfRow(rows.last());
-    await link.focus();
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect(link).toBeInViewport();
-    const before = await atRest("the page", () => topsOf(link));
+for (const [name, surface, conversation] of [
+  ["today's page", "header", "today"],
+  ["the new page", "details", "rule"],
+] as const) {
+  test.describe(() => {
+    test.use({ conversation });
+    // SLOW(>=2s): an issue with more than 45 links to it written, and every page of its list read twice.
+    test(`the last row of the foot of ${name}, at the page's very end, has the focus again where it stood once a change of access has the list read again @phone`, async ({
+      page,
+    }, testInfo) => {
+      test.setTimeout(60_000);
+      await page.setViewportSize(viewportAt(widthOf(testInfo)));
+      const { issue } = await seedReferencedBy();
+      const traffic = watchApiRequests(page);
+      await page.goto(`/issues/${issue}/${VIEWS[surface][0]}`);
+      await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+      await controlOf(page).press("Enter");
+      const panel = page.locator(LIST_PANEL);
+      const rows = panel.locator(LIST_ROWS);
+      const showMore = panel.locator(LIST_SHOW_MORE);
+      for (const shown of [PAGE_ROWS, 2 * PAGE_ROWS]) {
+        await expect(rows).toHaveCount(shown);
+        await showMore.press("Enter");
+      }
+      await expect(showMore).toHaveCount(0);
+      const drawn = await rows.count();
+      expect(drawn).toBeGreaterThan(2 * PAGE_ROWS);
 
-    await readAgainForAnAccessChange(page, rows);
-    await expect(rows).toHaveCount(drawn);
-    await expect(link, "the focus did not come back to its row").toBeFocused();
-    await expect
-      .poll(() => topsOf(link), { message: "the row with the focus left its place on the screen" })
-      .toEqual(before);
+      const link = linkOfRow(rows.last());
+      await link.focus();
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect(link).toBeInViewport();
+      const before = await atRest("the page", () => topsOf(link));
+
+      await readAgainForAnAccessChange(page, rows);
+      await expect(rows).toHaveCount(drawn);
+      await expect(link, "the focus did not come back to its row").toBeFocused();
+      await expect
+        .poll(() => topsOf(link), {
+          message: "the row with the focus left its place on the screen",
+        })
+        .toEqual(before);
+    });
   });
 }
 
@@ -278,8 +292,8 @@ test("the last Show more at the foot of the new page leaves the focused row's fa
   const row = await createComment(issue, { body: LAST_ROW });
   await page.goto(`/issues/${issue}/conversation?issue_page=new`);
   await expectOpeningLanded(page);
-  const facts = await focusedRowFacts(page, row.id);
-  await focusRow(page, row.id);
+  const facts = await focusedRowFacts(page, `comment/${row.id}`);
+  await treeRow(page, `comment/${row.id}`).focus();
 
   await controlOf(page).press("Enter");
   const panel = page.locator(LIST_PANEL);
@@ -295,25 +309,28 @@ test("the last Show more at the foot of the new page leaves the focused row's fa
   await expect(facts, "Details let the row go").toHaveAttribute("data-focused-node", row.id);
 });
 
-for (const [name, view, key, to] of [
-  ["today's page", "conversation", "a", "Artifacts"],
-  ["the new page", "conversation?issue_page=new", "t", "Threads"],
+for (const [name, view, key, to, conversation] of [
+  ["today's page", "conversation", "a", "Artifacts", "today"],
+  ["the new page", "conversation?issue_page=new", "t", "Threads", "rule"],
 ] as const) {
-  // SLOW(>=2s): one issue written and one load of it.
-  test(`t ${key} from the foot of ${name} leaves the focus on ${to}`, async ({ page }) => {
-    await page.setViewportSize(viewportAt(1440));
-    const project = await createProject({ key: "TURN", name: "Turning" });
-    const issue = await createIssue({
-      project: project.key,
-      title: "From the foot to a view without one",
+  test.describe(() => {
+    test.use({ conversation });
+    // SLOW(>=2s): one issue written and one load of it.
+    test(`t ${key} from the foot of ${name} leaves the focus on ${to}`, async ({ page }) => {
+      await page.setViewportSize(viewportAt(1440));
+      const project = await createProject({ key: "TURN", name: "Turning" });
+      const issue = await createIssue({
+        project: project.key,
+        title: "From the foot to a view without one",
+      });
+      const traffic = watchApiRequests(page);
+      await page.goto(`/issues/${issue.key}/${view}`);
+      await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+      await controlOf(page).focus();
+      await pressChord(page, "t", key);
+      await expect(issueFootReferences(page)).toHaveCount(0);
+      await expect(page.getByRole("tab", { name: to, selected: true })).toBeFocused();
     });
-    const traffic = watchApiRequests(page);
-    await page.goto(`/issues/${issue.key}/${view}`);
-    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
-    await controlOf(page).focus();
-    await pressChord(page, "t", key);
-    await expect(issueFootReferences(page)).toHaveCount(0);
-    await expect(page.getByRole("tab", { name: to, selected: true })).toBeFocused();
   });
 }
 

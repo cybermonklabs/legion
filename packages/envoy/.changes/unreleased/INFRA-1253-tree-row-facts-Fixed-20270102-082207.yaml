@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the one issue page, Details shows the facts of the focused row of the Conversation tree: its
+  kind, its author, its deliveries with Retry, Accept and Reject for a suggestion, and what
+  references it. The facts follow the focus from row to row, and stay while the focus is in Details
+  or at the foot of the page. Before, Details showed only the issue's own facts under the tree.
+time: 2027-01-02T08:22:07Z
+custom:
+  Issue: INFRA-1253

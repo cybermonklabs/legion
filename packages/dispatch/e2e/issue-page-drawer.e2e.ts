@@ -55,6 +55,8 @@ const test = dispatchTest.extend({
   },
 });
 
+test.use({ conversation: "rule" });
+
 const BESIDE_THE_BODY = [
   { height: 900, width: 1440 },
   { height: 720, width: 1280 },

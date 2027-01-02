@@ -36,6 +36,8 @@ import {
 } from "./issue-page-threads";
 import { expect, test } from "./test";
 
+test.use({ conversation: "rule" });
+
 async function createdId(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("id" in body) || typeof body.id !== "string") {
