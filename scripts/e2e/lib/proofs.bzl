@@ -146,7 +146,6 @@ OWNER_STEPS_CLIENT_PARTS = [
     "planned",
     "cancelled",
     "hosts",
-    "older",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
@@ -240,21 +239,14 @@ def live_proofs():
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
     for part in OWNER_STEPS_CLIENT_PARTS:
-        data = []
         env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
-        if part == "older":
-            data = [owner_archive, owner_install]
-            env.update({
-                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
-            })
         daemon_proof_test(
             script = "owner-steps-client.sh",
             size = "small",
             deadline = 60,
             envoy = ["LEGION_TEST_BUILD_DISPATCH"],
             tools = ["gh", "git", "jq", "tmux"],
-            data = data + [
+            data = [
                 "e2e/owner-client.ts",
                 "//packages/claude-envoy:owner_client",
                 "//packages/contracts:daemon_api_fixtures",

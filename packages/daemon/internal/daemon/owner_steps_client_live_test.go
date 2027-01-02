@@ -46,16 +46,14 @@ import (
 // and registers at its own contract, and this test calls no task stop through it.
 type ownerStepsClientLive struct {
 	*tasksRig
-	reads       *dispatch.HTTPClient
-	root        string
-	bun         string
-	oldTree     string
-	oldContract int
-	home        string
-	fixture     fixturegit.Runner
-	workspaces  map[string]string
-	heads       map[string]string
-	copies      map[string]copyStorage
+	reads      *dispatch.HTTPClient
+	root       string
+	bun        string
+	home       string
+	fixture    fixturegit.Runner
+	workspaces map[string]string
+	heads      map[string]string
+	copies     map[string]copyStorage
 }
 
 type copyStorage struct {
@@ -98,12 +96,12 @@ Make the change the issue asks for.
 :::
 `
 
-// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled, hosts or
-// older (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
+// ownerStepsClientPartEnv names the part of the proof one run makes: planned, cancelled or
+// hosts (OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl). Unset or empty, a run makes every
 // part. Each part boots its own daemon and Dispatch, so each fits the small test's deadline.
 const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
 
-var ownerStepsClientParts = []string{"planned", "cancelled", "hosts", "older"}
+var ownerStepsClientParts = []string{"planned", "cancelled", "hosts"}
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
@@ -112,9 +110,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		t.Fatalf("%s is %q; the parts are %v", ownerStepsClientPartEnv, part, ownerStepsClientParts)
 	}
 	runs := func(name string) bool { return part == "" || part == name }
-	// Each part seeds only the issues its checks use: one each for planned, cancelled and older,
+	// Each part seeds only the issues its checks use: one each for planned and cancelled,
 	// and one for each of clientHosts.
-	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts), "older": 1}
+	counts := map[string]int{"planned": 1, "cancelled": 1, "hosts": len(clientHosts)}
 	first, issues := map[string]int{}, 0
 	for _, name := range ownerStepsClientParts {
 		if runs(name) {
@@ -142,10 +140,6 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		for place, host := range clientHosts {
 			l.hostChecks(host, key("hosts", place))
 		}
-	}
-	if runs("older") {
-		l.check("older-client-tree", l.olderClient)
-		l.check("older-client-reads", func() { l.olderReads(key("older", 0)) })
 	}
 }
 
@@ -826,13 +820,6 @@ func (l *ownerStepsClientLive) client(c *stepClaimant, call string, args map[str
 	token, key := l.credential(session)
 	return l.drive(filepath.Join(l.root, "scripts/e2e/owner-client.ts"), l.root, c, call, args, nil,
 		"DISPATCH_STATE_DIR="+state, "DISPATCH_BROKER_TOKEN_FILE="+token, "DISPATCH_BROKER_DPOP_KEY_FILE="+key)
-}
-
-// older runs one call through the pinned client, by the driver its own tree holds.
-func (l *ownerStepsClientLive) older(c *stepClaimant, call string, args, report map[string]any) clientOutcome {
-	l.t.Helper()
-	return l.drive(filepath.Join(l.oldTree, "scripts/e2e/owner-steps-client.ts"), l.oldTree, c, call, args, report,
-		"DISPATCH_STATE_DIR="+filepath.Join(l.home, "older-dispatch-state"), "DISPATCH_TOKEN="+l.dispatch.token)
 }
 
 func (l *ownerStepsClientLive) drive(driver, tree string, c *stepClaimant, call string, args, report map[string]any, env ...string) clientOutcome {

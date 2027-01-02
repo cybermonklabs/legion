@@ -37,50 +37,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func manifestAt(root string) string {
-	return filepath.Join(root, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json")
-}
-
-func envoyManifestAt(root string) string {
-	return filepath.Join(root, "plugins", "node_modules", "@sjawhar", "pi-envoy", "package.json")
-}
-
-func writeManifest(t *testing.T, path, legion string) {
-	t.Helper()
-	body := `{"name":"@sjawhar/pi-legion","version":"1.57.0"`
-	if legion != "" {
-		body += `,"legion":` + legion
-	}
-	writeManifestFile(t, path, body+"}\n")
-}
-
-func writeEnvoyManifest(t *testing.T, path string) {
-	t.Helper()
-	writeManifestFile(t, path, `{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`+"\n")
-}
-
-func writeManifestFile(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("create %s's directory: %v", path, err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
 func mkdir(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatalf("create %s: %v", path, err)
-	}
-}
-
-func link(t *testing.T, unpacked, installed string) {
-	t.Helper()
-	mkdir(t, filepath.Dir(installed))
-	if err := os.Symlink(unpacked, installed); err != nil {
-		t.Fatalf("link the plugin into the profile: %v", err)
 	}
 }
 
@@ -116,47 +76,28 @@ env >"$dir/env.$n"
 cp "$3" "$dir/probe.$n"
 step=$(sed -n "${n}p" "$dir/plan")
 [ -n "$step" ] || step=$(tail -n 1 "$dir/plan")
-# Where a real Oh My Pi reports each plugin loaded from: the real path of the legion.js or envoy.js
-# the profile links, as import.meta.url renders it (symlinks resolved, the path percent-encoded as
-# url.pathToFileURL encodes it, a cache-busting query appended; url is testbin.FileURLShell).
-# Every yes-* step loads pi-legion from the profile speaking interface 1; what it says of pi-envoy,
-# and of the pre-split package, is the step's own. The reports go out through printf's %b, so a
-# '%' the encoding writes is not read as a conversion.
-` + testbin.FileURLShell + `root="$HOME/.omp"
-[ -n "${OMP_PROFILE:-}" ] && root="$root/profiles/$OMP_PROFILE"
-installed=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" 2>/dev/null && pwd -P)
-envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" 2>/dev/null && pwd -P)
-legion="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$installed/dist/legion.js")?mtime=1\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n"
-with_envoy="LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n"
+loaded=LEGION_LAUNCH_PROBE=loaded
 case "$step" in
-yes) printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
+yes) echo "$loaded" >&2; exit 0 ;;
 # A pass that also answers every task agent and skill Legion's role prompts name, and each such
 # agent's model, as the daemon's own gate asks of a pane's Oh My Pi (prepare).
-yes-resolved) printf '%b' "$legion${with_envoy}` + everyNameResolved() + `" >&2; exit 0 ;;
+yes-resolved) printf '%b' "$loaded\n` + everyNameResolved() + `" >&2; exit 0 ;;
 # A pass that takes its time, as Oh My Pi does on a loaded machine: longer than a budget of a
 # second or two, and far inside the rig's.
-yes-slowly) sleep 2; printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
+yes-slowly) sleep 2; echo "$loaded" >&2; exit 0 ;;
 # Answers, leaves a child holding the output pipe (held &), and exits. started holds when the kernel
 # made this process (testexec.MarkStart's starttime, which no line of the process moves), and exited
 # the moment just before its exit (testexec.MarkNow): between the two is the stand-in's own run.
-yes-then-linger) ` + testexec.MarkStart(`"$dir/started"`) + `; printf '%b' "$legion$with_envoy" >&2; held & echo $! >"$dir/lingering.pid"; ` + testexec.MarkNow(`"$dir/exited"`) + `; exit 0 ;;
-yes-elsewhere) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$HOME/elsewhere/dist/legion.js")?mtime=1\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
-yes-unowned) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$HOME/unowned/legion.js")\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
-# No pi-envoy; a skill asked for is missing too, so a test can see which refusal wins.
-yes-no-envoy) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; [ -z "${LEGION_PROMPT_SKILLS:-}" ] || echo "LEGION_PROMPT_SKILLS_MISSING=$LEGION_PROMPT_SKILLS" >&2; exit 0 ;;
-yes-envoy-mismatch) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
-yes-legacy) printf '%b' "$legion${with_envoy}LEGION_LEGACY_PLUGIN_LOADED_FROM=$(url "$HOME/legacy/dist/legion.js")?mtime=1\n" >&2; exit 0 ;;
-yes-envoy-elsewhere) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$HOME/envoy-elsewhere/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
-yes-then-die) echo LEGION_PLUGIN_LOADED=yes >&2; echo "database is locked" >&2; exit 1 ;;
-yes-then-killed) echo LEGION_PLUGIN_LOADED=yes >&2; kill -KILL $$ ;;
-no) echo LEGION_PLUGIN_LOADED=no >&2; exit 0 ;;
+yes-then-linger) ` + testexec.MarkStart(`"$dir/started"`) + `; echo "$loaded" >&2; held & echo $! >"$dir/lingering.pid"; ` + testexec.MarkNow(`"$dir/exited"`) + `; exit 0 ;;
+# Oh My Pi has each name the prompts use but the skills.
+yes-no-skills) printf '%b' "$loaded\n" >&2; echo "LEGION_PROMPT_SKILLS_MISSING=$LEGION_PROMPT_SKILLS" >&2; exit 0 ;;
+yes-then-die) echo "$loaded" >&2; echo "database is locked" >&2; exit 1 ;;
+yes-then-killed) echo "$loaded" >&2; kill -KILL $$ ;;
 silent) exit 0 ;;
 denied) echo "secrets: ANTHROPIC_API_KEY was denied" >&2; exit 3 ;;
 denied-then-killed) echo "secrets: ANTHROPIC_API_KEY was denied" >&2; kill -KILL $$ ;;
 # Writes that attempt n's stand-in hangs, the fact a row's budget passes at (hangsUnderFacts).
 hang) : >"$dir/hanging.$n"; held; exit 0 ;;
-# Answers, then hangs (held), so the budget cuts it only after the answer.
-no-then-hang) echo LEGION_PLUGIN_LOADED=no >&2; held; exit 0 ;;
 esac
 `
 	path := filepath.Join(dir, "omp")
@@ -207,21 +148,9 @@ func (f fakeOmp) read(t *testing.T, name string) string {
 	return string(raw)
 }
 
-func linkPlugins(t *testing.T, home, legion string) {
-	t.Helper()
-	profile := filepath.Join(home, ".omp", "profiles", "gate")
-	unpacked := filepath.Join(home, "unpacked-plugin")
-	writeManifest(t, filepath.Join(unpacked, "package.json"), legion)
-	link(t, unpacked, filepath.Dir(manifestAt(profile)))
-	unpackedEnvoy := filepath.Join(home, "unpacked-envoy")
-	writeEnvoyManifest(t, filepath.Join(unpackedEnvoy, "package.json"))
-	link(t, unpackedEnvoy, filepath.Dir(envoyManifestAt(profile)))
-}
-
-func gateUnder(t *testing.T, f fakeOmp, legion string) (ompGate, *bytes.Buffer) {
+func gateUnder(t *testing.T, f fakeOmp) (ompGate, *bytes.Buffer) {
 	t.Helper()
 	home := t.TempDir()
-	linkPlugins(t, home, legion)
 	var logged bytes.Buffer
 	return ompGate{
 		env: map[string]string{
@@ -252,80 +181,17 @@ func TestAProbeAttemptRunsUnderTheGatesTimeout(t *testing.T) {
 	}
 }
 
-const (
-	contractPrevious = `{"daemonApiVersion":2}`
-	contractCurrent  = `{"daemonApiVersion":3}`
-)
-
-func TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi(t *testing.T) {
-	t.Parallel()
-	for _, testCase := range []struct {
-		name, legion, declared string
-	}{
-		{"another number", contractPrevious, "speaks daemon API contract 2"},
-		{"no contract", `{}`, "speaks daemon API contract none"},
-		{"no legion member", "", "speaks daemon API contract none"},
-		{"a string", `{"daemonApiVersion":"1"}`, `speaks daemon API contract "1"`},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			f := newFakeOmp(t, "yes")
-			gate, _ := gateUnder(t, f, testCase.legion)
-
-			err := gate.verify(context.Background())
-
-			if err == nil {
-				t.Fatal("the gate passed a plugin of another contract")
-			}
-			manifest := manifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate"))
-			for _, want := range []string{manifest, "(package 1.57.0)", testCase.declared, "this daemon requires 3", "OMP profile gate"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal does not say %q: %v", want, err)
-				}
-			}
-			if n := f.attempts(t); n != 0 {
-				t.Errorf("Oh My Pi ran %d times for a plugin the manifest already refused", n)
-			}
-		})
-	}
-}
-
-func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes")
-	gate, _ := gateUnder(t, f, contractCurrent)
-	manifest := manifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate"))
-	if err := os.WriteFile(manifest, []byte("{not json"), 0o644); err != nil {
-		t.Fatalf("corrupt the manifest: %v", err)
-	}
-	missing := manifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "absent"))
-
-	for name, env := range map[string]string{"absent": missing, "gate": manifest} {
-		gate.env["OMP_PROFILE"] = name
-		err := gate.verify(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "pi-legion manifest at "+env+" could not be read") {
-			t.Errorf("profile %s: err = %v, want the unreadable-manifest refusal naming %s", name, err, env)
-		}
-	}
-	if n := f.attempts(t); n != 0 {
-		t.Errorf("Oh My Pi ran %d times with no manifest to hold it to", n)
-	}
-}
-
-func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
+func TestTheLaunchProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	f := newFakeOmp(t, "yes")
-	gate, logged := gateUnder(t, f, contractCurrent)
+	gate, logged := gateUnder(t, f)
 	t.Setenv("LEGION_DAEMON_ONLY_SECRET", "the daemon's own")
 
 	if err := gate.verify(context.Background()); err != nil {
-		t.Fatalf("the gate refused a loaded plugin of its contract: %v", err)
+		t.Fatalf("the gate refused an Oh My Pi that starts: %v", err)
 	}
 
-	envoy, _ := filepath.EvalSymlinks(filepath.Dir(envoyManifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate"))))
-	for _, want := range []string{
-		`msg="boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"`,
-		"daemonApiVersion=3", "envoyInterface=1", `envoyFrom="` + testbin.FileURL(envoy+"/dist/envoy.js") + `?mtime=1"`,
-	} {
+	for _, want := range []string{"boot gate: Oh My Pi starts, and finds each skill and task agent that the prompts of the roles name", `looked="in a pane of OMP profile gate"`} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("the gate's log lacks %q:\n%s", want, logged.String())
 		}
@@ -338,8 +204,8 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	if len(argv) != 4 || argv[0] != "models" || argv[1] != "--extension" || argv[3] != "--json" {
 		t.Errorf("omp argv = %q, want models --extension <probe> --json", argv)
 	}
-	if got := f.read(t, "probe.1"); got != string(pluginLoadProbe) {
-		t.Errorf("omp was handed %q, want the embedded load probe", got)
+	if got := f.read(t, "probe.1"); got != string(promptNamesProbe) {
+		t.Errorf("omp was handed %q, want the embedded probe", got)
 	}
 	if _, err := os.Stat(argv[2]); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the probe file %s outlived the probe: %v", argv[2], err)
@@ -358,18 +224,18 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	}
 }
 
-func TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe(t *testing.T) {
+func TestTheLaunchProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe(t *testing.T) {
 	t.Parallel()
 	const gateBound = 10 * time.Second
 	f := newFakeOmp(t, "yes-then-linger")
-	gate, _ := gateUnder(t, f, contractCurrent)
+	gate, _ := gateUnder(t, f)
 	gate.retry.Attempts = 1
 	gate.timeout = 10 * time.Second
 	t.Cleanup(func() { killPIDFile(t, filepath.Join(f.dir, "lingering.pid")) })
 
 	called := testexec.SinceBoot(t)
 	if err := gate.verify(testwait.Context(t)); err != nil {
-		t.Fatalf("the gate refused a plugin that answered yes before a lingering child outlived it: %v", err)
+		t.Fatalf("the gate refused an Oh My Pi that answered before a lingering child outlived it: %v", err)
 	}
 	returned := testexec.SinceBoot(t)
 
@@ -509,69 +375,14 @@ func processEnded(t testing.TB, pid int) bool {
 	return ok && strings.HasPrefix(after, "Z")
 }
 
-func TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot(t *testing.T) {
+func TestTheLaunchProbeRefusesAnOhMyPiThatLoadsNoExtension(t *testing.T) {
 	t.Parallel()
-	for _, testCase := range []struct {
-		step string
-		want []string
-	}{
-		{"yes-elsewhere", []string{
-			"pi-legion loads in a pane from ", filepath.Join("elsewhere", "package.json"),
-			"but the manifest this gate held to daemon API contract 3 is ",
-			"OMP profile gate", "launch prefix",
-		}},
-		{"yes-unowned", []string{"no @sjawhar/pi-legion package.json above", filepath.Join("unowned", "legion.js")}},
-	} {
-		t.Run(testCase.step, func(t *testing.T) {
-			f := newFakeOmp(t, testCase.step)
-			gate, _ := gateUnder(t, f, contractCurrent)
-			writeManifest(t, filepath.Join(gate.env["HOME"], "elsewhere", "package.json"), contractCurrent)
+	f := newFakeOmp(t, "silent")
+	gate, _ := gateUnder(t, f)
 
-			err := gate.verify(context.Background())
+	err := gate.verify(testwait.Context(t))
 
-			if err == nil {
-				t.Fatal("the gate passed a plugin loaded from a root it did not read")
-			}
-			for _, want := range testCase.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the refusal does not say %q: %v", want, err)
-				}
-			}
-			if n := f.attempts(t); n != 1 {
-				t.Errorf("Oh My Pi ran %d times for a definitive answer, want once", n)
-			}
-		})
-	}
-}
-
-func TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad(t *testing.T) {
-	t.Parallel()
-	for _, step := range []string{"no", "silent", "no-then-hang"} {
-		t.Run(step, func(t *testing.T) {
-			f := newFakeOmp(t, step)
-			gate, _ := gateUnder(t, f, contractCurrent)
-
-			err := gate.verify(testwait.Context(t))
-
-			want := "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
-			if err == nil || err.Error() != want {
-				t.Fatalf("err = %v, want %q", err, want)
-			}
-			if n := f.attempts(t); n != 1 {
-				t.Errorf("Oh My Pi ran %d times for a definitive answer, want once", n)
-			}
-		})
-	}
-}
-
-func TestTheLoadProbeRefusesAPluginWithoutTheEnvoyPlugin(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes-no-envoy")
-	gate, _ := gateUnder(t, f, contractCurrent)
-
-	err := gate.verify(context.Background())
-
-	want := "pi-legion 1.57.0 is loaded in a pane of OMP profile gate, but no pi-envoy is: install the @sjawhar/pi-envoy release built from this daemon's commit into OMP profile gate"
+	want := "the OMP launch command " + strconv.Quote(filepath.Base(f.prefix)+" "+f.invocation) + " loaded no extension that --extension names"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
@@ -580,94 +391,29 @@ func TestTheLoadProbeRefusesAPluginWithoutTheEnvoyPlugin(t *testing.T) {
 	}
 }
 
-func TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface(t *testing.T) {
+func TestTheLaunchProbeRefusesASkillOhMyPiDoesNotFind(t *testing.T) {
 	t.Parallel()
-	f := newFakeOmp(t, "yes-envoy-mismatch")
-	gate, _ := gateUnder(t, f, contractCurrent)
-
-	err := gate.verify(context.Background())
-
-	envoy, _ := filepath.EvalSymlinks(filepath.Dir(envoyManifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate"))))
-	want := "pi-envoy at " + testbin.FileURL(envoy+"/dist/envoy.js") + "?mtime=1 publishes plugin interface 2; pi-legion speaks 1: install both releases built from this daemon's commit into OMP profile gate"
-	if err == nil || err.Error() != want {
-		t.Fatalf("err = %v, want %q", err, want)
-	}
-	if n := f.attempts(t); n != 1 {
-		t.Errorf("Oh My Pi ran %d times for a definitive answer, want once", n)
-	}
-}
-
-func TestTheLoadProbeRefusesAPluginBesideTheOldPackage(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes-legacy")
-	gate, _ := gateUnder(t, f, contractCurrent)
-
-	err := gate.verify(context.Background())
-
-	want := "a pane of OMP profile gate still loads @sjawhar/pi-legion-envoy from " + testbin.FileURL(gate.env["HOME"]+"/legacy/dist/legion.js") + "?mtime=1: run `OMP_PROFILE=gate omp plugin uninstall @sjawhar/pi-legion-envoy`"
-	if err == nil || err.Error() != want {
-		t.Fatalf("err = %v, want %q", err, want)
-	}
-	if n := f.attempts(t); n != 1 {
-		t.Errorf("Oh My Pi ran %d times for a definitive answer, want once", n)
-	}
-}
-
-func TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName(t *testing.T) {
-	t.Parallel()
-	for _, testCase := range []struct {
-		name  string
-		owned bool
-		want  string
-	}{
-		{"an owning manifest elsewhere", true, ""},
-		{"no owning manifest", false, "no @sjawhar/pi-envoy package.json above"},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			f := newFakeOmp(t, "yes-envoy-elsewhere")
-			gate, _ := gateUnder(t, f, contractCurrent)
-			if testCase.owned {
-				writeEnvoyManifest(t, filepath.Join(gate.env["HOME"], "envoy-elsewhere", "package.json"))
-			}
-
-			err := gate.verify(context.Background())
-
-			if testCase.want == "" && err != nil {
-				t.Fatalf("the gate refused a pi-envoy an @sjawhar/pi-envoy manifest owns: %v", err)
-			}
-			if testCase.want != "" && (err == nil || !strings.Contains(err.Error(), testCase.want) || !strings.Contains(err.Error(), filepath.Join("envoy-elsewhere", "dist", "envoy.js"))) {
-				t.Fatalf("err = %v, want it to say %q and name the file", err, testCase.want)
-			}
-		})
-	}
-}
-
-func TestTheGateRefusesAMissingEnvoyBeforeTheMissingSkills(t *testing.T) {
-	t.Parallel()
-	f := newFakeOmp(t, "yes-no-envoy")
-	gate, _ := gateUnder(t, f, contractCurrent)
+	f := newFakeOmp(t, "yes-no-skills")
+	gate, _ := gateUnder(t, f)
 	gate.roleReferences = promptrefs.New()
 	gate.roleReferences.Text("roles/implementer.md", []byte("Read skill://using-dispatch before you file anything.\n"))
 
 	err := gate.verify(context.Background())
 
-	if err == nil || !strings.Contains(err.Error(), "but no pi-envoy is: install the @sjawhar/pi-envoy release") {
-		t.Fatalf("err = %v, want the missing-pi-envoy refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "Oh My Pi, in a pane of OMP profile gate, finds no skill using-dispatch (loaded by roles/implementer.md)") {
+		t.Fatalf("err = %v, want the refusal naming the skill, its prompt and the profile", err)
 	}
-	if strings.Contains(err.Error(), "using-dispatch") {
-		t.Errorf("err = %v, which names the skill using-dispatch, a remedy behind the missing plugin's", err)
-	}
-	if skills := f.read(t, "env.1"); envlisting.Vars(skills)["LEGION_PROMPT_SKILLS"] != "using-dispatch" {
-		t.Errorf("the load probe was not asked for the skill using-dispatch:\n%s", skills)
+	if n := f.attempts(t); n != 1 {
+		t.Errorf("Oh My Pi ran %d times for a definitive answer, want once", n)
 	}
 }
 
-func TestTheLoadProbeRefusesALaunchThatFailsBeforeOhMyPi(t *testing.T) {
+func TestTheLaunchProbeRefusesALaunchThatFailsBeforeOhMyPi(t *testing.T) {
 	t.Parallel()
 	for step, ending := range map[string]string{"denied": "(exit 3)", "denied-then-killed": "(signal: killed)"} {
 		t.Run(step, func(t *testing.T) {
 			f := newFakeOmp(t, step)
-			gate, _ := gateUnder(t, f, contractCurrent)
+			gate, _ := gateUnder(t, f)
 
 			err := gate.verify(context.Background())
 
@@ -689,11 +435,11 @@ func TestTheLoadProbeRefusesALaunchThatFailsBeforeOhMyPi(t *testing.T) {
 	}
 }
 
-func TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
+func TestTheLaunchProbeQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	t.Parallel()
 	const argument, value = "madeUpPrefixArgument0123", "madeUpPrefixValue0123"
 	f := newFakeOmp(t, "yes")
-	gate, _ := gateUnder(t, f, contractCurrent)
+	gate, _ := gateUnder(t, f)
 	echoing := filepath.Join(t.TempDir(), "echoing-prefix")
 	script := "#!/bin/sh\necho \"$0: proxy refused $1, and again:$1; token ${2#*=} rejected\" >&2\nexit 3\n"
 	if err := execfile.Write(echoing, []byte(script), 0o755); err != nil {
@@ -721,12 +467,12 @@ func TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	}
 }
 
-func TestTheLoadProbeRetriesWhatSaysNothingAboutThePlugin(t *testing.T) {
+func TestTheLaunchProbeRetriesWhatSaysNothingAboutTheNames(t *testing.T) {
 	t.Parallel()
 	for _, step := range []string{"yes-then-die", "yes-then-killed"} {
 		t.Run(step, func(t *testing.T) {
 			f := newFakeOmp(t, step, step, "yes-slowly", "yes")
-			gate, logged := gateUnder(t, f, contractCurrent)
+			gate, logged := gateUnder(t, f)
 
 			if err := gate.verify(context.Background()); err != nil {
 				t.Fatalf("the gate refused after transient failures: %v", err)
@@ -741,12 +487,12 @@ func TestTheLoadProbeRetriesWhatSaysNothingAboutThePlugin(t *testing.T) {
 	}
 }
 
-func TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
+func TestTheLaunchProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
 	t.Parallel()
 	plan := []string{"hang"}
 	t.Run("on the gate's own clock", func(t *testing.T) {
 		f := newFakeOmp(t, plan...)
-		gate, logged := gateUnder(t, f, contractCurrent)
+		gate, logged := gateUnder(t, f)
 		hangsUnder(&gate, plan, 3)
 
 		err := gate.verify(testwait.Context(t))
@@ -765,7 +511,7 @@ func TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
 	})
 	t.Run("once its stand-in hangs", func(t *testing.T) {
 		f := newFakeOmp(t, plan...)
-		gate, logged := gateUnder(t, f, contractCurrent)
+		gate, logged := gateUnder(t, f)
 		hangsUnderFacts(t, &gate, plan, 3, func(n int) string { return filepath.Join(f.dir, "hanging."+strconv.Itoa(n)) })
 
 		err := gate.verify(context.Background())
@@ -784,10 +530,10 @@ func TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime(t *testing.T) {
 	})
 }
 
-func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
+func TestTheLaunchProbeStopsWithTheDaemon(t *testing.T) {
 	t.Parallel()
 	f := newFakeOmp(t, "hang")
-	gate, _ := gateUnder(t, f, contractCurrent)
+	gate, _ := gateUnder(t, f)
 	gate.timeout = time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -812,26 +558,21 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	}
 }
 
-func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
+func TestRunGatesOhMyPiUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
-	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion) + `}`
-	previous := strconv.Itoa(api.DaemonAPIVersion - 1)
 	for _, testCase := range []struct {
-		name, legion, step, want string
-		before                   bool
+		name, step, want string
+		before           bool
 	}{
-		{"another contract", `{"daemonApiVersion":1}`, "yes", "speaks daemon API contract 1", false},
-		{"the contract below this one", `{"daemonApiVersion":` + previous + `}`, "yes", "speaks daemon API contract " + previous, false},
-		{"not loaded", thisDaemons, "no", "is installed but not loaded by omp", false},
-		{"stopped while the probe runs", thisDaemons, "hang", "", false},
-		{"stopped before the gate's first probe", thisDaemons, "hang", "", true},
+		{"no extension loaded", "silent", "loaded no extension that --extension names", false},
+		{"stopped while the probe runs", "hang", "", false},
+		{"stopped before the gate's first probe", "hang", "", true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			cfg := testConfig(t)
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("OMP_PROFILE", "gate")
-			writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")), testCase.legion)
 			f := newFakeOmp(t, testCase.step)
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.runtime = nil
@@ -899,9 +640,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("OMP_PROFILE", "gate")
-	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
-		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion)+`}`)
-	f := newFakeOmp(t, "no")
+	f := newFakeOmp(t, "silent")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
 	o.getenv = func(name string) string {
@@ -912,7 +651,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 	}
 
 	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o)); err == nil {
-		t.Fatal("run passed the gate, want the fake's not-loaded refusal")
+		t.Fatal("run passed the gate, want the refusal of an Oh My Pi that loads no extension")
 	}
 	asked := envlisting.Vars(f.read(t, "env.1"))
 	references := prompts.RoleReferences()
@@ -944,9 +683,7 @@ esac
 	t.Setenv("OMP_PROFILE", "gate")
 	t.Setenv("PATH", stub+":"+os.Getenv("PATH"))
 	t.Setenv("GEMINI_API_KEY", "the-daemons-own")
-	writeManifest(t, manifestAt(filepath.Join(home, ".omp", "profiles", "gate")),
-		`{"daemonApiVersion":`+strconv.Itoa(api.DaemonAPIVersion)+`}`)
-	f := newFakeOmp(t, "no")
+	f := newFakeOmp(t, "silent")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.runtime = nil
 	o.getenv = func(name string) string {
@@ -956,7 +693,7 @@ esac
 		return ""
 	}
 
-	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o)); err == nil || !strings.Contains(err.Error(), "is installed but not loaded by omp") {
+	if err := run(context.Background(), cfg, quietLogger(), bootEnviron(cfg, o)); err == nil || !strings.Contains(err.Error(), "loaded no extension that --extension names") {
 		t.Fatalf("run = %v, want the gate's refusal", err)
 	}
 	var got []string
@@ -1125,12 +862,12 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 	t.Run("the request carries the whole gate, which the helper runs and passes", func(t *testing.T) {
 		t.Parallel()
 		f := newFakeOmp(t, "yes")
-		gate, logged := gateUnder(t, f, contractCurrent)
+		gate, logged := gateUnder(t, f)
 		helper := &theHelpersWork{t: t}
 		gate.pane = paneUserOf(t, rigPaneUser, helper)
 
 		if err := gate.verify(context.Background()); err != nil {
-			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
+			t.Fatalf("the gate as the pane user refused an Oh My Pi that starts: %v", err)
 		}
 		if took := helper.took(); !slices.Equal(took, []string{paneuser.OpGate}) {
 			t.Errorf("the daemon sent %q, want the one gate op", took)
@@ -1138,7 +875,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		if n := f.attempts(t); n != 1 {
 			t.Errorf("Oh My Pi ran %d times, want the one run of the gate in the helper", n)
 		}
-		if want := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"; !strings.Contains(logged.String(), want) {
+		if want := "boot gate: Oh My Pi starts, and finds each skill and task agent that the prompts of the roles name"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the daemon's log lacks what the gate logged in the helper (%q):\n%s", want, logged.String())
 		}
 	})
@@ -1204,12 +941,8 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		}
 		image := capabilities.Image{Launch: shellprefix.Word(omp), Env: environPairs(env), WorkDir: where, PaneUser: pane}
 
-		err = gate.verify(context.Background())
-		if want := manifestAt(filepath.Join(account.Home, ".omp")); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("the gate refused with %v, want it to name the pane user's own manifest %s", err, want)
-		}
-		if err != nil && strings.Contains(err.Error(), daemonHome) {
-			t.Errorf("the gate read a plugin manifest under the daemon's own home: %v", err)
+		if err := gate.verify(context.Background()); err == nil || !strings.Contains(err.Error(), "loaded no extension") {
+			t.Errorf("the gate over a stand-in that loads no extension = %v, want its refusal: the helper ran it", err)
 		}
 		if state, err := capabilities.ReadModelFallback(context.Background(), image); err != nil || state != bootprobe.ModelFallbackOn {
 			t.Fatalf("the model-fallback read = %q, %v; want %q", state, err, bootprobe.ModelFallbackOn)
