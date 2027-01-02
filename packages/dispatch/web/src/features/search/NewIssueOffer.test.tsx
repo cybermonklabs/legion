@@ -7,6 +7,7 @@ import { ApiError, api } from "../../api/client";
 import { keptFiling, resetFiling } from "../going/page/filing-store";
 import { panelState, resetPanel } from "../going/panel/panel-store";
 import {
+  ASKER,
   type Bar,
   flush,
   give,
@@ -23,6 +24,7 @@ import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import { resetKeptRun } from "../going/plan-card/run-store";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -583,6 +585,15 @@ test("a filing held with Ask whose saved answer cannot be read names Ask, the mo
   }
 });
 
+function storedTab(): Map<string, string> {
+  const stored = new Map<string, string>();
+  for (let at = 0; at < window.sessionStorage.length; at += 1) {
+    const key = window.sessionStorage.key(at);
+    if (key !== null) stored.set(key, window.sessionStorage.getItem(key) ?? "");
+  }
+  return stored;
+}
+
 async function fileInShell(shell: Shell): Promise<void> {
   await typeInBar(shell, words);
   await shell.user.click(await screen.findByRole("option", { name: FILE_ROW }));
@@ -591,6 +602,37 @@ async function fileInShell(shell: Shell): Promise<void> {
 
 function notice(): string {
   return screen.getByTestId("going-filing").textContent ?? "";
+}
+
+async function reloadedWhileOut(
+  pressedAgo: number,
+  by = ASKER
+): Promise<{
+  readonly key: string | undefined;
+  readonly shell: Shell;
+}> {
+  const first = openShell();
+  first.answers.set("POST /api/v2/going-runs", () => new Promise(() => undefined));
+  let stored = new Map<string, string>();
+  let key: string | undefined;
+  try {
+    await fileInShell(first);
+    [key] = startKeys(first);
+    stored = storedTab();
+  } finally {
+    first.restore();
+    act(() => resetFiling());
+  }
+  for (const [name, value] of stored) {
+    const at = Reflect.get(JSON.parse(value) as object, "at");
+    if (typeof at === "number") {
+      const moved = JSON.stringify({ ...JSON.parse(value), at: at - pressedAgo });
+      stored.set(name, moved.replaceAll(ASKER, by));
+    }
+  }
+  const shell = openShell({ bar: false, tab: stored });
+  await flush();
+  return { key, shell };
 }
 
 test("a filing whose answer is lost after the bar closed comes back in the page's notice, and its Try again sends the same key", async () => {
@@ -621,6 +663,44 @@ test("a filing whose answer is lost after the bar closed comes back in the page'
     expect(second, "the key of the Try again").toBe(first);
     expect(more).toBeUndefined();
     expect(keptFiling(), "the filing handed on").toMatchObject({ run: "run-1", words });
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a filing out at a reload goes again under its key on its own after the reload, and the page's notice shows it", async () => {
+  const { key, shell } = await reloadedWhileOut(0);
+  try {
+    expect(key).toBeString();
+    expect(startKeys(shell), "the keys sent after the reload").toEqual([key]);
+    const sent = shell.sent.find((one) => one.path === "/api/v2/going-runs");
+    expect(Reflect.get((sent?.body ?? {}) as object, "words")).toBe(words);
+    expect(keptFiling(), "the filing handed on").toMatchObject({ run: "run-1", words });
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a filing pressed longer ago than a kept write resumes on its own sends nothing after the reload, and its notice's Try again sends its key", async () => {
+  const { key, shell } = await reloadedWhileOut(KEPT_SEND_RESUME_MS + 1_000);
+  try {
+    expect(startKeys(shell), "the keys sent without a press").toEqual([]);
+    expect(notice()).toContain("The issue may have been made");
+    await shell.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    expect(startKeys(shell), "the keys sent by the press").toEqual([key]);
+    expect(keptFiling(), "the filing handed on").toMatchObject({ run: "run-1", words });
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a filing another person left out at a reload sends nothing and shows nothing after the reload", async () => {
+  const { shell } = await reloadedWhileOut(0, "bo@example.com");
+  try {
+    expect(startKeys(shell), "the keys sent").toEqual([]);
+    expect(screen.queryByTestId("going-filing")).toBeNull();
+    expect(window.sessionStorage.getItem("dispatch.filing-out")).toBeNull();
   } finally {
     shell.restore();
   }

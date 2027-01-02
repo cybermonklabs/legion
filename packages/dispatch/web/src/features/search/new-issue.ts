@@ -64,7 +64,8 @@ export interface Filing {
   readonly lost: FilingWrite | undefined;
   readonly send: (
     write: FilingWrite,
-    key?: string
+    key?: string,
+    at?: number
   ) => Promise<{ readonly id: string; readonly write: FilingWrite }> | undefined;
 }
 
@@ -84,7 +85,7 @@ export function filingHeldWords(error: FilingHeld): string {
 export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
   const kept = useSyncExternalStore(subscribeFiling, filingOut);
   const busy = useSyncExternalStore(subscribeFiling, filingSending);
-  const send = (asked: FilingWrite, given?: string) => {
+  const send = (asked: FilingWrite, given?: string, at = Date.now()) => {
     if (filingSending()) return undefined;
     const before = filingOut();
     const replay =
@@ -105,7 +106,7 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
     };
     keepFilingSending(true);
     const post = (body: FilingWrite) => {
-      keep({ first, key, last: body, lost: again });
+      keep({ at, first, key, last: body, lost: again });
       return file({ ...body, key });
     };
     const filed = (body: FilingWrite) => (started: { readonly id: string }) => {
@@ -115,7 +116,7 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
       return { ...started, write: body };
     };
     const failed = (body: FilingWrite, error: unknown) => {
-      if (!refusedOutright(error)) keep({ first, key, last: body, lost: true });
+      if (!refusedOutright(error)) keep({ at, first, key, last: body, lost: true });
       else if (!again) keep(undefined);
       keepFilingSending(false);
     };
