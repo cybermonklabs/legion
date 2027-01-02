@@ -2058,7 +2058,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 
 // startMove makes a move's Job, or none while something holds the move.
 func (c *campaign) startMove(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
-	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) || c.moveAwaitsWord(cp) {
+	if cp.Dead != "" || c.searchIndexHolds(d, cp) || c.firstMoveHeld(cp) {
 		return nil, nil
 	}
 	if waits, err := c.waitsForClones(ctx, d, cp); err != nil || waits {
@@ -7338,12 +7338,7 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 		if named == "" {
 			if !c.st.Config.DryRun {
 				for _, name := range rep.SecondRuns {
-					// A second run that a word started can have its verdict first. The report then knows one run of the shape, and the first run still goes on.
-					if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
-						return j.Role == campaignRoleShape && j.Dump == d.Index && j.Shape == name && j.Kind.firstSteps() && !j.Decided && j.State != jobLate
-					}) {
-						add(name, shapeKindSecond, nil)
-					}
+					add(name, shapeKindSecond, nil)
 				}
 			}
 			for _, cs := range rep.Cases {
