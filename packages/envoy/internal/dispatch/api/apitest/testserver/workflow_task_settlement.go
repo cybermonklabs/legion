@@ -109,7 +109,7 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	rows, err := f.Database.Pool.Query(ctx, `
 		select id, issue_key, type from events
 		where issue_key = $1 and seq > $2 and actor->>'kind' = 'system'
-			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'message.created'))
+			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'comment.created'))
 		order by seq`, f.Issue.Key, before, model.CheckStatesActor.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -37,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -120,15 +118,18 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			}
 			binding := bindingFor(attempt, revision)
 
-			broker := ciphertest.NewRig(t)
+			broker := cipherfake.New()
+			brokerServer := httptest.NewServer(broker)
+			testcleanup.Add(t, brokerServer.Close)
 			daemonSession := core.LegionDaemonSessionPrefixForTest + project
-			brokerURL := broker.DelegationReplica(t, ciphertest.DaemonExchangeAccount+"="+project+"="+ciphertest.ExchangePerson+"="+daemonSession)
-			daemon := mintLaunchAuthorityDaemon(t, broker, brokerURL)
+			caller := testserver.NewBrokerCaller(t)
+			minted := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+			minted.Person = "ada@example.com"
+			daemon := testserver.TourCaller{Token: broker.MintToken(minted), Broker: caller}
 			verifierClock := clocktest.New(time.Now())
 			verifierOptions := func(client *http.Client) func(*ciphertoken.Options) {
 				return func(options *ciphertoken.Options) {
-					options.BrokerURL = brokerURL
-					options.Account = ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, broker.UIToken))
+					options.BrokerURL = brokerServer.URL
 					options.Now = verifierClock.Now
 					options.HTTP = client
 				}
@@ -326,7 +327,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			}
 			fresh := httptest.NewRecorder()
 			if tc.revoke {
-				revokeLaunchAuthorityToken(t, ctx, brokerURL, broker.UIToken, presented)
+				broker.RevokeToken(presented)
 				if _, _, err := newVerifier(http.DefaultClient).LiveKeptUntil(ctx, request); !errors.Is(err, ciphertoken.ErrNotActive) {
 					t.Fatalf("a fresh verifier checked the presented credential after revocation: %v, want an inactive token", err)
 				}
@@ -429,42 +430,4 @@ func launchHolds(ctx context.Context, database *store.Store, issue string) (owne
 	err = database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 		where datname = current_database() and state like 'idle in transaction%'`).Scan(&transactions)
 	return !free, transactions, err
-}
-
-func mintLaunchAuthorityDaemon(t *testing.T, broker *ciphertest.Rig, brokerURL string) testserver.TourCaller {
-	t.Helper()
-	key := ciphertest.NewSigningKey(t)
-	projected := broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())
-	answer := ciphertest.TokenForm(t, brokerURL, key, ciphertest.PodExchangeForm(projected, ""))
-	if answer.Status != http.StatusOK || answer.AccessToken == "" {
-		t.Fatalf("exchange the daemon's pod credential: HTTP %d, access token present = %t", answer.Status, answer.AccessToken != "")
-	}
-	caller := ciphertokentest.NewCallerWith(t, key)
-	return testserver.TourCaller{Token: answer.AccessToken, Broker: &testserver.BrokerCaller{Caller: caller, Jkt: caller.JKT()}}
-}
-
-func revokeLaunchAuthorityToken(t *testing.T, ctx context.Context, brokerURL, accountToken, presented string) {
-	t.Helper()
-	form := url.Values{
-		"client_id":       {cipheroauth.ExchangeClientID},
-		"token_type_hint": {"access_token"},
-		"token":           {presented},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brokerURL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatalf("build the daemon credential revocation request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+accountToken)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("revoke the presented daemon credential: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("revoke the presented daemon credential: got HTTP %d, want 200 after commit", response.StatusCode)
-	}
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatalf("read the credential revocation response: %v", err)
-	}
 }
