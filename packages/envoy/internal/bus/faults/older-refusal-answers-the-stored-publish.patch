@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -322,7 +322,7 @@ func (p *openPublish) uncertain() error {
+@@ -349,7 +349,7 @@ func (p *openPublish) uncertain() error {
  	if p.violation == nil {
  		return nil
  	}
--	return &publishUncertain{subject: p.subject, violation: p.violation}
+-	return &publishUncertain{subject: p.subject, violation: p.violation, sent: sendLink{conn: p.conn, reconnects: p.reconnects}}
 +	return &publishDenied{subject: p.subject, violation: p.violation}
  }
  

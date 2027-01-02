@@ -1,8 +1,8 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -609,6 +609,9 @@
+@@ -688,6 +688,9 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
  	}
- 	answer, verdict := definiteCall(ctx, owner, repeat)
+ 	answer, verdict := definiteCall(withSendLink(ctx, err), owner, repeat)
  	if errors.Is(verdict, errNoDefiniteAnswer) {
 +		if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
 +			return none, true, deniedPublishError(uncertain.subject, uncertain.violation)

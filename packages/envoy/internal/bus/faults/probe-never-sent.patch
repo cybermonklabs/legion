@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -656,7 +656,7 @@
+@@ -709,7 +709,7 @@ func askBeside[T any](parent context.Context, ask func(context.Context) T) (<-ch
  
  func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err error) error {
  	body, inert := inertProbeBody(write.Subject)
@@ -8,4 +8,4 @@
 +	if true || !inert || owner == nil || !errors.Is(err, ErrPublishUncertain) {
  		return nil
  	}
- 	_, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: write.Subject, Data: body}, nil)
+ 	_, probed := owner.definiteRequest(withSendLink(ctx, err), &nats.Msg{Subject: write.Subject, Data: body}, nil)
