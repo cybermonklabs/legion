@@ -96,19 +96,14 @@ type Visits struct {
 	reached map[string]bool
 }
 
-// VisitsOf is VisitsAmong over Dispatch's module list.
-func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
-	t.Helper()
-	return VisitsAmong(t, ComposedModules(hooks), inClass)
-}
-
-// VisitsAmong holds the walk of t to the routes of composed that inClass takes: at the test's end it fails
+// VisitsOf holds the walk of t to the composed routes that inClass takes: at the test's end it fails
 // naming each route of the class the walk did not add, and each it added that is not of the class.
 // inClass must judge the route itself. A class read from the walk's own list loses each route the
 // list lost, and the walk then passes. A walk adds a route once it has sent its request or made its
 // check, so a route with no input counts as missed.
-func VisitsAmong(t *testing.T, composed []app.ComposedRoute, inClass func(core.ApiRouteForTest) bool) *Visits {
+func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
+	composed := ComposedModules(hooks)
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
 		if t.Skipped() {

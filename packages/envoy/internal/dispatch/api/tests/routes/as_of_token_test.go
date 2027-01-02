@@ -32,9 +32,10 @@ import (
 // before any route's handler.
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox"}
 
-// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with nine forms of as_of to
-// cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test
-// reads each with a cut token.
+// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
+// cutTokenRoutes, and two more to the one of /api/v2: /api/v1 refuses a query that the store cannot
+// hold, whatever its key. It holds every other route of kind answers to a read in the harness, whose
+// test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -87,7 +88,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
 				}
-				for _, form := range []struct{ name, target string }{
+				forms := []struct{ name, target string }{
 					{"no as_of", read.Target},
 					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier)},
 					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later)},
@@ -95,9 +96,14 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then")},
 					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz")},
 					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x")},
-					{"an as_of that holds a NUL character", withRawPair(read.Target, "as_of=%00")},
-					{"an as_of that is no UTF-8", withRawPair(read.Target, "as_of=%ff")},
-				} {
+				}
+				if route.Version == core.ApiV2 {
+					forms = append(forms, []struct{ name, target string }{
+						{"an as_of that holds a NUL character", withRawPair(read.Target, "as_of=%00")},
+						{"an as_of that is no UTF-8", withRawPair(read.Target, "as_of=%ff")},
+					}...)
+				}
+				for _, form := range forms {
 					got := rig.Read(t, token, form.target, false)
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {
 						t.Errorf("%s as %s with %s (%s): %s", name, token.Name, form.name, form.target, difference)
