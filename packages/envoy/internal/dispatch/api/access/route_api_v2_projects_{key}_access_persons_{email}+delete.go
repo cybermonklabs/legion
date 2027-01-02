@@ -17,9 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
 		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +
-			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +
-			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
-			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
+			"A person the list does not name leaves it as it was. Appends " +
 			"project.access_changed naming the caller, and answers the project's access.",
 		Handler:     (&Server{Server: s}).deleteProjectAccessPerson,
 		GoingExempt: GoingWriteProjectAccess,
@@ -27,6 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeProject,
 		ProjectOf:   routing.ProjectPathProject,
 		Resource:    "persons", Kind: routing.KindItem, Key: "{email}",
-		Refusals: projectAccessWriteRefusals(core.OwnerBusyRefusal, approvalInFlightRefusal),
+		Refusals: projectAccessWriteRefusals(core.OwnerBusyRefusal),
 	}
 })

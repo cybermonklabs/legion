@@ -109,9 +109,6 @@ access.projectGatedStepsInput actor.project none
 access.projectGatedStepsInput actor.proven none
 access.projectGatedStepsInput actor.service none
 access.projectGatedStepsInput steps[] none
-access.projectPrivacyAckInput held none
-access.projectPrivacyAckInput revision none
-path acks/{store} none
 path members/{email} none
 path persons/{email} none
 path projects/{key} none

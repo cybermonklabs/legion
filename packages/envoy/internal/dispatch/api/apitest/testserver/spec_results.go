@@ -138,10 +138,3 @@ func (r *SpecResultsRig) WorkflowsAsked() []string {
 	defer r.Github.Mu.Unlock()
 	return slices.Clone(r.Github.WorkflowsAsked)
 }
-
-// ReadRunReads is every read that Dispatch recorded of project's CI-results runs at commit.
-func (r *SpecResultsRig) ReadRunReads(t *testing.T, project, commit string) []apitest.WireRunRead {
-	t.Helper()
-	path := "/api/v2/projects/" + project + "/spec-check-run-reads?limit=200&commit=" + commit
-	return apitest.DecodeBody[core.PageForTest[apitest.WireRunRead]](t, r.wholePage(t, path)).Items
-}
