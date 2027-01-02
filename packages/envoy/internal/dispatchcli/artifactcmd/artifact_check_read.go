@@ -146,6 +146,7 @@ func (w *checkWalk) walk(ctx context.Context, parent string, depth int) error {
 	if err != nil {
 		return err
 	}
+	children = nil
 	for _, child := range children {
 		if w.seen[child.Key] {
 			continue

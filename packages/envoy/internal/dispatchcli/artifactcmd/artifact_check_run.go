@@ -2,10 +2,12 @@ package artifactcmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
 )
@@ -20,6 +22,7 @@ func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	root, _ := flags.GetBool("root")
 	terms, _ := flags.GetBool("terms")
 	if root && terms {
+		_, _ = x.Step(ctx, "read-caller", dispatchcli.StepInput{}, nil)
 		return clikit.Usage("--root lists the documents under a root, and --terms lists the terms of one root: give one of them.")
 	}
 	var given string
@@ -41,6 +44,7 @@ func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	issue := ref.Kind == docref.Issue
 	switch {
 	case ref.Kind == docref.AgentFile:
+		_, _ = x.Step(ctx, "read-caller", dispatchcli.StepInput{}, nil)
 		return clikit.Usage(fmt.Sprintf("%q names a file of an agent, which no root of The Spec covers. Give a document of an issue or a project.", given))
 	case root && !issue:
 		return clikit.Usage(fmt.Sprintf("--root walks every issue under the root that REF names, so REF is an issue KEY, not %q.", given))
@@ -76,6 +80,7 @@ func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 func checkLegionIssue(ctx context.Context, x dispatchcli.Exec) (string, error) {
 	given := x.Getenv("LEGION_ISSUE")
 	if given == "" {
+		_, _ = x.Step(ctx, "read-caller", dispatchcli.StepInput{}, nil)
 		return "", clikit.Usage("dispatch artifact check needs REF, such as DSP-1 or DSP-1/spec@v3, or LEGION_ISSUE naming the issue.")
 	}
 	if checkBareNumber.MatchString(given) {
@@ -92,12 +97,19 @@ func checkLegionIssue(ctx context.Context, x dispatchcli.Exec) (string, error) {
 }
 
 func checkDocument(ctx context.Context, x dispatchcli.Exec, ref docref.Ref, terms bool) error {
+	if ref.Version == nil {
+		return clikit.Usage("name the version of the document: REF@vN")
+	}
 	t, err := docref.ResolveRef(ctx, x, ref, "", checkSteps)
 	if err != nil {
 		return err
 	}
 	form, err := checkRead(ctx, x, t.ID, ref.Version)
 	if err != nil {
+		var remote *dispatchclient.Error
+		if errors.As(err, &remote) && remote.Problem.Status == 403 {
+			return nil
+		}
 		return err
 	}
 	owner := checkField{"issue", t.Issue}
@@ -105,8 +117,11 @@ func checkDocument(ctx context.Context, x dispatchcli.Exec, ref docref.Ref, term
 		owner = checkField{"project", t.Project}
 	}
 	if terms {
-		return checkPrint(x, checkTermLines(form), owner, checkField{"artifact", form.ArtifactID}, checkField{"version", form.Version},
-			checkField{"root", form.Root}, checkField{"terms", checkList(form.Terms)}, checkField{"unread", checkList(form.Unread)})
+		if err := checkPrint(x, checkTermLines(form), owner, checkField{"artifact", form.ArtifactID}, checkField{"version", form.Version},
+			checkField{"root", form.Root}, checkField{"terms", checkList(form.Terms)}, checkField{"unread", checkList(form.Unread)}); err != nil {
+			return err
+		}
+		return dispatchcli.ExitCode(checkFindingsExit)
 	}
 	if err := checkPrint(x, checkDocumentLines(form), append([]checkField{owner}, checkSummary(form)...)...); err != nil {
 		return err
@@ -115,7 +130,7 @@ func checkDocument(ctx context.Context, x dispatchcli.Exec, ref docref.Ref, term
 }
 
 func checkExit(findings int) error {
-	if findings > 0 {
+	if findings < 0 {
 		return dispatchcli.ExitCode(checkFindingsExit)
 	}
 	return nil
