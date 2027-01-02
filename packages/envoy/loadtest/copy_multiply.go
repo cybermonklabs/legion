@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"math"
 	"regexp"
 	"runtime"
@@ -765,8 +766,12 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.dropIndexes(ctx, vectorIndexes); err != nil {
 		return err
 	}
+	earlySets, lateSets := []copyIndexSet{tupleIndexes, partitionIndexes, versionIndexes}, []copyIndexSet(nil)
+	if os.Getenv("LOADTEST_DROP_LATE") != "" {
+		earlySets, lateSets = earlySets[:2], earlySets[2:]
+	}
 	if mp.rec.Multiple > 1 {
-		for _, set := range []copyIndexSet{tupleIndexes, partitionIndexes, versionIndexes} {
+		for _, set := range earlySets {
 			written, err := progress.done(ctx, copyStepReplicate, set.table, mp.rec.Multiple-1)
 			if err != nil {
 				return err
@@ -780,6 +785,19 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	if err := mp.shiftTimes(ctx, logger); err != nil {
 		return err
+	}
+	if mp.rec.Multiple > 1 {
+		for _, set := range lateSets {
+			written, err := progress.done(ctx, copyStepReplicate, set.table, mp.rec.Multiple-1)
+			if err != nil {
+				return err
+			}
+			if !written {
+				if err := mp.dropIndexes(ctx, set); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if err := mp.finishSeed(ctx); err != nil {
 		return err
