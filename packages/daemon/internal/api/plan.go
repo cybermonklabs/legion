@@ -256,15 +256,11 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 	if !found {
 		return 0, nil, false
 	}
-	above, ok := s.treeChain(w, r, issue, shown, grant.Tree, read)
-	if !ok {
+	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
 		return 0, nil, false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		if notOwned, owns := s.ownsUnrecordedPlanOf(w, r, grant, issue, above, registerPlanRoute); !owns {
-			return 0, notOwned, false
-		}
 		return 0, nil, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
