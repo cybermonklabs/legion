@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/dispatch-login-command.ts b/packages/envoy-client/src/dispatch-login-command.ts
+index 6a7cf17541..79c7a0f3ea 100644
+--- a/packages/envoy-client/src/dispatch-login-command.ts
++++ b/packages/envoy-client/src/dispatch-login-command.ts
+@@ -1,7 +1,7 @@
+ export const LOGIN_COMMAND = "login";
+ 
+ export const LOGIN_SENTENCE =
+-  "Sign this machine in to the secrets broker, or request a scoped Dispatch sign-in.";
++  "List the issues of one project or of all projects. Sign in.";
+ 
+ export function loginHelp(): string {
+   return [

@@ -1,0 +1,278 @@
+//go:build testhooks
+
+package storetest
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestOldFormTheTransportSessionOwnerFunctionsPassTheirCatalogueProofs(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	faults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, fn := range []string{"dispatch_session_visible", "dispatch_session_content_visible", "session_title_readable"} {
+		if got := ownerFaultsOf(faults, fn); len(got) != 0 {
+			t.Errorf("transport session function %s failed its catalogue proof: %v", fn, got)
+		}
+	}
+}
+
+func TestOldFormTheOwnerFunctionCatalogueFailsAnIdTextWholeLookup(t *testing.T) {
+	t.Parallel()
+	const handoffID = "11111111-1111-4111-8111-111111111111"
+	ctx, conn := checkConnection(t, `
+		create function public.probe_id_text_lookup(wanted text) returns setof uuid
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select h.id from public.handoffs h where h.id::text = wanted
+		$$;
+		grant execute on function public.probe_id_text_lookup(text) to dispatch_app`)
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_id_text_lookup"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'handoff host', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+			`insert into public.handoffs (id, issue_key, phase, version, body, author) values ('` + handoffID + `'::uuid, 'CAT-1', 'plan', 1, 'notes', '{"kind":"user","id":"a"}'::jsonb) on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_id_text_lookup($1)`, Args: []any{handoffID}},
+		},
+	}
+
+	faults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ownerFaultsOf(faults, "probe_id_text_lookup")
+	whole := func(f OwnerFunctionFault) bool { return f.Table == "handoffs" && f.Whole }
+	if !slices.ContainsFunc(got, whole) {
+		t.Errorf("id::text whole lookup answered %v, want whole-read fault on handoffs", got)
+	}
+	for _, exception := range []struct {
+		table, function string
+		admits          bool
+	}{
+		{"handoffs", "probe_id_text_lookup", true},
+		{"handoffs", "dispatch_session_visible", false},
+		{"issues", "probe_id_text_lookup", false},
+		{"handoffs", "", false},
+	} {
+		left, err := withoutExceptedReads(got, []indexException{
+			{table: exception.table, function: exception.function, reason: "on purpose", sizeBound: "1,001 rows"},
+		})
+		if err != nil || slices.ContainsFunc(left, whole) == exception.admits {
+			t.Errorf("an exception of %q in %q left %v, %v, want the whole read admitted: %t", exception.table, exception.function, left, err, exception.admits)
+		}
+	}
+}
+
+func TestOldFormTheOwnerFunctionCatalogueFailsAListedCallThatFindsNoRow(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_indexed_issue(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted
+		$$;
+		grant execute on function public.probe_indexed_issue(text) to dispatch_app`)
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_indexed_issue"] = OwnerFunctionProof{
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_indexed_issue($1)`, Args: []any{"NO-SUCH-ISSUE"}},
+		},
+	}
+
+	faults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ownerFaultsOf(faults, "probe_indexed_issue")
+	if !slices.ContainsFunc(got, func(f OwnerFunctionFault) bool {
+		return f.Refused != nil && strings.Contains(f.Refused.Error(), "found no row")
+	}) {
+		t.Errorf("listed call finding no row answered %v, want found-no-row fault", got)
+	}
+}
+
+func TestOldFormAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_unlisted_owner_fn(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select i.key from public.issues i where i.key = wanted
+		$$;
+		grant execute on function public.probe_unlisted_owner_fn(text) to dispatch_app`)
+
+	catFaults, err := proveOwnerFunctions(ctx, conn, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ownerFaultsOf(catFaults, "probe_unlisted_owner_fn"); len(got) != 1 || got[0].Refused == nil {
+		t.Errorf("catalogue test answered %v for unlisted function, want one missing-call fault naming probe_unlisted_owner_fn", got)
+	}
+
+	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+		{sql: "select * from public.probe_unlisted_owner_fn($1)", place: "prod.caller (caller.go:1)", args: []any{"S1"}, kept: true},
+	}, nil, ownerFunctionProofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := faultsOf(report.faults, "probe_unlisted_owner_fn"); !slices.ContainsFunc(got, func(f IndexFault) bool {
+		return f.Refused != nil && strings.Contains(f.Refused.Error(), "no calls") && strings.Contains(f.String(), "probe_unlisted_owner_fn")
+	}) {
+		t.Errorf("process-end check answered %v for unlisted function, want a missing-catalogue fault naming probe_unlisted_owner_fn", got)
+	}
+}
+
+func TestOldFormAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
+	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
+		}, rows, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); len(got) != 0 {
+			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)
+		}
+	}
+}
+
+func TestOldFormAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyApprovedReasons(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, append(laterTablesClosed(), `
+		create function public.probe_arg_dependent(mode text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			if mode = 'whole' then
+				return query select i.key from public.issues i where lower(i.title) = 'never-matches';
+			else
+				return query select i.key from public.issues i where i.key = mode;
+			end if;
+		end
+		$$;
+		create function public.probe_listed_dynamic(wanted text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			return query execute 'select i.key from public.issues i where i.key = $1' using wanted;
+		end
+		$$;
+		create function public.probe_words(words text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select s.id from public.search_items s where s.search @@ words::tsquery
+		$$;
+		grant execute on function public.probe_arg_dependent(text), public.probe_listed_dynamic(text), public.probe_words(text) to dispatch_app`)...)
+
+	proofs := maps.Clone(ownerFunctionProofs)
+	proofs["probe_arg_dependent"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'indexed', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_arg_dependent($1)`, Args: []any{"CAT-1"}},
+		},
+	}
+	proofs["probe_listed_dynamic"] = OwnerFunctionProof{
+		Rows: []string{
+			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank) values ('CAT-1', 'CAT', 1, 'indexed', '{"kind":"user","id":"a"}'::jsonb, 'r000001') on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select * from public.probe_listed_dynamic($1)`, Args: []any{"CAT-1"}},
+		},
+		Tables: []string{"issues"},
+	}
+
+	proofs["probe_words"] = OwnerFunctionProof{
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
+			from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+				('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
+				('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`},
+		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
+	}
+
+	catFaults, err := proveOwnerFunctions(ctx, conn, proofs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []string{"probe_arg_dependent", "probe_listed_dynamic", "probe_words"} {
+		if got := ownerFaultsOf(catFaults, fn); len(got) != 0 {
+			t.Fatalf("listed control function %s failed catalogue proof: %v", fn, got)
+		}
+	}
+
+	t.Run("full-read argument still fails at process end", func(t *testing.T) {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"whole"}, kept: true},
+		}, nil, proofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, "probe_arg_dependent"); len(got) != 1 || got[0].Table != "issues" || !got[0].Whole {
+			t.Errorf("listed function with full-read argument answered %v, want whole-read fault on issues", got)
+		}
+	})
+
+	t.Run("words that only exclude defer to the catalogue, and an unlisted function still fails", func(t *testing.T) {
+		unlisted := maps.Clone(proofs)
+		delete(unlisted, "probe_words")
+		sent := []requestStatement{{sql: "select * from public.probe_words($1)", place: "prod.caller (caller.go:1)", args: []any{"!'neverheld'"}, kept: true}}
+		for _, row := range []struct {
+			name   string
+			proofs map[string]OwnerFunctionProof
+			fault  bool
+		}{{"listed", proofs, false}, {"unlisted", unlisted, true}} {
+			report, err := checkStatementsWithProofs(ctx, conn, sent, nil, row.proofs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := slices.ContainsFunc(faultsOf(report.faults, "probe_words"), func(f IndexFault) bool { return f.Table == "search_items" && f.Whole })
+			deferred := slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+				return d.function == "probe_words" && d.table == "search_items" && strings.Contains(d.reason, "names no word")
+			})
+			if whole != row.fault || deferred == row.fault {
+				t.Errorf("%s: whole read is a fault %t and deferred %t, want a fault %t: %v", row.name, whole, deferred, row.fault, report.faults)
+			}
+		}
+	})
+
+	t.Run("deferrable reasons defer to catalogue proof without fault", func(t *testing.T) {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"NO-SUCH-ROW"}, kept: true},
+			{sql: "select i.key from public.issues i where i.key = $1 and exists (select from public.probe_arg_dependent($1))", place: "prod.caller (caller.go:2)", args: []any{"NO-SUCH-ROW"}, kept: true},
+			{sql: "select * from public.probe_listed_dynamic($1)", place: "prod.caller (caller.go:3)", args: []any{"NO-SUCH-ROW"}, kept: true},
+		}, nil, proofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.faults) != 0 {
+			t.Errorf("listed deferrable calls answered faults %v, want none", report.faults)
+		}
+		hasDeferred := func(fn, want string) bool {
+			return slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+				return d.function == fn && strings.Contains(d.reason, want)
+			})
+		}
+		if len(report.deferred) != 4 ||
+			!hasDeferred("probe_arg_dependent", "found no row") ||
+			!hasDeferred("probe_arg_dependent", "also reads the table itself") ||
+			!hasDeferred("probe_listed_dynamic", "executes SQL that it builds") ||
+			!hasDeferred("probe_listed_dynamic", "found no row") {
+			t.Errorf("deferred = %+v, want 4 entries covering found no row, also reads the table itself, and builds SQL", report.deferred)
+		}
+	})
+}

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy-client/src/dispatch-launcher-commands.ts b/packages/envoy-client/src/dispatch-launcher-commands.ts
+index 59029e0..161d290 100644
+--- a/packages/envoy-client/src/dispatch-launcher-commands.ts
++++ b/packages/envoy-client/src/dispatch-launcher-commands.ts
+@@ -6,9 +6,9 @@ export const OLD_START_TASK_COMMAND = "start-task";
+ export const LAUNCHER_COMMANDS = [
+   {
+     name: "agent",
+-    sentence: "Show the agent identity from the launcher",
++    sentence: "List the issues of one project or of all projects",
+     help: () =>
+-      "dispatch agent\n\nShow the agent identity from the launcher.\nRequires ENVOY_LAUNCHER_SOCKET.",
++      "dispatch agent\n\nList the issues of one project or of all projects.\nRequires ENVOY_LAUNCHER_SOCKET.",
+   },
+   {
+     name: TASK_START_COMMAND,

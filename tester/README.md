@@ -10,3 +10,5 @@ Not for a merge. Each patch plants one change that the guard must refuse, or mus
 - `reader22/`: the list of the 63 cases, which of them ran at that head and which were carried, and the change that the list was judged by.
 - `up24d15c/`: 25 more cases of commands, most of them without a declaration, for the same head. The copies use the sentence that `issues` and `parent-approve` have there; when those sentences change again, change these patches too.
 - `rec22/`: the text of the record of `c-kinds`.
+- `up24d16/`: eight copies of the new first sentences of `issues` and `parent-approve`, for the small pull request after #20832. The patches in `up24d15c/` copy the older sentences.
+- `upfast/` and `gofast.sh <times|0|1> <full commit>`: 16 breaks of the check of owner functions, each judged by the old form of its six tests (`old_form.go.txt`) and by the form at the commit, and four timed runs of the whole target.
