@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runDeclareWaitCommand, runReportCommand } from "../dispatch-launcher-cli";
 import {
@@ -13,6 +13,10 @@ import {
 } from "./launcher-test-support";
 
 afterEach(() => cleanupAll());
+
+const HELD_ELSEWHERE = "Dispatch holds another report of this launch";
+const UNSEEN =
+  "Dispatch holds another report of this launch, and this report was not taken. This command cannot see what that report says. Unless you know that it says what this one says, tell your architect now what is right, and end your turn.";
 
 describe("report sends once, launcher files after", () => {
   test("report historical notice does not mention present launch", async () => {
@@ -334,7 +338,7 @@ describe("report sends once, launcher files after", () => {
     expect(answerFiles).toHaveLength(0);
   });
 
-  test("report 409 RUN_REPORT_CONFLICT with exact error: explains already recorded, exit nonzero, answer saved", async () => {
+  test("report 409 RUN_REPORT_CONFLICT with exact error and no report of the launch on the disk: asks for the architect, exit nonzero, answer saved", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
@@ -362,9 +366,8 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).not.toBe(0);
     const errText = stderr.join("");
-    expect(errText).toContain(
-      "Dispatch holds a different report for this launch. This report was not taken. No further report is needed."
-    );
+    expect(errText).toContain(UNSEEN);
+    expect(errText).not.toContain("No further report is needed");
     expect(errText).not.toContain("a report for this start of the task is already recorded");
     const json = JSON.parse(stdout.join("").trim());
     expect(json.saved).toBe(true);
@@ -402,7 +405,7 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).not.toBe(0);
     const errText = stderr.join("");
-    expect(errText).not.toContain("Dispatch holds a different report for this launch");
+    expect(errText).not.toContain(HELD_ELSEWHERE);
     expect(errText).toContain("some other conflict reason");
     expect(errText).not.toContain("No further report is needed");
   });
@@ -435,7 +438,7 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).not.toBe(0);
     const errText = stderr.join("");
-    expect(errText).not.toContain("Dispatch holds a different report for this launch");
+    expect(errText).not.toContain(HELD_ELSEWHERE);
     expect(errText).not.toContain("No further report is needed");
   });
 
@@ -466,7 +469,7 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).toBe(0);
     const errText = stderr.join("");
-    expect(errText).not.toContain("Dispatch holds a different report for this launch");
+    expect(errText).not.toContain(HELD_ELSEWHERE);
     expect(errText).not.toContain("No further report is needed");
     expect(errText).toContain("HTTP 409");
     expect(errText).toContain("RUN_REPORT_CONFLICT");
@@ -476,7 +479,7 @@ describe("report sends once, launcher files after", () => {
     expect(errText).toContain("end the turn without sending again");
   });
 
-  test("report 409 RUN_REPORT_CONFLICT answer save failure: explains already recorded, exit nonzero", async () => {
+  test("report 409 RUN_REPORT_CONFLICT answer save failure: asks for the architect, exit nonzero", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
@@ -509,9 +512,8 @@ describe("report sends once, launcher files after", () => {
 
       expect(code).not.toBe(0);
       const errText = stderr.join("");
-      expect(errText).toContain(
-        "Dispatch holds a different report for this launch. This report was not taken. No further report is needed."
-      );
+      expect(errText).toContain(UNSEEN);
+      expect(errText).not.toContain("No further report is needed");
       expect(errText).not.toContain("a report for this start of the task is already recorded");
       expect(errText).toContain("refused");
       const json = JSON.parse(stdout.join("").trim());
@@ -592,11 +594,209 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).toBe(0);
     const errText = stderr.join("");
-    expect(errText).not.toContain("Dispatch holds a different report for this launch");
+    expect(errText).not.toContain(HELD_ELSEWHERE);
     expect(errText).not.toContain("No further report is needed");
     expect(errText).toContain("the report is saved and the launcher will send it");
     expect(errText).toContain("end the turn without sending again");
     expect(errText).toContain("response did not echo the request key");
+  });
+});
+
+describe("a report that Dispatch refuses because it holds another report of the launch", () => {
+  const conflict = JSON.stringify({
+    code: "RUN_REPORT_CONFLICT",
+    error: "this submission already holds different report facts",
+  });
+
+  async function report(
+    socketPath: string,
+    facts: Record<string, unknown>,
+    answer: (init: RequestInit | undefined) => Response
+  ) {
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async (_input, init) => answer(init);
+    const code = await runReportCommand(
+      ["--body", JSON.stringify(facts)],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    const printed = JSON.parse(stdout.join("").trim()) as Record<string, unknown>;
+    return { code, printed, said: stderr.join("") };
+  }
+  const accepted =
+    (facts: Record<string, unknown>, notice?: string) => (init: RequestInit | undefined) =>
+      echoKeyResponse(
+        init,
+        JSON.stringify({ id: "receipt-1", status: "accepted", ...facts, notice }),
+        200
+      );
+  const refused = (init: RequestInit | undefined) => echoKeyResponse(init, conflict, 409);
+
+  test("a fail after a pass that counts hears that the pass counts and to tell the architect now", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+    const first = await report(socketPath, pass, accepted(pass));
+    expect(first.code).toBe(0);
+
+    const fail = await report(
+      socketPath,
+      { summary: "The checks fail.", verdict: "fail" },
+      refused
+    );
+
+    expect(fail.code).not.toBe(0);
+    expect(fail.said).toContain(
+      `${HELD_ELSEWHERE}, with the verdict pass, and that report counts; it is in the file \`${join(dir, `${first.printed["key"]}.json`)}\`.`
+    );
+    expect(fail.said).toContain(
+      "This report, with the verdict fail, was not taken, and sending it again does not change that. Tell your architect now which verdict is right, and end your turn."
+    );
+    expect(fail.said).not.toContain("No further report is needed");
+  });
+
+  test("a second report with the verdict of the one that counts hears that no further report is needed", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+    expect((await report(socketPath, pass, accepted(pass))).code).toBe(0);
+
+    const again = await report(
+      socketPath,
+      { summary: "All checks pass.", verdict: "pass" },
+      refused
+    );
+
+    expect(again.code).not.toBe(0);
+    expect(again.said).toContain(
+      `${HELD_ELSEWHERE}, with the same verdict, pass, and that report counts. This report was not taken. No further report is needed.`
+    );
+    expect(again.said).not.toContain("architect");
+  });
+
+  test("only an accepted report of the same launch counts: an unanswered, a refused, a historical one and one of another launch do not", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const fail = { summary: "The checks fail.", verdict: "fail" };
+    writeStartedTask(dir, { launch: 1, binding_id: "bind-one" });
+    expect((await report(socketPath, fail, accepted(fail))).code).toBe(0);
+    writeStartedTask(dir, { launch: 2, binding_id: "bind-two" });
+    await report(socketPath, fail, () => {
+      throw new Error("Dispatch is away");
+    });
+    const late = await report(socketPath, fail, () => {
+      throw new Error("Dispatch is away");
+    });
+    writeFileSync(
+      join(dir, `${late.printed["key"]}.answer.json`),
+      `${JSON.stringify({ status: 200, body: JSON.stringify({ status: "historical" }), at: "2027-01-01T00:00:00.000Z" })}\n`
+    );
+    await report(socketPath, fail, (init) =>
+      echoKeyResponse(init, JSON.stringify({ code: "RUN_REPORT_INPUT", error: "no" }), 400)
+    );
+
+    const last = await report(socketPath, fail, refused);
+
+    expect(last.code).not.toBe(0);
+    expect(last.said).toContain(
+      `${HELD_ELSEWHERE}, and this report, with the verdict fail, was not taken. This command cannot see which verdict that report has. Unless you know that it is fail too, tell your architect now which verdict is right, and end your turn.`
+    );
+    expect(last.said).not.toContain("No further report is needed");
+  });
+
+  test.each([
+    { name: "names the returned report", after: { after_receipt: "receipt-1" } },
+    { name: "names no report", after: {} },
+  ])(
+    "after a correction that counts, a third report that $name is held against the correction",
+    async ({ after }) => {
+      const dir = tempDir();
+      const { socketPath } = mockLauncherSocket(dir);
+      writeStartedTask(dir);
+      const pass = { summary: "The checks pass.", verdict: "pass" };
+      expect((await report(socketPath, pass, accepted(pass))).code).toBe(0);
+      const fail = { summary: "The checks fail.", verdict: "fail" };
+      const correction = await report(
+        socketPath,
+        { ...fail, after_receipt: "receipt-1" },
+        accepted({ ...fail, id: "receipt-2" })
+      );
+      expect(correction.code).toBe(0);
+
+      const third = await report(
+        socketPath,
+        { summary: "All checks pass.", verdict: "pass", ...after },
+        refused
+      );
+
+      expect(third.code).not.toBe(0);
+      expect(third.said).toContain(
+        `${HELD_ELSEWHERE}, with the verdict fail, and that report counts; it is in the file \`${join(dir, `${correction.printed["key"]}.json`)}\`.`
+      );
+      expect(third.said).toContain("Tell your architect now which verdict is right");
+      expect(third.said).not.toContain("No further report is needed");
+    }
+  );
+
+  test("a report of the same verdict after a returned one hears how to correct the returned one", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+    expect((await report(socketPath, pass, accepted(pass))).code).toBe(0);
+
+    const again = await report(
+      socketPath,
+      { summary: "The checks pass at the second commit.", verdict: "pass" },
+      refused
+    );
+
+    expect(again.said).toContain(
+      'No further report is needed. If Dispatch returned that report to you, report again with "after_receipt": "receipt-1" in the body.'
+    );
+  });
+
+  test("a report with no verdict names the file of the report that counts", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const done = { summary: "Done at the first commit." };
+    const first = await report(socketPath, done, accepted(done));
+
+    const second = await report(socketPath, { summary: "Done at the second commit." }, refused);
+
+    expect(second.code).not.toBe(0);
+    expect(second.said).toContain(
+      `${HELD_ELSEWHERE}, and that report counts; it is in the file \`${join(dir, `${first.printed["key"]}.json`)}\`. This report was not taken, and sending it again does not change that. If that report does not say what you meant, tell your architect now what is right, and end your turn.`
+    );
+    expect(second.said).not.toContain("No further report is needed");
+  });
+
+  test("the notice in Dispatch's answer is printed, and an answer without one prints none", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const notice = "Dispatch did not use your verdict; the recorded checks decide.";
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+
+    const told = await report(socketPath, pass, accepted(pass, notice));
+    const plain = await report(socketPath, pass, accepted(pass));
+
+    expect(told.code).toBe(0);
+    expect(told.printed).toMatchObject({ saved: true, sent: true, status: 200, notice });
+    expect(plain.code).toBe(0);
+    expect(plain.printed).toEqual({
+      key: plain.printed["key"],
+      saved: true,
+      sent: true,
+      status: 200,
+    });
   });
 });
 
