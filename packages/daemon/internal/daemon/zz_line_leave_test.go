@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -675,8 +676,12 @@ func controllerMoves(r *ownerStepsRig, name, status string) {
 			}
 		}
 	}
+	repository := githubtest.GitRepository(t, "acme", "widgets", "main")
+	repository.Commit(t, "main", map[string]string{"README.md": "one file\n"}, "one file")
+	r.github.serveRepository(repository)
 	var capability api.ControllerSecretResponse
 	ask("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true, &capability)
+	r.github.serveRepository(nil)
 	var registration api.ControllerRegisterResponse
 	ask("/legion/v1/claims/register", claim.RegisterRequest{BootToken: capability.Secret, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
 		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion()}, false, &registration)
