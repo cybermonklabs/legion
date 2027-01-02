@@ -1,6 +1,6 @@
 kind: Added
 body: >-
-  A Dispatch milestone can wait for a milestone on an issue in another project.
+  A Dispatch milestone can wait for a milestone on another issue.
   Reads show visible waits, their latest open estimate, and when each member issue began work.
 time: 2027-01-02T05:12:45Z
 custom:
