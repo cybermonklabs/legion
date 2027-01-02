@@ -17,6 +17,7 @@ go_library(
         "controller.go",
         "controller_notices.go",
         "design_news_told.go",
+        "execution_scopes.go",
         "fact_gate.go",
         "fleet_alerts.go",
         "gateway_class.go",

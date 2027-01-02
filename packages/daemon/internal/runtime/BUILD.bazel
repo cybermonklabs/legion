@@ -14,6 +14,7 @@ go_library(
         "codex.go",
         "conn.go",
         "drift.go",
+        "execution_scope.go",
         "gateway_class.go",
         "leakcheck.go",
         "locator.go",

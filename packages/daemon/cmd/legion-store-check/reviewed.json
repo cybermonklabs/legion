@@ -544,6 +544,11 @@
       "name": "pod_update_room",
       "sha256": "f4f69ee5dfc6370fa4e15fa2680591466a6eabad5edfbe5f48c1d90219162928",
       "effect": "adds"
+    },
+    {
+      "name": "execution_scopes",
+      "sha256": "316efca4376f93b90b842505fa6352e1616a4191ca91e92e733b2eccdab08e0d",
+      "effect": "adds"
     }
   ],
   "maps": {
