@@ -31,3 +31,4 @@ Round 2: head to come 1e7de6a033b39df510d04230448cfa7ed1eaa784 (scratch-infra-10
 ## Repeat of the proof on the group's tree (architect's order, dispatch://INFRA-10598/comment/2fc13024)
 - At the pushed head, group train/g0102-5b 22525e23fb32 or newer. job/group.sh x <head+baseline> <the same + the group's files> <release>. 19 of the 21 files are left, two are on main. group.up lists them.
 - My way: the group's SQL files over the head (no conflict); second variant: the head's files over the group's own Go code.
+- zz_moved_test.go (moved.sh): histories of a moved migration, wants set to the decision c172e380 as corrected at 14:26Z. At the pushed head, rows without a twin that "should pass" still stop: known, no finding. They count at the head with the repairs.
