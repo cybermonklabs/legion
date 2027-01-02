@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"mime"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -417,22 +416,15 @@ func fileCapRefusal(ctx context.Context, x dispatchcli.Exec, size int) error {
 
 func artifactUnderName(ctx context.Context, x dispatchcli.Exec, owner uploadOwner, name string) (*documents.ArtifactRow, error) {
 	written := uploadStoredName(name)
-	step, path, query := "list-issue-artifact", map[string]string{"key": owner.issue}, url.Values{}
+	step, path, query := "list-issue-artifact", map[string]string{"key": owner.issue}, documents.LookupQuery{}
 	if owner.project != "" {
 		step, path = "list-project-artifact", map[string]string{"key": owner.project}
-		query = url.Values{"issue": {"none"}, "reference": {written}}
+		query.Issue, query.Reference = "none", written
 	}
 	rows, err := wholelist.Read(ctx, func(ctx context.Context, limit, offset int) (wholelist.Page[documents.ArtifactRow], error) {
-		q := url.Values{}
-		for k, v := range query {
-			q[k] = v
-		}
-		q.Set("limit", strconv.Itoa(limit))
-		if offset > 0 {
-			q.Set("offset", strconv.Itoa(offset))
-		}
+		query.Limit, query.Offset = limit, offset
 		var page wholelist.Page[documents.ArtifactRow]
-		_, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: q}, &page)
+		_, err := x.Step(ctx, step, dispatchcli.StepInput{Path: path, Query: query.Values()}, &page)
 		return page, err
 	}, func(row documents.ArtifactRow) string { return row.ID }, wholelist.KeptChanging)
 	if err != nil {
@@ -504,7 +496,7 @@ func nameExistsProblem(ctx context.Context, x dispatchcli.Exec, held documents.A
 	var newest *documents.ArtifactVersionRow
 	if held.LatestVersion != nil {
 		var read documents.ArtifactVersionRead
-		query := url.Values{"version": {strconv.Itoa(*held.LatestVersion)}}
+		query := documents.ArtifactReadV2Query{Version: held.LatestVersion}.Values()
 		if _, err := x.Step(ctx, "read-artifact", dispatchcli.StepInput{Path: map[string]string{"id": held.ID}, Query: query}, &read); err != nil {
 			return "", err
 		}
@@ -541,7 +533,7 @@ func nameExistsProblem(ctx context.Context, x dispatchcli.Exec, held documents.A
 
 func liveDeleteCount(ctx context.Context, x dispatchcli.Exec, id string) *int64 {
 	var text documents.LiveTextCount
-	query := url.Values{"include": {"text"}}
+	query := documents.ArtifactReadV2Query{Include: []string{"text"}}.Values()
 	if _, err := x.Step(ctx, "read-artifact-text", dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: query}, &text); err != nil {
 		return nil
 	}

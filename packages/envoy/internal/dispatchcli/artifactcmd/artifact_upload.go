@@ -51,7 +51,11 @@ func addUpload(r dispatchcli.Registrar, group *cobra.Command) {
 			"content": {FileForm: "--content-file"}, "summary": {FileForm: "--summary-file"},
 			"precondition-json": {FileForm: "--precondition-json-file"},
 		},
-		Output:    "The version written, its kind and its dispatch:// reference, any line for a block whose attribute order changed, the write's advice and its recipients.",
+		Output: "The version written, its kind and its dispatch:// reference, any line for a block whose attribute order changed, the write's advice and its recipients.",
+		Errors: "A wrong flag, an input past its byte limit, a name already held without --force, or inline Markdown that Dispatch would store differently " +
+			"(other than a final line feed or the order of a typed block's attributes) exits 2 before the upload. Markdown over 1,048,576 bytes, or a file " +
+			"or picture over the server's file limit, exits 1 with CAP_EXCEEDED; text with a NUL character or bytes that are not UTF-8 exits 1. The server's " +
+			"refusals, such as PRECONDITION_REQUIRED for an upload with no token over a readable document, print the problem on stderr.",
 		Authority: "Uses the caller's Dispatch credential.",
 		Examples:  []clikit.Example{{Command: "dispatch artifact upload --issue DSP-1 --name design.md --content-file design.md", Class: "fake"}},
 	}})

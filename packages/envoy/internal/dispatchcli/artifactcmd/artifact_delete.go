@@ -14,6 +14,7 @@ func addDelete(r dispatchcli.Registrar, group *cobra.Command) {
 			"Dispatch deletes its artifact row, its name takes a new upload and no restore brings it back. A document already deleted changes nothing.",
 		Input:     "REF is KEY/artifact/SLUG, PROJECT/artifact/SLUG, a dispatch:// or web address of a document, or an artifact ID, with no @vN.",
 		Output:    "What Dispatch removed, or when the document was already deleted, and the write's recipients.",
+		Errors:    "A REF with @vN, or one that names a session's file, exits 2 before a request. A REF that matches no document, and the server's refusal (a project document, a document someone has written in, a document of a closed issue, or a credential without a person's right), print the problem on stderr.",
 		Authority: "Needs a person's Dispatch credential.",
 		Examples:  []clikit.Example{{Command: "dispatch artifact delete DSP-1/artifact/empty-notes-md", Class: "fake"}},
 	}})
