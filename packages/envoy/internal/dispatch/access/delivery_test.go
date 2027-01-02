@@ -58,6 +58,7 @@ func TestADeliveryIsReadByWhoReadsTheProjectsOfItsRole(t *testing.T) {
 
 func TestADeliveryKeptForARoleReadsAsOneThatWaits(t *testing.T) {
 	t.Parallel()
+	ran := model.SessionAnswerCommandRan
 	told, when := "told", time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
 	writer := &model.Actor{Kind: "user", ID: "writer@example.com"}
 	members := func(name string, delivery any) map[string]json.RawMessage {
@@ -80,9 +81,10 @@ func TestADeliveryKeptForARoleReadsAsOneThatWaits(t *testing.T) {
 			"a mention", `null`,
 			model.CommentDelivery{
 				CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", SessionID: &told, EnvelopeID: &told, Duplicate: true,
-				State: model.DeliveryStateSent, Error: &told, ResolveError: &told, ReplyID: &told, CreatedAt: when, FirstTriedAt: &when, StoppedAt: &when,
+				State: model.DeliveryStateSent, Error: &told, ResolveError: &told, ReplyID: &told, CreatedAt: when, RequestedBy: writer, AcceptedAt: &when, AcceptedAs: &told,
+				WithdrawnAt: &when, Urgency: &told, ConnectedOnly: true, CommandOutcome: &ran, QueuesUnknownSession: true, FirstTriedAt: &when, StoppedAt: &when,
 			},
-			model.CommentDelivery{CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", State: model.DeliveryStateQueued, CreatedAt: when},
+			model.CommentDelivery{CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", State: model.DeliveryStateQueued, CreatedAt: when, RequestedBy: writer},
 		},
 		{
 			"a message", `""`,
