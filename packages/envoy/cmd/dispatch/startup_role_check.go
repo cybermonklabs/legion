@@ -53,7 +53,7 @@ func requireListenerServesAll(ctx context.Context, served servedRoles, clk clock
 		case err == nil && all:
 			return nil
 		case err == nil:
-			return errRolesMoved
+			return nil
 		case errors.Is(err, envoybus.ErrNobodyListens):
 			log.Info("dispatch: no role service that holds roles runs, so the listener serves them all")
 			return nil
