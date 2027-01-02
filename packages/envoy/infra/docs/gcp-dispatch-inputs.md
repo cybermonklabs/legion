@@ -217,17 +217,17 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
-`ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
-Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
-that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
-prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
-let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
-hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
-Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
-does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
-under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
-Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
-runs no Dispatch.
+The component sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of Dispatch's grant, on
+`envoy-dispatch`, and on the migrate Job with `migrateStep`. Dispatch takes the replies to its
+outbox's sends under its own reply prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's
+grant reaches, and asks the role service as that machine. Before an update from a release whose
+component had the input `ownReplyInbox` unset, let the hub grant that prefix: the brokers behind
+`natsAudience`, or the program that renders the hub's static user for `dispatchMachineId`, must run a
+release whose `natsgrant.Dispatch` holds it. Without the grant, the hub refuses the subscription, no
+new Dispatch pod that runs `worker`, as each does without `roles`, becomes ready, and its outbox
+sends nothing.
+A message to a role goes through Envoy's role service, so the service runs on `natsUrl`'s servers
+before Dispatch starts.
 
 `nativeNatsUrls`, a list of plain strings and empty by default, names a second set of NATS servers,
 for agents that do not connect to `natsUrl`'s. The component joins the list with commas in
@@ -236,24 +236,10 @@ both sets. It uses `natsUrl`'s login and proxy, so the second set must admit the
 URLs are not secret, so write no user name or password in them. The component refuses a URL that
 holds a seed, names a local server, is empty, holds a comma or a control character, or that Dispatch
 could not read. The migrate Job of `migrateStep` gets the variable too. An image that does not know
-it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does what
-`roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
-app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
-
-`roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
-Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
-`envoy-dispatch` in the Deployment of every `roles` entry, and on the migrate Job with `migrateStep`.
-At `listener`, or unset, it leaves the variable unset. It refuses any other value, and `clusterOnly`
-refuses the input, since that mode runs no Dispatch.
-Before you set `service`, set `envoyImage` to an image that knows `DISPATCH_ROLE_DELIVERY`. The
-component does not read the image's release, and an image that does not know the name goes on sending
-through the listener. With `migrateStep`, that image's migrate Job logs
-`dispatch: migrate goes on past a setting this build does not know`, or, where the image is older than
-that line, refuses the name, and the update stops there. An image that knows the name gives the
-setting's value as `role_delivery` on `/healthz`.
-Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
-without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
-Each change between `listener` and `service` replaces the app's pods once.
+it ignores it, so the live view then reads `natsUrl`'s servers alone. With `migrateStep`, that image's
+migrate Job logs `dispatch: migrate goes on past a setting this build does not know`, or, where the
+image is older than that line, refuses the name, and the update stops there. Each change of the
+input replaces the app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 `sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
 routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
@@ -268,10 +254,9 @@ Turn them on in this order, each in an update of its own:
 
 1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
    later on every other listener that serves the hub's sessions, so that each writes presence records.
-2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
-   `/healthz` says that it serves them.
-3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that
-   knows the setting refuses to start at `envoy` without `ENVOY_MACHINE_ID`.
+2. `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's `/healthz` says that it serves
+   them.
+3. `sessionDelivery: envoy`. The component does not check that the first two are done.
 
 The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
 a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
@@ -1762,7 +1747,7 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
+other than `fixed` or `fresh`, a `sessionDelivery` other than `listener` or
 `envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its

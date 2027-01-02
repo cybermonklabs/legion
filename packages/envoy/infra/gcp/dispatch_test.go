@@ -868,7 +868,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
-		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
 		{"a seed as the session delivery", "sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
@@ -1958,7 +1957,6 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
 			setNatsNumbers(args)
-			args.OwnReplyInbox = true
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 

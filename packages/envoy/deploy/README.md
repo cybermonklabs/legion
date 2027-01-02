@@ -607,11 +607,12 @@ If NATS is unreachable or the stream read fails, Dispatch starts and checks agai
 The service's health check reads `/healthz`, which answers `503` while Postgres does not answer, and, until the NATS server has once confirmed the outbox's inbox, while a subscription to it is sent and unanswered or was refused, so `docker compose ps` shows Dispatch unhealthy then.
 Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
-`DISPATCH_MACHINE_ID` is optional: the machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`.
+`DISPATCH_MACHINE_ID` is the machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: one word with no dot.
+Without it Dispatch stops at its start and names the setting, except with `DISPATCH_NATS_DISABLED=1`.
+Messages to roles go through Envoy's role service, which serves that machine id on the same NATS servers.
 The outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches where the stream allows them (`allow_batched`), which the listener does not turn on.
-Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time.
-It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox.
-Grant the row on the NATS hub before you set `DISPATCH_MACHINE_ID`: without it a new Dispatch fails the health check, and the auto-deployer stops it and restores the previous image, unless the failed image changed the applied migrations.
+It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, since the two can differ.
+Grant the row on the NATS hub before you start Dispatch: without it a new Dispatch fails the health check, and the auto-deployer stops it and restores the previous image, unless the failed image changed the applied migrations.
 
 ## Dispatch's identity at the Envoy listener
 

@@ -217,7 +217,7 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			in := inputs(t, *row.args, fromUpstream)
 			if row.args.Listener != nil {
-				row.args.WebDist, row.args.OwnReplyInbox = "/srv/dispatch-web", true
+				row.args.WebDist = "/srv/dispatch-web"
 				row.args.NativeNatsUrls = []string{"nats://one.example:4222"}
 				row.args.EventStore = exampleDispatchEventStore()
 				in = inputs(t, *row.args, fromUpstream)

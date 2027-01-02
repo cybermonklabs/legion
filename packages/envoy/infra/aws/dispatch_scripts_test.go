@@ -203,20 +203,15 @@ func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testin
 	}
 }
 
-func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
+func TestDispatchRunsAsTheMachineOfItsOwnName(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"dispatch", "example-dispatch"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			env := func(on bool) map[string]string {
-				m := newDispatchMocks(t, "oracle/dispatch.values.json")
-				args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-				args.OwnReplyInbox = on
-				require.NoError(t, runDispatchNamed(t, name, m, args, true))
-				return renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
-			}
-			require.NotContains(t, env(false), "ENVOY_MACHINE_ID")
-			require.Equal(t, name, env(true)["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
+			m := newDispatchMocks(t, "oracle/dispatch.values.json")
+			require.NoError(t, runDispatchNamed(t, name, m, dispatchArgsFromValues(t, "oracle/dispatch.values.json"), true))
+			env := renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
+			require.Equal(t, name, env["ENVOY_MACHINE_ID"])
 		})
 	}
 }
@@ -241,32 +236,30 @@ func TestDispatchGetsTheSecondSetOfNATSServersOnlyWithItsInput(t *testing.T) {
 	require.ErrorContains(t, err, "nativeNatsUrls[0] names a local NATS server")
 }
 
-func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing.T) {
+func TestDispatchRefusesANameNoMachineIDTakes(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	owning := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	owning.OwnReplyInbox = true
-	require.NoError(t, envoyaws.ResolveDispatch("dispatch", owning), "control: the oracle's name is taken")
+	require.NoError(t, envoyaws.ResolveDispatch("dispatch", args), "control: the oracle's name is taken")
 	for _, row := range []struct{ name, refusal string }{
-		{"", "is empty: with ownReplyInbox"},
-		{"dispatch one", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch*", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch>", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch\tone", "holds a wildcard, a space or a control character: with ownReplyInbox"},
-		{"dispatch\x00", "holds a wildcard, a space or a control character: with ownReplyInbox"},
+		{"", "is empty: Dispatch runs as the machine id"},
+		{"dispatch one", "holds a wildcard, a space or a control character: Dispatch runs as the machine id"},
+		{"dispatch*", "holds a wildcard, a space or a control character: Dispatch runs as the machine id"},
+		{"dispatch>", "holds a wildcard, a space or a control character: Dispatch runs as the machine id"},
+		{"dispatch\tone", "holds a wildcard, a space or a control character: Dispatch runs as the machine id"},
+		{"dispatch\x00", "holds a wildcard, a space or a control character: Dispatch runs as the machine id"},
 		{`dispatch"1`, "holds a double quote, a character that does not print"},
 		{"dispatch\u200b1", "holds a double quote, a character that does not print"},
 		{"dispatch%2e1", "holds '%'"},
-		{"ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns: with ownReplyInbox"},
+		{"dispatch.one", "is not one word with no dot"},
+		{"ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns: Dispatch runs as the machine id"},
 	} {
 		t.Run(strconv.Quote(row.name), func(t *testing.T) {
-			err := envoyaws.ResolveDispatch(row.name, owning)
+			err := envoyaws.ResolveDispatch(row.name, args)
 			requireInputError(t, err, "name")
 			require.ErrorContains(t, err, "name "+strconv.Quote(row.name)+" "+row.refusal)
-			require.NoError(t, envoyaws.ResolveDispatch(row.name, args), "%q with no machine id to give", row.name)
 		})
 	}
-	err := envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning)
+	err := envoyaws.ResolveDispatch(strings.Repeat("a", 250), args)
 	requireInputError(t, err, "name")
 	require.ErrorContains(t, err, "makes the durable name listener-<id> 259 bytes long")
 }

@@ -291,12 +291,10 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment(core.EnvDispatchServerURL, s.publicURL),
 			environment(core.EnvNATSURLs, strings.ReplaceAll(str("natsUrl"), ",", "%2C")),
 			environment("ENVOY_URL", str("envoyUrl")),
-			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+			environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
+			environment("ENVOY_MACHINE_ID", s.name))
 		if s.nativeNATSURLs != "" {
 			env = append(env, environment(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
-		}
-		if args.OwnReplyInbox {
-			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
 		}
 		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {

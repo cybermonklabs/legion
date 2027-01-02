@@ -820,12 +820,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.nativeNATSURLs != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
 	}
-	if s.ownReplyInbox {
-		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
-	}
-	if s.roleService {
-		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
-	}
+	appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
 	if s.sessionsOverEnvoy {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
 	}

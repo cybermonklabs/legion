@@ -31,7 +31,6 @@ type DispatchArgs struct {
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
-	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -273,9 +272,12 @@ func officialPostgresBelow17(image string) bool {
 }
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
-	if refusal := natsgrant.DispatchMachineIDRefusal(name); args.OwnReplyInbox && refusal != "" {
-		return dispatchSettings{}, core.InputErrorf("name", "name %q %s: with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), "+
-			"and a Dispatch that reads the setting refuses such an id at startup", name, refusal)
+	refusal := natsgrant.DispatchMachineIDRefusal(name)
+	if _, err := natsgrant.RoleDispatch(name); err != nil && refusal == "" {
+		refusal = "is not one word with no dot"
+	}
+	if refusal != "" {
+		return dispatchSettings{}, core.InputErrorf("name", "name %q %s: Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID) and refuses such an id at startup", name, refusal)
 	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err

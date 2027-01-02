@@ -136,8 +136,6 @@ type DispatchArgs struct {
 	NativeNatsUrls    []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecret    pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience      string             `pulumi:"natsAudience,optional"`
-	OwnReplyInbox     bool               `pulumi:"ownReplyInbox,optional"`
-	RoleDelivery      string             `pulumi:"roleDelivery,optional"`
 	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
 	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
 
@@ -488,7 +486,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
-		{"roleDelivery", args.RoleDelivery},
 		{"sessionDelivery", args.SessionDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
@@ -822,8 +819,6 @@ type dispatchSettings struct {
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	nativeNATSURLs, natsAudience                string
-	ownReplyInbox                               bool
-	roleService                                 bool
 	sessionsOverEnvoy, dispatchEndpoints        bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
@@ -1302,8 +1297,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
-		{"ownReplyInbox", args.OwnReplyInbox},
-		{"roleDelivery", args.RoleDelivery != ""},
 		{"sessionDelivery", args.SessionDelivery != ""},
 		{"dispatchEndpoints", args.DispatchEndpoints},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
@@ -2352,14 +2345,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.broker = broker
 	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
-	s.ownReplyInbox = args.OwnReplyInbox
-	switch args.RoleDelivery {
-	case "", "listener":
-	case "service":
-		s.roleService = true
-	default:
-		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
-	}
 	switch args.SessionDelivery {
 	case "", "listener":
 	case "envoy":
