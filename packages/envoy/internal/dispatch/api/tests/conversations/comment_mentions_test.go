@@ -83,7 +83,7 @@ func TestMentionedCommentUsesRequestedOrDefaultDeliveryMode(t *testing.T) {
 		t.Fatalf("unadvertised steer result = %#v", settled)
 	}
 
-	capabilities = nil
+	listener.Set(envoytest.Live("s1", "planner"))
 	unadvertised := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Unavailable BTW mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}))

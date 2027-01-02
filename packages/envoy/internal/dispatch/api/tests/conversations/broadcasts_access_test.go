@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -36,17 +37,20 @@ type broadcastAccessRig struct {
 	deps     core.Deps
 }
 
-func newBroadcastAccessRig(t *testing.T) broadcastAccessRig {
+func newBroadcastAccessRig(t *testing.T, prepare ...func(*envoytest.Envoy)) broadcastAccessRig {
 	t.Helper()
-	return newBroadcastAccessRigOn(t, nil)
+	return newBroadcastAccessRigOn(t, nil, prepare...)
 }
 
-func newBroadcastAccessRigOn(t *testing.T, database *store.Store) broadcastAccessRig {
+func newBroadcastAccessRigOn(t *testing.T, database *store.Store, prepare ...func(*envoytest.Envoy)) broadcastAccessRig {
 	t.Helper()
 	listener := envoytest.New(t,
 		envoytest.Live("planner", "Planner", "btw"),
 		envoytest.Live("vaulted", "The cobaltlantern build", "btw"),
 		envoytest.Live("listening", "The cobaltlantern watch", "aside"))
+	for _, set := range prepare {
+		set(listener)
+	}
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
@@ -253,7 +257,7 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 // The listener probes a session that has no registration and whose record it holds, which can take a
 // second or answer 503, and answers 404 at once for an id it knows nothing of. So a send that reads a
 // session its sender does not see tells that person, by the wait or by the refusal, that the session
-// exists. Here each read of VAULT's session answers the failed probe's 503: a person who does not see
+// exists. Here each read of VAULT's session fails: a person who does not see
 // VAULT gets the same refusal for that session as for a missing one, and for both before any session is
 // read. A send that also names a session she sees reads that one alone. The control is a person who
 // sees VAULT: that send reads the session and is refused for the failed probe.
@@ -263,20 +267,19 @@ func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
 		sync.Mutex
 		sessions []string
 	}
-	rig := newBroadcastAccessRig(t, func(w http.ResponseWriter, r *http.Request) bool {
-		session, read := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-		if r.Method != http.MethodGet || !read {
-			return false
-		}
-		reads.Lock()
-		reads.sessions = append(reads.sessions, session)
-		reads.Unlock()
-		if session != "vaulted" {
-			return false
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"envoy: the probe of the session's relay subject failed"}`))
-		return true
+	rig := newBroadcastAccessRig(t, func(listener *envoytest.Envoy) {
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if !call.LooksUp("") {
+				return nil
+			}
+			reads.Lock()
+			reads.sessions = append(reads.sessions, call.Sessions...)
+			reads.Unlock()
+			if call.About("vaulted") {
+				return envoytest.Unavailable("envoy: the probe of the session's relay subject failed")
+			}
+			return nil
+		})
 	})
 	testserver.MakeMessageProjectPrivate(t, rig.deps)
 	read := func() []string {
@@ -328,15 +331,22 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 	arrived := make(chan struct{}, len(sends))
 	released, release := apitest.HeldUntilReleased(t)
-	rig := newBroadcastAccessRig(t, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+	rig := newBroadcastAccessRig(t, func(listener *envoytest.Envoy) {
+		listener.Before(func(ctx context.Context, call envoytest.Call) error {
+			if !call.LooksUp("") {
+				return nil
+			}
 			select {
 			case arrived <- struct{}{}:
 			default:
 			}
-			<-released
-		}
-		return false
+			select {
+			case <-released:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
 	})
 	testserver.MakeMessageProjectPrivate(t, rig.deps)
 	send := func(login, session, delivery string) *httptest.ResponseRecorder {
@@ -394,11 +404,13 @@ func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
 					tracer.broken.Store(true)
 				}
 			})
-			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(_ http.ResponseWriter, r *http.Request) bool {
-				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-					during()
-				}
-				return false
+			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(listener *envoytest.Envoy) {
+				listener.Before(func(_ context.Context, call envoytest.Call) error {
+					if call.LooksUp("") {
+						during()
+					}
+					return nil
+				})
 			})
 			testserver.SeedMember(t, rig.database, rig.deps, bob, "full", "")
 			key, keyOfMissing := uuid.NewString(), uuid.NewString()

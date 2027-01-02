@@ -25,7 +25,7 @@ import (
 // which each route takes.
 func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.ClosedIssueListener(t)
+	listener := apitest.ClosedIssueListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Reply attempts", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{

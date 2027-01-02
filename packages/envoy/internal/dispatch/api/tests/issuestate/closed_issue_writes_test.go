@@ -71,7 +71,7 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
-	listener, sends := apitest.ClosedIssueListenerOn(t, clock.Now)
+	listener := apitest.ClosedIssueListener(t)
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed mention", "before")
 	apitest.CloseIssue(t, handler, issue.Key)
@@ -103,7 +103,7 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 	if state := testserver.AwaitAttemptSettled(t, database, comment.ID, "session:s1", 2); state != "sent" {
 		t.Fatalf("closed issue's mention retry settled %s, want attempt 2 sent", state)
 	}
-	if got := sends.Load(); got != 2 {
+	if got := len(listener.Sends()); got != 2 {
 		t.Fatalf("listener sends = %d, want the first attempt and the retry", got)
 	}
 
@@ -124,7 +124,7 @@ func TestClosedIssueDeliversACommentMentionItsRetryAndTheAgentsReply(t *testing.
 
 func TestClosedIssueDeliversAMessageItsRetryAndTheAgentsReply(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.ClosedIssueListener(t)
+	listener := apitest.ClosedIssueListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed message", "before")
 	apitest.CloseIssue(t, handler, issue.Key)
@@ -147,7 +147,7 @@ func TestClosedIssueDeliversAMessageItsRetryAndTheAgentsReply(t *testing.T) {
 	if attempt := apitest.DecodeBody[model.MessageDelivery](t, retry); attempt.Attempt != 2 || attempt.State != "sent" {
 		t.Fatalf("closed issue's message retry = %#v, want attempt 2 sent", attempt)
 	}
-	if got := sends.Load(); got != 2 {
+	if got := len(listener.Sends()); got != 2 {
 		t.Fatalf("listener sends = %d, want the first attempt and the retry", got)
 	}
 
@@ -210,7 +210,7 @@ func TestClosedIssueTakesAnAnchoredCommentAndItsThread(t *testing.T) {
 
 func TestClosedIssueStillRefusesEveryOtherWriteUntilReopened(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.ClosedIssueListener(t)
+	listener := apitest.ClosedIssueListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed for other writes", "before")
 	ask := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{

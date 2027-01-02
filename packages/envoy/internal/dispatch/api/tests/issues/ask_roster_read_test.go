@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,20 +34,20 @@ func TestAnAskListThatReadsAnAnswerDueToExpireFetchesTheNext(t *testing.T) {
 			var calls atomic.Int32
 			var held atomic.Bool
 			gate := make(chan struct{})
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/sessions" {
-					http.NotFound(w, r)
-					return
-				}
+			listener := envoytest.New(t)
+			listener.EachList(func(ctx context.Context, _ int) ([]envoytest.Session, error) {
 				calls.Add(1)
 				if held.Load() {
-					<-gate
+					select {
+					case <-gate:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
 				}
-				_, _ = w.Write([]byte(`[{"session_id":"ses-next","title":"worker","roles":["sre"]}]`))
-			}))
+				return sreWorker("ses-next"), nil
+			})
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
-			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, release)
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			served.Rosters.Ttl = aheadTTL

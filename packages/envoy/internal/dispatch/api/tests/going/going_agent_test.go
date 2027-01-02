@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1209,10 +1210,10 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 
 func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
-		apitest.StatesSession("ses-a-older", apitest.StatesSeen), apitest.StatesSession("ses-b-newer", apitest.StatesSeen+1)})
+	seen := time.Now().Add(-time.Minute)
+	envoyURL := envoytest.New(t, apitest.StatesSession("ses-a-older").SeenAt(seen), apitest.StatesSession("ses-b-newer").SeenAt(seen.Add(time.Second))).URL
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
-	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader})
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, PodView: reader})
 	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
 	}

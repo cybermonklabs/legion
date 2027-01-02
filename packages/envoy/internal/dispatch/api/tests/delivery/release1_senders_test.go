@@ -222,7 +222,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		relayedKeys = append(relayedKeys, model.MessageIdempotencyKey(reply, "steer"), model.MessageIdempotencyKey(reply, mirrorMode))
 	}
 	slices.Sort(relayedKeys)
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, relayedKeys) {
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, relayedKeys) {
 		t.Errorf("the listener was sent %v, want each reply's comment intent and message intent relayed once, %v", keys, relayedKeys)
 	}
 

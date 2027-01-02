@@ -9,22 +9,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 func withOutsideListener(t *testing.T) func(*testserver.TestServerOptions) {
 	t.Helper()
-	listener, _ := testserver.NewFakeListener(t, nil, []map[string]any{{
-		"session_id": apitest.OutsideOddsSession, "title": "Asks at odds", "dir": "/work", "machine_id": "host", "state": "live", "last_seen": time.Now().UnixMilli(),
-	}})
+	session := envoytest.Live(apitest.OutsideOddsSession, "Asks at odds")
+	session.Dir, session.MachineID = "/work", "host"
+	listener := envoytest.New(t, session)
 	return func(options *testserver.TestServerOptions) {
-		options.EnvoyURL, options.Clock = listener, clocktest.Held()
+		options.EnvoyURL, options.Clock = listener.URL, clocktest.Held()
 	}
 }
 

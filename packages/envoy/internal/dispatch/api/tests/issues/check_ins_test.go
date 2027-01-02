@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -340,15 +341,7 @@ func TestNoCheckInRunsUntilAPersonTurnsOneOn(t *testing.T) {
 
 func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 	t.Parallel()
-	var gone atomic.Bool
-	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if !gone.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.AnswersSession {
-			return false
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no live session ` + apitest.AnswersSession + `"}`))
-		return true
-	})
+	f := newCheckInFixture(t)
 	f.claim(t, f.Issue, apitest.AnswersSession)
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
@@ -359,7 +352,7 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 		t.Fatalf("after a reminder with no post the check-in reads %+v, want silent since %s", got, first.Reminder.RecordedAt)
 	}
 
-	gone.Store(true)
+	f.Listener.Forget(apitest.AnswersSession)
 	claimed := f.claim(t, f.Issue, apitest.AnswersOther)
 	var lastSeq int
 	var updatedAt time.Time
@@ -402,17 +395,7 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 	for _, by := range []string{"the owner", "takeovers"} {
 		t.Run("by "+by, func(t *testing.T) {
 			t.Parallel()
-			var gone atomic.Value
-			gone.Store("")
-			f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-				session := gone.Load().(string)
-				if session == "" || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+session {
-					return false
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + session + `"}`))
-				return true
-			})
+			f := newCheckInFixture(t)
 			f.claim(t, f.Issue, apitest.AnswersSession)
 			thread := f.thread(t, "Report here every two hours.")
 			view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
@@ -423,7 +406,8 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 					requireStatus(t, "bob moves the check-in to "+to, f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"session_id": to}), "bob"), http.StatusOK, "")
 					return
 				}
-				gone.Store(from)
+				f.Listener.Set(envoytest.Live(to, "The next agent"))
+				f.Listener.Forget(from)
 				f.claim(t, f.Issue, to)
 				if last := f.lastChange(t, "the takeover by "+to); last.Change != model.CheckInChangeClaimTakeover || last.SessionID != to || last.PreviousSessionID != from {
 					t.Fatalf("the takeover by %s wrote %+v, want claim_takeover from %s", to, last, from)

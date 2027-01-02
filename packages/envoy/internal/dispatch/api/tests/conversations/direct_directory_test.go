@@ -83,7 +83,7 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 			t.Errorf("the mention of the session without the project ended with %v, want outside_projects", attempt.Error)
 		}
 	}
-	refused := listener.Calls(envoytest.AskResolve, "s2")
+	refused := listener.Envoy.Calls(envoytest.AskResolve, "s2")
 	if want := map[string]string{"session:s1": "sent", "session:s2": "failed"}; !maps.Equal(ended, want) || refused != 1 {
 		t.Errorf("the mentions ended %v after %d questions of the session without the project, want %v after one", ended, refused, want)
 	}

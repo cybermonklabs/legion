@@ -3,11 +3,10 @@
 package issuestate_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,28 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/registry/session-one":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"session_id": "session-one", "title": "worker session-one",
-			})
-		case "/v1/sessions":
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"session_id": "session-two", "title": "worker session-two"},
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := envoytest.New(t, envoytest.Live("session-one", "worker session-one"), envoytest.Live("session-two", "worker session-two"))
+	listener.EachList(func(context.Context, int) ([]envoytest.Session, error) {
+		return []envoytest.Session{envoytest.Live("session-two", "worker session-two")}, nil
+	})
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
@@ -75,22 +62,13 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	var refusing atomic.Bool
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			http.NotFound(w, r)
-			return
+	listener := envoytest.New(t, envoytest.Live("session-one", "worker"), envoytest.Live("session-two", "worker"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if refusing.Load() && call.LooksUp("") {
+			return envoytest.Unavailable("the message bus did not answer: no responders")
 		}
-		if refusing.Load() {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer: no responders"}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"session_id": strings.TrimPrefix(r.URL.Path, "/v1/registry/"), "title": "worker",
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+		return nil
+	})
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 
@@ -258,75 +236,12 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 	}
 }
 
-type stalledListener struct {
-	mu       sync.Mutex
-	state    string
-	lastSeen time.Time
-}
-
-func (l *stalledListener) Set(state string, lastSeen time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.state, l.lastSeen = state, lastSeen
-}
-
-func (l *stalledListener) row() map[string]any {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return map[string]any{
-		"session_id": "session-one", "title": "worker session-one",
-		"state": l.state, "last_seen": l.lastSeen.UnixMilli(),
-	}
-}
-
-// unregistered is the session as Envoy's public interfaces know one that runs with no registration.
-func (l *stalledListener) unregistered() *apitest.EnvoySessions {
-	return &apitest.EnvoySessions{
-		Found: func(sessionID string) (listenerwire.ResolvedSession, error) {
-			if sessionID != "session-one" {
-				return listenerwire.ResolvedSession{SessionID: sessionID, State: listenerwire.ResolvedUnknown}, nil
-			}
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			return listenerwire.ResolvedSession{SessionID: sessionID, Title: "worker " + sessionID, State: l.state, LastSeen: l.lastSeen.UnixMilli()}, nil
-		},
-		Unregistered: func() []listenerwire.UnregisteredSession {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			return []listenerwire.UnregisteredSession{{SessionID: "session-one", Title: "worker session-one", LastSeen: l.lastSeen.UnixMilli(), Roles: []string{}}}
-		},
-	}
-}
-
-func serveStalledSession(t *testing.T, lastSeen time.Time, direct bool) (http.Handler, *stalledListener) {
+func serveHolder(t *testing.T, holder envoytest.Session) (http.Handler, *envoytest.Envoy) {
 	t.Helper()
-	stalled := &stalledListener{state: envoy.StateLive, lastSeen: lastSeen}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		row := stalled.row()
-		asked := r.URL.Query().Get("include") == "unresponsive"
-		live := row["state"] == envoy.StateLive
-		switch {
-		case r.URL.Path == "/v1/sessions":
-			rows := []map[string]any{}
-			if live || asked {
-				rows = append(rows, row)
-			}
-			_ = json.NewEncoder(w).Encode(rows)
-		case r.URL.Path == "/v1/registry/session-one" && (live || asked):
-			_ = json.NewEncoder(w).Encode(row)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session"}`))
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	options := testserver.TestServerOptions{EnvoyURL: listener.URL}
-	if direct {
-		options.EnvoyDirectory = testserver.Direct(stalled.unregistered(), nil)
-	}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
+	listener := envoytest.New(t, holder)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
-	return handler, stalled
+	return handler, listener
 }
 
 type issueClaimLiveness struct {
@@ -351,20 +266,21 @@ func readIssueClaimLiveness(t *testing.T, handler http.Handler, key string) issu
 
 func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T) {
 	t.Parallel()
-	t.Run("over the listener's routes", func(t *testing.T) {
-		t.Parallel()
-		handler, stalled := serveStalledSession(t, time.Now(), false)
-		requireAnUnresponsiveHolderKeepsItsIssue(t, handler, stalled)
-	})
-	t.Run("over Envoy's public interfaces, which know the holder by no registration", func(t *testing.T) {
-		t.Parallel()
-		handler, stalled := serveStalledSession(t, time.Now(), true)
-		requireAnUnresponsiveHolderKeepsItsIssue(t, handler, stalled)
-	})
+	for name, silent := range map[string]func(id, title string, lastSeen time.Time, capabilities ...string) envoytest.Session{
+		"the holder has an old presence record": envoytest.Away,
+		"Envoy knows the holder by no record":   envoytest.Unregistered,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAnUnresponsiveHolderKeepsItsIssue(t, silent)
+		})
+	}
 }
 
-func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, handler http.Handler, stalled *stalledListener) {
+func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, silent func(id, title string, lastSeen time.Time, capabilities ...string) envoytest.Session) {
 	t.Helper()
+	const title = "worker session-one"
+	handler, listener := serveHolder(t, envoytest.Live("session-one", title))
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),
@@ -373,7 +289,7 @@ func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, handler http.Handler
 	}
 
 	lastSeen := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Millisecond)
-	stalled.Set(envoy.StateUnresponsive, lastSeen)
+	listener.Set(silent("session-one", title, lastSeen))
 	if read := readIssueClaimLiveness(t, handler, key); read.HolderState == nil || *read.HolderState != envoy.StateUnresponsive {
 		t.Fatalf("the issue reads %+v, want its claim held by an unresponsive session", read)
 	}
@@ -411,7 +327,7 @@ func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, handler http.Handler
 		}
 	}
 
-	stalled.Set(envoy.StateUnresponsive, time.Now().Add(-(contracts.IssueClaimUnresponsiveGrace + time.Minute)))
+	listener.Set(silent("session-one", title, time.Now().Add(-(contracts.IssueClaimUnresponsiveGrace + time.Minute))))
 	taken := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-two", "Second agent"),
 	})
@@ -426,7 +342,7 @@ func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, handler http.Handler
 func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	t.Parallel()
 	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
-	handler, stalled := serveStalledSession(t, seen, false)
+	handler, listener := serveHolder(t, envoytest.Live("session-one", "worker session-one").SeenAt(seen))
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),
@@ -448,12 +364,13 @@ func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 		t.Fatalf("takeable_at = %v for a live holder, want null", *live.TakeableAt)
 	}
 
-	stalled.Set(envoy.StateUnresponsive, seen)
+	silentSince := seen.Add(-10 * time.Minute)
+	listener.Set(envoytest.Away("session-one", "worker session-one", silentSince))
 	stale := readIssueClaimLiveness(t, handler, key)
 	if stale.HolderState == nil || *stale.HolderState != "unresponsive" {
 		t.Fatalf("holder_state = %v, want unresponsive", stale.HolderState)
 	}
-	takeable := seen.Add(contracts.IssueClaimUnresponsiveGrace).Format(time.RFC3339Nano)
+	takeable := silentSince.Add(contracts.IssueClaimUnresponsiveGrace).Format(time.RFC3339Nano)
 	if stale.TakeableAt == nil || *stale.TakeableAt != takeable {
 		t.Fatalf("takeable_at = %v, want %s: the heartbeat plus the grace", stale.TakeableAt, takeable)
 	}
@@ -464,19 +381,16 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 	var refilling atomic.Bool
 	var reachable atomic.Bool
 	reachable.Store(true)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	listener := envoytest.New(t, envoytest.Live("session-one", "worker"))
+	listener.Before(func(context.Context, envoytest.Call) error {
 		switch {
 		case refilling.Load():
-			testserver.AnswerListRefilling(w, "7")
+			return envoytest.Refilling(7 * time.Second)
 		case !reachable.Load():
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-		case r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(`[{"session_id":"session-one","title":"worker","state":"live","last_seen":1}]`))
-		default:
-			_, _ = w.Write([]byte(`{"session_id":"session-one","title":"worker","state":"live","last_seen":1}`))
+			return envoytest.Unavailable("listener restarting")
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		return nil
+	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	key := testserver.ClaimIssueKey(t, handler, "todo")
@@ -523,16 +437,15 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 }
 
 func TestIssueListingCarriesAuthoritativeClaimLiveness(t *testing.T) {
-	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
-	handler, stalled := serveStalledSession(t, seen, false)
+	handler, listener := serveHolder(t, envoytest.Live("session-one", "worker session-one"))
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),
 	}); response.Code != http.StatusOK {
 		t.Fatalf("the holder's claim: status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, state := range []string{envoy.StateUnresponsive, envoy.StateGone} {
-		stalled.Set(state, seen)
+	for state, silence := range map[string]time.Duration{envoy.StateUnresponsive: 10 * time.Minute, envoy.StateGone: 2 * time.Hour} {
+		listener.Set(envoytest.Away("session-one", "worker session-one", time.Now().Add(-silence)))
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/issues?limit=100", nil, "alice")
 			if response.Code != http.StatusOK {

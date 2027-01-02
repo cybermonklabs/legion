@@ -111,6 +111,15 @@ func (s Session) presence(now time.Time) presence.SessionPresence {
 	return held
 }
 
+// resolved is the resolve endpoint's word for s at now. Envoy forgets the registration of a session past the
+// gone horizon, so no probe of it counts then.
+func (s Session) resolved(now time.Time) string {
+	if !s.Unrecorded && string(s.presence(now).StateAt(now)) == envoy.StateGone {
+		return listenerwire.ResolvedGone
+	}
+	return s.Probe
+}
+
 func (s Session) refuses(project *string) bool {
 	return project != nil && s.Projects != nil && !slices.Contains(s.Projects, *project)
 }
@@ -192,6 +201,8 @@ type Envoy struct {
 	answers    map[string]http.HandlerFunc
 	publish    http.HandlerFunc
 	roleSend   http.HandlerFunc
+	lists      func(ctx context.Context, list int) ([]Session, error)
+	listed     map[context.Context]func() ([]Session, error)
 	around     func() func()
 	before     []func(context.Context, Call) error
 	landed     func(context.Context, Send) error
@@ -290,6 +301,15 @@ func (e *Envoy) Anyone(session func(id string) Session) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.anyone = session
+}
+
+// EachList has answer make the rows of each list of every session, numbered from 1, in place of those that Set
+// gave. Dispatch reads the presence records and the roles of one list at once, and both calls get the rows of
+// that list.
+func (e *Envoy) EachList(answer func(ctx context.Context, list int) ([]Session, error)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lists, e.listed = answer, map[context.Context]func() ([]Session, error){}
 }
 
 // FollowedAt is when what Follow and FollowEach set was written last, in milliseconds.
@@ -447,10 +467,21 @@ func (e *Envoy) session(id string) (Session, bool) {
 	return Session{}, false
 }
 
-func (e *Envoy) everySession() []Session {
+// everySession is the rows of one list. The two calls of a list come with the same ctx.
+func (e *Envoy) everySession(ctx context.Context) ([]Session, error) {
 	e.mu.Lock()
+	if answer := e.lists; answer != nil {
+		rows, begun := e.listed[ctx]
+		if !begun {
+			list := len(e.listed) + 1
+			rows = sync.OnceValues(func() ([]Session, error) { return answer(ctx, list) })
+			e.listed[ctx] = rows
+		}
+		e.mu.Unlock()
+		return rows()
+	}
 	defer e.mu.Unlock()
-	return slices.SortedFunc(maps.Values(e.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) })
+	return slices.SortedFunc(maps.Values(e.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) }), nil
 }
 
 type endpoints struct {
@@ -481,8 +512,12 @@ func (s endpoints) EverySession(ctx context.Context) ([]presence.SessionPresence
 	if err := s.envoy.begin(ctx, Call{Ask: AskEverySession}); err != nil {
 		return nil, err
 	}
+	sessions, err := s.envoy.everySession(ctx)
+	if err != nil {
+		return nil, ended(ctx, Call{Ask: AskEverySession}, err)
+	}
 	var all []presence.SessionPresence
-	for _, session := range s.envoy.everySession() {
+	for _, session := range sessions {
 		if held := session.presence(s.clock.Now()); held.Present {
 			all = append(all, held)
 		}
@@ -495,12 +530,17 @@ func (s endpoints) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer,
 	if err := s.envoy.begin(ctx, Call{Ask: AskRoles}); err != nil {
 		return listenerwire.SessionsRolesAnswer{}, err
 	}
+	sessions, err := s.envoy.everySession(ctx)
+	if err != nil {
+		return listenerwire.SessionsRolesAnswer{}, ended(ctx, Call{Ask: AskRoles}, err)
+	}
 	answer := listenerwire.SessionsRolesAnswer{Outcome: listenerwire.DispatchOutcomeRoles}
-	for _, session := range s.envoy.everySession() {
-		switch {
+	for _, session := range sessions {
+		switch state := session.resolved(s.clock.Now()); {
+		case state == listenerwire.ResolvedGone:
 		case !session.Unrecorded:
 			answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: session.ID, Roles: session.Roles})
-		case session.Probe == listenerwire.ResolvedUnresponsive:
+		case state == listenerwire.ResolvedUnresponsive:
 			answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
 				SessionID: session.ID, Title: session.Title, Capabilities: session.Capabilities, LastSeen: session.LastSeen, Roles: session.Roles,
 			})
@@ -524,7 +564,7 @@ func (s endpoints) Read(ctx context.Context, request listenerwire.SendsResolveRe
 	found := listenerwire.ResolvedSession{SessionID: request.SessionID, State: listenerwire.ResolvedUnknown}
 	if known {
 		found = listenerwire.ResolvedSession{
-			SessionID: session.ID, State: session.Probe, Title: session.Title, Capabilities: session.Capabilities,
+			SessionID: session.ID, State: session.resolved(s.clock.Now()), Title: session.Title, Capabilities: session.Capabilities,
 			LastSeen: session.lastSeen(s.clock.Now()), Handoff: session.HandsOff, FromRecord: session.Unrecorded,
 		}
 	}

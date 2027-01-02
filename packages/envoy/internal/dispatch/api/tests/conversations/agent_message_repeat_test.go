@@ -474,7 +474,7 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	if settled := testserver.SettledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
 		t.Fatalf("the retry's attempt settled %#v, want it sent to s1", settled)
 	}
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{id + ":aside"}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{id + ":aside"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
 	}
 	if again := apitest.DecodeBody[model.Message](t, retry()); len(again.Deliveries) != 1 {
@@ -542,7 +542,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			if settled := testserver.SettledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
 				t.Fatalf("the resumed attempt settled %#v, want it sent to s1", settled)
 			}
-			if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{id + ":steer"}) {
+			if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{id + ":steer"}) {
 				t.Fatalf("listener sends = %v, want attempt 1 once, under its own key", keys)
 			}
 		})

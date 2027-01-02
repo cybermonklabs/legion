@@ -117,14 +117,14 @@ func (s endpoints) Resolve(ctx context.Context, request listenerwire.SendsResolv
 		return listenerwire.SendsResolveAnswer{}, err
 	}
 	session, known := e.session(send.Session)
-	switch {
+	switch state := session.resolved(s.clock.Now()); {
 	case known && session.refuses(request.Project):
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, nil
 	case known && session.HandsOff && request.Handoff:
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeHandedOff}, nil
-	case !known, session.Probe == listenerwire.ResolvedUnknown, session.Probe == listenerwire.ResolvedGone:
+	case !known, state == listenerwire.ResolvedUnknown, state == listenerwire.ResolvedGone:
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeUnknown, Error: contracts.NoLiveSession + " " + send.Session}, nil
-	case session.Probe == listenerwire.ResolvedStopped:
+	case state == listenerwire.ResolvedStopped:
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeStopped}, nil
 	}
 	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeConnected}, nil

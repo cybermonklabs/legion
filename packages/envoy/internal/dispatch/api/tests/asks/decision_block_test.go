@@ -26,7 +26,7 @@ import (
 
 const decisionSession = "s1"
 
-const decisionSessions = `[{"session_id":"s1","title":"Planner","capabilities":["btw","aside","steer"],"last_seen":1}]`
+var decisionSessions = []envoytest.Session{envoytest.Live(decisionSession, "Planner", "btw", "aside", "steer")}
 
 func decisionRefusal(position int, blockType string) string {
 	return fmt.Sprintf("body block %d (%s) holds an ask block, which nobody can answer where it stands: "+

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -75,10 +76,17 @@ func heldRosterServer(t *testing.T) (served *api.ServerForTest, calls *atomic.In
 
 func heldRosterServerOn(t *testing.T, options testserver.TestServerOptions) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
 	t.Helper()
-	options.EnvoyURL, calls, release = apitest.HeldRosterListener(t)
+	listener, calls, release := apitest.HeldRosterListener(t)
+	options.EnvoyURL = listener.URL
 	_, _, _, served = testserver.NewRegisteredTestServer(t, options)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	return served, calls, release
+}
+
+func sreWorker(id string) []envoytest.Session {
+	session := envoytest.Live(id, "worker")
+	session.Roles = []string{"sre"}
+	return []envoytest.Session{session}
 }
 
 func storedRosterTimes(t *testing.T, served *api.ServerForTest) (sent, expires time.Time) {
@@ -738,18 +746,18 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 	t.Parallel()
 	for _, row := range []struct {
 		name                     string
-		fail                     func(http.ResponseWriter)
+		fail                     error
 		code, reason, retryAfter string
 	}{
 		{
 			name:   "a listener that fails",
-			fail:   func(w http.ResponseWriter) { http.Error(w, "listener restarting", http.StatusServiceUnavailable) },
+			fail:   envoytest.Unavailable("listener restarting"),
 			code:   "ENVOY_UNAVAILABLE",
 			reason: model.RouteReasonUnreachable,
 		},
 		{
 			name:       "a listener that is refilling",
-			fail:       func(w http.ResponseWriter) { testserver.AnswerListRefilling(w, "7") },
+			fail:       envoytest.Refilling(7 * time.Second),
 			code:       "ENVOY_REFILLING",
 			reason:     model.RouteReasonRefilling,
 			retryAfter: "7",
@@ -760,25 +768,24 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			var calls atomic.Int32
 			var failing atomic.Bool
 			gate := make(chan struct{})
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/sessions" {
-					http.NotFound(w, r)
-					return
-				}
-				if calls.Add(1) == 1 {
-					<-gate
-					row.fail(w)
-					return
+			listener := envoytest.New(t)
+			listener.EachList(func(ctx context.Context, list int) ([]envoytest.Session, error) {
+				calls.Add(1)
+				if list == 1 {
+					select {
+					case <-gate:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					return nil, row.fail
 				}
 				if failing.Load() {
-					row.fail(w)
-					return
+					return nil, row.fail
 				}
-				_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
-			}))
+				return sreWorker("ses-sre"), nil
+			})
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
-			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, release)
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			served.Rosters.Ttl, served.Rosters.SilenceTTL = aheadTTL, apitest.PastTheRun
@@ -852,21 +859,21 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 			t.Parallel()
 			var calls atomic.Int32
 			gate := make(chan struct{})
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/sessions" {
-					http.NotFound(w, r)
-					return
+			listener := envoytest.New(t)
+			listener.EachList(func(ctx context.Context, list int) ([]envoytest.Session, error) {
+				calls.Add(1)
+				if list > 1 {
+					return sreWorker("ses-sre"), nil
 				}
-				if calls.Add(1) == 1 {
-					<-gate
-					_, _ = w.Write([]byte(`[{"session_id":"ses-expired","title":"worker","roles":["sre"]}]`))
-					return
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
 				}
-				_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
-			}))
+				return sreWorker("ses-expired"), nil
+			})
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
-			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, release)
 			statements := storetest.NewStatementGate()
 			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -988,9 +995,9 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	}
 	lifetime, shutdown := context.WithCancel(t.Context())
 	defer shutdown()
-	listenerURL, calls, answer := apitest.HeldRosterListener(t)
+	listener, calls, answer := apitest.HeldRosterListener(t)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Settle: time.Hour, EnvoyURL: listenerURL, Clock: clocktest.Held(), Lifetime: lifetime,
+		Store: database, Settle: time.Hour, EnvoyURL: listener.URL, Clock: clocktest.Held(), Lifetime: lifetime,
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	const lockTheRow = `select 1 from route_roster for update`
@@ -1102,9 +1109,9 @@ func requireWholeRoster(t *testing.T, response *httptest.ResponseRecorder, want 
 
 func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.T) {
 	t.Parallel()
-	listenerURL, calls, releaseListener := apitest.HeldRosterListener(t)
+	listener, calls, releaseListener := apitest.HeldRosterListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listenerURL, Clock: clocktest.Held(), Settle: time.Hour,
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour,
 	})
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
@@ -1162,19 +1169,14 @@ func TestAReadThatJoinsStorageReturnsBeforeTheNextSlowStore(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.Held()
 				var calls atomic.Int32
-				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/v1/sessions" {
-						http.NotFound(w, r)
-						return
-					}
-					call := calls.Add(1)
+				listener := envoytest.New(t)
+				listener.EachList(func(_ context.Context, list int) ([]envoytest.Session, error) {
+					calls.Add(1)
 					if fails {
-						testserver.AnswerListRefilling(w, fmt.Sprint(call))
-						return
+						return nil, envoytest.Refilling(time.Duration(list) * time.Second)
 					}
-					_, _ = fmt.Fprintf(w, `[{"session_id":"ses-%d","title":"worker","roles":["sre"]}]`, call)
-				}))
-				testcleanup.Add(t, listener.Close)
+					return sreWorker(fmt.Sprintf("ses-%d", list)), nil
+				})
 				database := storetest.Open(t)
 				recheck := storetest.NewStatementGate()
 				_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -1357,14 +1359,11 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/sessions" {
-					http.NotFound(w, r)
-					return
-				}
-				_, _ = fmt.Fprintf(w, `[{"session_id":"ses-%d","title":"worker","roles":["sre"]}]`, calls.Add(1))
-			}))
-			testcleanup.Add(t, listener.Close)
+			listener := envoytest.New(t)
+			listener.EachList(func(_ context.Context, list int) ([]envoytest.Session, error) {
+				calls.Add(1)
+				return sreWorker(fmt.Sprintf("ses-%d", list)), nil
+			})
 			lifetime, shutdown := context.WithCancel(t.Context())
 			defer shutdown()
 			database := storetest.Open(t)
@@ -1453,18 +1452,18 @@ func TestAFailureTheStoreRefusesLeavesTheValidStoredAnswerAsTheProcessCopy(t *te
 	t.Parallel()
 	var calls atomic.Int32
 	gate := make(chan struct{})
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
+	listener := envoytest.New(t)
+	listener.EachList(func(ctx context.Context, _ int) ([]envoytest.Session, error) {
 		calls.Add(1)
-		<-gate
-		http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-	}))
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return nil, envoytest.Unavailable("listener restarting")
+	})
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
-	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, release)
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	served.Rosters.Ttl, served.Rosters.SilenceTTL = apitest.PastTheRun, apitest.PastTheRun
@@ -1533,10 +1532,10 @@ func rosterStatementsSince(sent *storetest.SentStatements, from int) []string {
 
 func TestAStateReadThatJoinsAFetchAheadReadsTheStoredAnswerOnce(t *testing.T) {
 	t.Parallel()
-	listenerURL, calls, release := apitest.HeldRosterListener(t)
+	listener, calls, release := apitest.HeldRosterListener(t)
 	sent := &storetest.SentStatements{}
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: listener.URL, Clock: clocktest.Held(),
 	})
 	served.Rosters.Ttl = aheadTTL
 	seedStoredAnswer(t, served, withinTheLead)
@@ -1766,20 +1765,19 @@ func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
 			gate := make(chan struct{})
 			var once sync.Once
 			release := func() { once.Do(func() { close(gate) }) }
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/sessions" {
-					http.NotFound(w, r)
-					return
-				}
+			listener := envoytest.New(t)
+			listener.EachList(func(ctx context.Context, _ int) ([]envoytest.Session, error) {
 				calls.Add(1)
-				<-gate
-				if row.fails {
-					http.Error(w, "the listener is restarting", http.StatusServiceUnavailable)
-					return
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
 				}
-				_, _ = w.Write([]byte(`[{"session_id":"ses-own","title":"worker","roles":["sre"]}]`))
-			}))
-			testcleanup.Add(t, listener.Close)
+				if row.fails {
+					return nil, envoytest.Unavailable("the listener is restarting")
+				}
+				return sreWorker("ses-own"), nil
+			})
 			testcleanup.Add(t, release)
 			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: fake, EnvoyTimeout: 4 * apitest.PastTheRun,
