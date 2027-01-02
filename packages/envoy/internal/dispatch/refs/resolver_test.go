@@ -15,6 +15,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -66,6 +70,42 @@ func storedRefs(t *testing.T, q store.Queryer, fromKind, fromID string) []Target
 		t.Fatalf("read the references of %s %s: %v", fromKind, fromID, err)
 	}
 	return stored
+}
+
+func TestADocumentHoldsTheReferencesOutsideTheAnswersThatTheCodecFinds(t *testing.T) {
+	t.Parallel()
+	const body = ":::ask{#q1 answer=\"as dispatch://ACME-1 says\"}\nSee dispatch://ACME-2.\n:::\n"
+	for _, test := range []struct {
+		name, body, inAnswer string
+		failure              error
+		want                 []string
+		calls                int
+	}{
+		{"the codec finds an answer", body, "dispatch://ACME-2", nil, []string{"ACME-1"}, 1},
+		{"the codec finds none", body, "", nil, []string{"ACME-1", "ACME-2"}, 1},
+		{"the codec gives no answer", body, "", doctext.ErrUnavailable, nil, 1},
+		{"no block writes an answer", "See dispatch://ACME-2.", "", doctext.ErrUnavailable, []string{"ACME-2"}, 0},
+	} {
+		calls := 0
+		reader := NewReader(t.Context(), nil, model.Actor{}, "artifact", "a-document", testOrigins).ReadingWith(doctext.NewTexts(doctexttest.Codec{
+			PlacesFunc: func(_ context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
+				calls++
+				places := make([]doctext.Places, len(pieces))
+				if at := strings.Index(pieces[0].Markdown, test.inAnswer); test.inAnswer != "" {
+					places[0].Answers = []pmdoc.AnswerSpan{{Start: at, End: at + len(test.inAnswer)}}
+				}
+				return places, test.failure
+			},
+		}))
+		located, err := reader.Read(test.body)
+		var keys []string
+		for _, mention := range located {
+			keys = append(keys, mention.IssueKey)
+		}
+		if !slices.Equal(keys, test.want) || calls != test.calls || (err != nil) != errors.Is(err, doctext.ErrNoAnswer) || (err == nil) != (test.want != nil) {
+			t.Errorf("%s: the document holds %q after %d calls (%v), want %q after %d", test.name, keys, calls, err, test.want, test.calls)
+		}
+	}
 }
 
 func TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist(t *testing.T) {
