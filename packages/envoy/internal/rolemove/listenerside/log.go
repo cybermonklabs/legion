@@ -47,6 +47,8 @@ type logRead struct {
 	subjects  map[string][]uint64
 	cutoffs   map[string]rolemove.CutoffValue
 	marks     map[string][]mark
+	begun     map[uint64][]string
+	notices   map[string]uint64
 	mail      []*mail
 	unnamed   []rolemove.Gap
 	takeovers bool
@@ -56,6 +58,7 @@ func newLogRead(from leader, group contracts.CutoffGroup, nameOf func(m *mail) s
 	return &logRead{
 		from: from, group: group, nameOf: nameOf, takeovers: true,
 		subjects: map[string][]uint64{}, cutoffs: map[string]rolemove.CutoffValue{}, marks: map[string][]mark{},
+		begun: map[uint64][]string{}, notices: map[string]uint64{},
 	}
 }
 
@@ -128,6 +131,8 @@ func (l *logRead) expire(first uint64) {
 	l.unnamed = slices.DeleteFunc(l.unnamed, func(g rolemove.Gap) bool { return g.Last < first })
 	maps.DeleteFunc(l.cutoffs, func(_ string, value rolemove.CutoffValue) bool { return value.Revision < first })
 	maps.DeleteFunc(l.marks, func(_ string, held []mark) bool { return held[len(held)-1].seq < first })
+	maps.DeleteFunc(l.begun, func(seq uint64, _ []string) bool { return seq < first })
+	maps.DeleteFunc(l.notices, func(_ string, seq uint64) bool { return seq < first })
 }
 
 func (l *logRead) readThrough(ctx context.Context, first, to uint64) error {
@@ -186,6 +191,7 @@ func (l *logRead) read(ctx context.Context, numbers []uint64) (missing []uint64,
 }
 
 func (l *logRead) take(f found) {
+	l.takeNotice(f)
 	if !slices.ContainsFunc(mailSubjects, func(prefix string) bool { return strings.HasPrefix(f.subject, prefix) }) {
 		return
 	}
@@ -234,6 +240,10 @@ func (l *logRead) takeCutoff(f found) {
 func (l *logRead) takeMark(f found) {
 	m := mark{seq: f.seq}
 	m.unread = json.Unmarshal(f.data, &m.cursor) != nil
+	l.beginsEnd(m.cursor.Claiming, m.cursor.Notice)
+	for _, gap := range m.cursor.Gaps {
+		l.beginsEnd(gap.Unconfirmed, gap.Notice)
+	}
 	held := l.marks[f.subject]
 	at, _ := slices.BinarySearchFunc(held, m.seq, func(h mark, seq uint64) int { return int(int64(h.seq) - int64(seq)) })
 	held = slices.Insert(held, at, m)

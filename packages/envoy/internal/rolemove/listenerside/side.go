@@ -109,9 +109,13 @@ func newSide(of listeners, ask atleader.Request, sessions registrations, options
 // names for it. The person of a holder is the one in the newest registration of its session: where the request names no
 // cutoff, as before a first stop, each registration is read again, and else those of new holders and those that changed.
 //
-// Ended has each ID of the request of which the log holds a copy that the place does not cover, if no copy of this message
-// waits. In a lane a copy waits until a mark says that it is done or that its end has begun, and on the subject of a
-// session until the session has confirmed it. A mark that nobody can read leaves the copy waiting.
+// Ended has each ID of the request of which the log holds a copy that the place does not cover and that was read or has
+// ended, if no copy of this message waits. It was read if a session has confirmed it on its own subject, and has ended if
+// its notice lies in the log. That one is named by the marks of its lane, and to Dispatch and to a daemon by its number.
+// What a mark says is done counts for neither, since a mover marks what it has carried over too.
+//
+// In a lane a copy waits until a mark says that it is done or that its end has begun, and on the subject of a session
+// until the session has confirmed it. A mark that nobody can read leaves the copy waiting.
 //
 // A listener hands a mover's copy on to a session without its name. The reading gives this message the name of the copy
 // that it came from, as long as the log still holds the copy.
@@ -201,7 +205,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		read.Messages = append(read.Messages, s.message(m))
 		read.Positions[numberOf(m.role)].Read++
 	}
-	read.Ended = ended(request.Sent, waiting, open)
+	read.Ended = s.ended(request.Sent, waiting, open)
 	for i := range read.Positions {
 		read.Positions[i].Listed = read.Positions[i].Read
 	}

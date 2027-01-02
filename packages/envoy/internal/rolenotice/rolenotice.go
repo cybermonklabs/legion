@@ -252,15 +252,19 @@ type Notice struct {
 	Drop              Drop
 }
 
+// ListenerKey is the identity of the dead letter about the message of role that the log holds under sequence.
+func ListenerKey(role string, sequence uint64) string {
+	return KeyPrefix + role + "." + strconv.FormatUint(sequence, 10)
+}
+
 // ListenerDeadLetter renders n and returns its deterministic daemon-report identity.
 // Session notices replace that identity with the nonce, event id and minted dedupe key stored in
 // their kept cursor before publishing.
 // reportTo selects a daemon's reports subject and carries the sender's bounded key in source_dedupe_key.
 // It is used only when it is no longer than the sender's agent subject after JSON escaping.
 func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.Envelope, string) {
-	seq := strconv.FormatUint(sequence, 10)
-	key := KeyPrefix + n.Role + "." + seq
-	letter := n.letter(id.Keyed(key), KeyPrefix+render(n.Role, roleCap)+"."+seq, n.Drop.summary(), n.Drop.explanation(), sameKey, ShownValue(n.Key))
+	key := ListenerKey(n.Role, sequence)
+	letter := n.letter(id.Keyed(key), ListenerKey(render(n.Role, roleCap), sequence), n.Drop.summary(), n.Drop.explanation(), sameKey, ShownValue(n.Key))
 	if reportTo != "" && escapedLen(reportTo) <= escapedLen(letter.Topic) {
 		letter.Topic, letter.SourceDedupeKey = reportTo, render(n.Key, sourceKeyCap)
 	}
