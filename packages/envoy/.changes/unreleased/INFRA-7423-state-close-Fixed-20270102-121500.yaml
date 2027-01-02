@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A close through `PUT /api/v2/issues/{key}/state` waits at most 3 s until the settlements of its
+  documents can start, as every other close does, and it does not hold its issues meanwhile. Before,
+  it held the locks of all the issues that it closes for as long as another write held one of their
+  documents, so their comments and asks waited too. A document that is still busy settles after the
+  close. A refused close can have stored a pending edit as a version, as a refused `PATCH` can.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-7423

@@ -196,15 +196,20 @@ func TestAnUndoThatChangesNothingWaitsWithNoConnection(t *testing.T) {
 			return nil
 		},
 	}
+	limits := process.store.Pool.TurnLimits()
+	limits.Requests = 1
+	process.store.Pool.SetTurnLimitsForTest(limits)
 	holder := process.sendHeld(t, turnComment(issue, "the comment that holds the issue"))
+	filling := process.send(t, turnComment(issue, "the comment that fills the queue"))
+	process.awaitPlaces(t, "the comment to wait", filling)
 	undoes := process.run(t, "the undo", func(ctx context.Context) error {
-		return api.ServerKeepUnchangedGoingUndoForTest(process.served, ctx, undo)
+		return api.ServerKeepUnchangedGoingUndoForTest(process.served, store.WithTurnRequest(ctx), undo)
 	})
-	if place := process.awaitPlaces(t, "the undo to wait", undoes); place.InMemory != 1 {
-		t.Errorf("behind %s, the undo is not in memory: %s", holder.name, place)
+	if place := process.awaitPlaces(t, "the undo to wait with it", filling, undoes); place.InMemory != 2 {
+		t.Errorf("behind a full queue, the undo does not wait in memory with %s: %s", filling.name, place)
 	}
 	holder.holds.release()
-	requireTurnsSucceed(t, undoes, holder)
+	requireTurnsSucceed(t, undoes, filling, holder)
 	if kept != 1 {
 		t.Errorf("the undo was kept %d times, want once", kept)
 	}

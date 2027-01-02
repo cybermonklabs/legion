@@ -106,22 +106,22 @@ func TestAFullQueueDoesNotNameTheHiddenIssueOfAPlansHolder(t *testing.T) {
 	}
 }
 
-func TestAFullQueueDoesNotNameTheHiddenProjectOfAnIssueThatWaits(t *testing.T) {
+func TestAFullQueueDoesNotNameTheHiddenParentOfAnIssue(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	blocker, project := tour.Issue(t).Key, tour.Project(t)
-	waits := tour.IssueIn(t, project).Key
-	apitest.WantStatus(t, "make the issue of the other project wait", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+waits,
-		map[string]any{"blocked_by": []string{blocker}}, "alice"), http.StatusOK)
+	child, project := tour.Issue(t).Key, tour.Project(t)
+	parent := tour.IssueIn(t, project).Key
+	apitest.WantStatus(t, "put the issue under one of the other project", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"parent": parent}, "alice"), http.StatusOK)
 	hideProject(t, tour.Database, project)
-	apitest.WantStatus(t, "bob does not see the issue that waits",
-		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/issues/"+waits, nil, "bob"), http.StatusNotFound)
-	before := apitest.ReadIssue(t, tour.Handler, blocker, "alice").Status
+	apitest.WantStatus(t, "bob does not see the parent",
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "bob"), http.StatusNotFound)
+	before := apitest.ReadIssue(t, tour.Handler, child, "alice").Status
 
-	requireFullQueueNamesNothing(t, tour.Database, store.ProjectOwner(project), []string{project, "A second toured issue"}, func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "in_progress"}, "bob")
+	requireFullQueueNamesNothing(t, tour.Database, store.IssueOwner(parent), []string{project, "A second toured issue"}, func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, "bob")
 	})
-	if after := apitest.ReadIssue(t, tour.Handler, blocker, "alice").Status; after != before {
+	if after := apitest.ReadIssue(t, tour.Handler, child, "alice").Status; after != before {
 		t.Errorf("the refused write changed the status from %s to %s", before, after)
 	}
 }
@@ -139,8 +139,8 @@ func TestAFullQueueDoesNotNameTheHiddenDocumentOfAnUnsubscribeRequest(t *testing
 	live.Projects = []string{apitest.BrokerTestProject}
 	rig.Broker.Says(token, live)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	request := testserver.SeedUnsubscribeEvent(t, rig.Database, core.DocumentOwnerForTest(document), "subscription.remove_requested", alice, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": alice, "topics": []string{"notifications.dispatch.document.PRIV.notes.>"},
+	request := testserver.SeedUnsubscribeEvent(t, rig.Database, core.DocumentOwnerForTest(document), "subscription.remove_requested", alice, model.SubscriptionRemovedEventPayload{
+		SessionID: apitest.BrokerTestSession, By: alice, Topics: []string{"notifications.dispatch.document.PRIV.notes.>"},
 	}, time.Time{})
 	apitest.WantStatus(t, "the session does not see the document",
 		rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/artifacts/"+document, token, nil)), http.StatusNotFound)

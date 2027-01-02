@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Where 32 writes of a Dispatch server already wait for one busy issue, document or project, the next
+  one gets `429 EDIT_QUEUE_FULL` with a `Retry-After` of 1 to 3 s, and nothing of it is stored. The
+  text names the busy item only to a caller who may see it. No write is refused for the time that it
+  waits, and none that has already stored a part. The `dispatch` command sends such a write again by
+  itself. `GET /api/internal/agents/{session_id}/task` and the `/api/v2` routes that post to an agent,
+  reply to a comment of an agent, and change or delete a priority now list this refusal. The writes
+  of an approved Going row and of its undo keep their place in line between their tries.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-7423

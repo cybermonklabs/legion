@@ -478,7 +478,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 			return err
 		}

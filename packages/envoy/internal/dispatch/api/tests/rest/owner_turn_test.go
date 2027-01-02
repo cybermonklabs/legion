@@ -484,9 +484,6 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	limits := process.store.Pool.TurnLimits()
-	limits.Requests = turnQueue
-	process.store.Pool.SetTurnLimitsForTest(limits)
 	turnProject(t, process.handler, "TEST")
 	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))

@@ -257,6 +257,7 @@ A document's prune (`PruneAfter`) holds one connection outside every pool (`appl
 The maximum connections of a process leave it out: no production path prunes, and a process runs one prune at a time.
 
 Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
+The limit of 32 requests that wait for one of them is that of one process too.
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
 Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 A write that waits in Postgres's line checks each second that its client is still connected, where its session has no check of its own (`client_connection_check_interval`).

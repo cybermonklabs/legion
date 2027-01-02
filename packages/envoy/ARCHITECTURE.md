@@ -3426,10 +3426,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
   While these places are taken, a further writer tries again after pauses that grow to 200 ms, so that many busy issues do not load the database with tries.
   The writer that has waited longest gets the next free place at once, since one with a long pause would otherwise lose it to a newcomer.
-  `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
-  While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
-  A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
-  No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
+  A request that has committed no write of its own is refused where 32 others of its process wait for the same owner (`store.TurnLimits.Requests`), with `429 EDIT_QUEUE_FULL` and nothing stored.
+  The refusal names that owner only to a caller who may see it.
+  No request is refused for the time that it waits.
+  The record of what a stop withdrew is never refused, since a second stop finds no turn to stop.
+  A write that carries out or undoes a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile.
+  Between two tries it keeps its place with no connection (`store.WithTurnCall`), so no later write passes it, except while another connection holds the lock of its run.
   The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   The lock of a project's board comes last in that order: a create and a board move only try it, and when another write holds it, they give every lock back, wait for it alone and then only try the others.
