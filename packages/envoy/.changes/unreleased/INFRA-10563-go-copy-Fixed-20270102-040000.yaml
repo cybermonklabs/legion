@@ -11,6 +11,7 @@ body: |-
   does. A `[x]` on the line below its bullet is text where a blank follows the bullet or the line is
   indented past the item's text. `[` and `]` on two lines are a checkbox. A dash or a number alone
   right after a link definition is text, not a list. A title over two lines keeps no indentation.
+  Dispatch counts the tasks of each issue's document again by this rule, once.
 time: 2027-01-02T04:00:00Z
 custom:
     Issue: INFRA-10563

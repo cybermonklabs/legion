@@ -417,7 +417,7 @@ func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Co
 		return nil
 	}
 	mark, closed := line[1], 2
-	if mark == '\t' && columnOf(block.Source()[lineStart(block.Source(), segment.Start):segment.Start+1])%4 != 3 {
+	if mark == '\t' && !checkboxTab(string(block.Source()[lineStart(block.Source(), segment.Start):segment.Start+1])) {
 		return nil
 	}
 	if mark == '\n' {
@@ -444,7 +444,7 @@ func opensIndented(line gmtext.Segment, pc parser.Context) bool {
 }
 
 func opensBelowMarkerAndBlank(item *ast.ListItem, source []byte, start int) bool {
-	marker, _, below := bytes.Cut(source[item.Pos():start], []byte("\n"))
+	marker, _, below := bytes.Cut(source[max(item.Pos(), 0):start], []byte("\n"))
 	return below && len(bytes.TrimRight(marker, " \t")) < len(marker)
 }
 

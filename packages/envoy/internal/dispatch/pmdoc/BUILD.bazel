@@ -264,6 +264,7 @@ go_test(
         "change_request_release_test.go",
         "changed_reading_test.go",
         "code_block_lines_agreement_test.go",
+        "code_fence_hooks_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
         "core_attrs_test.go",
