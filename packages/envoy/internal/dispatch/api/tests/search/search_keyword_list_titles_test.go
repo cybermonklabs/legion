@@ -224,9 +224,10 @@ func TestTheSettingsOfTheKeywordListReachWhatASearchSends(t *testing.T) {
 		options := serverOnLists(oneList)
 		options.Tracer, options.SearchCountedBatch, options.SearchListedTitles = recorder, settings.batch, settings.titles
 		handler, database, _ := testserver.NewTestServer(t, options)
-		for n := range 4 {
-			apitest.CreateInteractionIssue(t, handler, "HOME", fmt.Sprintf("Garnet opal number %d", n), "")
-		}
+		apitest.CreateInteractionIssue(t, handler, "HOME", "Garnet opal", "")
+		apitest.SeedExec(t, database, "three more issues", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'HOME-' || n, 'HOME', n, 'Garnet opal', '{"kind":"user","id":"alice"}', 'L' || n from generate_series(1000, 1002) n`)
 		apitest.DrainSearchItems(t, t.Context(), database)
 		mark := len(recorder.Statements())
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=garnet+opal&keywords_only=true&project=HOME", "alice", ""))
