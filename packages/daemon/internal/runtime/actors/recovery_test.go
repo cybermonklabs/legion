@@ -2,8 +2,10 @@ package actors
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -819,6 +821,121 @@ func TestADrainSuspendsTheActorAndResumesTheSameProcess(t *testing.T) {
 	}
 	untilBoots(t, g, 1)
 	noReads(t, g, actor, "the drain and its resume")
+}
+
+// The records of one drain name what a reader needs to order the drain and tie it to Agent Substrate: the activation that
+// the drain stops, when PID 1 got its SIGTERM and when the owner took the notice; when SuspendActor answered and the
+// snapshot that a resume restores; and the activation that the resume started. Each record names the actor's UID and the
+// drain's transition.
+//
+// Controls (run first): the resume starts a new activation, and the save makes a snapshot past every snapshot from before
+// the drain, so a record of the old activation or of an older snapshot fails.
+func TestADrainRecordsItsSIGTERMItsSaveAndItsResume(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Log = slog.New(slog.NewJSONHandler(logs, nil)) })
+	actor := spawnTester(t, g, owners)
+	activation := owners.recoveryOf(actor.UID).Worker.Activation
+	before, ok := g.actorState(actor)
+	if !ok || before.ActivationUID != activation {
+		t.Fatalf("Agent Substrate holds %+v (found %t) before the drain, want activation %s", before, ok, activation)
+	}
+	g.mu.Lock()
+	pid1 := g.pid1[actor.UID]
+	g.mu.Unlock()
+	signaled := time.Now().UTC().Add(-time.Second).Truncate(time.Millisecond)
+	if err := pid1.WriteFrame(shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: activation, Signaled: signaled}); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the record of the drain's resume", func() bool {
+		return len(actorRecords(t, logs, DrainResumedRecord, actor.UID)) > 0
+	})
+	after, ok := g.actorState(actor)
+	if !ok || after.ActivationUID == "" {
+		t.Fatalf("Agent Substrate holds %+v (found %t) after the drain, want a running activation", after, ok)
+	}
+	if after.ActivationUID == activation {
+		t.Fatalf("CONTROL: the resume kept the activation %q, so a record of the old activation cannot fail", activation)
+	}
+	var newest int32
+	for _, snap := range before.Snapshots {
+		newest = max(newest, snap.Generation)
+	}
+	var save *substrate.Snapshot
+	for _, snap := range after.Snapshots {
+		if snap.Generation > newest && snap.Fidelity == substrate.FidelityMemory {
+			save = &snap
+		}
+	}
+	if save == nil || save.UUID == "" {
+		t.Fatalf("CONTROL: Agent Substrate lists no memory snapshot past generation %d after the drain (%+v), so a record of an older snapshot cannot fail", newest, after.Snapshots)
+	}
+
+	notice := onlyRecord(t, logs, DrainSuspendRecord, actor.UID)
+	saved := onlyRecord(t, logs, DrainSuspendedRecord, actor.UID)
+	resumed := onlyRecord(t, logs, DrainResumedRecord, actor.UID)
+	transition, _ := notice["transition"].(string)
+	if transition == "" || saved["transition"] != transition || resumed["transition"] != transition {
+		t.Errorf("the drain's records name the transitions %v, %v and %v, want one transition", notice["transition"], saved["transition"], resumed["transition"])
+	}
+	if notice["reason"] != shimwire.LauncherDrainSIGTERM || notice["activation"] != activation {
+		t.Errorf("the record of the notice names reason %v and activation %v, want %s and %s", notice["reason"], notice["activation"], shimwire.LauncherDrainSIGTERM, activation)
+	}
+	sent, received := recordTime(t, notice, "signaled"), recordTime(t, notice, "received")
+	if !sent.Equal(signaled) || received.Before(sent) {
+		t.Errorf("the record of the notice names the SIGTERM at %s and the receipt at %s, want the SIGTERM at %s and the receipt after it", sent, received, signaled)
+	}
+	if at := recordTime(t, saved, "saved"); at.Before(received) {
+		t.Errorf("the record of the save names %s, before the notice's receipt at %s", at, received)
+	}
+	if saved["activation"] != activation {
+		t.Errorf("the record of the save names activation %v, want the drained activation %s", saved["activation"], activation)
+	}
+	snap, _ := saved["snapshot"].(map[string]any)
+	if snap["uuid"] != save.UUID || snap["generation"] != float64(save.Generation) || snap["fidelity"] != "SNAPSHOT_FIDELITY_MEMORY" {
+		t.Errorf("the record of the save names the snapshot %v, want the memory snapshot %s of generation %d that Agent Substrate lists", saved["snapshot"], save.UUID, save.Generation)
+	}
+	if resumed["before"] != activation || resumed["activation"] != after.ActivationUID || resumed["cold"] != false {
+		t.Errorf("the record of the resume names activation %v after %v (cold %v), want %s after %s, not cold", resumed["activation"], resumed["before"], resumed["cold"], after.ActivationUID, activation)
+	}
+}
+
+// actorRecords are the records of the JSON log logs with the message msg that name the actor's UID.
+func actorRecords(t *testing.T, logs *lockedLog, msg, uid string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is not JSON: %v: %q", err, line)
+		}
+		if record["msg"] == msg && record["uid"] == uid {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+func onlyRecord(t *testing.T, logs *lockedLog, msg, uid string) map[string]any {
+	t.Helper()
+	records := actorRecords(t, logs, msg, uid)
+	if len(records) != 1 {
+		t.Fatalf("the log holds %d records %q of actor %s, want 1:\n%s", len(records), msg, uid, logs.String())
+	}
+	return records[0]
+}
+
+func recordTime(t *testing.T, record map[string]any, key string) time.Time {
+	t.Helper()
+	text, _ := record[key].(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil || at.IsZero() {
+		t.Fatalf("the record %q names no time %s: %v", record["msg"], key, record[key])
+	}
+	return at
 }
 
 func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T) {

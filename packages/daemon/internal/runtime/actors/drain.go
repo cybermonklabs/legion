@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -94,18 +95,49 @@ func (r *Runtime) drainActor(owner Owner, drain shimwire.LauncherDrain, recorded
 		return
 	}
 	recorded <- nil
-	r.log.Warn("actor runtime: an actor's worker drains; the owner suspends it with its memory", "actor", owner.Name, "drain", drain.ID,
-		"reason", drain.Reason, "activeTurns", drain.ActiveTurns, "transition", sleep.Transition, "drainBy", rec.Worker.DrainBy)
+	// The record names the activation that the drain stops, when PID 1 got its SIGTERM (signaled, by the launcher's clock,
+	// zero when the notice names none) and when the owner took the notice (received), so a reader can order the SIGTERM,
+	// the receipt, the save and the resume of one drain.
+	r.log.Warn(DrainSuspendRecord, "actor", owner.Name, "uid", owner.UID, "drain", drain.ID,
+		"reason", drain.Reason, "activeTurns", drain.ActiveTurns, "transition", sleep.Transition, "drainBy", rec.Worker.DrainBy,
+		"activation", rec.Worker.Activation, "signaled", drain.Signaled, "received", noticed)
 	owner, sleep, err = r.finishDrain(records, owner, sleep, rec)
 	if err != nil || !asleep(sleep) {
 		return
 	}
 	resuming, cancelResume := context.WithTimeout(context.Background(), r.provisionBound)
 	defer cancelResume()
-	if _, _, err := r.resume(resuming, records, owner, sleep); err != nil {
+	if _, err := r.drainResume(resuming, records, owner, sleep, rec.Worker.Activation); err != nil {
 		r.log.Warn("actor runtime: an actor saved at a drain did not resume; its record owes the resume, so the next settle or the daemon's next start resumes it",
 			"actor", owner.Name, "error", err)
 	}
+}
+
+// Records of a drain, in order: the owner takes the notice and starts the suspend, the suspend ends with the actor saved,
+// and the actor is resumed.
+const (
+	DrainSuspendRecord   = "actor runtime: an actor's worker drains; the owner suspends it with its memory"
+	DrainSuspendedRecord = "actor runtime: a draining actor is suspended"
+	DrainResumedRecord   = "actor runtime: an actor saved at a drain is resumed"
+)
+
+// drainResume resumes an actor that a drain saved, and records the resume under the drain's transition: the activation
+// that the drain stopped (before), the one that the resume started (activation: the activation UID that Agent Substrate
+// answered, which a reader matches to the actor's status.workerAssignment.actorActivationUid), and whether the owner
+// started the actor cold (cold: its save could not be restored, so it boots its template, plainResumeIsSafe).
+func (r *Runtime) drainResume(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, before string) (Owner, error) {
+	_, _, rec, err := records.Recovery(ctx, owner.UID)
+	if err != nil {
+		return owner, fmt.Errorf("read the record of actor %s before its resume: %w", owner.Name, err)
+	}
+	cold := sleep.Suspended && !plainResumeIsSafe(rec)
+	_, resumed, err := r.resume(ctx, records, owner, sleep)
+	if err != nil {
+		return resumed, err
+	}
+	r.log.Info(DrainResumedRecord, "actor", owner.Name, "uid", owner.UID, "transition", sleep.Transition, "before", before,
+		"activation", resumed.Activation, "cold", cold)
+	return resumed, nil
 }
 
 func (r *Runtime) drainEnds(ctx context.Context, owner Owner, worker Worker, noticed, signaled time.Time) time.Time {
@@ -160,18 +192,33 @@ func (r *Runtime) finishDrain(records RecoveryRecords, owner Owner, sleep Sleep,
 }
 
 func (r *Runtime) drainSuspend(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
+	activation := owner.Activation
 	answered, err := r.call(ctx, owner, "SuspendActor", func(ctx context.Context) (substrate.Actor, error) {
 		return r.substrate.SuspendActor(ctx, refOf(owner))
 	})
 	if err != nil {
 		return owner, sleep, fmt.Errorf("suspend actor %s: %w", owner.Name, err)
 	}
+	saved := r.now()
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), helloBound)
 	defer cancel()
 	suspended, asleep, err := r.suspended(recording, records, owner, sleep, answered)
 	if err != nil {
 		return suspended, sleep, err
 	}
-	r.log.Info("actor runtime: a draining actor is suspended", "actor", owner.Name, "state", answered.State, "transition", sleep.Transition)
+	// The record names the activation that was suspended, when SuspendActor answered (saved), and the snapshot that a resume
+	// restores as Restores picks it from that answer: after a save, the save's own.
+	r.log.Info(DrainSuspendedRecord, "actor", owner.Name, "uid", owner.UID, "state", answered.State, "transition", sleep.Transition,
+		"activation", activation, "saved", saved, restoredSnapshot(answered))
 	return suspended, asleep, nil
+}
+
+// restoredSnapshot is the record's attribute snapshot: the snapshot that a resume of the actor restores, or "none".
+func restoredSnapshot(actor substrate.Actor) slog.Attr {
+	snap, ok := actor.Restores()
+	if !ok {
+		return slog.String("snapshot", "none")
+	}
+	return slog.Group("snapshot", "uuid", snap.UUID, "generation", snap.Generation, "fidelity", snap.Fidelity.String(),
+		"durable", snap.Durable, "node", snap.Locality, "template", snap.TemplateUID)
 }

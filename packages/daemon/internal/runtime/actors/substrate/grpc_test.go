@@ -1168,9 +1168,9 @@ func TestALifecycleAnswerCarriesTheSnapshotThatAResumeRestores(t *testing.T) {
 	reverted, err := New(conn).RevertActor(t.Context(), Ref{Atespace: "legion-a", Name: "snapped", UID: "actor-uid"})
 	must(t, err)
 	want := []Snapshot{
-		{Generation: 1, TemplateUID: "uid-a", Fidelity: FidelityMemory, Durable: true},
-		{Generation: 2, TemplateUID: "uid-b", Fidelity: FidelityMemory, Durable: true},
-		{Generation: 3, TemplateUID: "uid-c", Fidelity: FidelityMemory},
+		{UUID: "s1", Generation: 1, TemplateUID: "uid-a", Fidelity: FidelityMemory, Durable: true},
+		{UUID: "s2", Generation: 2, TemplateUID: "uid-b", Fidelity: FidelityMemory, Durable: true},
+		{UUID: "s3", Generation: 3, TemplateUID: "uid-c", Fidelity: FidelityMemory},
 	}
 	if !reflect.DeepEqual(reverted.Snapshots, want) {
 		t.Fatalf("the revert's answer holds the snapshots %+v, want %+v", reverted.Snapshots, want)

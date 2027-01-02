@@ -71,11 +71,21 @@ const (
 	FidelityMemory  = Fidelity(ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY)
 )
 
-// Snapshot is one snapshot generation of an actor: its generation, the UID of the template whose
-// sandbox it was taken from (actor_template_uid, empty when the snapshot names none), what it
+// String is the fidelity's ateapi name, such as SNAPSHOT_FIDELITY_MEMORY, or Fidelity(n) for a
+// number that ateapi does not name.
+func (f Fidelity) String() string {
+	if name, ok := ateapi.SnapshotFidelity_name[int32(f)]; ok && Fidelity(int32(f)) == f {
+		return name
+	}
+	return "Fidelity(" + strconv.Itoa(int(f)) + ")"
+}
+
+// Snapshot is one snapshot generation of an actor: its UUID, its generation, the UID of the template
+// whose sandbox it was taken from (actor_template_uid, empty when the snapshot names none), what it
 // holds, the node that holds its files (empty when no node does), and whether its durable copy is
 // complete.
 type Snapshot struct {
+	UUID        string
 	Generation  int32
 	TemplateUID string
 	Fidelity    Fidelity

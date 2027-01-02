@@ -202,7 +202,7 @@ func (r *Runtime) settleOwn(ctx context.Context, records SleepRecords, owner Own
 	}
 	switch sleep.Phase {
 	case PhaseDrainResuming:
-		_, resumed, err := r.resume(ctx, recoveries, owner, sleep)
+		resumed, err := r.drainResume(ctx, recoveries, owner, sleep, rec.Worker.Activation)
 		if err != nil {
 			return resumed, sleep, err
 		}
