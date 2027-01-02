@@ -138,6 +138,11 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 					placement += " and t.xid::xid = (select a.xmin from public.artifacts a where a.id = t.artifact_id)" +
 						" and t.xid > (seeded.identity -> 'data' ->> 'xid')::xid8"
 				}
+				if phase == "moved" && table == "document_block_versions" {
+					identity += " - 'texts_written_at'"
+					data += " - 'texts_written_at'"
+					placement += " and t.texts_written_at > (seeded.identity -> 'data' ->> 'texts_written_at')::timestamptz"
+				}
 				var missing int
 				statement := "select count(*) from (select identity, count(*) as seeded_count from " +
 					"jsonb_array_elements($1::jsonb) seeded(identity) group by identity) seeded where " +
@@ -754,7 +759,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
 		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
-		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
+		"document_block_texts":        {"artifact_id": artifact, "version": "1", "shortened_offset": "null", "shortened_length": "null", "shortened_sha256": "null", "shortened_opening": "null", "shortened_version": "null"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
 		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},

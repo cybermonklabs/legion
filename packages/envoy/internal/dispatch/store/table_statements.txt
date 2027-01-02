@@ -158,7 +158,8 @@ doc_room_state duty | for each document that was edited: its newest change, how 
 doc_settlements_pending duty | the documents that were edited and whose text still has to become a version
 doc_snapshots text | the state of a document at one of its changes, kept under a name | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
-document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+document_block_text_compaction duty | how far the passes are that shorten the stored texts of older blocks, and whether they are paused | until nodes hold the blocks of every text, then INFRA-10504 deletes it | nearest artifact_version_pass_sweep: it holds one place in the versions
+document_block_texts text | the text of each block of a document at each version that changed it, a long past one as the place where it stands in its version | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
