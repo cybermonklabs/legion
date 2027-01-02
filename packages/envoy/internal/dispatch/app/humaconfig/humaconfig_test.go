@@ -100,6 +100,7 @@ func serve(mux *http.ServeMux, target string, header http.Header) *httptest.Resp
 }
 
 func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
+	t.Parallel()
 	mux, config := newAPI(t)
 
 	t.Run("one JSON format under application/json", func(t *testing.T) {
@@ -228,6 +229,7 @@ func panicOf(call func()) (said string) {
 	return ""
 }
 
+//nolint:paralleltest // it takes away the error constructor of the whole process until it ends
 func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
 	held := constructor
 	constructor = nil
@@ -238,6 +240,7 @@ func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
 }
 
 func TestASecondErrorConstructorIsRefused(t *testing.T) {
+	t.Parallel()
 	another := func(huma.Context, int, string, ...error) huma.StatusError {
 		return routing.NewProblem(http.StatusTeapot, "", "another", nil, nil)
 	}

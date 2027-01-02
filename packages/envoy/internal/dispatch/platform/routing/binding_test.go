@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +101,8 @@ func compose(t *testing.T, chain chainOf, request func(*http.Request) *Request, 
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil
+	// Huma hands out one map of formats to every configuration of the process.
+	config.Formats = maps.Clone(config.Formats)
 	config.Formats["application/x-other"] = huma.Format{
 		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },
 		Unmarshal: json.Unmarshal,
@@ -151,6 +154,7 @@ func send(t *testing.T, method, url string, header http.Header) (int, http.Heade
 }
 
 func TestABoundOperationReadsItsRequestValue(t *testing.T) {
+	t.Parallel()
 	op := boundItem("/bound/{id}")
 	binding := Bind(op, func(_ context.Context, in *BoundItemInput) (*boundOutput, error) {
 		caller, _, err := in.Callers().Optional()
@@ -202,6 +206,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 }
 
 func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
+	t.Parallel()
 	called := false
 	binding := Bind(boundOperation("/bound"), func(context.Context, *BoundInput) (*boundOutput, error) {
 		called = true
@@ -216,6 +221,7 @@ func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
 }
 
 func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
+	t.Parallel()
 	optionalCalls, personCalls := 0, 0
 	refusal := errors.New("no person acts here")
 	callers := NewCallers(
@@ -245,6 +251,7 @@ func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
 type rawOperationInput struct{}
 
 func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	binding := Bind(op, func(context.Context, *rawOperationInput) (*Raw, error) {
 		return &Raw{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", ContentDisposition: `attachment; filename="a.txt"`, Body: []byte("a & b\n")}, nil
@@ -268,6 +275,7 @@ func (recorder *flushRecorder) Flush() {
 }
 
 func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
 	binding := Bind(op, func(context.Context, *rawOperationInput) (*Stream, error) {
 		return &Stream{Body: func(ctx huma.Context) {
@@ -292,6 +300,7 @@ func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
 }
 
 func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
+	t.Parallel()
 	op := boundItem("/bound/{id}")
 	var seen *http.Request
 	var sentBody []byte
@@ -358,6 +367,7 @@ type optionalInput struct {
 }
 
 func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
+	t.Parallel()
 	op := Operation[optionalInput, struct{}]{Huma: huma.Operation{Method: http.MethodDelete, Path: "/bound"}}
 	var sent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -381,6 +391,7 @@ func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
 }
 
 func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
 		answer, err := boundOperation("/bound").Decode(status, http.Header{"Etag": {`"v2"`}}, nil)
 		if err != nil || answer.Output == nil || answer.Output.Status != status || answer.Header.Get("ETag") != `"v2"` {
@@ -389,7 +400,20 @@ func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
 	}
 }
 
+// TestAProblemAtASuccessStatusIsARefusal: a repeat whose first answer is not kept is answered a problem with the
+// first answer's status.
+func TestAProblemAtASuccessStatusIsARefusal(t *testing.T) {
+	t.Parallel()
+	_, err := boundOperation("/bound").Decode(http.StatusCreated, http.Header{"Content-Type": {"application/problem+json"}},
+		[]byte(`{"type":"about:blank","title":"Answer Not Kept","status":201,"detail":"it is not kept","code":"ANSWER_NOT_KEPT","error":"it is not kept"}`))
+	problem, refused := errors.AsType[*Problem](err)
+	if !refused || problem.Code() != "ANSWER_NOT_KEPT" || problem.GetStatus() != http.StatusCreated || problem.Error() != "it is not kept" {
+		t.Errorf("the answer decoded with %v, want the refusal ANSWER_NOT_KEPT at 201", err)
+	}
+}
+
 func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
+	t.Parallel()
 	type fields struct {
 		Title  string   `json:"title"`
 		Labels []string `json:"labels"`
@@ -435,6 +459,7 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 // states, as a newer server does to a client already shipped: the call gives the rest of the answer,
 // or of the refusal, and the strict decode of the same answer names the member.
 func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
+	t.Parallel()
 	op := boundItem("/bound/{id}")
 	answers := map[string]string{
 		"at the top": `{"title":"t","extra":1}`,
@@ -471,6 +496,7 @@ func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
 // TestAWritesRecipientsDecodeApartFromItsAnswer decodes the member that the server adds to a write's
 // answer, which no output type states: a write gives it beside its body, and a read refuses it.
 func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
+	t.Parallel()
 	header := http.Header{"Content-Type": {"application/json"}}
 	write := boundItem("/bound/{id}")
 	answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"a & b","id":"ISS 1","write_recipients":{"known":true,"items":[]}}`))
@@ -488,6 +514,7 @@ func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
 }
 
 func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	answer, err := op.Decode(http.StatusOK, http.Header{"Content-Type": {"text/plain"}}, []byte("a & b"))
 	if err != nil || answer.Output == nil || !bytes.Equal(answer.Output.Body, []byte("a & b")) || answer.Output.ContentType != "text/plain" {
@@ -496,6 +523,7 @@ func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
 }
 
 func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
+	t.Parallel()
 	for _, version := range []int{1, 2} {
 		for _, generated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/generated=%t", version, generated), func(t *testing.T) {

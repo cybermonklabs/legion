@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,8 +16,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -269,9 +272,9 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		Key  string `path:"key"`
 		Body any
 	}
-	takingStates := func(states ...string) []app.Module {
+	byStates := func(state func(*routing.Policy)) []app.Module {
 		return append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[byState, testserver.PaintOutput]) {
-			operation.Policy.ApproveOnly, operation.Policy.ApproveStates = true, states
+			state(&operation.Policy)
 			operation.Body = routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 				"dry": reflect.TypeFor[testserver.Paint](), "wet": reflect.TypeFor[testserver.Paint](),
 			}}
@@ -291,6 +294,9 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 			}
 		}), testserver.Paints, routing.Hooks{})))
 	}
+	takingStates := func(states ...string) []app.Module {
+		return byStates(func(policy *routing.Policy) { policy.ApproveOnly, policy.ApproveStates = true, states })
+	}
 	for _, refused := range []struct {
 		why     string
 		modules []app.Module
@@ -306,6 +312,8 @@ func TestTheServerRefusesAnOperationWhoseGrantItsGateCannotEnforce(t *testing.T)
 		{"a delegated state that its body does not take", stating(func(policy *routing.Policy) {
 			policy.Delegation, policy.DelegationState = routing.DelegationResolve, "resolved"
 		}), paintsAtV2 + " names the state resolved for a delegated write, which it does not declare"},
+		{"a delegated write to each of several operations by state", byStates(func(policy *routing.Policy) { policy.Delegation = routing.DelegationResolve }),
+			paintsAtV2 + " names no state for a delegated write, and takes several operations by state"},
 		{"a delegation read on a write that stores", stating(func(policy *routing.Policy) { policy.DelegationRead = true }),
 			paintsAtV2 + " states a computation read but is no POST computation that stores nothing"},
 		{"a dry run by a key that its query does not take", stating(func(policy *routing.Policy) { policy.DryRunKey = "dry_run" }),
@@ -779,6 +787,53 @@ func TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps(t *testing.T) {
 	}
 	if len(digests) != 2 {
 		t.Errorf("the hook is given %d digests, want one of the write and one of the write that names a run", len(digests))
+	}
+}
+
+// TestAFailedMachineLookupOfAModuleIsTheBrokersRefusal: package access names the error of a lookup that failed at
+// the broker, and the server answers it for a module's handler and for its hook as it does for a row.
+func TestAFailedMachineLookupOfAModuleIsTheBrokersRefusal(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	failed := access.NewBrokerLookupErrorForTest(errors.New("no route to the broker"))
+	var ofHook error
+	operation := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Policy.Refusals = []apicode.Refusal{{Condition: apicode.BrokerUnreachable, Code: apicode.AgentSecretsUnavailable}}
+	})
+	server := served(t, rig.Deps(), routing.Bind(operation, func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		return nil, failed
+	}, routing.Hooks{
+		Project:             func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		AuthorizeRequestKey: func(context.Context, *routing.Request) error { return ofHook },
+	}))
+	for _, by := range []string{"the handler", "the hook"} {
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+		if by == "the hook" {
+			ofHook = failed
+			request.Header.Set("Idempotency-Key", "a-lookup")
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if response.Code != apicode.AgentSecretsUnavailable.Status() || !strings.Contains(response.Body.String(), `"code":"`+apicode.AgentSecretsUnavailable.Name()+`"`) {
+			t.Errorf("a lookup that failed in %s answered %d %s, want %d %s", by, response.Code, response.Body,
+				apicode.AgentSecretsUnavailable.Status(), apicode.AgentSecretsUnavailable.Name())
+		}
+	}
+}
+
+// TestAServerWithoutTheAPIRoleServesNoOperation: such a server mounts no route of the API.
+func TestAServerWithoutTheAPIRoleServesNoOperation(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for set, want := range map[roles.Set]string{roles.Set(roles.API): "POST /api/v2/projects/{key}/paints", roles.Set(roles.Rooms): ""} {
+		deps, mux := rig.Deps(), http.NewServeMux()
+		deps.ProcessRoles = set
+		testcleanup.Add(t, app.Build(append(app.Modules(), apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{
+			Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		}))), deps).Mount(mux, t.Context()).Wait)
+		if _, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, "/api/v2/projects/BRK/paints", nil)); pattern != want {
+			t.Errorf("a server of the roles %v serves the operation at %q, want %q", set, pattern, want)
+		}
 	}
 }
 

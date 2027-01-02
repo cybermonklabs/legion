@@ -178,12 +178,15 @@ func (forms scratchForms) answers(t *testing.T, why string, sent scratchRequest,
 	return row
 }
 
-type signedIn struct{ person string }
+type signedIn struct {
+	person string
+	sender http.RoundTripper
+}
 
 func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, error) {
 	request = request.Clone(request.Context())
 	request.Header.Set(identity.UserHeader, transport.person)
-	return http.DefaultTransport.RoundTrip(request)
+	return transport.sender.RoundTrip(request)
 }
 
 func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
@@ -195,5 +198,5 @@ func calledAs(t *testing.T, person string, served http.Handler) (*http.Client, s
 	t.Helper()
 	server := httptest.NewServer(served)
 	testcleanup.Add(t, server.Close)
-	return &http.Client{Transport: signedIn{person}}, server.URL
+	return &http.Client{Transport: signedIn{person, server.Client().Transport}}, server.URL
 }

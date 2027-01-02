@@ -29,7 +29,7 @@ func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 	facts.Ref.Path, facts.ServedBefore = facts.Huma.Path, true
 	facts.Query, facts.Body, facts.Answers = route.Query, route.Body, api.AnswerSetOfForTest(route.Shape)
 	facts.Huma.DefaultStatus, facts.Body.WritesContent = facts.Answers.Status, route.WritesContent
-	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: facts}
+	return humaserve.StampedOperation{Version: route.Version, Facts: facts}
 }
 
 func humaPartOf(t *testing.T, version int, operations []humaserve.StampedOperation) humadoc.Part {

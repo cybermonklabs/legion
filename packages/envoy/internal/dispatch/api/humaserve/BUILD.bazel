@@ -39,6 +39,7 @@ go_test(
     srcs = [
         "errors_hooks_test.go",
         "errors_test.go",
+        "handler_test.go",
         "mount_test.go",
         "request_test.go",
         "route_test.go",
