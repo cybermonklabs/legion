@@ -602,6 +602,23 @@ func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
+// Blocks is each block whose question states a tie.
+func (o OpenedAskTies) Blocks() []string {
+	blocks := map[string]struct{}{}
+	for _, pair := range o.blocks.pairs {
+		blocks[pair.blockID] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(blocks))
+}
+
+// QueueStamp gives the ties of block the event that batch appended last.
+func (o OpenedAskTies) QueueStamp(batch *store.WriteBatch, block string) {
+	pairs := slices.DeleteFunc(slices.Clone(o.blocks.pairs), func(pair blockPair) bool { return pair.blockID != block })
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
+		queueNamedTextLinksStamp(batch, graphstore.KindArtifact, o.blocks.artifactID, pairs)
+	})
+}
+
 type QuestionCitations struct {
 	blocks BlockIndexing
 	held   BlockIndex
