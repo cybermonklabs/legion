@@ -1,0 +1,429 @@
+{
+  "kubernetes:apps/v1:Deployment example-login": {
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    },
+    "spec": {
+      "minReadySeconds": 30,
+      "replicas": 3,
+      "selector": {
+        "matchLabels": {
+          "app.kubernetes.io/component": "login",
+          "app.kubernetes.io/instance": "example",
+          "app.kubernetes.io/name": "envoy-login"
+        }
+      },
+      "strategy": {
+        "rollingUpdate": {
+          "maxSurge": 1,
+          "maxUnavailable": 0
+        },
+        "type": "RollingUpdate"
+      },
+      "template": {
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/component": "login",
+            "app.kubernetes.io/instance": "example",
+            "app.kubernetes.io/name": "envoy-login"
+          }
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "envoy-login"
+              ],
+              "env": [
+                {
+                  "name": "ENVOY_LOGIN_MODE",
+                  "value": "answer"
+                },
+                {
+                  "name": "ENVOY_LOGIN_LISTEN_ADDR",
+                  "value": "0.0.0.0:13390"
+                },
+                {
+                  "name": "ENVOY_LOGIN_METRICS_LISTEN_ADDR",
+                  "value": "0.0.0.0:13392"
+                },
+                {
+                  "name": "ENVOY_LOGIN_HUB_KEYS",
+                  "value": "user=UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT,issuer=AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G,xkey=XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
+                },
+                {
+                  "name": "BROKER_NATS_URLS",
+                  "value": "nats://example-nats.envoy.svc.cluster.local:4222"
+                },
+                {
+                  "name": "BROKER_NATS_K8S_AUDIENCE",
+                  "value": "example-nats-audience"
+                },
+                {
+                  "name": "BROKER_NATS_SEED_FILE",
+                  "value": "/var/run/secrets/envoy-login/callout.nk"
+                },
+                {
+                  "name": "BROKER_NATS_ISSUER_SEED_FILE",
+                  "value": "/var/run/secrets/envoy-login/account.nk"
+                },
+                {
+                  "name": "BROKER_NATS_XKEY_SEED_FILE",
+                  "value": "/var/run/secrets/envoy-login/xkey.nk"
+                },
+                {
+                  "name": "BROKER_NATS_LOGIN_DATABASE_URL",
+                  "valueFrom": {
+                    "secretKeyRef": {
+                      "key": "database-url",
+                      "name": "example-login-keys"
+                    }
+                  }
+                },
+                {
+                  "name": "NATS_SERVICE_TOKEN_FILE",
+                  "value": "/var/run/secrets/envoy/nats-token"
+                },
+                {
+                  "name": "ENVOY_LOGIN_CIPHER_TOKEN_FILE",
+                  "value": "/var/run/secrets/envoy/cipher-token"
+                },
+                {
+                  "name": "ENVOY_LOGIN_EXCHANGE_TOKEN_FILE",
+                  "value": "/var/run/secrets/envoy/exchange-token"
+                },
+                {
+                  "name": "ENVOY_LOGIN_CIPHER_URL",
+                  "value": "http://example-cipher.envoy.svc.cluster.local:13380"
+                },
+                {
+                  "name": "ENVOY_LOGIN_CIPHER_PUBLIC_URL",
+                  "value": "https://cipher.example.invalid"
+                },
+                {
+                  "name": "ENVOY_LOGIN_CIPHER_ACCOUNTS",
+                  "value": "system:serviceaccount:envoy:example-cipher"
+                },
+                {
+                  "name": "ENVOY_LOGIN_DATABASE_ID",
+                  "value": "0f5e3c52-6a0b-4e0e-9a5e-2f1c6f0f7a11"
+                },
+                {
+                  "name": "BROKER_NATS_LEGION_PROJECTS",
+                  "value": "EXAMPLE"
+                },
+                {
+                  "name": "BROKER_NATS_LISTENER_MACHINE_IDS",
+                  "value": "example-listener"
+                },
+                {
+                  "name": "BROKER_NATS_SERVER_NAMES",
+                  "value": "example-nats-0"
+                }
+              ],
+              "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+              "livenessProbe": {
+                "exec": {
+                  "command": [
+                    "curl",
+                    "-fsS",
+                    "http://127.0.0.1:13392/livez"
+                  ]
+                },
+                "failureThreshold": 6,
+                "periodSeconds": 10,
+                "timeoutSeconds": 6
+              },
+              "name": "login",
+              "ports": [
+                {
+                  "containerPort": 13390,
+                  "name": "routes"
+                },
+                {
+                  "containerPort": 13392,
+                  "name": "health"
+                }
+              ],
+              "readinessProbe": {
+                "exec": {
+                  "command": [
+                    "curl",
+                    "-fsS",
+                    "http://127.0.0.1:13392/readyz"
+                  ]
+                },
+                "failureThreshold": 2,
+                "periodSeconds": 5,
+                "timeoutSeconds": 6
+              },
+              "resources": {
+                "limits": {
+                  "cpu": "700m",
+                  "memory": "1Gi"
+                },
+                "requests": {
+                  "cpu": "700m",
+                  "memory": "1Gi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                }
+              },
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/secrets/envoy",
+                  "name": "tokens",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/var/run/secrets/envoy-login",
+                  "name": "seeds",
+                  "readOnly": true
+                }
+              ]
+            }
+          ],
+          "enableServiceLinks": false,
+          "securityContext": {
+            "fsGroup": 999,
+            "runAsGroup": 999,
+            "runAsNonRoot": true,
+            "runAsUser": 999,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "serviceAccountName": "example-login",
+          "terminationGracePeriodSeconds": 30,
+          "topologySpreadConstraints": [
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "app.kubernetes.io/component": "login",
+                  "app.kubernetes.io/instance": "example",
+                  "app.kubernetes.io/name": "envoy-login"
+                }
+              },
+              "maxSkew": 1,
+              "minDomains": 3,
+              "topologyKey": "topology.kubernetes.io/zone",
+              "whenUnsatisfiable": "DoNotSchedule"
+            },
+            {
+              "labelSelector": {
+                "matchLabels": {
+                  "app.kubernetes.io/component": "login",
+                  "app.kubernetes.io/instance": "example",
+                  "app.kubernetes.io/name": "envoy-login"
+                }
+              },
+              "maxSkew": 1,
+              "topologyKey": "kubernetes.io/hostname",
+              "whenUnsatisfiable": "DoNotSchedule"
+            }
+          ],
+          "volumes": [
+            {
+              "name": "tokens",
+              "projected": {
+                "sources": [
+                  {
+                    "serviceAccountToken": {
+                      "audience": "example-nats-audience",
+                      "expirationSeconds": 3600,
+                      "path": "nats-token"
+                    }
+                  },
+                  {
+                    "serviceAccountToken": {
+                      "audience": "example-cipher",
+                      "expirationSeconds": 3600,
+                      "path": "cipher-token"
+                    }
+                  },
+                  {
+                    "serviceAccountToken": {
+                      "audience": "example-exchange",
+                      "expirationSeconds": 3600,
+                      "path": "exchange-token"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "seeds",
+              "secret": {
+                "defaultMode": 288,
+                "items": [
+                  {
+                    "key": "callout.nk",
+                    "path": "callout.nk"
+                  },
+                  {
+                    "key": "account.nk",
+                    "path": "account.nk"
+                  },
+                  {
+                    "key": "xkey.nk",
+                    "path": "xkey.nk"
+                  }
+                ],
+                "secretName": "example-login-keys"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "kubernetes:core/v1:Service example-login": {
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    },
+    "spec": {
+      "ports": [
+        {
+          "name": "routes",
+          "port": 13390,
+          "targetPort": 13390
+        }
+      ],
+      "selector": {
+        "app.kubernetes.io/component": "login",
+        "app.kubernetes.io/instance": "example",
+        "app.kubernetes.io/name": "envoy-login"
+      }
+    }
+  },
+  "kubernetes:core/v1:ServiceAccount example-login": {
+    "apiVersion": "v1",
+    "automountServiceAccountToken": false,
+    "kind": "ServiceAccount",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    }
+  },
+  "kubernetes:monitoring.googleapis.com/v1:PodMonitoring example-login": {
+    "apiVersion": "monitoring.googleapis.com/v1",
+    "kind": "PodMonitoring",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    },
+    "spec": {
+      "endpoints": [
+        {
+          "interval": "30s",
+          "port": "health"
+        }
+      ],
+      "selector": {
+        "matchLabels": {
+          "app.kubernetes.io/component": "login",
+          "app.kubernetes.io/instance": "example",
+          "app.kubernetes.io/name": "envoy-login"
+        }
+      }
+    }
+  },
+  "kubernetes:networking.k8s.io/v1:NetworkPolicy example-login": {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    },
+    "spec": {
+      "ingress": [
+        {
+          "from": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "gmp-system"
+                }
+              }
+            },
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "gke-gmp-system"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 13392
+            }
+          ]
+        },
+        {
+          "from": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "envoy"
+                }
+              }
+            },
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "example-operator"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 13390
+            }
+          ]
+        }
+      ],
+      "podSelector": {
+        "matchLabels": {
+          "app.kubernetes.io/component": "login",
+          "app.kubernetes.io/instance": "example",
+          "app.kubernetes.io/name": "envoy-login"
+        }
+      },
+      "policyTypes": [
+        "Ingress"
+      ]
+    }
+  },
+  "kubernetes:policy/v1:PodDisruptionBudget example-login": {
+    "apiVersion": "policy/v1",
+    "kind": "PodDisruptionBudget",
+    "metadata": {
+      "name": "example-login",
+      "namespace": "envoy"
+    },
+    "spec": {
+      "maxUnavailable": 1,
+      "selector": {
+        "matchLabels": {
+          "app.kubernetes.io/component": "login",
+          "app.kubernetes.io/instance": "example",
+          "app.kubernetes.io/name": "envoy-login"
+        }
+      }
+    }
+  }
+}

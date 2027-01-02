@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  **The component `gcp:EnvoyLogin` is there for a program that is still to come.** `envoy-login` will answer the sign-ins at a NATS hub that has an auth service, in place of the secrets broker or where there is none. No release of Envoy has an `envoy-login` that answers yet, so do not deploy the component before a later entry of this changelog names that release: until then its pods do not start.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9351
