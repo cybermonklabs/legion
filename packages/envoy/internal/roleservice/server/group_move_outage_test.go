@@ -47,17 +47,23 @@ func TestAMoveHoldsWhenAListenerStops(t *testing.T) {
 func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
 	t.Parallel()
 	b := startMoveBench(t, startSingleHub(t), smallGroup)
+	out := startWayOut(t, b.p.hub)
 	startsReplica := func() *cmdtest.Process {
 		next := *b.p
+		next.hub = out.url
 		next.startRoleService(t, next.tokenFile(t, roleServiceAccount, hubAudience, ""))
 		return next.service
 	}
-	first, second := b.p.service, startsReplica()
-	b.outlives(t, b.helper.listeners, func(rolemove.Decision) func() {
-		kills(t, first)
+	second := startsReplica()
+	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
+		if at.State.Own.Side == roles.GroupService {
+			b.awaitsAWrite(t, b.p, out)
+		}
+		kills(t, second)
+		out.loses()
 		return func() {
 			time.Sleep(away)
-			first, second = second, startsReplica()
+			second = startsReplica()
 		}
 	}, duringTheCopying, insideTheStop)
 }
@@ -209,15 +215,20 @@ type wayOut struct {
 	mu   sync.Mutex
 	at   []byte
 	shut chan struct{}
-	open chan struct{}
+	open *opensLater
+}
+
+type opensLater struct {
+	done chan struct{}
+	lost bool
 }
 
 func startWayOut(t *testing.T, hub string) *wayOut {
 	t.Helper()
 	parts, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	out := &wayOut{url: "nats://" + parts.Addr().String(), open: make(chan struct{})}
-	close(out.open)
+	out := &wayOut{url: "nats://" + parts.Addr().String(), open: &opensLater{done: make(chan struct{})}}
+	close(out.open.done)
 	t.Cleanup(func() {
 		_ = parts.Close()
 		out.opens()
@@ -248,18 +259,22 @@ func (w *wayOut) passes(server, part net.Conn) {
 	sent := make([]byte, 64<<10)
 	for {
 		n, err := part.Read(sent)
-		<-w.opening(sent[:n])
+		open := w.opening(sent[:n])
+		<-open.done
+		if open.lost {
+			return
+		}
 		if _, failed := server.Write(sent[:n]); err != nil || failed != nil {
 			return
 		}
 	}
 }
 
-func (w *wayOut) opening(sent []byte) <-chan struct{} {
+func (w *wayOut) opening(sent []byte) *opensLater {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.at) > 0 && bytes.Contains(sent, w.at) {
-		w.at, w.open = nil, make(chan struct{})
+		w.at, w.open = nil, &opensLater{done: make(chan struct{})}
 		close(w.shut)
 	}
 	return w.open
@@ -272,13 +287,18 @@ func (w *wayOut) shutsAt(words string) <-chan struct{} {
 	return w.shut
 }
 
-func (w *wayOut) opens() {
+func (w *wayOut) opens() { w.ends(false) }
+
+func (w *wayOut) loses() { w.ends(true) }
+
+func (w *wayOut) ends(lost bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	select {
-	case <-w.open:
+	case <-w.open.done:
 	default:
-		close(w.open)
+		w.open.lost = lost
+		close(w.open.done)
 	}
 }
 
