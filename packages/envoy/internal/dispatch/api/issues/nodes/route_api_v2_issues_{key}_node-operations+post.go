@@ -57,7 +57,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
-			"node and its current_revision. One exception: a text or set by a credential without approve that names no " +
+			"node and its current_revision. For a comment each revision from its last change on is taken: a delivery of it, or " +
+			"a follower of its thread, gives it a later one and is no change. One exception: a text or set by a credential without approve that names no " +
 			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
 			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +

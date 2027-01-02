@@ -54,7 +54,9 @@ const (
 // same write placed under that parent, and a move without it after every node under the parent, but
 // a move to the parent the node already has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
-// one refuses the write. A text or set by a writer without approve that names none, where no
+// one refuses the write. For a comment each revision from its last change on is taken, because a
+// delivery of it or a follower of its thread gives it a later revision and changes nothing a move
+// reads. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
 // person's words unseen. In serves and under of a create, op:N names the node that op N of the same

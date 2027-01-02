@@ -726,7 +726,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 
 // ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
 // that copies the delivery state of older events, which migration 20270101185000 requires.
-const ReleasesWithCoveredFiles = "legion-envoy-v93.1.0"
+const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
 
 // MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
 // build's baseline covers and it holds no file of, and which releases to run on it first.

@@ -22,9 +22,10 @@ const (
 	personNodesFillReadTimeout = 10 * time.Minute
 )
 
-// markReachedAttempts examines the next attempts with no mark and marks those that are sent or queued, or whose own session
-// wrote the error. The key fill copies that author from a receipt in events and can end after the fill, so this reads the
-// receipt too. The limit is on the attempts examined, each at most one such read, because a send waits for the rows locked.
+// markReachedAttempts examines the next attempts with no mark and marks those that are sent or queued, those whose own session
+// wrote the error, and those that a receipt in events says were sent to the session before they failed. The key fill copies
+// the author of the error from a receipt and can end after the fill, so this reads that receipt too. The limit is on the
+// attempts examined, each at most two such reads, because a send waits for the rows locked.
 var markReachedAttempts = `
 	with examined as materialized (
 		select d.comment_id, d.target, d.attempt, d.state, d.session_id, d.error, d.error_author from public.comment_deliveries d
@@ -36,7 +37,11 @@ var markReachedAttempts = `
 			select event.actor from public.events event
 			where ` + errorReceipts["comment_deliveries"].of("d", "event") + `
 			order by event.id desc limit 1
-		)) @> jsonb_build_object('kind', 'session', 'id', d.session_id)
+		)) @> jsonb_build_object('kind', 'session', 'id', d.session_id) or exists (
+			select from public.events event
+			where ` + errorReceipts["comment_deliveries"].ofAttempt("d", "event") + `
+			  and event.payload ->> 'state' in ('sent', 'queued') and event.payload ->> 'session_id' = d.session_id
+		)
 	), batch as materialized (
 		select d.comment_id, d.target, d.attempt from reached
 		join public.comment_deliveries d on d.comment_id = reached.comment_id and d.target = reached.target and d.attempt = reached.attempt

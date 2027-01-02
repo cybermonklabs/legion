@@ -105,7 +105,7 @@ const (
 	upkeepRetirementDeadline    = 5 * time.Second
 )
 
-const olderUpkeepRelease = "legion-envoy-v93.1.0, a Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_switch_functions,"
+const olderUpkeepRelease = "legion-envoy-v91.0.0, a Dispatch release whose newest search upkeep migration is 20261230232000_search_upkeep_switch_functions,"
 
 var (
 	// ErrUpkeepRetirementDeferred is a step of RetireSearchUpkeep that met a held lock, its deadline

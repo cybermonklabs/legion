@@ -1346,7 +1346,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It deletes another role's row once a day and an hour have passed since the event was published.
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
-  A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+  Each row of an event about a comment has its `comment_id`, also one that is older than the first trigger, because the view `comment_reached_sessions`, from which a person's list comes, reads it.
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.

@@ -2170,10 +2170,10 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v93.1.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
    A server of that release whose roles include `worker` does all three.
-   Go on once `/healthz` of every server names a commit that begins with `8325873f9578`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2454,11 +2454,14 @@ What most of the release passes leave, and how some of them fail:
 
 - The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
   `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
-  First it gives `reached_at` to each older attempt in `comment_deliveries` that is sent or queued, 1,000 at a time.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that reached its session.
+  Such an attempt is sent or queued, or its own session refused it, or its receipt in `events` says that it was sent to the session before it failed.
+  One batch examines 1,000 attempts.
   Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
   A run that stops halfway goes on from what is missing.
   It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
   The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  The comments that the first step puts on a list are in `rows` and not in `added`, because the comparison comes after it.
   A `still_differ` above 0 makes the line a warning.
   A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
   The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
