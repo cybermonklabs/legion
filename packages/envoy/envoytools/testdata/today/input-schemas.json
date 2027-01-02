@@ -1,0 +1,219 @@
+{
+  "source": "today-captures-r5/01-catalogue.json, member envoy_tool_specs.specs[].inputSchema: the input schema of each tool of envoyToolSpecs at ae66beb1fd56f905c70bc89a7ddfbaaa1c8cc452 as z.toJSONSchema (zod 4.3.6) builds it; the channel_api and envoy_client_api builders and the capture's tools/list answer agree for each tool. Row C-12: each served inputSchema equals it, property descriptions included (verification c-mcp (2)).",
+  "schemas": {
+    "envoy_subscribe": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Topic patterns. See the topic guide."
+        }
+      },
+      "required": [
+        "topics"
+      ],
+      "additionalProperties": false
+    },
+    "envoy_unsubscribe": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "envoy_list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "envoy_inbox": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "envoy_send": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Recipient's Envoy address. Use `session_id` from the delivery's `reply_with` call, or find a session with `envoy_sessions`."
+        },
+        "message": {
+          "type": "string"
+        },
+        "in_reply_to": {
+          "type": "string"
+        },
+        "supersedes": {
+          "type": "string"
+        },
+        "urgency": {
+          "description": "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed.",
+          "type": "string",
+          "enum": [
+            "low",
+            "med",
+            "high",
+            "blocking"
+          ]
+        },
+        "expects_reply": {
+          "description": "Choose one JSON value: false (no reply wanted), \"optional\" (reply if useful, but nothing waits), \"required\" (the sender waits for an answer).",
+          "enum": [
+            false,
+            "optional",
+            "required"
+          ]
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "idempotency_key": {
+          "description": "Reuse the error's key only if it says it is safe. Retry with the same recipient and message within 72 hours. If Envoy cannot recognize a repeat, check with the recipient first. Omit for a new message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "envoy_publish": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "in_reply_to": {
+          "type": "string"
+        },
+        "supersedes": {
+          "type": "string"
+        },
+        "urgency": {
+          "description": "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed.",
+          "type": "string",
+          "enum": [
+            "low",
+            "med",
+            "high",
+            "blocking"
+          ]
+        },
+        "expects_reply": {
+          "description": "Choose one JSON value: false (no reply wanted), \"optional\" (reply if useful, but nothing waits), \"required\" (the sender waits for an answer).",
+          "enum": [
+            false,
+            "optional",
+            "required"
+          ]
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "topic",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "envoy_role_set": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "envoy_role_get": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "envoy_whoami": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "envoy_sessions": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "slack_post": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Slack channel ID that starts with `C`, such as `C0123ABCD`. Use `channel_id` from a mention. Never a direct message (`D...`), person (`U...`, `W...`) or `G...` ID."
+        },
+        "thread_ts": {
+          "description": "Reply to the thread's root `ts`. For a mention, use its original `thread_ts` or, if absent, its `ts`. Omit for a new post.",
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Message in Slack mrkdwn, up to 4000 characters."
+        }
+      },
+      "required": [
+        "channel",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

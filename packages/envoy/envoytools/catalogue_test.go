@@ -126,6 +126,37 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 	}
 }
 
+func TestEachKeptToolServesTodaysInputSchemaWithItsDescriptions(t *testing.T) {
+	var today struct {
+		Source  string                     `json:"source"`
+		Schemas map[string]json.RawMessage `json:"schemas"`
+	}
+	readFixture(t, "today/input-schemas.json", &today)
+	if today.Source == "" || len(today.Schemas) == 0 {
+		t.Fatal("testdata/today/input-schemas.json gives no source or no schema: UNKNOWN")
+	}
+	listed, err := open(t, envoyopstest.New(t)).ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compared := 0
+	for _, tool := range listed.Tools {
+		want, kept := today.Schemas[tool.Name]
+		if !kept {
+			continue
+		}
+		got, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameJSON(t, tool.Name+" input schema, against today-captures-r5/01-catalogue.json", string(got), string(want))
+		compared++
+	}
+	if compared != len(today.Schemas) {
+		t.Errorf("compared the input schemas of %d tools; today's server has %d, so the server lists too few of them", compared, len(today.Schemas))
+	}
+}
+
 func todaysDescriptionsWithTheRowsChanges(t *testing.T) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "today", "descriptions.json"))
@@ -246,12 +277,10 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 			"envoy_subscribe was not called: 1 problem\n- topics must be an array, not a string", nil},
 		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example", 7}},
 			"envoy_subscribe was not called: 1 problem\n- topics.1 must be a string, not 7", nil},
-		{"envoy_subscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
-		{"envoy_unsubscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
 		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)}, "",
 			[][]string{{"channel"}, {"text", "is 2 characters over the 4000-character limit (4002/4000)"}}},
 		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"}, "",
-			[][]string{{"machine", "all_machines"}, {"message", "dry_run"}, {"invocation_id", `"not-a-uuid"`}}},
+			[][]string{{"machine", "all_machines"}, {"message"}, {"invocation_id", "UUID"}}},
 		{"envoy_broadcast", map[string]any{"dry_run": "yes"},
 			"envoy_broadcast was not called: 1 problem\n- dry_run must be a boolean, not a string", nil},
 	} {
@@ -295,23 +324,54 @@ func TestExpectsReplyKeepsTodaysSpellingsAndUnknownMembersAreIgnored(t *testing.
 	}
 }
 
-func TestEnvoyOffListsNoToolAndRefusesEveryCall(t *testing.T) {
+type todaysOff struct {
+	Source        string          `json:"source"`
+	MessagePrefix string          `json:"message_prefix"`
+	Capabilities  json.RawMessage `json:"capabilities"`
+}
+
+type todaysInitialize struct {
+	Source string `json:"source"`
+	Result struct {
+		ProtocolVersion string          `json:"protocolVersion"`
+		Capabilities    json.RawMessage `json:"capabilities"`
+		ServerInfo      struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+		Instructions string `json:"instructions"`
+	} `json:"result"`
+}
+
+func envoyOffRig(t *testing.T) *envoyopstest.Rig {
+	t.Helper()
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	file := filepath.Join(t.TempDir(), "envoy.json")
 	if err := os.WriteFile(file, []byte(`{"envoy":{"enabled":false}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.Env["ENVOY_CONFIG_FILE"] = file
+	return r
+}
+
+func TestEnvoyOffListsNoToolAndRefusesEveryCall(t *testing.T) {
+	var today todaysOff
+	readFixture(t, "today/envoy-off.json", &today)
+	if today.Source == "" || today.MessagePrefix == "" {
+		t.Fatal("testdata/today/envoy-off.json gives no source or no message prefix: UNKNOWN")
+	}
+	r := envoyOffRig(t)
 	session := open(t, r)
 	listed, err := session.ListTools(t.Context(), nil)
 	if err != nil || len(listed.Tools) != 0 {
 		t.Fatalf("ListTools = %v, %v; want no tool", listed, err)
 	}
-	for _, tool := range []string{"envoy_sessions", "envoy_send", "no_such_tool"} {
-		_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"session_id": sessionB, "message": "hi"}})
+	names := append(everyTool(t), "no_such_tool")
+	for _, tool := range names {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"session_id": sessionB, "message": "hi"}})
 		var wire *jsonrpc.Error
-		if !errors.As(err, &wire) || !strings.Contains(strings.ToLower(wire.Message), "off") {
-			t.Errorf("%s: %v; want a JSON-RPC error that says Envoy is off, as spec.md line 200 has each command say", tool, err)
+		if !errors.As(err, &wire) || result != nil || !strings.HasPrefix(wire.Message, today.MessagePrefix) || len(wire.Message) == len(today.MessagePrefix) {
+			t.Errorf("%s: result %v, error %v; want a JSON-RPC error and no result, whose message is %q and the reason (%s)", tool, result, err, today.MessagePrefix, today.Source)
 		}
 	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {
@@ -319,20 +379,37 @@ func TestEnvoyOffListsNoToolAndRefusesEveryCall(t *testing.T) {
 	}
 }
 
-func TestTheServerAdvertisesToolsAsTodaysServerDoes(t *testing.T) {
-	off := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	file := filepath.Join(t.TempDir(), "envoy.json")
-	if err := os.WriteFile(file, []byte(`{"envoy":{"enabled":false}}`), 0o600); err != nil {
-		t.Fatal(err)
+func TestInitializeGivesTodaysAnswerWithTheBuildsVersion(t *testing.T) {
+	var on todaysInitialize
+	readFixture(t, "today/initialize.json", &on)
+	var off todaysOff
+	readFixture(t, "today/envoy-off.json", &off)
+	if on.Source == "" || on.Result.Instructions == "" || on.Result.ServerInfo.Name == "" || off.Source == "" {
+		t.Fatal("testdata/today/initialize.json or envoy-off.json gives no source, no instructions or no name: UNKNOWN")
 	}
-	off.Env["ENVOY_CONFIG_FILE"] = file
-	for name, r := range map[string]*envoyopstest.Rig{"on": envoyopstest.New(t).UnderOhMyPi(sessionA), "off": off} {
-		got, err := json.Marshal(open(t, r).InitializeResult().Capabilities)
+	const version = "0.0.0-initialize-test"
+	for _, tc := range []struct {
+		name         string
+		r            *envoyopstest.Rig
+		capabilities json.RawMessage
+		instructions string
+		source       string
+	}{
+		{"Envoy on", envoyopstest.New(t).UnderOhMyPi(sessionA), on.Result.Capabilities, on.Result.Instructions, on.Source},
+		{"Envoy off", envoyOffRig(t), off.Capabilities, "", off.Source},
+	} {
+		config := tc.r.Config()
+		answer := connect(t, envoytools.Options{Config: config, Version: version}).InitializeResult()
+		got, err := json.Marshal(answer.Capabilities)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got) != `{"tools":{}}` {
-			t.Errorf("Envoy %s: capabilities %s, want today's {\"tools\":{}}", name, got)
+		sameJSON(t, tc.name+" capabilities", string(got), string(tc.capabilities))
+		if answer.Instructions != tc.instructions {
+			t.Errorf("%s: instructions %q; want %q (%s)", tc.name, answer.Instructions, tc.instructions, tc.source)
+		}
+		if answer.ServerInfo == nil || answer.ServerInfo.Name != on.Result.ServerInfo.Name || answer.ServerInfo.Version != version {
+			t.Errorf("%s: serverInfo %+v; want the name %q of today's answer and the version the server was given, %q (NC-6, r5/rulings-nc.md item 2)", tc.name, answer.ServerInfo, on.Result.ServerInfo.Name, version)
 		}
 	}
 }

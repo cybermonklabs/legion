@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+const instructions = "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+	"For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+	"Load the `using-dispatch` skill for the workflow."
+
 var publishableKinds = []string{"slack", "legion", "ghostwispr", "whatsapp", "team"}
 
 var storedKinds = append([]string{"agent", "dispatch", "github"}, publishableKinds...)
@@ -93,6 +97,7 @@ func messageFields() []field {
 func filterFields() []field {
 	return []field{
 		{name: "machine", kind: text, description: "Select one machine ID. Without it and without all_machines, the broadcast reaches sessions on this machine (ENVOY_MACHINE_ID, else the host name)."},
+		{name: "local", kind: boolean, description: "Select sessions on this machine, the default. It cannot be combined with machine or all_machines."},
 		{name: "all_machines", kind: boolean, description: "Include sessions on every machine."},
 		{name: "dir", kind: text, description: "Select sessions whose working directory contains this text."},
 		{name: "title", kind: text, description: "Select sessions whose title contains this text."},
@@ -110,7 +115,6 @@ var catalogue = []spec{
 			"A local follow is not proof of registration. " +
 			storedDelivery("Envoy stores messages on these notification topics", storedKinds) + " " + deliveryContract + noSocketRefusal + topicGuide,
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
-		check:  checkTopics,
 		call:   callSubscribe,
 	},
 	{
@@ -118,7 +122,6 @@ var catalogue = []spec{
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
 			"Omit `topics` to remove all subscriptions you can remove. `kept` is the socket's list of what must stay: the session's own inbox and the topics of its role." + noSocketRefusal,
 		fields: []field{{name: "topics", kind: texts}},
-		check:  checkUnsubscribe,
 		call:   callUnsubscribe,
 	},
 	{

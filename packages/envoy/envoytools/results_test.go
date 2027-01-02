@@ -127,6 +127,43 @@ func TestACallWithNoArgumentsOrNullArgumentsIsRefusedBeforeAnyRequest(t *testing
 	}
 }
 
+func TestANonObjectArgumentsMemberIsTodaysJSONRPCErrorWithNoRequest(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	scriptListenerWrites(r)
+	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+	options, broker := slackOptions(t, r, slack.URL)
+	call := rawCaller(t, options)
+	records := func() string {
+		return fmt.Sprintf("listener %d, socket %d, agent-secrets %d, Slack %d", len(r.Listener.Requests()), len(r.Socket.Requests()), len(broker.Calls(t)), len(slack.Reads())+len(slack.Calls()))
+	}
+	tools := everyTool(t)
+	if len(tools) == 0 {
+		t.Fatal("no tool to call: UNKNOWN")
+	}
+	const todaysCode = -32603
+	for _, name := range tools {
+		for _, value := range []string{`5`, `"x"`, `[]`, `true`, `[{}]`, `null`} {
+			before := records()
+			response := call(`{"name":"` + name + `","arguments":` + value + `}`)
+			var wire *jsonrpc.Error
+			if !errors.As(response.Error, &wire) || len(response.Result) != 0 || wire.Code != todaysCode {
+				t.Errorf("%s with arguments %s: result %s, error %v; want a JSON-RPC error %d and no result, as today gives for 55 of 55 such calls (today-captures-r5/06-non-object-arguments.json) and for null (02-inputs class (c))", name, value, response.Result, response.Error, todaysCode)
+			}
+			if after := records(); after != before {
+				t.Errorf("%s with arguments %s made requests: %s before, %s after; want none", name, value, before, after)
+			}
+		}
+	}
+	before := records()
+	if text, failed := toolResult(t, "envoy_unsubscribe with {}", call(`{"name":"envoy_unsubscribe","arguments":{}}`)); failed {
+		t.Errorf("control: envoy_unsubscribe with {} failed with %q", text)
+	}
+	if after := records(); after == before {
+		t.Errorf("control: envoy_unsubscribe with {} left the records at %s, so a request would not show: UNKNOWN", after)
+	}
+}
+
 func listed(t *testing.T, session *mcp.ClientSession) []string {
 	t.Helper()
 	tools, err := session.ListTools(t.Context(), nil)

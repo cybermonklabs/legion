@@ -483,6 +483,8 @@ func TestABroadcastAsksTheListenerForItsSelectors(t *testing.T) {
 	}{
 		{"this machine", map[string]any{"dry_run": true}, []string{sessionB},
 			url.Values{"machine": {envoyopstest.Machine}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
+		{"this machine by local (spec v99 lines 1240-1251: --local is the default)", map[string]any{"dry_run": true, "local": true}, []string{sessionB},
+			url.Values{"machine": {envoyopstest.Machine}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
 		{"a named machine", map[string]any{"dry_run": true, "machine": "pod-3f"}, []string{sessionC, e},
 			url.Values{"machine": {"pod-3f"}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
 		{"every machine by dir and title with untitled sessions; subagents stay excluded (spec Design line 1784)", map[string]any{"dry_run": true, "all_machines": true, "dir": "src/legion", "title": "lead", "subagents": true, "untitled": true},

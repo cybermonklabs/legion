@@ -23,8 +23,9 @@
 // item is the command's problem in its text form (clikit/problem). A call to a tool that the
 // catalogue does not hold is the MCP SDK's JSON-RPC error for an unknown tool. Arguments the tool
 // does not name are ignored; arguments that do not fit refuse the call before any request, with
-// one line for each problem. A call with no arguments member is one such problem. A call with
-// null arguments is a JSON-RPC error with no result. The package links no command framework.
+// one line for each problem. A call with no arguments member is one such problem. A call whose
+// arguments are null or not an object is a JSON-RPC internal error with no result. The package
+// links no command framework.
 package envoytools
 
 import (
@@ -87,8 +88,14 @@ func NewServer(options Options) (*mcp.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "envoy", Version: options.Version}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
-	if off := offReason(options.Config); off != "" {
+	implementation := &mcp.Implementation{Name: "envoy", Version: options.Version}
+	serverOptions := &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}}
+	off := offReason(options.Config)
+	if off == "" {
+		serverOptions.Instructions = instructions
+	}
+	server := mcp.NewServer(implementation, serverOptions)
+	if off != "" {
 		refusal := "Envoy is off for this session: " + off
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -127,7 +134,7 @@ type spec struct {
 	description string
 	fields      []field
 	keyed       bool
-	check       func(arguments) []string
+	check       func(arguments) []issue
 	call        func(context.Context, *caller, arguments) (any, error)
 }
 
@@ -150,12 +157,12 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
 		}
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return nil, errors.New(s.name + " was not called: its arguments are null, not an object")
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] != '{' {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: s.name + " was not called: its arguments are " + describe(trimmed) + ", not an object"}
 		}
 		args, issues := decode(s, raw)
 		if len(issues) == 0 && s.check != nil {
-			issues = checked(s.check(args))
+			issues = s.check(args)
 		}
 		if len(issues) == 0 && s.keyed && args.has("idempotency_key") {
 			problems, err := repeatableKey(ctx, c, args.text("idempotency_key"))
@@ -237,58 +244,69 @@ func message(a arguments, key string) envoyops.Message {
 
 var sendKey = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+const keyRule = "idempotency_key must be the key an unconfirmed send named, a lower-case UUID"
+
 func repeatableKey(ctx context.Context, c *caller, key string) ([]string, error) {
 	if sendKey.MatchString(key) {
 		return nil, nil
 	}
+	grant := ""
 	if c.socket {
 		self, err := c.ops.ViewSelf(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if self.Socket != nil && self.Socket.ReplyGrant != nil && key == agentsocket.GrantIdempotencyKey(*self.Socket.ReplyGrant) {
+		if self.Socket != nil && self.Socket.ReplyGrant != nil {
+			grant = agentsocket.GrantIdempotencyKey(*self.Socket.ReplyGrant)
+		}
+		if grant != "" && key == grant {
 			return nil, nil
 		}
 	}
 	value, _ := json.Marshal(key)
-	return []string{"idempotency_key must be a lower-case UUID, or the key of this turn's reply grant; got " + string(value)}, nil
-}
-
-func checkTopics(a arguments) []string {
-	if a.has("topics") && len(a.texts("topics")) == 0 {
-		return []string{"topics must name at least one topic"}
+	if grant == "" {
+		return []string{keyRule + "; got " + string(value)}, nil
 	}
-	return nil
+	granted, _ := json.Marshal(grant)
+	return []string{keyRule + ", or this turn's reply grant key " + string(granted) + "; got " + string(value)}, nil
 }
 
-func checkUnsubscribe(a arguments) []string {
-	if a.has("topics") && len(a.texts("topics")) == 0 {
-		return []string{"topics must name at least one topic; omit topics to remove every topic you can remove"}
-	}
-	return nil
-}
-
-func checkBroadcast(a arguments) []string {
-	var problems []string
+func checkBroadcast(a arguments) []issue {
+	var issues []issue
+	refuse := func(message string) { issues = append(issues, issue{path: []any{}, code: custom, message: message}) }
+	machine := a.text("machine")
 	switch {
-	case a.has("machine") && strings.TrimSpace(a.text("machine")) == "":
-		problems = append(problems, "machine needs a machine ID.")
-	case a.text("machine") != "" && a.flag("all_machines"):
-		problems = append(problems, "Choose machine or all_machines.")
+	case a.has("machine") && strings.TrimSpace(machine) == "":
+		refuse("machine needs a machine ID.")
+	case machine != "" && a.flag("all_machines"):
+		refuse("Choose machine or all_machines.")
+	case a.flag("local") && machine != "":
+		refuse("Choose local or machine.")
+	case a.flag("local") && a.flag("all_machines"):
+		refuse("Choose local or all_machines.")
 	}
-	if !a.flag("dry_run") && strings.TrimSpace(a.text("message")) == "" {
-		problems = append(problems, "message is required unless dry_run is true")
+	switch {
+	case !a.flag("dry_run") && !a.has("message"):
+		issues = append(issues, issue{path: []any{"message"}, code: invalidType, expected: "string"})
+	case !a.flag("dry_run") && a.text("message") == "":
+		issues = append(issues, issue{path: []any{"message"}, code: tooSmall, limit: 1})
 	}
 	if a.has("invocation_id") {
 		if _, err := uuid.Parse(a.text("invocation_id")); err != nil {
-			value, _ := json.Marshal(a.text("invocation_id"))
-			problems = append(problems, "invocation_id must be a UUID; got "+string(value))
+			refuse("invocation_id must be a UUID.")
 		}
 	}
-	return problems
+	return issues
 }
 
 func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if len(a.texts("topics")) == 0 {
+		self, err := c.ops.ViewSelf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return subscribed{interestRow: rowOf(self.Socket)}, nil
+	}
 	result, err := c.ops.Follow(ctx, a.texts("topics"))
 	if err != nil {
 		return nil, err
@@ -297,15 +315,16 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	if answer.RegistrationError != "" {
 		return registrationFailed{Added: list(answer.Added), RegistrationError: answer.RegistrationError}, nil
 	}
-	refused := func(topic string) bool {
-		return slices.ContainsFunc(answer.Refused, func(r agentsocket.TopicRefusal) bool { return r.Topic == topic })
-	}
-	row := rowOf(result.Session, answer.Added...)
-	row.Topics = slices.DeleteFunc(row.Topics, refused)
-	return subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}, nil
+	return subscribed{interestRow: rowOf(result.Session, answer.Added...), Warnings: answer.Warnings, Refused: answer.Refused}, nil
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if a.has("topics") && len(a.texts("topics")) == 0 {
+		if _, err := c.ops.ViewSelf(ctx); err != nil {
+			return nil, err
+		}
+		return unsubscribed{Removed: []string{}, Kept: []string{}}, nil
+	}
 	result, err := c.ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: a.texts("topics"), All: !a.has("topics")})
 	if err != nil {
 		return nil, err
@@ -395,7 +414,13 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
+	self, err := c.ops.ViewSelf(ctx)
+	if err != nil {
+		p := envoyops.Problem(err)
+		p.Applied = problem.AppliedYes
+		return nil, problemError{p}
+	}
+	return claimed{interestRow: rowOf(self.Socket), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
 }
 
 func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -486,7 +511,7 @@ func callSlackPost(ctx context.Context, c *caller, a arguments) (any, error) {
 func broadcastInput(a arguments) envoyops.BroadcastInput {
 	return envoyops.BroadcastInput{
 		Filter: envoyops.SessionFilter{
-			Machine: a.text("machine"), Dir: a.text("dir"), Title: a.text("title"), Untitled: a.flag("untitled"),
+			Machine: a.text("machine"), Local: a.flag("local"), Dir: a.text("dir"), Title: a.text("title"), Untitled: a.flag("untitled"),
 		},
 		AllMachines: a.flag("all_machines"), InvocationID: a.text("invocation_id"), Message: envoyops.Message{Text: a.text("message")},
 	}

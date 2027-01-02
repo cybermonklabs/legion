@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
@@ -124,5 +125,30 @@ func TestSlackPostFailuresGiveThePostersMessageAndWhetherItApplied(t *testing.T)
 				t.Errorf("%q; want the poster's message and Applied: %s", text, tc.applied)
 			}
 		})
+	}
+}
+
+func TestSlackPostWhosePosterGivesNoAnswerAfterTheReleaseGivesTheCommandsText(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), slackposttest.Fixed(slackposttest.ChannelInfo()))
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	options, broker := slackOptions(t, r, slack.URL)
+	env := append(slices.Clone(options.Slack.Environ), "FAKE_BROKER=timeout-after-inject")
+	options.Slack.Environ, options.Slack.Lookup = env, slackposttest.Lookup(env)
+	started := time.Now()
+	text := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
+	waited := time.Since(started)
+	const want = "POSTER_TIMEOUT: slack_post got no answer within 30 s: the message may have been posted, and posting it again may post it twice\nApplied: unknown\n" +
+		"The post may have landed, and posting again may post it twice. Look in the channel before you post again."
+	if text != want {
+		t.Errorf("slack_post when the poster gives no answer after the release:\n%s\nwant exactly the stderr of envoy slack message send for the same case: the two lines of row E-M4n (slack-post.ts:432 at ae66beb1fd56), then the command's hint line (R17 P6 (a))\n%s", text, want)
+	}
+	if waited < 30*time.Second {
+		t.Errorf("the tool gave its error after %s; want the 30 s wait of POST_TIMEOUT_MS (slack-post.ts:15 at ae66beb1fd56)", waited)
+	}
+	if calls := broker.Calls(t); len(calls) != 1 {
+		t.Errorf("%d broker calls, want one", len(calls))
+	}
+	if contacts := r.Listener.Requests(); len(contacts) != 0 || len(slack.Calls())+len(slack.Reads()) != 0 {
+		t.Errorf("a Slack post whose poster never ran made listener requests %v, %d Slack posts and %d Slack reads; want none", contacts, len(slack.Calls()), len(slack.Reads()))
 	}
 }

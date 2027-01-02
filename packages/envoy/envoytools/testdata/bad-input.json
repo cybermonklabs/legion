@@ -317,6 +317,106 @@
           "socket": 0
         }
       }
+    },
+    {
+      "name": "envoy_broadcast local beside machine",
+      "source": "case table row D-B5; #envoy-command at 0d11aa843a40 cmd/envoy/flags.go:63-64: 'Choose --local or --machine.' before any request; spec v99 lines 1240-1249: session broadcast accepts --local, --machine and --all-machines",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "local": true,
+        "machine": "box-1"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- Choose local or machine."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast local beside all_machines",
+      "source": "case table row D-B6; #envoy-command at 0d11aa843a40 cmd/envoy/flags.go:65-66: 'Choose --local or --all-machines.' before any request",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "local": true,
+        "all_machines": true
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- Choose local or all_machines."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast invocation_id not a UUID",
+      "source": "case table row D-B7; #envoy-command at 0d11aa843a40 cmd/envoy/envoyops_run.go:77-78: '--invocation-id must be a UUID.'; cmd/envoy/testdata/messaging/session-broadcast.txtar:50-52",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "invocation_id": "not-a-uuid"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- invocation_id must be a UUID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast no message and no dry_run",
+      "source": "case table row D-B8; #envoy-command at 0d11aa843a40 refuses a send with no body before any request (cmd/envoy/flags.go:91-92); today's texts.json form for a missing member: '- topic is required (string)'",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "machine": "box-1"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the command's line ('Supply the body with exactly one of --message or --message-file.', cmd/envoy/flags.go bodyProblems) names --message-file, which has no tool input, so the line takes today's tool-input-errors.ts form at ae66beb1fd56 for the same issue",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- message is required (string)"
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast empty message",
+      "source": "case table row D-B11; #envoy-command at 0d11aa843a40 refuses --message '' (cmd/envoy/flags.go:91-92); today's texts.json form for an empty string under a minimum rule (today-captures-r5/04-slack-post.json #12): '- text: Too small: expected string to have >=1 characters'",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": ""
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the command's line ('Supply the body with exactly one of --message or --message-file.', cmd/envoy/flags.go bodyProblems) names --message-file, which has no tool input, so the line takes today's tool-input-errors.ts form at ae66beb1fd56 for the same issue",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- message: Too small: expected string to have >=1 characters"
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
     }
   ]
 }

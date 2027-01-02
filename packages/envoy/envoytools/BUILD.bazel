@@ -28,12 +28,14 @@ go_library(
 go_test(
     name = "envoytools_test",
     srcs = [
+        "broadcast_test.go",
         "catalogue_test.go",
         "common_test.go",
         "fixtures_test.go",
         "keyed_test.go",
         "listener_test.go",
         "literals_test.go",
+        "replay_test.go",
         "results_test.go",
         "rows_test.go",
         "runner_test.go",
