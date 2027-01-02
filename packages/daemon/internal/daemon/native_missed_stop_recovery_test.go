@@ -39,8 +39,11 @@ type nativeRecoveryBoard struct {
 	pageErr  error
 }
 
-func (b *nativeRecoveryBoard) IssueRow(context.Context, string) (dispatch.Issue, error) {
+func (b *nativeRecoveryBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	s := b.snapshot
+	if key != s.Issue {
+		return b.nativeStopBoard.IssueRow(ctx, key)
+	}
 	return dispatch.Issue{Key: s.Issue, Project: s.Project, Title: s.Issue, Status: s.Status, HandedOver: s.Labeled, LastSeq: s.Revision}, nil
 }
 

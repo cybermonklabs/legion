@@ -1563,10 +1563,61 @@ type TaskRootStartHold struct {
 // the hold of a verified close, which the daemon reopens only at the event of that todo. Every other
 // change leaves the readmission standing, whoever made it.
 func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*TaskRootStartHold, error) {
+	return taskStartHold(ctx, read, issue, after, through, func(event dispatchEvent, payload taskLifecyclePayload, seen startHoldSeen) bool {
+		return movedToTodo(event, payload) && (personOf(event.Actor.Actor) != "" || !seen.verified && (!seen.stopped || event.daemonActor()))
+	})
+}
+
+// FirstTodoRead is what FirstTodoHeldBy finds in an issue's log. A sequence is zero where no such change
+// came after a stop.
+type FirstTodoRead struct {
+	HeldBy            string
+	TodoSeq, LabelSeq int64
+}
+
+// FirstTodoHeldBy names the first stored change that holds the first start of an issue the daemon has no
+// record of, or nothing. The same changes hold it as hold a root, and every later todo or first legion
+// label ends the hold, whoever made it: the daemon keeps no stop of that issue that only a person ends.
+// A label that comes back after its removal ends no hold. It also answers the newest move to todo and the
+// newest such label that came after a stop.
+func FirstTodoHeldBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, through int64) (FirstTodoRead, error) {
+	var first FirstTodoRead
+	below := false
+	held, err := taskStartHold(ctx, read, issue, 0, through, func(event dispatchEvent, payload taskLifecyclePayload, seen startHoldSeen) bool {
+		below = below || seen.stopped
+		todo, label := movedToTodo(event, payload), payload.LegionLabelChange == "added" && !seen.unlabeled
+		if below && todo {
+			first.TodoSeq = event.Seq
+		}
+		if below && label {
+			first.LabelSeq = event.Seq
+		}
+		return todo || label
+	})
+	if held != nil {
+		first.HeldBy = held.By
+	}
+	return first, err
+}
+
+// TaskRootEndedBy names the first stored change in the range that ends the run of a root of its own tree, or
+// nothing. The same changes end a run as hold a start, and a later todo begins another run.
+func TaskRootEndedBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*TaskRootStartHold, error) {
+	return taskStartHold(ctx, read, issue, after, through, func(dispatchEvent, taskLifecyclePayload, startHoldSeen) bool { return false })
+}
+
+func movedToTodo(event dispatchEvent, payload taskLifecyclePayload) bool {
+	return statusChanged(event.Type, payload.Changed) && payload.Status == "todo"
+}
+
+type startHoldSeen struct{ stopped, verified, unlabeled bool }
+
+func taskStartHold(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64,
+	frees func(event dispatchEvent, payload taskLifecyclePayload, seen startHoldSeen) bool) (*TaskRootStartHold, error) {
 	var held *TaskRootStartHold
-	stopped, verified := false, false
+	var seen startHoldSeen
 	hold := func(event dispatchEvent, stops bool, reason string, args ...any) {
-		stopped = stopped || stops
+		seen.stopped = seen.stopped || stops
 		if held == nil {
 			held = &TaskRootStartHold{By: fmt.Sprintf(reason, args...), Event: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID,
 				Revision: event.Seq, Lifecycle: event.Type == "issue.updated", HoldsStart: true}}
@@ -1579,7 +1630,12 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			verified = fact.(DispatchIssue).VerifiedCloseAt != nil
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			seen.verified = fact.(DispatchIssue).VerifiedCloseAt != nil
+			seen.unlabeled = seen.unlabeled || payload.LegionLabelChange == "removed"
 			hold(event, false, "its close at revision %d", event.Seq)
 		case StopReachedEventType:
 			fact, err := decodeStopReached(event)
@@ -1592,14 +1648,14 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			moved := statusChanged(event.Type, payload.Changed)
 			switch {
 			case payload.LegionLabelChange == "removed":
+				seen.unlabeled = true
 				hold(event, true, "the removal of its legion label at revision %d", event.Seq)
-			case moved && TaskIssueParked(payload.Status):
+			case statusChanged(event.Type, payload.Changed) && TaskIssueParked(payload.Status):
 				hold(event, true, "its move to %s at revision %d", payload.Status, event.Seq)
-			case moved && payload.Status == "todo" && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor())):
-				held, stopped, verified = nil, false, false
+			case frees(event, payload, seen):
+				held, seen.stopped, seen.verified = nil, false, false
 			}
 		}
 		return nil
@@ -1647,6 +1703,19 @@ func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Contex
 		return nil, err
 	}
 	return NewestStatusChangeUpTo(events, through)
+}
+
+// ReadStatusesThrough lists the statuses that the issue moved to after the revision after and up to through.
+func ReadStatusesThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]string, error) {
+	var statuses []string
+	err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
+		moved, err := NewestStatusChangeUpTo([]json.RawMessage{raw}, through)
+		if moved != nil {
+			statuses = append(statuses, moved.Status)
+		}
+		return err
+	})
+	return statuses, err
 }
 
 // StandingStatusReadCoversHistory reports whether the current title and open status
