@@ -104,12 +104,9 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
 		}
 		apitest.ReadNode(t, handler, reference)
-		bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/"+document.Slug, nil, "alice")
-		if bySlug.Code != http.StatusOK {
-			t.Fatalf("read %s by its first title's slug: status=%d body=%s", document.ID, bySlug.Code, bySlug.Body.String())
-		}
-		if read := apitest.DecodeBody[documentkit.ArtifactRead](t, bySlug); read.ID != document.ID || read.Name != "Launch notes" {
-			t.Fatalf("the read by slug = %#v, want the corrected document %s", read, document.ID)
+		bySlug := apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, "/api/v2/artifacts?issue="+issue.Key+"&slug="+document.Slug).Items
+		if len(bySlug) != 1 || bySlug[0].ID != document.ID || bySlug[0].Name != "Launch notes" {
+			t.Fatalf("the documents at the first title's slug = %#v, want the corrected document %s", bySlug, document.ID)
 		}
 
 		anchored := readAs[conversationkit.CommentRead](t, handler, "/api/v1/comments/"+comment.ID).Comment
@@ -379,7 +376,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Uploads after a correction")
 		upload := func(name, content string) apidocuments.ArtifactUploadResponseForTest {
 			t.Helper()
-			documents := "/api/v1/issues/" + issue.Key + "/artifacts"
+			documents := "/api/v2/artifacts?issue=" + issue.Key
 			return apitest.DecodeBody[apidocuments.ArtifactUploadResponseForTest](t, apitest.Created(t, "upload "+name,
 				apitest.DispatchRequest(t, handler, http.MethodPost, documents, map[string]any{
 					"name": name, "content": content, "precondition": apitest.UploadBaseNamed(t, handler, documents, name),

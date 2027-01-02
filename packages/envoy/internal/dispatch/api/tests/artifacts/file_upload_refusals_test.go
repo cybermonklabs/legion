@@ -42,7 +42,7 @@ func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFi
 		notes := testserver.UploadIssueDocument(t, handler, issueKey, "notes.md", "Notes on the census.\n")
 		apitest.RetireTestDocument(t, database, notes.ID)
 
-		refused := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issueKey+"/artifacts",
+		refused := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issueKey,
 			map[string]string{"name": "notes.md"}, "notes.md", "text/plain", []byte("plain text\n"), "alice")
 		if refused.Code != http.StatusConflict || apitest.ResponseCode(t, refused) != "DOCUMENT_RETIRED" {
 			t.Errorf("a file upload under the name of the retired notes.md: status=%d body=%s, want 409 DOCUMENT_RETIRED, as the upload route's words say",
@@ -58,7 +58,7 @@ func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFi
 func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {
-		refused := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issueKey+"/artifacts",
+		refused := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issueKey,
 			map[string]string{"name": "decisions.md"}, "decisions.md", "text/plain", []byte("We chose Postgres.\n"), "alice")
 		if refused.Code != http.StatusConflict || apitest.ResponseCode(t, refused) != apicode.DecisionsAreNodes.Name() {
 			t.Errorf("a file upload named decisions.md on %s: status=%d body=%s, want 409 %s",

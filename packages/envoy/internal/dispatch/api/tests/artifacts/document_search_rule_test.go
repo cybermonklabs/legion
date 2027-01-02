@@ -33,7 +33,7 @@ func TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions(t *testing.T) {
 	}
 	document := testserver.CreateProjectDocument(t, handler, "SRCH", "Search rule", markdown(1))
 	for version := 2; version <= versions; version++ {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/SRCH/artifacts", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=SRCH", map[string]any{
 			"name": "Search rule", "content": markdown(version), "precondition": apitest.UploadBase(t, handler, document.ID),
 		}, "alice")
 		if response.Code != http.StatusCreated {

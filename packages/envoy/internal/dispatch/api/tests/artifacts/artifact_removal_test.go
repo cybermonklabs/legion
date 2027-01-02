@@ -91,13 +91,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 		answers := map[string]map[string]json.RawMessage{
 			byID + "?include=text": apitest.DecodeBody[map[string]json.RawMessage](t, read(byID+"?include=text")),
 		}
-		for _, route := range []string{
-			"/api/v2/artifacts/" + document.ID + "?include=text",
-			owner + "/artifacts/" + document.Slug + "/text",
-		} {
-			answers[route] = apitest.DecodeBody[map[string]json.RawMessage](t, read(route))
-		}
-		for _, list := range []string{"/api/v2/issues/" + issue + "/artifacts?include=text", "/api/v2/projects/COUNT/artifacts?include=text,blocks"} {
+		for _, list := range []string{"/api/v2/artifacts?issue=" + issue + "&include=text", "/api/v2/artifacts?project=COUNT&include=text,blocks"} {
 			answers[list] = rowOf(list, document)
 			answers[list+"&"+slug] = rowOf(list+"&"+slug, document)
 		}
@@ -108,7 +102,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 		}
 		for route, answer := range map[string]map[string]json.RawMessage{
 			byID: apitest.DecodeBody[map[string]json.RawMessage](t, read(byID)),
-			"/api/v2/issues/" + issue + "/artifacts?include=blocks": rowOf("/api/v2/issues/"+issue+"/artifacts?include=blocks", document),
+			"/api/v2/artifacts?issue=" + issue + "&include=blocks": rowOf("/api/v2/artifacts?issue="+issue+"&include=blocks", document),
 		} {
 			if got, held := answer["delete_count"]; held {
 				t.Errorf("%s, which reads no text, answered delete_count %s", route, got)

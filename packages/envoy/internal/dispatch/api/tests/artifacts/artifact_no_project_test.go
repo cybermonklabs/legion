@@ -44,7 +44,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 		t.Fatalf("create citing issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	citing := apitest.DecodeBody[model.Issue](t, created).Key
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+owner+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+owner, map[string]string{
 		"name": "notes.md", "content": "# Notes\n\nThe plan stands.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -160,7 +160,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	for _, path := range []string{
 		"/api/v2/artifacts/" + photoID,
 		"/api/v1/artifacts/" + photoID + "/references",
-		"/api/v1/agents/" + apitest.ConversationSession + "/artifacts/photo-png",
+		"/api/v2/artifacts?agent=" + apitest.ConversationSession + "&slug=photo-png",
 	} {
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())

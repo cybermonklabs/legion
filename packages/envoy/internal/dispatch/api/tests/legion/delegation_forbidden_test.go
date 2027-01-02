@@ -53,8 +53,8 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 			}
 			requests := []closedRequest{
 				{"issue edit", http.MethodPatch, prefix + "/issues/" + own.Issue, map[string]any{"title": "Forbidden edit"}},
-				{"issue document upload", http.MethodPost, prefix + "/issues/" + own.Issue + "/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
-				{"project document upload", http.MethodPost, prefix + "/projects/ACME/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
+				{"issue document upload", http.MethodPost, apitest.UploadsAt(prefix, "issues/"+own.Issue), map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
+				{"project document upload", http.MethodPost, apitest.UploadsAt(prefix, "projects/ACME"), map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.Subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.Document + "/reviews", map[string]any{"state": "approved"}},
@@ -76,9 +76,9 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				})
 			}
 			for _, upload := range []struct{ name, path string }{
-				{"issue picture upload", prefix + "/issues/" + own.Issue + "/artifacts"},
-				{"project picture upload", prefix + "/projects/ACME/artifacts"},
-				{"agent picture upload", prefix + "/agents/" + rig.Subject + "/artifacts"},
+				{"issue picture upload", apitest.UploadsAt(prefix, "issues/"+own.Issue)},
+				{"project picture upload", apitest.UploadsAt(prefix, "projects/ACME")},
+				{"agent picture upload", apitest.UploadsAt(prefix, "agents/"+rig.Subject)},
 			} {
 				t.Run(prefix+" "+upload.name, func(t *testing.T) {
 					testserver.SettlePendingDocuments(t, rig.Database, rig.Served)

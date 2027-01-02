@@ -683,7 +683,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			}
 		}, 1, alice, true},
 		{"an upload", func(t *testing.T, doc *document) {
-			if uploaded := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/issues/"+doc.issueKey+"/artifacts", map[string]any{
+			if uploaded := apitest.SessionRequest(t, doc.handler, http.MethodPost, "/api/v2/artifacts?issue="+doc.issueKey, map[string]any{
 				"actor": apitest.SessionActor(), "name": "spec.md", "content": "A revised spec",
 				"precondition": apitest.UploadBase(t, doc.handler, doc.artifactID),
 			}); uploaded.Code != http.StatusCreated {

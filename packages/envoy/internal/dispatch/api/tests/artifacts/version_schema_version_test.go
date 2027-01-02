@@ -96,7 +96,7 @@ func TestAStoredVersionRecordsTheSchemaVersionThatReadsIt(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHV", "Record the schema version of each version", schemaVersionParagraphs)
 	requireRecordedSchemaVersion(t, database, "issue creation", issue.PrimaryArtifactID, 1, paragraphsSince)
 
-	artifacts := "/api/v2/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue.Key
 	plan := apitest.DecodeBody[apitest.UploadedArtifact](t, apitest.WantStatus(t, "upload plan.md", apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{
 		"name": "plan.md", "content": schemaVersionSteps,
 	}, "alice"), http.StatusCreated)).Artifact.ID

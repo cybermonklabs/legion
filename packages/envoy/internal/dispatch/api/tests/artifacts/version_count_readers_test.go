@@ -178,21 +178,21 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		Artifacts []map[string]json.RawMessage `json:"artifacts"`
 	}](t, issueReadResp)
 
-	issueListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/artifacts?limit=200", nil, "alice")
+	issueListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?issue="+issue.Key+"&limit=200", nil, "alice")
 	if issueListResp.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/issues/%s/artifacts: %d %s", issue.Key, issueListResp.Code, issueListResp.Body.String())
+		t.Fatalf("GET /api/v2/artifacts?issue=%s: %d %s", issue.Key, issueListResp.Code, issueListResp.Body.String())
 	}
 	issueList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, issueListResp)
 
-	projListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/VCRD/artifacts?limit=200", nil, "alice")
+	projListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?project=VCRD&limit=200", nil, "alice")
 	if projListResp.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/projects/VCRD/artifacts: %d %s", projListResp.Code, projListResp.Body.String())
+		t.Fatalf("GET /api/v2/artifacts?project=VCRD: %d %s", projListResp.Code, projListResp.Body.String())
 	}
 	projList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, projListResp)
 
-	agentListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/"+sessionID+"/artifacts?limit=200", nil, "alice")
+	agentListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?agent="+sessionID+"&limit=200", nil, "alice")
 	if agentListResp.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/agents/%s/artifacts: %d %s", sessionID, agentListResp.Code, agentListResp.Body.String())
+		t.Fatalf("GET /api/v2/artifacts?agent=%s: %d %s", sessionID, agentListResp.Code, agentListResp.Body.String())
 	}
 	agentList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, agentListResp)
 
@@ -274,12 +274,12 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	}
 
 	t.Run("v2 upload answer", func(t *testing.T) {
-		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"name":    "sparse-doc",
 			"content": "# Replaced sparse doc\n\nAdds one more version.\n",
 		}, "alice")
 		if resp.Code != http.StatusCreated {
-			t.Fatalf("POST /api/v2/issues/%s/artifacts: %d %s", issue.Key, resp.Code, resp.Body.String())
+			t.Fatalf("POST /api/v2/artifacts?issue=%s: %d %s", issue.Key, resp.Code, resp.Body.String())
 		}
 		uploaded := apitest.DecodeBody[struct {
 			Artifact map[string]json.RawMessage `json:"artifact"`

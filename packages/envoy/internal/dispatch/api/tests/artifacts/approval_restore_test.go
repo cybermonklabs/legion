@@ -133,7 +133,7 @@ func TestAnUploadOfTheApprovedTextCarriesTheApproval(t *testing.T) {
 	handler := testserver.ApprovalCarryHandler(t)
 	document := approveThenChange(t, handler, "Upload the approved text again", "", nil)
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+document.issueKey, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": testserver.VersionMarkdown(t, handler, document.artifactID, 1),
 		"precondition": apitest.UploadBase(t, handler, document.artifactID),
 	})
@@ -171,7 +171,7 @@ func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(
 
 	upload := func(number int, content string) {
 		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"actor": apitest.SessionActor(), "name": "spec.md", "content": content,
 			"precondition": apitest.UploadBase(t, handler, artifactID),
 		})
@@ -288,7 +288,7 @@ func TestAnUploadOfTheApprovedTextOverABlockDecidedSinceCarriesTheApproval(t *te
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	document := approveThenOthersAnswer(t, handler, database, "Uploaded approved text over a decided block")
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+document.issueKey, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": testserver.VersionMarkdown(t, handler, document.artifactID, 1),
 		"precondition": apitest.UploadBase(t, handler, document.artifactID),
 	})

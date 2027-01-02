@@ -136,7 +136,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 			writer := apitest.LiveNamedToken(rig.caller.Jkt)
 			writer.Session, writer.Projects = architect, []string{fenceTestProject}
 			rig.Broker.Says(architect, writer)
-			path := "/api/v1/issues/" + issue + "/artifacts"
+			path := "/api/v2/artifacts?issue=" + issue
 			uploaded := rig.Serve(rig.caller.Presenting(t, http.MethodPost, path, architect, map[string]any{
 				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n\n:::plan_task{#replacement}\nCheck the work.\n:::\n",
 				"precondition": apitest.UploadBaseNamed(t, rig.Handler, path, "plan.md"),

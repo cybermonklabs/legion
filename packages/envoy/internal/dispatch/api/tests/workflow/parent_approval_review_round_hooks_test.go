@@ -8,17 +8,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestParentApprovalTakesNewChecksWithoutReadingUnlinkedParentVerification(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet,
-		"/api/v1/issues/"+f.Parent.Key+"/artifacts/verification-md", nil, "alice")
-	apitest.RequireTaken(t, "read the parent's existing Verification document", read, http.StatusOK)
-	parent := apitest.DecodeBody[model.Artifact](t, read)
-	apitest.StoreDeclaredVersion(t, f.Rig.Database, parent.ID, 1, apitest.DeclaredVariant{
+	parent := apitest.IssueDocumentID(t, f.Rig.Handler, f.Parent.Key, "verification-md")
+	apitest.StoreDeclaredVersion(t, f.Rig.Database, parent, 1, apitest.DeclaredVariant{
 		Name: "stored Verification from a newer build", Unknown: true,
 	})
 
@@ -40,7 +36,7 @@ func TestParentApprovalTakesNewChecksWithoutReadingUnlinkedParentVerification(t 
 			}
 			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
 			if len(test.carries) != 0 {
-				requireParentApprovalNotice(t, response, parent.ID, "version 1", "cannot check")
+				requireParentApprovalNotice(t, response, parent, "version 1", "cannot check")
 				if reviews := apitest.ListReviews(t, f.Rig.Handler, verification.Artifact.ID); len(reviews) != 0 {
 					t.Errorf("the unreadable linked document left reviews: %+v", reviews)
 				}

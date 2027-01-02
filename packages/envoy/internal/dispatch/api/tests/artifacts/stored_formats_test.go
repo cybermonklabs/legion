@@ -249,7 +249,7 @@ func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.Uploaded
 	if d.id != "" {
 		upload["precondition"] = apitest.UploadBase(t, d.handler, d.id)
 	}
-	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/issues/"+d.issue+"/artifacts", upload, "alice")
+	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v2/artifacts?issue="+d.issue, upload, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
