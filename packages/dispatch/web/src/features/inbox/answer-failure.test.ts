@@ -24,6 +24,11 @@ test.each([
     plain: "This ask was already answered, so your answer was not saved.",
   },
   {
+    after: "This ask was already answered, so the last try was not saved.",
+    code: "ASK_CLOSED",
+    plain: "This ask was already answered, so your answer was not saved.",
+  },
+  {
     after: "This ask was closed, so the last try was not saved.",
     code: "ASK_RESOLVED",
     plain: "This ask was closed, so your answer was not saved.",

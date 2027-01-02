@@ -40,6 +40,7 @@ function cardReason(error: Error): string | undefined {
     case "ASK_APPROVAL_REVIEW":
       return "An approval is a review; record a new review on the document.";
     case "ASK_ANSWERED":
+    case "ASK_CLOSED":
       return `This ask was already answered, so ${tried} was not saved.`;
     case "ASK_RESOLVED":
       return `This ask was closed, so ${tried} was not saved.`;
