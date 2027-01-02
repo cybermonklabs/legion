@@ -246,3 +246,25 @@ func TestSignsOfLifeThatCannotBeReadAnswer503(t *testing.T) {
 	rig.requireLookedUp(t, "while the signs cannot be read", caller, registered, "", http.StatusOK)
 	rig.requireListed(t, "for sessions that are all registered", caller, "?ids="+registered, registered)
 }
+
+func TestTheListenerProgramShowsAnAgentWithOnlyASignOfLife(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_sign_program"
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&presenceRecords{js: js}).makeBucket(t)
+	sign := native.Presence{SessionID: sessionID, ClientInstanceID: "process-1", MachineID: "machine-a", Host: "host-a", Dir: "/work/a", Title: "signed"}
+	if _, err := presence.Write(testwait.Context(t), conn, sessionID, sign); err != nil {
+		t.Fatalf("write the presence of %s: %v", sessionID, err)
+	}
+	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), url, "sign-program")
+	listener.WaitForOutput(t, readyLine)
+	for _, path := range []string{"/v1/sessions", "/v1/registry/" + sessionID} {
+		status, body := callListener(t, listener.port, http.MethodGet, path, "")
+		requireAnswer(t, "GET "+path, status, body, http.StatusOK, `"session_id":"`+sessionID+`"`)
+	}
+}
