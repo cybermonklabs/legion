@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	People, Agents []issues.CollaboratorForTest
+	People, Agents []nodes.CollaboratorForTest
 	LegionRegistry string `json:"legion_registry"`
 }
 
@@ -79,9 +80,9 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
 	read := apitest.DecodeBody[struct {
-		IssueKey       string                       `json:"issue_key"`
-		LegionRegistry string                       `json:"legion_registry"`
-		Items          []issues.CollaboratorForTest `json:"items"`
+		IssueKey       string                      `json:"issue_key"`
+		LegionRegistry string                      `json:"legion_registry"`
+		Items          []nodes.CollaboratorForTest `json:"items"`
 	}](t, response)
 	if read.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)

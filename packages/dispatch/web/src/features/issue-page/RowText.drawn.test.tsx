@@ -505,9 +505,7 @@ test.each<[string, HeldRead]>([
       address: "dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce",
       kind: NODE_REFERENCES_WORDS.kinds.session,
       read: (asked) =>
-        spyOn(api, "getKnownSessions").mockImplementation(() =>
-          asked.then(() => ({ sessions: [] }))
-        ),
+        spyOn(api, "getKnownSessions").mockImplementation(() => asked.then(() => [])),
     },
   ],
 ])(
