@@ -275,7 +275,8 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			}
 			words := read[1].Blocks[0].Children
 			lead, tail := one.Sent[:len(one.Sent)-len(strings.TrimLeft(one.Sent, " "))], one.Sent[len(strings.TrimRight(one.Sent, " ")):]
-			words[0].Text, words[len(words)-1].Text = lead+words[0].Text, words[len(words)-1].Text+tail
+			words[0].Text = lead + words[0].Text
+			words[len(words)-1].Text += tail
 			answer := written{Markdown: lead + strings.TrimSuffix(read[1].Written.Markdown, "\n") + tail}
 			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
 				return nil, err
