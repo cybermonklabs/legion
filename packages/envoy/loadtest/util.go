@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -97,23 +98,31 @@ func nearestRank[T cmp.Ordered](sorted []T, q float64) T {
 
 const metaMode os.FileMode = 0o600
 
+const collectorChunk = 4096
+
 type collector[T any] struct {
-	mu    sync.Mutex
-	items []T
+	mu     sync.Mutex
+	chunks [][]T
 }
 
 func newCollector[T any](capacity int) *collector[T] {
-	return &collector[T]{items: make([]T, 0, capacity)}
+	return &collector[T]{chunks: [][]T{make([]T, 0, capacity)}}
 }
 
 func (c *collector[T]) add(x T) {
 	c.mu.Lock()
-	c.items = append(c.items, x)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	last := len(c.chunks) - 1
+	if len(c.chunks[last]) == cap(c.chunks[last]) {
+		c.chunks = append(c.chunks, make([]T, 0, collectorChunk))
+		last++
+	}
+	c.chunks[last] = append(c.chunks[last], x)
 }
 
 func (c *collector[T]) snapshot() []T {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]T(nil), c.items...)
+	chunks := slices.Clone(c.chunks)
+	c.mu.Unlock()
+	return slices.Concat(chunks...)
 }

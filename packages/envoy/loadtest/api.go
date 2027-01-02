@@ -270,6 +270,7 @@ type sendOptions struct {
 	trees       bool
 	asks        bool
 	form        *encodedForm
+	unread      bool
 }
 
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
@@ -371,6 +372,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		case form != nil:
 			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
+		case opts.unread && resp.StatusCode/100 == 2:
+			_, err = io.Copy(io.Discard, resp.Body)
 		default:
 			res.body, err = io.ReadAll(resp.Body)
 		}
