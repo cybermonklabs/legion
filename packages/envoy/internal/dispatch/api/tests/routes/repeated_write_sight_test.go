@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -773,6 +774,33 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	carries := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries", Version: core.ApiV2, Sight: core.SightPathForTest, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{carries}); !slices.Equal(refused, []string{"POST /api/v2/issues/{key}/result-carries"}) {
 		t.Errorf("the start refuses %v, want the result that names its check's issue and answers from a record too", refused)
+	}
+	recovery := routing.Recover(func(context.Context, *routing.Request, struct{}) (*struct{ Body struct{} }, error) { return nil, nil }, routing.ReplaysLost)
+	replay := func(http.ResponseWriter, *http.Request, core.HeldRequestKey, []byte) {}
+	for _, row := range []struct {
+		name    string
+		names   routing.KeptAnswer
+		replays func(*core.ApiRouteForTest)
+		refused bool
+	}{
+		{"a Recovery that the rule of the parent reads", routing.KeptUnderParent, func(route *core.ApiRouteForTest) {
+			route.Hooks.Recovery, route.Recovery.Keyed.Replay = recovery, replay
+		}, false},
+		{"a Recovery beside an issue", routing.KeptIssue, func(route *core.ApiRouteForTest) {
+			route.Hooks.Recovery, route.Recovery.Keyed.Replay = recovery, replay
+		}, true},
+		{"a Recovery that resumes", routing.KeptUnderParent, func(route *core.ApiRouteForTest) {
+			route.Hooks.Recovery, route.Recovery.Keyed.Replay, route.Recovery.Keyed.Resumes = recovery, replay, true
+		}, true},
+		{"a replay of the row's own", routing.KeptUnderParent, func(route *core.ApiRouteForTest) { route.Recovery.Keyed.Replay = replay }, true},
+		{"no replay", routing.KeptUnderParent, func(*core.ApiRouteForTest) {}, false},
+	} {
+		under := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
+		under.KeptAnswer = row.names
+		row.replays(&under)
+		if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{under}); (len(refused) != 0) != row.refused {
+			t.Errorf("%s: the start refuses %v, want a refusal: %t", row.name, refused, row.refused)
+		}
 	}
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {

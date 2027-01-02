@@ -146,7 +146,11 @@ func (served *keptRemarks) exec(t *testing.T, statement string) {
 }
 
 func (served *keptRemarks) send(ctx context.Context, body io.Reader) *httptest.ResponseRecorder {
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/projects/ACME/kept-remarks", body)
+	return served.sendTo(ctx, "/api/v2/projects/ACME/kept-remarks", body)
+}
+
+func (served *keptRemarks) sendTo(ctx context.Context, path string, body io.Reader) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(identity.UserHeader, "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, remarkKey)
@@ -542,6 +546,92 @@ func TestARepeatSentDuringTheFirstRequestReachesTheReplay(t *testing.T) {
 			}
 			repeatAnswered(t, "the repeat", <-repeat, http.StatusCreated, keptRemark{ID: remark.ID, Text: "first"}, true)
 			served.wroteOnce(t, "after the repeat")
+		})
+	}
+}
+
+type keepUnderInput struct {
+	routing.Chain
+	Body struct {
+		Issue string `json:"issue" required:"true"`
+	}
+}
+
+type keepUnderOutput struct {
+	Body struct {
+		ID    string `json:"id"`
+		Issue string `json:"issue,omitempty"`
+	}
+}
+
+// TestARecoveredAnswerIsJudgedByWhatItStandsUnder hides the issue of a write whose answer was lost: the
+// Recovery's answer goes back only while the sender sees the issue that it names.
+func TestARecoveredAnswerIsJudgedByWhatItStandsUnder(t *testing.T) {
+	t.Parallel()
+	for name, replays := range map[string]routing.Replays{
+		"a replay of a lost answer": routing.ReplaysLost, "a replay of each repeat": routing.ReplaysEach,
+		"a replay with what the kept answer adds": routing.ReplaysMerged,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			served := &keptRemarks{database: storetest.Open(t)}
+			served.exec(t, `insert into projects (key, name, default_assignee, visibility, owner) values ('ACME', 'Acme', 'bob', 'private', 'alice')`)
+			served.exec(t, `insert into issues (key, project_key, number, title, created_by, rank) values ('ACME-1', 'ACME', 1, 'An issue', '{"kind":"user","id":"alice"}', 'A')`)
+			made, names := "00000000-0000-4000-8000-000000000001", "ACME-1"
+			answer := func() *keepUnderOutput {
+				output := &keepUnderOutput{}
+				output.Body.ID, output.Body.Issue = made, names
+				return output
+			}
+			operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[keepUnderInput, keepUnderOutput]{
+				Huma: huma.Operation{Method: http.MethodPost, Path: "/kept-remarks", DefaultStatus: http.StatusCreated, Description: "Keep a remark under an issue."},
+				Policy: routing.Policy{
+					Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightFiltered, Kind: routing.KindCollection,
+					Scope: routing.ScopeProjectInBody, KeptAnswer: routing.KeptUnderParent, Versions: routing.OnlyV2,
+				},
+			})
+			served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch",
+				routing.Bind(operation, func(ctx context.Context, _ *keepUnderInput) (*keepUnderOutput, error) {
+					served.handled.Add(1)
+					tx, err := served.database.Pool.Begin(ctx)
+					if err != nil {
+						return nil, err
+					}
+					defer tx.Rollback(ctx)
+					if err := (core.RecoveryHandle[core.DefinitionRecovery]{}).Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: made}); err != nil {
+						return nil, err
+					}
+					return answer(), tx.Commit(ctx)
+				}, routing.Hooks{Recovery: routing.Recover(func(context.Context, *routing.Request, core.DefinitionRecovery) (*keepUnderOutput, error) {
+					served.replayed.Add(1)
+					return answer(), nil
+				}, replays)}))))
+			send := func() *httptest.ResponseRecorder {
+				return served.sendTo(t.Context(), "/api/v2/kept-remarks", strings.NewReader(`{"issue":"ACME-1"}`))
+			}
+			given := func(why string, response *httptest.ResponseRecorder) {
+				t.Helper()
+				if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), made) {
+					t.Errorf("%s: answered %d %s, want 201 and what the write made", why, response.Code, response.Body)
+				}
+			}
+			given("the write", send())
+			apitest.LoseAnswer(t, served.database, remarkKey)
+			given("the repeat of a sender who sees the issue", send())
+			served.exec(t, `update projects set owner = 'bob'`)
+			hidden := send()
+			refusedAs(t, "the repeat of a sender from whom the issue is hidden", hidden, apicode.NotFound)
+			if strings.Contains(hidden.Body.String(), made) {
+				t.Errorf("the refusal holds what the write made: %s", hidden.Body)
+			}
+			names = ""
+			refusedAs(t, "the repeat whose answer names no parent", send(), apicode.KeyCommitted)
+			names = "ACME-1"
+			served.exec(t, `update projects set owner = 'alice'`)
+			given("the repeat of a sender who sees the issue again", send())
+			if runs, replays := served.handled.Load(), served.replayed.Load(); runs != 1 || replays != 4 {
+				t.Errorf("the handler ran %d times and the replay %d, want 1 and 4", runs, replays)
+			}
 		})
 	}
 }
