@@ -630,6 +630,15 @@ func (j *memJournal) BuildJobsToDelete(_ context.Context, repo string) ([]BuildE
 	return out, nil
 }
 
+func (j *memJournal) MarkBuildJobsCleaned(context.Context, string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readFail {
+		return errors.New("the journal's database is unreachable")
+	}
+	return nil
+}
+
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

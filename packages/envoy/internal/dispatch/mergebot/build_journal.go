@@ -169,6 +169,7 @@ type BuildJournal interface {
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
 	BuildJobsToDelete(ctx context.Context, repo string) ([]BuildEvent, error)
+	MarkBuildJobsCleaned(ctx context.Context, repo string) error
 }
 
 type buildJobState struct {

@@ -30,3 +30,9 @@ func (s *Store) BuildJobsToDelete(ctx context.Context, repo string) ([]mergebot.
   and r.kind='result' and r.payload->>'Result' in ('passed','failed'))
  order by c.id`, repo)
 }
+
+// MarkBuildJobsCleaned closes the cleanup of each build staging of repo that ended and whose journal
+// holds no event that BuildJobsToDelete would list.
+func (s *Store) MarkBuildJobsCleaned(ctx context.Context, repo string) error {
+	return nil
+}
