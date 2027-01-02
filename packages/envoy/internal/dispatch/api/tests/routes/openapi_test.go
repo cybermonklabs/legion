@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -60,7 +61,7 @@ func TestEachDocumentDescriptionSaysTheBuildWritesIt(t *testing.T) {
 			}
 		}
 		if file.Name == api.OpenAPIV2Document {
-			description := document.Paths["/api/v2/openapi"]["get"].Description
+			description := document.Paths[requestkit.OpenAPIV2Path]["get"].Description
 			if !strings.HasPrefix(description, v2Opening+" ") || strings.Count(description, v2Opening) != 1 {
 				t.Error("GET /api/v2/openapi description does not begin with the build output wording exactly once")
 			}

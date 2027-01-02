@@ -828,7 +828,7 @@ _TYPECHECK_DATA = [
 ]) + [
     _PREVIEW_TIMING,
     "//packages/contracts:reads_dispatch_web",
-    "//packages/envoy-client:test_support_srcs",
+    "//packages/envoy-client:test_sources",
 ]
 
 _TYPECHECK_WEB_DATA = [path for path in _TYPECHECK_DATA if not path.startswith("e2e/") and path != _REVIEW_GENERATED]

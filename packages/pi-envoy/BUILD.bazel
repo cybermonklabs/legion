@@ -130,7 +130,7 @@ bun_output(
         label
         for label in _TEST_DATA
         if label != "//packages/pi-shared:test_support"
-    ] + ["//packages/pi-shared:test_support_srcs"],
+    ] + ["//packages/pi-shared:test_sources"],
     command = [
         "bash",
         "-ec",
