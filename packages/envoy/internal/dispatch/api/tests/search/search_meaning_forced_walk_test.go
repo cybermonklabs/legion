@@ -360,13 +360,20 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			w.served.MeaningColdBudget = -1
 			w.served.Hooks.MeaningColdUnderTimeLeft = row.control
 			var mu sync.Mutex
-			coldConn, coldTaken, coldShare := -1, false, time.Duration(0)
-			next := make(chan struct{})
-			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
+			coldConn, coldTaken := -1, false
+			next, otherHeld := make(chan struct{}), make(chan struct{})
+			holdOther := sync.OnceFunc(func() { close(otherHeld) })
+			w.served.Hooks.BeforeMeaningItem = func(ctx context.Context, seen core.MeaningItemSeen) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				if core.MeaningItemSeenColdForTest(&seen) {
-					coldConn, coldShare = core.MeaningItemSeenConnForTest(&seen), core.MeaningItemSeenShareForTest(&seen)
+					coldConn = core.MeaningItemSeenConnForTest(&seen)
+					mu.Unlock()
+					select {
+					case <-otherHeld: // The share stays as it is from here until the cold walk ends.
+					case <-ctx.Done():
+					}
+					mu.Lock()
 					return []string{fmt.Sprintf("select pg_sleep(%.3f)", (core.MeaningItemSeenShareForTest(&seen) + time.Second).Seconds())}
 				}
 				if core.MeaningItemSeenConnForTest(&seen) == coldConn && !coldTaken {
@@ -375,11 +382,11 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					return nil
 				}
 				if coldConn >= 0 && !coldTaken {
-					wait := coldShare + 2*time.Second
 					mu.Unlock()
+					holdOther()
 					select {
 					case <-next:
-					case <-time.After(wait):
+					case <-time.After(searchkit.SearchStatementBoundForAPI - 3*time.Second):
 					}
 					mu.Lock()
 				}

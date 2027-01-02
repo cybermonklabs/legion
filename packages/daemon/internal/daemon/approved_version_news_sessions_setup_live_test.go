@@ -206,7 +206,7 @@ func (r *sessionsRun) seed() {
 				Rank    string `json:"rank"`
 				LastSeq int64  `json:"last_seq"`
 			}
-			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
+			r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,

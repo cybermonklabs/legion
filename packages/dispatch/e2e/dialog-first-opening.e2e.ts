@@ -106,7 +106,7 @@ for (const { field, key, name } of [
       const changes: string[] = [];
       page.on("request", (request) => {
         const { pathname } = new URL(request.url());
-        const makes = request.method() === "POST" && pathname === "/api/v1/issues";
+        const makes = request.method() === "POST" && pathname === "/api/v2/issues";
         if (makes || request.method() === "PATCH") changes.push(`${request.method()} ${pathname}`);
       });
       await page.keyboard.press(key);
@@ -146,7 +146,7 @@ test("Enter in the title before the dialogs' script has come creates one issue a
     const dialogs = await holdPanels(page, DIALOGS);
     const made: string[] = [];
     page.on("request", (request) => {
-      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/issues")
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/issues")
         made.push((request.postDataJSON() as { title: string }).title);
     });
     await page.goto("/projects/CORE/issues", { waitUntil: "commit" });

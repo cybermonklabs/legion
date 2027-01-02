@@ -320,6 +320,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
+  `The token names the private project ${PROJECT_SLOT}, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on\\.`,
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",

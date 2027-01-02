@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -83,12 +84,16 @@ func shapedTime(tuple graphstore.Tuple) tieTime {
 
 func requireShapedBacklinks(t *testing.T, handler http.Handler, what, reference string, want ...string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(reference), nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/references?limit=200&to="+url.QueryEscape(reference), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: read the backlinks of %s: status=%d body=%s", what, reference, response.Code, response.Body.String())
 	}
+	page := apitest.DecodeBody[core.PageForTest[model.GraphEdge]](t, response)
+	if page.Total != len(page.Items) {
+		t.Fatalf("%s: the page of %s's backlinks holds %d of %d, want them all", what, reference, len(page.Items), page.Total)
+	}
 	var shaped []string
-	for _, edge := range apitest.DecodeBody[model.GraphReferences](t, response).Edges {
+	for _, edge := range page.Items {
 		if edge.Kind != graphstore.TupleShaped {
 			continue
 		}

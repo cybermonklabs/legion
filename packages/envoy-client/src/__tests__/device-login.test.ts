@@ -486,7 +486,7 @@ test("a laptop session's Dispatch credential is its device login's trade, naming
   const resolution = await dispatchSettings(env, config, { session: "ses-laptop-1" });
   if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
   expect(resolution.credential.scheme).toBe("DPoP");
-  const headers = await resolution.credential.headers("GET", "http://dispatch.test/api/v1/whoami");
+  const headers = await resolution.credential.headers("GET", "http://dispatch.test/api/v2/me");
   expect(headers["Authorization"]).toBe(`DPoP ${stub.tradeTokens[0]}`);
   const proof = JSON.parse(
     Buffer.from((headers["DPoP"] ?? "").split(".")[0] ?? "", "base64url").toString("utf8")

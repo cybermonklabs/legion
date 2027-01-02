@@ -3,9 +3,10 @@ body: |-
   Migration `20270102040756_search_write_tables_closed` closes `search_term_queue`,
   `search_upkeep_marks`, `search_upkeep_mark_texts`, `search_upkeep_state` and
   `search_upkeep_window_ages` to requests: each gets the row policy `false`, and `dispatch_app`
-  loses its rights on them. Only triggers and functions that run as the tables' owner write them,
-  and only the server's workers and the coverage report, which reads as the owner, read them, so
-  a save and a search work as before. A statement that a request sends to one of them now fails.
+  loses its rights on them. Triggers and functions that run as the tables' owner write them, and
+  so do the server's workers, as the owner. Only the server's workers and the coverage report,
+  which reads as the owner, read them, so a save and a search work as before. A statement that a
+  request sends to one of them now fails.
 time: 2027-01-02T04:39:42Z
 custom:
   Issue: INFRA-8556
