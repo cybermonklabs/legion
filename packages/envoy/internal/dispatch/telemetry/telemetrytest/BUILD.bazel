@@ -35,7 +35,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ] + select({
-        ":tags_testhooks": ["//packages/envoy/internal/dispatch/outbox"],
+        ":tags_testhooks": [],
         "//conditions:default": [],
     }),
 )
