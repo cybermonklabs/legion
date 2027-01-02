@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -128,30 +127,30 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
-		stored       func(conversationkit.CommentWriteResponseForTest) *string
+		stored       func(core.CommentWriteResponseForTest) *string
 		want         string
 	}{
 		{"a comment's quote", "dispatch_comment", map[string]any{"body": "On these words.", "artifact": "spec", "quote": "the tour reads"},
-			func(written conversationkit.CommentWriteResponseForTest) *string {
+			func(written core.CommentWriteResponseForTest) *string {
 				if written.Anchor == nil {
 					return nil
 				}
 				return &written.Anchor.Quote
 			}, "the tour reads"},
 		{"a suggestion's replacement", "dispatch_suggest", map[string]any{"artifact": "spec", "quote": "A passage", "replace_with": "Some words"},
-			func(written conversationkit.CommentWriteResponseForTest) *string {
+			func(written core.CommentWriteResponseForTest) *string {
 				if written.Suggestion == nil {
 					return nil
 				}
 				return &written.Suggestion.ReplaceWith
 			}, "Some words"},
 		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask},
-			func(written conversationkit.CommentWriteResponseForTest) *string { return written.AskID }, ask},
+			func(written core.CommentWriteResponseForTest) *string { return written.AskID }, ask},
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
 			response := perform(t, http.StatusCreated, call.action, call.arguments)
-			if stored := call.stored(apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
+			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}
 		})

@@ -36,15 +36,6 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 			t.Fatalf("seed the mention the session answers: %v", err)
 		}
 	}
-	seedAttempt := func(t *testing.T, messageID string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'steer', $2, 'pending')
-		`, messageID, session); err != nil {
-			t.Fatalf("seed the attempt the session answers: %v", err)
-		}
-	}
 
 	rows := []struct {
 		route string
@@ -135,7 +126,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 		}},
 		{"POST /api/v2/messages/{id}/replies", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session."}, "alice")
-			seedAttempt(t, message.ID)
+			seedMention(t, message.ID)
 			return func(key string) *httptest.ResponseRecorder {
 					return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
 						"actor": apitest.SessionActor(), "attempt": 1, "body": "Answered, " + phrase + ".",
@@ -146,7 +137,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 		}},
 		{"POST /api/v2/messages/{id}/replies, a duplicate", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Over to the session again."}, "alice")
-			seedAttempt(t, message.ID)
+			seedMention(t, message.ID)
 			reply := map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "Answered again, " + phrase + "."}
 			if answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply); answered.Code != http.StatusCreated {
 				t.Fatalf("the session answers the attempt: status=%d body=%s", answered.Code, answered.Body.String())

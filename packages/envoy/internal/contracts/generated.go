@@ -114,8 +114,8 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
 // notification stream and by every host that reads it. Generated from
-// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
-// this window bounds, so the stream, the hosts and the dashboard read one number.
+// DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment says which repeats this
+// window drops, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
 // DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
@@ -539,6 +539,7 @@ var DispatchEventTypes = []string{
 	"child.added",
 	"child.removed",
 	"child.status",
+	"comment.accepted",
 	"comment.anchor_refreshed",
 	"comment.answered",
 	"comment.created",
@@ -547,6 +548,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"comment.withdrawn",
 	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
@@ -976,12 +978,12 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages/{id}", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages", "/api/v2/asks/{id}":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments", "/api/v2/agents/{session_id}/comments", "/api/v2/asks/{id}":
 			return true
 		}
 	case "POST":
 		switch route {
-		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+		case "/api/v2/agents/{session_id}/comments", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
 			return true
 		}
 	}
