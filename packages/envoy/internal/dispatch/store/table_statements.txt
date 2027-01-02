@@ -236,6 +236,7 @@ issue_last_event view | the newest event of an issue | from events
 issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_list_times view | the times by which the lists sort issues: last changed and closed | from issues
 issue_resolved view | the repository and the priority that count for an issue, its own or from an issue above it, and the issue whose choice of components counts for it | from issues, issue_components
+issue_role_failure_occurrences event | the private key that distinguishes one worker loss from another in the same issue | nearest event_write_ids: a status write uses a deployment-wide key and refuses a repeat, while a loss key belongs to its issue and returns the original event
 issue_role_holder_revisions duty | a number for each issue that rises when its role holders change
 issue_role_holders link | one session for each role on an issue, chosen from issue_role_session_holders, for builds that know only one | until no build writes it, then INFRA-9582 deletes it | into issue_role_session_holders
 issue_role_session_holders link | which sessions hold a role on an issue, with the claim of each and whether it works the role's step
