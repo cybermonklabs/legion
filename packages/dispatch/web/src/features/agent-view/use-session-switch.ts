@@ -1,7 +1,6 @@
+import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "@legion/contracts";
 import { deliveryCauseText } from "@legion/contracts/dispatch-api-constants";
 import { useCallback, useEffect, useRef, useState } from "react";
-
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,
   rowAnsweredWithError,

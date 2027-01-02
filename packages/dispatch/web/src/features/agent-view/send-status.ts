@@ -1,7 +1,6 @@
+import type { AgentStateRow, Message, MessageDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
-import type { AgentStateRow, Message, MessageDelivery } from "../../api/types";
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
