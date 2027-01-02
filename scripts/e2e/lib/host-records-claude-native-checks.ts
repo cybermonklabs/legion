@@ -283,6 +283,78 @@ export async function claudeTriesAppends(scenarios: Scenarios, dir: string): Pro
   }
 }
 
+/** One message of a request to the model, cut down to what tells the order: the results of tools and the words that are looked for. */
+const placesIn = (request: Json, words: string): readonly Json[] =>
+  (((request.input as Json).messages ?? []) as Json[]).flatMap((message, place) => {
+    const parts = typeof message.content === "string" ? [{ type: "text", text: message.content }] : (message.content as Json[]);
+    return parts.flatMap((part, at) => {
+      const text = JSON.stringify(part);
+      const shells = text.match(/HOST-RECORDS-SHELL-RAN [0-9a-f-]{36}/g) ?? [];
+      return text.includes(words) || shells.length > 0 ? [{ place, at, role: message.role, type: part.type, times: text.split(words).length - 1, shells }] : [];
+    });
+  });
+
+/**
+ * A trial and no check: a scratch build of the plugin keeps a note itself and gives it to Claude Code only at the named place: in its hook on
+ * `session.append` after a tool's result (ONE, TWO and REV), at the end of a turn without a tool (PLAIN) or before the next request of the turn (STEP).
+ * It says with which request the model first gets the note, and how often.
+ */
+export async function claudeKeepsNotes(scenarios: Scenarios, dir: string): Promise<void> {
+  const calls: Json[] = [];
+  const hears = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      calls.push((await request.json()) as Json);
+      return new Response("heard");
+    },
+  });
+  const { model } = scenarios;
+  try {
+    const session = claudeNative(scenarios, dir, { HOST_RECORDS_TRIAL_URL: `http://127.0.0.1:${hears.port}/` });
+    await session.begin();
+    const stores = await storesOf(session);
+    await arrives(session, marker("handled-first"));
+    for (const name of ["ONE", "STEP", "TWO", "REV", "PLAIN"]) {
+      const words = marker(`KEPT${name}`);
+      const [one, two] = [randomUUID(), randomUUID()];
+      const areTwo = name === "TWO" || name === "REV";
+      const from = model.requests.length;
+      const late = name === "REV" ? one : two;
+      if (areTwo) model.holdShell(late);
+      const goesOn = await session.heldTurn(name === "PLAIN" ? "" : areTwo ? ` HOST-RECORDS-SHELLS:${one}:${two}` : ` HOST-RECORDS-SHELL:${one}`);
+      let releasedAt = 0;
+      let lateEndsAt: number | null = null;
+      try {
+        await session.relay.agent(session.id(), words);
+        await inTheMailbox(stores, words);
+        await Bun.sleep(SETTLES_MS);
+      } finally {
+        releasedAt = Date.now();
+        goesOn();
+        if (areTwo) {
+          await until("both commands to run side by side", () => (model.ran(one) > 0 && model.ran(two) > 0 ? true : undefined), 60_000).catch((error: unknown) => console.log(`native-keeps-notes-late ${String(error).slice(0, 300)}`));
+          await Bun.sleep(SETTLES_MS);
+          lateEndsAt = Date.now();
+          model.release(late);
+        }
+      }
+      await Bun.sleep(3 * SETTLES_MS);
+      const inTheTurn = session.requests(words);
+      await asks(session);
+      await Bun.sleep(SETTLES_MS);
+      const requests = (model.requests as readonly Json[]).slice(from).map((request) => ({ at: request.at, messages: ((request.input as Json).messages as Json[]).length, places: placesIn(request, words) }));
+      const held = ((await session.heldLines?.(session.id())) ?? []).filter((note) => note.includes(words)).length;
+      judged(session, "kept-notes.jsonl", "native-keeps-notes", { name, words, one, two, late: areTwo ? late : null, releasedAt, lateEndsAt, inTheTurn, afterAPrompt: session.requests(words), rows: await rowsWith(session, session.id(), words), held, given: calls.filter((call) => call.phase === "given" && JSON.stringify(call).includes(words)), requests });
+    }
+    await session.capture("final-native");
+    writeFileSync(join(session.dir, "append-calls.jsonl"), calls.map((call) => `${JSON.stringify(call)}\n`).join(""), { mode: 0o600 });
+    if (!calls.some(({ phase }) => phase === "given")) throw new Refusal("The scratch plugin gave no note that it had kept");
+  } finally {
+    hears.stop(true);
+  }
+}
+
 const asksOf = ({ model }: Scenarios) => ({ asked: (mark: string): number => model.asked(mark) });
 export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string): Promise<void> => {

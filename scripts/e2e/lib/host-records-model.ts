@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record, text } from "./host-records-runtime";
 
@@ -181,6 +182,17 @@ export class Model {
         const shellCall =
           markAgain ??
           (result ? undefined : /HOST-RECORDS-SHELL:([0-9a-f-]{36})/.exec(asked)?.[1]);
+        const [, besideOne, besideTwo] = (result ? null : /HOST-RECORDS-SHELLS:([0-9a-f-]{36}):([0-9a-f-]{36})/.exec(asked)) ?? [];
+        const besideTool = besideOne === undefined ? undefined : tools.find((item: Json) => item.name === "Bash");
+        const beside: Json[] =
+          besideTool === undefined
+            ? []
+            : [besideOne!, besideTwo!].map((mark) => ({
+                type: "tool_use",
+                id: `toolu_${randomUUID()}`,
+                name: besideTool.name,
+                input: { command: this.reads(mark), description: "One of two calls that run side by side", timeout: 600_000 },
+              }));
         const shellTool =
           shellCall === undefined ? undefined : tools.find((item: Json) => item.name === "Bash");
         const background = result ? undefined : /HOST-RECORDS-AGENT:([0-9a-f-]{36})/.exec(asked)?.[1];
@@ -215,9 +227,11 @@ export class Model {
           : topicTool
             ? args
             : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
-        const block = tool
-          ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput }
-          : { type: "text", text: reply };
+        const blocks: Json[] =
+          beside.length > 0
+            ? beside
+            : [tool ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput } : { type: "text", text: reply }];
+        const callsATool = blocks[0]!.type === "tool_use";
         const message = {
           id: `msg_${randomUUID()}`,
           type: "message",
@@ -235,8 +249,8 @@ export class Model {
           if (hold) await hold.promise;
           return Response.json({
             ...message,
-            content: [block],
-            stop_reason: tool ? "tool_use" : "end_turn",
+            content: blocks,
+            stop_reason: callsATool ? "tool_use" : "end_turn",
           });
         }
         const encoder = new TextEncoder();
@@ -252,23 +266,25 @@ export class Model {
                 type: "message_start",
                 message: { ...message, content: [], stop_reason: null },
               });
-              emit({
-                type: "content_block_start",
-                index: 0,
-                content_block: tool ? { ...block, input: {} } : { type: "text", text: "" },
-              });
-              emit({
-                type: "content_block_delta",
-                index: 0,
-                delta: tool
-                  ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
-                  : { type: "text_delta", text: reply },
-              });
-              if (hold) await hold.promise;
-              emit({ type: "content_block_stop", index: 0 });
+              for (const [index, block] of blocks.entries()) {
+                emit({
+                  type: "content_block_start",
+                  index,
+                  content_block: callsATool ? { ...block, input: {} } : { type: "text", text: "" },
+                });
+                emit({
+                  type: "content_block_delta",
+                  index,
+                  delta: callsATool
+                    ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+                    : { type: "text_delta", text: reply },
+                });
+                if (hold && index === 0) await hold.promise;
+                emit({ type: "content_block_stop", index });
+              }
               emit({
                 type: "message_delta",
-                delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null },
+                delta: { stop_reason: callsATool ? "tool_use" : "end_turn", stop_sequence: null },
                 usage: { output_tokens: 5 },
               });
               emit({ type: "message_stop" });
@@ -292,6 +308,30 @@ export class Model {
   /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
   command(mark: string): string {
     return `curl -fsS ${this.url}/shell/${mark}`;
+  }
+  private readonly writers = new Map<string, { kill(): void }>();
+  private pipeOf(mark: string): string {
+    return join(dirname(this.evidence), `reads-${mark}.pipe`);
+  }
+  /** A shell command that only reads, so Claude Code runs two of them side by side. It leaves `mark` here, and ends only when `mark` is not held. */
+  private reads(mark: string): string {
+    const pipe = this.pipeOf(mark);
+    if (!this.writers.has(mark)) {
+      const made = Bun.spawnSync(["mkfifo", "-m", "600", pipe]);
+      if (made.exitCode !== 0) throw new Error(`No pipe at ${pipe}: ${made.stderr.toString()}`);
+      const writer = Bun.spawn(["/bin/sh", "-c", 'exec 3>"$0"; echo opened; read -r line; printf "%s\\n" "$line" >&3', pipe], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+      this.writers.set(mark, writer);
+      void (async () => {
+        const first = await writer.stdout.getReader().read();
+        if (first.done) return;
+        this.runs.push(mark);
+        record(this.evidence, { kind: "shell-run", at: Date.now(), mark });
+        await this.held.get(mark)?.promise;
+        writer.stdin.write(`HOST-RECORDS-SHELL-RAN ${mark}\n`);
+        await writer.stdin.end();
+      })();
+    }
+    return `cat ${pipe}`;
   }
   private wordForThePlugin(): string {
     return JSON.stringify({
@@ -345,6 +385,7 @@ export class Model {
   }
   stop(): void {
     for (const marker of this.held.keys()) this.release(marker);
+    for (const writer of this.writers.values()) writer.kill();
     void this.server.stop(true);
   }
 }

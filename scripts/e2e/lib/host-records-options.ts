@@ -206,6 +206,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "native-dies-in-the-clear", placement: ["local"] },
   { case: "follows", name: "native-goes-back-to-the-left", placement: ["local"] },
   { case: "follows", name: "native-tries-appends", placement: ["local"] },
+  { case: "follows", name: "native-keeps-notes", placement: ["local"] },
   { case: "follows", name: "native-deletes", placement: ["local"] },
   { case: "follows", name: "native-commands-around-a-clear", placement: ["local"] },
   { case: "follows", name: "native-commands-under-another-id", placement: ["local"] },

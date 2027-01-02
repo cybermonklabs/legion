@@ -160,7 +160,7 @@ import {
   silentRecords,
 } from "./host-records-unanswered-records";
 import { claudePacedOnNative } from "./host-records-real-native-pace";
-import { claudeCommandsAroundAClear, claudeCommandsUnderAnotherId, claudeDiesInTheClear, claudeGoesBackToTheLeft, claudeTriesAppends, claudeEndsWithUnreadMail, claudeGapsOnNative, claudeOriginOnNative, claudeLosesAProject, claudeMovesThereAndBack, claudeQuietCards, claudeStopsOnNative } from "./host-records-claude-native-checks";
+import { claudeCommandsAroundAClear, claudeCommandsUnderAnotherId, claudeDiesInTheClear, claudeGoesBackToTheLeft, claudeTriesAppends, claudeKeepsNotes, claudeEndsWithUnreadMail, claudeGapsOnNative, claudeOriginOnNative, claudeLosesAProject, claudeMovesThereAndBack, claudeQuietCards, claudeStopsOnNative } from "./host-records-claude-native-checks";
 import { unreadLosses } from "./host-records-unread-losses";
 import {
   unsubscribeRefusedAtTheKill,
@@ -1191,7 +1191,7 @@ export class Scenarios {
       await this.inOwnSessions(() => claudePacedOnNative(this, dir));
       return;
     }
-    const onNative = { "native-tries-appends": claudeTriesAppends, "native-commands-around-a-clear": claudeCommandsAroundAClear, "native-commands-under-another-id": claudeCommandsUnderAnotherId, "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject, "native-stop-after-the-way-back": claudeStopsOnNative(true, false), "native-stop-after-a-second-send": claudeStopsOnNative(false, true), "native-stop-after-both": claudeStopsOnNative(true, true), "native-stop-after-a-second-send-on-the-relay": claudeStopsOnNative(false, true, true), "native-stop-after-a-second-send-aside-first": claudeStopsOnNative(false, true, false, true), "native-quiet-cards": claudeQuietCards("goes-on"), "native-quiet-cards-after-a-kill": claudeQuietCards("dies"), "native-quiet-cards-at-a-clear": claudeQuietCards("clears"), "native-server-dies-in-the-clear": claudeDiesInTheClear("server"), "native-dies-in-the-clear": claudeDiesInTheClear("all"), "native-goes-back-to-the-left": claudeGoesBackToTheLeft }[schedule.name as string];
+    const onNative = { "native-tries-appends": claudeTriesAppends, "native-keeps-notes": claudeKeepsNotes, "native-commands-around-a-clear": claudeCommandsAroundAClear, "native-commands-under-another-id": claudeCommandsUnderAnotherId, "native-gaps": claudeGapsOnNative, "native-ends-unread": claudeEndsWithUnreadMail, "native-origin": claudeOriginOnNative, "native-there-and-back": claudeMovesThereAndBack, "native-loses-a-project": claudeLosesAProject, "native-stop-after-the-way-back": claudeStopsOnNative(true, false), "native-stop-after-a-second-send": claudeStopsOnNative(false, true), "native-stop-after-both": claudeStopsOnNative(true, true), "native-stop-after-a-second-send-on-the-relay": claudeStopsOnNative(false, true, true), "native-stop-after-a-second-send-aside-first": claudeStopsOnNative(false, true, false, true), "native-quiet-cards": claudeQuietCards("goes-on"), "native-quiet-cards-after-a-kill": claudeQuietCards("dies"), "native-quiet-cards-at-a-clear": claudeQuietCards("clears"), "native-server-dies-in-the-clear": claudeDiesInTheClear("server"), "native-dies-in-the-clear": claudeDiesInTheClear("all"), "native-goes-back-to-the-left": claudeGoesBackToTheLeft }[schedule.name as string];
     if (onNative !== undefined) {
       await this.inOwnSessions(() => onNative(this, dir));
       return;
