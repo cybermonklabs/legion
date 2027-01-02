@@ -27,6 +27,7 @@ go_library(
         "result.go",
         "slow.go",
         "stop.go",
+        "summary.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
     visibility = ["//packages/envoy:__subpackages__"],
