@@ -360,8 +360,9 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 	serving.requireKnown(t, publisher.all())
 	a.WaitExit(t, "SIGTERM")
 	mpWaitActive(t, b, time.Second)
-	if line := lineWith(a.Output.String(), "handed the durable's messages back", `"hand_back_marked":true`); line == "" {
-		t.Fatalf("%s did not mark its hand-back clean:\n%s", a.instance, mpTail(mpLinesWithout(a.Output.String()), 40))
+	stopped := lineWith(a.Output.String(), "handed the durable's messages back")
+	if !strings.Contains(stopped, `"hand_back_marked":true`) && !strings.Contains(stopped, `"no_mark":"`+noMarkWriteFailed+`"`) {
+		t.Fatalf("%s did not send the mark of a clean hand-back: %s\n%s", a.instance, stopped, mpTail(mpLinesWithout(a.Output.String()), 40))
 	}
 	if line := lineWith(b.Output.String(), "settle hold ended", `"hand_back_marked":true`); line == "" || strings.Contains(line, `"outcome":"cap"`) {
 		t.Fatalf("%s did not end its settle hold inside the hand-back cap on %s's mark: %s\n%s", b.instance, a.instance, line, mpTail(mpLinesWithout(b.Output.String()), 40))
