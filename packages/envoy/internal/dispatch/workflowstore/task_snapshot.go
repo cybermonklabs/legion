@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,8 +36,8 @@ type taskAttemptState struct {
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
 	testedFailure         *testedTaskFailure
-	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
-	// against its own observations when it accepted the report.
+	// The GitHub IDs stored on the attempt's report, and whether Dispatch checked them against its
+	// own observations: when it accepted the report, or for an imported one in recordImportedPulls.
 	pullRepositoryID int64
 	pullRequestID    int64
 	identityChecked  bool
@@ -118,7 +119,11 @@ func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string,
 
 // ReadTaskWorkflow reads the attempt graph and derives its standings from stored evidence.
 func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
-	return readTaskWorkflow(ctx, q, issue, nil)
+	w, err := readTaskWorkflowFacts(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	return w, w.deriveTaskWorkflow(ctx, q)
 }
 
 // ReadTaskWorkflowForClose records the answers (RecordMergeInclusions) and reads the open pull
@@ -134,48 +139,52 @@ func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answ
 	return w, nil
 }
 
-// RecordMergeInclusions stores each answer that is still about the pull request its task's result
-// names, and derives the workflow with the stored answers. recorded holds the slug of each task
-// whose answer this call stored. The transaction holds the owner lock of issue.
+// RecordMergeInclusions stores GitHub's ids of each pull request that an imported report names and
+// Dispatch can prove (ReadImportedPullIdentities), and each answer that is still about the pull
+// request its task's result names. It derives the workflow with what it stored. recorded holds the
+// slug of each task for which this call stored ids or an answer. The transaction holds the owner
+// lock of issue.
 func RecordMergeInclusions(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (w *TaskWorkflow, recorded []string, err error) {
-	w, err = readTaskWorkflow(ctx, tx, issue, func(w *TaskWorkflow) error {
-		for i := range w.Tasks {
-			slot := &w.Tasks[i]
-			attempt := w.TaskResultAttempt(slot)
-			inclusion, _, _ := w.ReportMergeInclusion(attempt)
-			included, ok := answers[inclusion]
-			if !ok || slot.Cancelled || !inclusion.CanCompare() {
-				continue
-			}
-			stored, err := inclusion.record(ctx, tx, included)
-			if err != nil {
-				return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
-			}
-			if stored {
-				recorded = append(recorded, attempt.Task)
-			}
+	if w, err = readTaskWorkflowFacts(ctx, tx, issue); err != nil {
+		return nil, nil, err
+	}
+	if !w.Plan.TaskForm() {
+		return w, nil, w.deriveTaskWorkflow(ctx, tx)
+	}
+	if recorded, err = w.recordImportedPulls(ctx, tx); err != nil {
+		return nil, nil, err
+	}
+	if len(recorded) != 0 {
+		if w, err = readTaskWorkflowFacts(ctx, tx, issue); err != nil {
+			return nil, nil, err
 		}
-		return nil
-	})
-	return w, recorded, err
+	}
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		attempt := w.TaskResultAttempt(slot)
+		inclusion, _, _ := w.ReportMergeInclusion(attempt)
+		included, ok := answers[inclusion]
+		if !ok || slot.Cancelled || !inclusion.CanCompare() {
+			continue
+		}
+		stored, err := inclusion.record(ctx, tx, included)
+		if err != nil {
+			return nil, nil, fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
+		}
+		if stored && !slices.Contains(recorded, attempt.Task) {
+			recorded = append(recorded, attempt.Task)
+		}
+	}
+	return w, recorded, w.deriveTaskWorkflow(ctx, tx)
 }
 
-func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, recordInclusions func(*TaskWorkflow) error) (*TaskWorkflow, error) {
-	w, err := readTaskWorkflowFacts(ctx, q, issue)
-	if err != nil {
-		return nil, err
-	}
+func (w *TaskWorkflow) deriveTaskWorkflow(ctx context.Context, q store.Queryer) error {
 	if w.Plan.TaskForm() {
-		if recordInclusions != nil {
-			if err := recordInclusions(w); err != nil {
-				return nil, err
-			}
-		}
 		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
-			return nil, err
+			return err
 		}
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
-			return nil, err
+			return err
 		}
 		w.applyNextChangeHold()
 	}
@@ -184,7 +193,7 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		w.deriveHeldTaskSlot(w.PlanCustody, held)
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
-	return w, nil
+	return nil
 }
 
 func (w *TaskWorkflow) deriveSelectedTaskStanding(ctx context.Context, q store.Queryer) error {

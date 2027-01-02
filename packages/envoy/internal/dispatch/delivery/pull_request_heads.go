@@ -119,8 +119,8 @@ const storeWindowClaim = `
 // Every write replaces the row's read time with its own: checked_at becomes the time of the read
 // the write carries, and none where it carries none. A row with none is unread, and the reconcile
 // reads it at its next pass, an open row and a merged one alike, whatever its issue
-// (StalePullRequestHeads); no pass reads a row a read has stamped. This is the one list of
-// what leaves a row unread, and every other passage cites this function:
+// (StalePullRequestHeads); a row a read has stamped is read again only for the offers listed there.
+// This is the one list of what leaves a row unread, and every other passage cites this function:
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
 //     attribution source (AttributionComplete above), a refresh whose commit list GitHub failed
@@ -440,6 +440,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	idsBefore, err := commitReadIdentityBefore(ctx, tx, head, stored)
 	if err != nil {
 		return headWritten{}, err
+	}
+	if head.CheckedAt != nil && head.State == "merged" {
+		if _, err := tx.Exec(ctx, oweImportedPullRead, head.Repo, head.Number); err != nil {
+			return headWritten{}, err
+		}
 	}
 	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {

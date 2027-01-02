@@ -18,9 +18,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	if !w.Plan.TaskForm() {
 		return w.readLegacyTaskPulls(ctx, q)
 	}
-	if err := w.readImportedReportPulls(ctx, q); err != nil {
-		return err
-	}
 	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
 		return err
 	}

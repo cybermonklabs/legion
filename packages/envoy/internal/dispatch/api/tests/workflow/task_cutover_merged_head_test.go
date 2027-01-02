@@ -11,11 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 // longerPullWork is finished work of an old workflow whose pull request got one more commit after the
@@ -33,10 +31,8 @@ func finishedWorkOfALongerPull(t *testing.T) longerPullWork {
 	head := strings.Repeat("a", 40)
 	rig := testserver.NewTaskWorkflowRig(t)
 	observe := startSignedPullIntake(t, rig)
-	rig.ServeRepositoryRead(repo)
 	w := longerPullWork{importedPullWork: finishedWorkNamingAPull(t, rig, "finished-worker", uuid.NewString(), ""),
 		status: new(atomic.Value), asked: new(atomic.Int32)}
-	w.Settler = apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(rig.Served), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	w.status.Store("behind")
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/compare/"+head+"..."+apitest.TaskWorkflowHead, func(out http.ResponseWriter, _ *http.Request) {
 		w.asked.Add(1)
@@ -59,11 +55,6 @@ func finishedWorkOfALongerPull(t *testing.T) longerPullWork {
 		})
 	}
 	return w
-}
-
-func (w longerPullWork) settle(t *testing.T) {
-	t.Helper()
-	settleRounds(t, w.Settler, w.Issue.Key)
 }
 
 func (w longerPullWork) owe(t *testing.T) {
@@ -200,11 +191,11 @@ func TestTheArchitectHearsOnceThatAMergedHeadLacksTheImportedReport(t *testing.T
 
 func TestDispatchStoresNoAnswerAboutAMergeThatCannotDeliverTheImportedWork(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, seed, action string }{
-		{name: "the pull request is open", action: "opened"},
-		{name: "the merge went to another branch than the default one", action: "closed",
+	for _, tc := range []struct{ name, seed, action, refusal string }{
+		{name: "the pull request is open", action: "opened", refusal: "CLOSE_PULL_REQUEST_OPEN"},
+		{name: "the merge went to another branch than the default one", action: "closed", refusal: "CLOSE_DELIVERY_MISSING",
 			seed: `update merge_window_repositories set default_branch = 'release' where repo = $1`},
-		{name: "the stored pull request has no GitHub IDs", action: "closed",
+		{name: "the stored pull request has no GitHub IDs", action: "closed", refusal: "CLOSE_DELIVERY_MISSING",
 			seed: `update pull_request_heads set pull_repository_id = null, pull_request_id = null where repo = $1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,7 +209,7 @@ func TestDispatchStoresNoAnswerAboutAMergeThatCannotDeliverTheImportedWork(t *te
 			w.owe(t)
 			w.settle(t)
 			w.requireAnswers(t, false, 0, 0)
-			w.staysOpen(t)
+			apitest.RequireRefused(t, w.Call(t, http.MethodPost, "/close", w.Daemon, w.closeBody(t)), http.StatusConflict, tc.refusal)
 		})
 	}
 }

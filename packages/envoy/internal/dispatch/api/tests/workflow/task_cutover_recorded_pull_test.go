@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -32,7 +34,9 @@ func finishedWorkNamingAPull(t *testing.T, rig testserver.TaskWorkflowRig, sessi
 	apitest.SeedExec(t, rig.Database, "record the protected base", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, signedPullBase)
-	w := importedPullWork{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()},
+	rig.ServeRepositoryRead(apitest.SettlementRepo)
+	w := importedPullWork{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
+		Settler: apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(rig.Served), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
 		attempt: uuid.NewString(), importID: uuid.NewString(), planID: uuid.NewString()}
 	w.body = map[string]any{
 		"import_id": w.importID, "team_run": w.Team,
@@ -57,6 +61,27 @@ func (w importedPullWork) importOnce(t *testing.T) {
 	apitest.CheckImportReceipt(t, w.Call(t, http.MethodPut, "/workflow/import", w.Daemon, w.body), w.importID, w.planID, 1)
 }
 
+func (w importedPullWork) settle(t *testing.T) {
+	t.Helper()
+	settleRounds(t, w.Settler, w.Issue.Key)
+}
+
+// reads returns the numbers of the pull requests that the background refresh reads next.
+func (w importedPullWork) reads(t *testing.T) []int {
+	t.Helper()
+	now := time.Now()
+	heads, err := delivery.StalePullRequestHeads(t.Context(), w.Database.Pool, 20, now, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers := make([]int, 0, len(heads))
+	for _, head := range heads {
+		numbers = append(numbers, head.Number)
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
 func (w importedPullWork) closeBody(t *testing.T) map[string]any {
 	t.Helper()
 	var revision int64
@@ -68,6 +93,7 @@ func (w importedPullWork) closeBody(t *testing.T) map[string]any {
 
 func (w importedPullWork) closesOnce(t *testing.T) {
 	t.Helper()
+	w.settle(t)
 	apitest.CheckImportReceipt(t, w.Call(t, http.MethodPut, "/workflow/import", w.Daemon, w.body), w.importID, w.planID, 0)
 	if got := apitest.TaskAttemptIn(t, w.Workflow(t), w.attempt); !got.Delivered {
 		t.Fatalf("the merged pull request does not deliver the imported work: %+v", got)
@@ -94,6 +120,7 @@ func (w importedPullWork) closesOnce(t *testing.T) {
 
 func (w importedPullWork) staysOpen(t *testing.T) {
 	t.Helper()
+	w.settle(t)
 	if got := apitest.TaskAttemptIn(t, w.Workflow(t), w.attempt); got.Delivered {
 		t.Fatalf("a pull request that the report does not name delivers the imported work: %+v", got)
 	}
@@ -106,7 +133,8 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 		name                                           string
 		openBefore, mergedBefore, adopted, renamed     bool
 		lateRepositoryID, otherRepository, otherNumber bool
-		withoutIDs, notDefaultBase                     bool
+		withoutIDs, notDefaultBase, twoPulls           bool
+		reportIDs, reportOtherID                       bool
 		branch, head                                   string
 		closes                                         bool
 	}{
@@ -122,6 +150,9 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 		{name: "another repository has the name", otherRepository: true},
 		{name: "the repository's ID was recorded after the import", openBefore: true, lateRepositoryID: true},
 		{name: "the webhooks carry no IDs", withoutIDs: true},
+		{name: "the repository has two pull requests with the number", openBefore: true, twoPulls: true},
+		{name: "the report holds the IDs of the pull request", openBefore: true, reportIDs: true, closes: true},
+		{name: "the report holds the ID of another pull request", openBefore: true, reportOtherID: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -167,6 +198,11 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 			if tc.withoutIDs {
 				repositoryID, pullID = 0, 0
 			}
+			if named := imported["report"].(map[string]any)["pull_request"].(map[string]any); tc.reportIDs {
+				named["repository_id"], named["pull_id"] = repositoryID, pullID
+			} else if tc.reportOtherID {
+				named["pull_id"] = pullID + 1
+			}
 			see := func(action string) {
 				t.Helper()
 				at = at.Add(time.Minute)
@@ -199,6 +235,11 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 				}
 				see("closed")
 			}
+			if tc.twoPulls {
+				apitest.SeedExec(t, rig.Database, "store a second pull request with the number in the repository", `
+					insert into pull_request_heads (repo, number, head_sha, state, pull_repository_id, pull_request_id)
+					values ('acme/former-name', $1, $2, 'closed', $3, $4)`, number, strings.Repeat("d", 40), repositoryID, pullID+1)
+			}
 			if !tc.closes {
 				w.staysOpen(t)
 				return
@@ -211,54 +252,137 @@ func TestImportedFinishedWorkClosesByThePullOfItsRecordedRepository(t *testing.T
 	}
 }
 
-func TestImportAsksForAMergedPullStoredWithoutIDs(t *testing.T) {
+func TestAnImportLetsDispatchReadAMergedPullWhoseRowLacksGitHubsFacts(t *testing.T) {
 	t.Parallel()
+	const withoutProof = `verified_head_repository = null, verified_repository_head_sha = null, verified_repository_event_at = null,
+		verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null`
+	for _, tc := range []struct{ name, repo, lacks string }{
+		{name: "no IDs", repo: apitest.SettlementRepo, lacks: "pull_repository_id = null, pull_request_id = null, " + withoutProof},
+		{name: "no proof of its repository, which has a new name", repo: "acme/renamed-settlement", lacks: withoutProof},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			observe := startSignedPullIntake(t, rig)
+			w := finishedWorkNamingAPull(t, rig, "finished-worker", uuid.NewString(), "")
+			const number = apitest.SettlementPull
+			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+			if tc.repo != apitest.SettlementRepo {
+				apitest.SeedExec(t, rig.Database, "record the protected base under the new name", `
+					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`, tc.repo, signedPullBase)
+			}
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+			branch := "legion/" + rig.Issue.Key
+			for pull, sha := range map[int]string{number: apitest.TaskWorkflowHead, number + 1: strings.Repeat("c", 40)} {
+				_, id := apitest.TestPullIDs(apitest.SettlementRepo, pull)
+				observe(tc.repo, pull, repositoryID, id, at, "closed", "Dispatch: "+rig.Issue.Key, func(head map[string]any) { head["ref"], head["sha"] = branch, sha })
+			}
+			apitest.SeedExec(t, rig.Database, "keep the merges as an older release stored them",
+				`update pull_request_heads set checked_at = now(), `+tc.lacks+` where repo = $1`, tc.repo)
+			if got := w.reads(t); len(got) != 0 {
+				t.Fatalf("Dispatch reads the pull requests %v before the import", got)
+			}
+			apitest.SeedExec(t, rig.Database, "refuse each write that leaves a pull request unread", `
+				create function refuse_unread() returns trigger language plpgsql as $$
+				begin
+					if new.checked_at is null then
+						raise exception 'the pull request cannot be left unread';
+					end if;
+					return new;
+				end $$;
+				create trigger refuse_unread before update on pull_request_heads for each row execute function refuse_unread()`)
+			w.importOnce(t)
+			w.staysOpen(t)
+			if got := w.reads(t); !slices.Equal(got, []int{number}) {
+				t.Fatalf("after the import Dispatch reads the pull requests %v, want only %d, which the report names", got, number)
+			}
+
+			rig.ServeRepositoryRead(tc.repo)
+			repository := map[string]any{"id": repositoryID, "full_name": tc.repo, "default_branch": "main"}
+			rig.Github.Answer(http.MethodGet, "/repos/"+tc.repo, func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, repository) })
+			pull := apitest.AfterMergePull(rig.Issue.Key, number, apitest.TaskWorkflowHead, branch, "main", apitest.TaskWorkflowHead, at.Format(time.RFC3339))
+			pull["updated_at"], pull["body"] = at.Format(time.RFC3339), "Dispatch: "+rig.Issue.Key
+			pull["base"].(map[string]any)["sha"] = signedPullBase
+			pull["base"].(map[string]any)["repo"], pull["head"].(map[string]any)["repo"] = repository, repository
+			path := fmt.Sprintf("/repos/%s/pulls/%d", tc.repo, number)
+			rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, pull) })
+			rig.Github.Answer(http.MethodGet, path+"/commits", func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, []any{}) })
+			deps := api.ServerDepsForTest(rig.Served)
+			later := time.Now().Add(2 * time.Minute)
+			if err := deps.Attributor.RefreshPullRequestHead(t.Context(), rig.Database.Pool, deps.GitHub, deps.Events, nil, tc.repo, number, later); err != nil {
+				t.Fatalf("read the merged pull request from GitHub: %v", err)
+			}
+			checkSignedPullHead(t, rig, tc.repo, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
+			w.closesOnce(t)
+			if got := w.reads(t); len(got) != 0 {
+				t.Fatalf("Dispatch reads the pull requests %v again after the repeated import", got)
+			}
+		})
+	}
+}
+
+func TestAnImportLeavesAnotherProjectsPullRequestAlone(t *testing.T) {
+	t.Parallel()
+	const project, repo, number = "OTHER", "acme/foreign-project", apitest.SettlementPull
 	rig := testserver.NewTaskWorkflowRig(t)
 	observe := startSignedPullIntake(t, rig)
 	w := finishedWorkNamingAPull(t, rig, "finished-worker", uuid.NewString(), "")
-	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
-	repositoryID, pullID := apitest.TestPullIDs(repo, number)
-	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
-	branch := "legion/" + rig.Issue.Key
-	for pull, sha := range map[int]string{number: apitest.TaskWorkflowHead, number + 1: strings.Repeat("c", 40)} {
-		_, id := apitest.TestPullIDs(repo, pull)
-		observe(repo, pull, repositoryID, id, at, "closed", "Dispatch: "+rig.Issue.Key, func(head map[string]any) { head["ref"], head["sha"] = branch, sha })
-	}
-	apitest.SeedExec(t, rig.Database, "keep the merges as a release without GitHub's IDs stored them", `
-		update pull_request_heads set checked_at = now(), pull_repository_id = null, pull_request_id = null,
-			verified_head_repository = null, verified_repository_head_sha = null, verified_repository_event_at = null,
+	apitest.WantStatus(t, "create the other project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
+		map[string]string{"key": project, "name": "Separate project"}, "alice"), http.StatusCreated)
+	foreign := apitest.CreatedIssue(t, "create an issue of the other project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": project, "title": "Foreign work", "force": true}, "alice"))
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	observe(apitest.SettlementRepo, number, repositoryID, pullID, time.Now().UTC().Add(-time.Hour), "closed", "Dispatch: "+rig.Issue.Key)
+	apitest.SeedExec(t, rig.Database, "keep a checked merge of the other project without IDs", `
+		update pull_request_heads set repo = $1, issue_key = $2, attribution_complete = true, checked_at = now(),
+			pull_repository_id = null, pull_request_id = null, verified_head_repository = null,
+			verified_repository_head_sha = null, verified_repository_event_at = null,
 			verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
-		where repo = $1`, repo)
-	unread := func() (pulls []int) {
+		where repo = $3 and number = $4`, repo, foreign.Key, apitest.SettlementRepo, number)
+	stored := func() (row string) {
 		t.Helper()
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from pull_request_heads
-			where repo = $1 and checked_at is null`, repo).Scan(&pulls); err != nil {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select to_jsonb(h)::text from pull_request_heads h
+			where repo = $1 and number = $2 and issue_key = $3`, repo, number, foreign.Key).Scan(&row); err != nil {
 			t.Fatal(err)
 		}
-		return pulls
+		return row
 	}
+	before := stored()
+	w.body["attempts"].([]map[string]any)[0]["report"].(map[string]any)["pull_request"].(map[string]any)["repository"] = repo
+	w.body["attempts"].([]map[string]any)[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)["repository"] = repo
 	w.importOnce(t)
 	w.staysOpen(t)
-	if got := unread(); len(got) != 1 || got[0] != number {
-		t.Fatalf("the import leaves the pull requests %v to read, want only %d, which its report names", got, number)
+	if after := stored(); after != before {
+		t.Fatalf("the import changed the other project's pull request from %s to %s", before, after)
 	}
+	if got := w.reads(t); len(got) != 0 {
+		t.Fatalf("the import makes Dispatch read the other project's pull requests %v", got)
+	}
+}
 
-	rig.ServeRepositoryRead(repo)
+func TestImportedWorkStaysOpenWhenItsMergedPullIsCreditedToNoIssue(t *testing.T) {
+	t.Parallel()
+	const repo, number, branch = apitest.SettlementRepo, apitest.SettlementPull, "feat/unrelated"
+	rig := testserver.NewTaskWorkflowRig(t)
+	observe := startSignedPullIntake(t, rig)
+	w := finishedWorkNamingAPull(t, rig, "finished-worker", uuid.NewString(), "")
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	observe(repo, number, repositoryID, pullID, at, "closed", "", func(head map[string]any) { head["ref"] = branch })
 	pull := apitest.AfterMergePull(rig.Issue.Key, number, apitest.TaskWorkflowHead, branch, "main", apitest.TaskWorkflowHead, at.Format(time.RFC3339))
-	pull["updated_at"], pull["body"] = at.Format(time.RFC3339), "Dispatch: "+rig.Issue.Key
+	pull["updated_at"], pull["body"], pull["title"] = at.Format(time.RFC3339), "", "Add widget support"
 	pull["base"].(map[string]any)["sha"] = signedPullBase
 	path := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
 	rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, pull) })
 	rig.Github.Answer(http.MethodGet, path+"/commits", func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, []any{}) })
 	deps := api.ServerDepsForTest(rig.Served)
 	if err := deps.Attributor.RefreshPullRequestHead(t.Context(), rig.Database.Pool, deps.GitHub, deps.Events, nil, repo, number, time.Now()); err != nil {
-		t.Fatalf("read the merged pull request from GitHub: %v", err)
+		t.Fatal(err)
 	}
-	checkSignedPullHead(t, rig, repo, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
-	w.closesOnce(t)
-	if got := unread(); len(got) != 0 {
-		t.Fatalf("the repeated import leaves the pull requests %v to read again", got)
-	}
+	checkSignedPullHead(t, rig, repo, number, repositoryID, pullID, "merged", "", true, false)
+	w.importOnce(t)
+	w.staysOpen(t)
 }
 
 func TestAnImportedMergerKeepsDispatchFromStartingASecondOne(t *testing.T) {

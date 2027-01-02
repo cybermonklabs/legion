@@ -288,6 +288,13 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		values ($1, $2::uuid, nullif($3, '')::uuid, $4::jsonb)`, w.Issue, answer.ID, answer.Plan, body); err != nil {
 		return answer, false, err
 	}
+	imported, err := readTaskWorkflowFacts(ctx, tx, w.Issue)
+	if err != nil {
+		return answer, false, err
+	}
+	if _, err := imported.recordImportedPulls(ctx, tx); err != nil {
+		return answer, false, err
+	}
 	return answer, true, nil
 }
 

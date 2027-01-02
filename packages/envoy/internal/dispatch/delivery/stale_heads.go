@@ -166,6 +166,11 @@ const PullRequestHeadBatch = 200
 // has taken the name, and each later answer would be refused too. The pass then settles the row
 // under the current rule, as after a 404 (settleRefusedAnswer).
 //
+// The rule half also offers, once after the issue's import, a merged row that an imported report
+// names while the report has no stored ids of it or the row has no proof of its repository. The
+// write of that read owes the issue a settle (upsertPullRequestHeadInTx). The minute after the
+// import covers a read that wrote the row while the import's transaction was open.
+//
 // Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
 // requests step reads it, with the fork's installation token (readPullRequestHead mints
 // read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
@@ -181,6 +186,25 @@ const refusedOpenPullWithoutIdentity = `(state = 'open' and issue_key is not nul
 	and attribution_rule = $1 and event_at is not null and facts_at is not null
 	and read_inputs_digest = '' and base_sha_head is not null and not base_sha_unordered
 	and (coalesce(pull_repository_id, 0) <= 0 or coalesce(pull_request_id, 0) <= 0))`
+
+const importedPullsToRead = `
+	from workflow_task_imports i
+	join issues on issues.key = i.issue_key and issues.closed_at is null
+	join workflow_run_reports r on r.issue_key = i.issue_key and r.state in ('accepted', 'applied')
+	join workflow_run_launches l on l.issue_key = r.issue_key and l.run_id = r.run_id and l.launch = r.launch
+	join pull_request_heads h on h.issue_key = i.issue_key
+		and h.number::text in (r.result_pull_request->>'number', l.placement->>'pull_request')` + store.PullRequestRepositoryProofJoins + `
+	where h.state = 'merged' and h.read_via is null
+	  and coalesce(h.checked_at, '-infinity') <= i.imported_at + interval '1 minute'
+	  and (coalesce(r.pull_request_id, 0) = 0 or (` + store.PullRequestRepositoryProof + `) is null)
+	  and exists (
+		select from project_repository_ids p
+		where p.project = issues.project_key and p.recorded_at <= i.imported_at
+		  and p.repository_id = coalesce(nullif(h.pull_repository_id, 0), p.repository_id))`
+
+const oweImportedPullRead = `
+	select check_states_owe(due.issue_key) from (
+		select distinct h.issue_key` + importedPullsToRead + ` and h.repo = $1 and h.number = $2) due`
 
 var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID + `,
 	unread as materialized (
@@ -221,6 +245,11 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		from pull_request_heads where read_via is null and attribution_rule >= $1
 		  and (task_base_refresh_after is null or task_base_refresh_after <= $3)
 		  and ` + taskPullBaseOwed + `
+		union all
+		select distinct h.repo, h.number, false, true, h.checked_at, false, 0::bigint, 0::bigint` + importedPullsToRead + `
+		  and h.checked_at is not null and h.attribution_rule >= $1
+		  and not (h.base_ref = '' and h.attribution_source = 'task_binding' and h.pull_repository_id > 0 and h.pull_request_id > 0)
+		  and not exists (select from proof_due where proof_due.repo = h.repo and proof_due.number = h.number)
 	), checked_companion as (
 		select repo, number from ordinary_due
 		order by retry_identity, task_base_due, merged, due_at, repo, number
@@ -248,7 +277,8 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 	select repo, number, task_base_due, proof_repository_id, proof_pull_id from offers
 	order by rejudged, retry_identity, proof_repository_id > 0, task_base_due, merged, due_at, repo, number`
 
-// RejudgedHeadsPerPass bounds reads for older attribution, missing inputs, missing or ambiguous bases, and missing repository proof.
+// RejudgedHeadsPerPass bounds reads for older attribution, missing inputs, missing or ambiguous bases, missing repository proof,
+// and the pull requests of imported reports.
 // The rest of the batch is available for unread rows.
 const RejudgedHeadsPerPass = 50
 

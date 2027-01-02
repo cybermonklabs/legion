@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,7 +61,6 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 	}
-	var unread []string
 	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, legionkit.ErrReportDaemon
@@ -89,10 +87,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, workflowstore.ErrPlanInput) {
 			return nil, false, core.Errorf(apicode.PlanInput, "%s", err)
 		}
-		if err != nil {
-			return answer, changed, err
-		}
-		if unread, err = workflowstore.ImportedPullsToRead(ctx, tx, workflow.Issue); err != nil || !changed {
+		if err != nil || !changed {
 			return answer, changed, err
 		}
 		if lock != nil {
@@ -112,12 +107,6 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
 		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
 	})
-	if len(unread) == 0 {
-		return
-	}
-	if err := s.Deps.Attributor.LeaveLinkedHeadsUnread(context.WithoutCancel(r.Context()), s.Deps.Store.Pool, unread); err != nil {
-		slog.Warn("dispatch: leave the merged pull requests of an import unread", "issue", r.PathValue("key"), "error", err)
-	}
 }
 
 func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, workflow *workflowstore.TaskWorkflow, dependencies issuekit.PlanDependencies) error {
