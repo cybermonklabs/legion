@@ -224,16 +224,15 @@ test.each([
   expect(says("Left")).toBe("");
 });
 
-function Plain({ onMark, startOn }: { onMark?: (row: string) => void; startOn?: string }) {
+function Plain(opens: { onMark?: (row: string) => void; startOn?: string }) {
   const [picked, setPicked] = useState("");
   const list = useListbox({
     id: "plain",
     labelOf: (option) => option,
     normalize: (words) => words.toLowerCase(),
-    onMark,
     onPick: setPicked,
     options: FRUIT,
-    startOn,
+    ...opens,
   });
   return (
     <div data-testid="panel" style={{ overflowY: "auto" }}>
@@ -296,7 +295,7 @@ test.each([
 ])("%s the panel scrolls until the marked row is in it", (_, told) => {
   rowsOf20((panel) => {
     const marks: string[] = [];
-    render(<Plain onMark={told ? (row) => marks.push(row) : undefined} />);
+    render(<Plain {...(told ? { onMark: (row: string) => marks.push(row) } : {})} />);
     const shown = WALK.map((key) => {
       press(key);
       return panel().scrollTop;

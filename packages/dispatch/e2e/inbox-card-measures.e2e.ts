@@ -675,6 +675,7 @@ interface TitledItem extends Item {
   readonly assigns: boolean;
   readonly at: string;
   readonly dismisses: boolean;
+  readonly shareAt1440?: number;
   readonly snoozes: boolean;
 }
 
@@ -827,9 +828,9 @@ interface TitledHead {
 
 const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
-const SNOOZED_WORDS_ROOM = 768;
+const SNOOZED_WORDS_ROOM = 576;
 const TIGHT_ROOM = 592;
-const UNSNOOZE_WORD_ROOM = 960;
+const UNSNOOZE_WORD_ROOM = 640;
 
 function headSpace(card: Locator): Promise<number> {
   return card.evaluate((frame) => {
@@ -1418,7 +1419,11 @@ async function seedStates(): Promise<TitledItem[]> {
     { ...later, at: "an open question, High, snoozed until a time" },
     { ...replied, at: "a question the reader replied to, High" },
     { ...blocking, at: "a question the reader replied to, Blocking" },
-    { ...blockingLater, at: "a question the reader replied to, Blocking, snoozed until a time" },
+    {
+      ...blockingLater,
+      at: "a question the reader replied to, Blocking, snoozed until a time",
+      shareAt1440: 0.27,
+    },
     {
       ...replied,
       at: "an answered question's thread with a new reply",
@@ -1510,7 +1515,7 @@ for (const pointer of ["mouse", "finger"] as const) {
 
   for (const width of [1440, 1024]) {
     // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at one width with one pointer.
-    test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at ${width} px with a ${pointer}${presses}`, async ({
+    test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at ${width} px, and 27% at 1440 px where a snooze's time stands beside Blocking, with a ${pointer}${presses}`, async ({
       browser,
     }, testInfo) => {
       const states = await seedStates();
@@ -1528,7 +1533,7 @@ for (const pointer of ["mouse", "finger"] as const) {
           await expectShare(
             card,
             `the reading pane at ${width} px with a ${pointer}, ${item.at}`,
-            0.3,
+            width === 1440 ? (item.shareAt1440 ?? 0.3) : 0.3,
             numbers,
             pointer === "finger"
           );

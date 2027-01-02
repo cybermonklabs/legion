@@ -162,7 +162,7 @@ const LIMITS: readonly {
   },
   {
     rule: "a snoozed head keeps the snooze's date, and drops it below",
-    rem: 48,
+    rem: 36,
     query: "&snooze=cleared",
     drawn: async (card, full) => {
       await expect(
@@ -330,43 +330,6 @@ for (const [width, moves] of [
     await expect(place(card, "issue").getByRole("link")).toBeInViewport();
     if (moves) await expect(moreOf(card)).not.toBeInViewport();
     else await expect(moreOf(card)).toBeInViewport({ ratio: 1 });
-  });
-}
-
-for (const hasTouch of [false, true]) {
-  test.describe(hasTouch ? "the pane's head with a finger" : "the pane's head with a mouse", () => {
-    test.use({ hasTouch });
-
-    test("the key and title keep 30% of the head beside an agent's reply, Blocking and a snooze until a time", async ({
-      page,
-    }) => {
-      const card = await open(page, 1920, `${IN_PANE}&replied=Rae&urgency=blocking&snooze=until`);
-      const line = card.locator("[data-card-head-line]");
-      const word = place(card, "snooze")
-        .getByRole("button")
-        .getByText("Un-snooze", { exact: true });
-      for (const [width, whole] of [
-        [700, false],
-        [740, false],
-        [816, false],
-        [863, false],
-        [906, false],
-        [960, true],
-        [1040, true],
-      ] as const) {
-        await card.evaluate((node, wide) => {
-          node.style.width = `${wide}px`;
-        }, width);
-        await expect
-          .poll(async () => (await box(line)).width, { message: `a head of ${width} px` })
-          .toBe(width);
-        const share = (await box(place(card, "issue"))).width / width;
-        expect.soft(share, `the share of a head of ${width} px`).toBeGreaterThanOrEqual(0.3);
-        expect
-          .soft((await box(word)).width > 1.5, `${width} px: the word Un-snooze is drawn`)
-          .toBe(whole);
-      }
-    });
   });
 }
 

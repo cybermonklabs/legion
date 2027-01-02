@@ -102,11 +102,7 @@ function SnoozePlace({
     leftWithFocus.current = false;
   }, [picks]);
   const words = (
-    <span
-      className={`max-md:sr-only ${until === null ? "@max-card-head-snooze-word/cardhead:sr-only" : "@max-card-head-unsnooze-word/cardhead:sr-only"}`}
-    >
-      {word}
-    </span>
+    <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">{word}</span>
   );
   return (
     <span className="relative inline-flex shrink-0 items-center" data-place="snooze" ref={place}>
