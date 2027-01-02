@@ -1172,15 +1172,16 @@ func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
 // and a person's move ends it. The owed pass's read keeps that difference, since the stop takes the move's stored event.
 func TestBacklogStopTheOwedPassReadKeepsTheVerificationThatTheControllerParks(t *testing.T) {
 	t.Parallel()
+	const key = "CAPTURE-978"
 	verifying := func(t *testing.T, rig *backlogStopRig) {
 		t.Helper()
-		if _, err := rig.w.pool.Exec(t.Context(), `update issues set phase = $2, status = 'testing', dispatch_status = 'testing' where key = $1`,
-			backlogStopRoot, string(phase.Verifying)); err != nil {
-			t.Fatalf("bring %s to verification: %v", backlogStopRoot, err)
-		}
+		putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: phase.Verifying,
+			Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "C", HandedOver: true, LastDispatchSeq: 20, Repo: "acme/widgets",
+			DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 		rig.client.mu.Lock()
 		defer rig.client.mu.Unlock()
-		rig.client.listed[0].Status = "testing"
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "testing",
+			Rank: "C", HandedOver: true, LastSeq: 20})
 	}
 	for _, tc := range []struct {
 		name  string
@@ -1195,17 +1196,17 @@ func TestBacklogStopTheOwedPassReadKeepsTheVerificationThatTheControllerParks(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", key, true, func(t *testing.T, rig *backlogStopRig) {
 				verifying(t, rig)
-				rig.receive(t, rig.client.moveWithStatusRole(t, backlogStopRoot, "status", tc.by, tc.role, backlogStopTo("backlog")))
+				rig.receive(t, rig.client.moveWithStatusRole(t, key, "status", tc.by, tc.role, backlogStopTo("backlog")))
 				rig.owedPass(t, "after the stop")
 			})
-			if want.Phase != tc.phase || want.Status != "backlog" || want.StoppedBy != backlogStopRoot || wantActor != tc.actor {
-				t.Fatalf("the delivered backlog leaves %s at %+v by %q, want it stopped in %s by %q", backlogStopRoot, want, wantActor, tc.phase, tc.actor)
+			if want.Phase != tc.phase || want.Status != "backlog" || want.StoppedBy != key || wantActor != tc.actor {
+				t.Fatalf("the delivered backlog leaves %s at %+v by %q, want it stopped in %s by %q", key, want, wantActor, tc.phase, tc.actor)
 			}
-			got, actor := backlogStopPath(t, "the owed pass's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+			got, actor := backlogStopPath(t, "the owed pass's read", key, true, func(t *testing.T, rig *backlogStopRig) {
 				verifying(t, rig)
-				rig.client.moveWithStatusRole(t, backlogStopRoot, "status", tc.by, tc.role, backlogStopTo("backlog"))
+				rig.client.moveWithStatusRole(t, key, "status", tc.by, tc.role, backlogStopTo("backlog"))
 				rig.owedPass(t, "that reads the stop")
 				rig.settle(t)
 				rig.owedPass(t, "after the stop")
@@ -1213,7 +1214,7 @@ func TestBacklogStopTheOwedPassReadKeepsTheVerificationThatTheControllerParks(t 
 			})
 			if got != want || actor != wantActor {
 				t.Fatalf("%s after the owed pass's read = %+v by %q, want it as the delivered event leaves it, %+v by %q",
-					backlogStopRoot, got, actor, want, wantActor)
+					key, got, actor, want, wantActor)
 			}
 		})
 	}
