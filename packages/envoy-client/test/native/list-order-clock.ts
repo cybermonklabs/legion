@@ -20,11 +20,7 @@ export class ListClock {
     this.#next = this.now + pause;
     this.#pauses = later;
   }
-  answered(): void {
-    this.#pauses = PAUSES;
-    this.#next = this.now;
-  }
-  reconnects(): void {
+  again(): void {
     this.#pauses = PAUSES;
     this.#next = this.now;
   }
