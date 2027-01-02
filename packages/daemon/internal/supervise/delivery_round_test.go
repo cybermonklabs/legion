@@ -108,46 +108,40 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 
 func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing.T) {
 	t.Parallel()
-	const stored = "Stored task. Preserve this reason and handoff."
+	const stored = "retained-task-marker"
 	const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
+	standard := workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance
 	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		role  claim.Role
-		retro RetroRun
-		want  []string
-		not   []string
+		name   string
+		at     phase.Phase
+		role   claim.Role
+		retro  RetroRun
+		launch *claim.TaskLaunch
+		want   string
 	}{
-		{"implementation", phase.Implementing, claim.RoleImplementer, 0, []string{"plan task thread", "declare_wait", "Fetch the task branch", "job link and failure line"}, []string{"neutral cleanup", "sign_off"}},
-		{"custom step", phase.Step, "package-worker", 0, []string{"plan task thread", "declare_wait", "Fetch the task branch"}, []string{"neutral cleanup", "sign_off"}},
-		{"test", phase.Testing, claim.RoleTester, 0, []string{"plan task thread", "neutral cleanup", "negative control"}, []string{"submit_review", "sign_off"}},
-		// F6 contract: review ops removed (INFRA-3570 review-ops-Removed changelog)
-		{"review", phase.Reviewing, claim.RoleReviewer, 0, []string{"plan task thread", "neutral cleanup", "gh api repos/<o>/<r>/pulls/<n>/reviews"}, []string{"sign_off"}},
-		{"retro beside the merge", "", claim.RoleImplementer, 3, []string{"plan task thread", "1,000"}, []string{"declare_wait", "Fetch the task branch", "sign_off"}},
-		{"operator task", "", claim.RoleImplementer, 0, nil, []string{"plan task thread", "declare_wait", "Fetch the task branch"}},
+		{name: "implementation", at: phase.Implementing, role: claim.RoleImplementer, want: standard},
+		{name: "custom step", at: phase.Step, role: "package-worker", want: standard},
+		{name: "retained test", at: phase.Testing, role: claim.RoleTester, want: standard + neutralCleanupGuidance},
+		{name: "retained review", at: phase.Reviewing, role: claim.RoleReviewer, want: standard + neutralCleanupGuidance},
+		{name: "launch-bound test", at: phase.Testing, role: claim.RoleTester,
+			launch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "test", Attempt: "attempt-1"}},
+		{name: "launch-bound review", at: phase.Reviewing, role: claim.RoleReviewer,
+			launch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "review", Attempt: "attempt-1"}},
+		{name: "retro beside the merge", role: claim.RoleImplementer, retro: 3, want: workerTaskGuidance},
+		{name: "operator task", role: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := Delivery{Task: stored, Phase: tc.at, RetroRun: tc.retro, PhaseAssignment: tc.at != ""}
-			if tc.role == claim.RoleReviewer {
-				d.Task += reviewround.RoundSentence(head)
+			d := Delivery{Task: stored, Phase: tc.at, RetroRun: tc.retro, PhaseAssignment: tc.at != "", TaskLaunch: tc.launch}
+			want := stored + tc.want
+			if tc.role == claim.RoleReviewer && tc.launch == nil {
+				round := reviewround.RoundSentence(head)
+				d.Task += round
 				d.RoundNamed = true
+				want += reviewround.Contract("", false) + round
 			}
 			got, _ := d.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false)
-			if !strings.HasPrefix(got, stored) {
-				t.Fatalf("lost the stored task: %q", got)
-			}
-			for _, want := range tc.want {
-				if strings.Count(got, want) != 1 {
-					t.Errorf("expected one occurrence of %q: %s", want, got)
-				}
-			}
-			for _, not := range tc.not {
-				if strings.Contains(got, not) {
-					t.Errorf("instruction for another step, %q: %s", not, got)
-				}
-			}
-			if tc.role == claim.RoleReviewer && !strings.HasSuffix(got, reviewround.RoundSentence(head)) {
-				t.Errorf("review task lost its final recorded range: %s", got)
+			if got != want {
+				t.Fatalf("sent %q, want %q", got, want)
 			}
 		})
 	}

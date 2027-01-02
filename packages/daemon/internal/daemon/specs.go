@@ -211,7 +211,6 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	if err != nil {
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
-	// A start that carries no task keeps the program that the last start of this role had.
 	s.serveByCommand(c, c.SessionRun.ServesAs, &resolved)
 	return resolved, nil
 }
@@ -378,7 +377,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	if attests {
-		addressing += " Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. If you rerun a check solely for cleanup, keep the tested revision. Return behavior changes or uncertain or disputed edits to the implementer."
+		addressing += " Run the applicable manual checks at the assigned revision where “Manual checks” assigns them to you. Do not pass work you wrote. For text-only cleanup that leaves behavior unchanged, get an independent subagent review of the edit before approval. Keep the tested revision when checking only whether the edit is neutral. When Dispatch selects the cleanup commit, follow “Manual checks” at that commit. Return behavior changes or uncertain or disputed edits to the implementer."
 	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))

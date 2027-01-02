@@ -68,18 +68,8 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 			if !hasBody || !hasEnding {
 				t.Fatalf("the reviewer is sent %q, want the unchanged body %q followed by guidance and ending in %q", prompt, tc.body, ending)
 			}
-			headings := []string{"Task decisions.", "Working copy.", "Handoff.", "Wait.", "First commit.", "CI retry.", "Verify neutral cleanup."}
-			text, separated := strings.CutPrefix(guidance, "\n\n")
-			sections := strings.Split(text, "\n\n")
-			if !separated || len(sections) != len(headings) || strings.Contains(guidance, reviewround.CommitLabel+": ") ||
-				!strings.HasSuffix(guidance, "decides which results still apply.") {
-				t.Fatalf("between the task and the review contract, got %q, want only the review phase guidance", guidance)
-			}
-			for i, heading := range headings {
-				body, found := strings.CutPrefix(sections[i], "**"+heading+"** ")
-				if !found || strings.TrimSpace(body) == "" {
-					t.Fatalf("guidance section %d is %q, want instructions under %q", i+1, sections[i], heading)
-				}
+			if want := (supervise.Delivery{PhaseAssignment: true, Phase: phase.Reviewing}).StepGuidance(); guidance != want {
+				t.Fatalf("between the task and the review contract, got %q, want %q", guidance, want)
 			}
 			if stored.Task != task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
