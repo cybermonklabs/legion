@@ -40,6 +40,8 @@ import (
 // typed handler returned as its error, which Huma writes itself, so that the server keeps the same
 // record of it as of one that its own writers write. LeaveOut takes members out of an answer at a
 // past time, for the function LeaveOut.
+//
+// Owner is what the request works on, and nil where the operation's policy states no owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -57,6 +59,7 @@ type Request struct {
 	Problem     func(ctx context.Context, operation string, err error) *Problem
 	Refused     func(refusal *Problem)
 	LeaveOut    func(members ...string)
+	Owner       *DecidedOwner
 
 	writer http.ResponseWriter
 }

@@ -52,10 +52,12 @@ const RefusalProblem RefusalForm = 1
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
 // the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
 // answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask.
+// more of an issue or an ask. Varies are the keys of such a query whose value the judge chooses: each
+// stands there once, with a value, beside one of Queries.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
+	Varies  []string
 }
 
 // KeptAnswer says what the kept success of a keyed write names, where the write's path names no row of
@@ -113,6 +115,7 @@ type Policy struct {
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
 	SessionPath             string
+	Owner                   OwnerKeys
 	DocumentOwner           DocumentOwnerKind
 	IDs                     *IDRoute
 	HidesRow                func(id string) error
@@ -303,6 +306,7 @@ const (
 	ScopeSession       WriteScope = "session"
 	ScopeDeployment    WriteScope = "deployment"
 	ScopeProjectInBody WriteScope = "project-in-body"
+	ScopeOwner         WriteScope = "owner"
 	ScopeNoWrite       WriteScope = "no-write"
 )
 
@@ -460,6 +464,7 @@ const (
 	SightOwn
 	SightDeployment
 	SightProjectSettings
+	SightOwner
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -480,6 +485,8 @@ func (class SightClass) String() string {
 		return "sightDeployment"
 	case SightProjectSettings:
 		return "sightProjectSettings"
+	case SightOwner:
+		return "sightOwner"
 	}
 	return "sightUnset"
 }

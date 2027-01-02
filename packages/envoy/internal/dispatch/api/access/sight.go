@@ -54,7 +54,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 	switch route.Sight {
 	case routing.SightOwn, routing.SightDeployment:
 		return next
-	case routing.SightFiltered:
+	case routing.SightFiltered, routing.SightOwner:
 		return s.carryViewer(next)
 	case routing.SightUntilPrivate, routing.SightOpenOnly:
 		message, _ := SightClassMessage(route)

@@ -110,7 +110,7 @@ func TestTodaysDecoderFillsAnEmbeddedQuery(t *testing.T) {
 	server, _ := decoded(t, http.MethodGet, "/things", func(_ context.Context, in *decodedListInput) (*decodedOutput, error) {
 		return &decodedOutput{map[string]any{
 			"limit": in.Limit, "offset": in.Offset, "project": in.Project, "include": in.Include,
-			"owner": in.Owner.Value, "owned": in.Owner.Set, "least": in.Least, "trees": in.Header("Dispatch-Trees"),
+			"owner": in.DecodedFilters.Owner.Value, "owned": in.DecodedFilters.Owner.Set, "least": in.Least, "trees": in.Header("Dispatch-Trees"),
 		}}, nil
 	})
 	for _, test := range []struct{ query, want string }{

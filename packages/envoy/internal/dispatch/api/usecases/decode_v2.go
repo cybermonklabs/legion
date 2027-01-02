@@ -161,6 +161,23 @@ func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.Handler
 	}
 }
 
+// QueryReaderOf reads the query of a request to route as the route's handler gets it: as its decoder
+// reads it, or as it was sent where the decoder reads no request of the route.
+func QueryReaderOf(route core.ApiRoute) func(*http.Request) (url.Values, error) {
+	if !route.Decoded() {
+		return func(r *http.Request) (url.Values, error) { return url.ParseQuery(r.URL.RawQuery) }
+	}
+	decoder := MustV2Decoder(route)
+	return func(r *http.Request) (url.Values, error) {
+		read, err := decoder.ReadQuery(r)
+		if err != nil {
+			return nil, err
+		}
+		decoded, _ := core.DecodedV2(read)
+		return decoded.Values, nil
+	}
+}
+
 func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	if decoder.BodyKind != routing.BodyUpload {
 		return handler
