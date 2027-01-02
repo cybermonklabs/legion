@@ -37,7 +37,8 @@ export function codeFenceEnd(lines: readonly string[], start: number): number | 
   const opening = CODE_FENCE.exec(lines[start]);
   if (opening === null) return undefined;
   const [, quotePrefix, marker = "", fence] = opening;
-  const prefix = quotePrefix + " ".repeat(marker.startsWith("[^") ? FOOTNOTE_INDENT : marker.length);
+  const prefix =
+    quotePrefix + " ".repeat(marker.startsWith("[^") ? FOOTNOTE_INDENT : marker.length);
   const closing = new RegExp(`^ {0,3}${fence[0] === "`" ? "`" : "~"}{${fence.length},}[ \\t]*$`);
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i];
