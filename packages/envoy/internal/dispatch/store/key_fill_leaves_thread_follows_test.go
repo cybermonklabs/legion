@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -175,10 +176,7 @@ func TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	earlier := cloneRowSecurityClasses(RowSecurityClasses)
-	table := earlier[threadFollows]
-	table.Leaving = ""
-	earlier[threadFollows] = table
+	earlier := leftThrough(RowSecurityClasses, strconv.Itoa(threadFollowsLeavesVersion-1))
 	fills := slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return fill.table != threadFollows })
 	if len(fills) != 1 {
 		t.Fatalf("the key fill of the release before has %d steps for %s, want one", len(fills), threadFollows)

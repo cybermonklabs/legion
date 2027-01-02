@@ -51,7 +51,7 @@ artifact_versions text | each saved version of a document or a file, with who wr
 artifacts node | the documents and files: name, kind, and the issue, project or session that they belong to
 ask_block_refs link | the links that each part of a question contains, and since when: its words, an option or its answer | until one index holds the links of every text, then INFRA-10504 deletes it
 ask_block_state duty | which text of a question its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
-ask_block_texts text | the full text of each part of a question at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+ask_block_texts text | the full text of each part of a question at each revision that changed it | until text_editions answers, then INFRA-10504 deletes it | into text_editions
 ask_blocks text | the parts of a question: its words, each option and its answer, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 ask_followers link | the sessions that follow a question | until every reader takes them from graph_tuples, then INFRA-10253 deletes it | into graph_tuples
 ask_rewrites text | the newest rewriting of each question by the model: the words before, and how it went
@@ -104,7 +104,7 @@ ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitH
 comment_acceptances judgement | that a session took a comment, so that no second one takes it | until a unique index on comment_deliveries says it, then INFRA-10505 deletes it | into comment_deliveries | nearest comment_deliveries: that index is not built yet
 comment_block_refs link | the links that each block of a comment contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
-comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+comment_block_texts text | the full text of each block of a comment at each revision that changed it | until text_editions answers, then INFRA-10504 deletes it | into text_editions
 comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
@@ -371,7 +371,7 @@ question_version_revisions duty | a number for each version of a document that r
 reference_excerpt_backoff duty | the documents whose quoted lines could not be made, and when to try again
 reference_excerpt_freshness duty | the version of a document that its quoted lines at other items show
 reference_excerpt_owed duty | the documents whose quoted lines at other items have to be made again
-refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
+refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until text_links answers, then INFRA-10504 deletes it
 refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules
@@ -447,6 +447,8 @@ suggestion_outcome_cursor duty | how far in the event log it is judged whether a
 table_copies duty | how far each one-time copy from an old table into a new one is, and whether both were equal at its end | nearest key_fills: each row there is a step of the key fill, so a copy there would keep that fill open
 table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person
 task_progress_owed duty | the issues whose count of done tasks has to be made again
+text_editions text | each wording that a comment or a question has had, when and by whom it was replaced, and where its parts stand in its words | replaces comment_block_texts
+text_links link | the links that the text of a document, a comment or a question contains, the block that holds each, and since when | replaces refs
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples

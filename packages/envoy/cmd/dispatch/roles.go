@@ -86,6 +86,8 @@ const (
 	jobBlockIndexReconciliation
 	jobObjectNodes
 	jobRefsFormsReconciliation
+	jobTextLinksCopy
+	jobTextEditionsCopy
 	jobIssueAskRepair
 	jobGitHubReadsCopy
 	jobWebhookRedelivery
@@ -193,6 +195,8 @@ var jobs = [...]struct {
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease, docs.MovedPostsLease}},
 	jobObjectNodes:                    {"object nodes", workerRole, []string{"object nodes"}, []string{docs.ObjectNodesLease}},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
+	jobTextLinksCopy:                  {"text links copy", workerRole, nil, nil},
+	jobTextEditionsCopy:               {"text editions copy", workerRole, nil, nil},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},

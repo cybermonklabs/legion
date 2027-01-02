@@ -120,6 +120,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/architecture/notes",
