@@ -1,0 +1,38 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"testing"
+)
+
+const mostNewTargets = 1_900 * 12
+
+// Scratch of the tester of INFRA-7364: the first index of a new document, whose links all name targets that refs does not
+// hold yet, so its last batch writes them all. Production's largest document has about 11,000 links.
+func init() {
+	lockRows = append(lockRows, lockRow{name: "N", probe: true, cites: mostNewTargets, run: (*lockHolds).newDocumentsOfLinks})
+}
+
+func (h *lockHolds) newDocumentsOfLinks(t *testing.T, run int) {
+	for _, made := range []struct {
+		what           string
+		links, targets int
+	}{
+		{"11,400 links to 1,000 issues", 6, 1_000},
+		{"11,400 links, each to its own issue", 6, mostNewTargets},
+		{"22,800 links to 1,000 issues", 12, 1_000},
+		{"22,800 links, each to its own issue", 12, mostNewTargets},
+	} {
+		text := paragraphs(1_900, func(index int) string {
+			line := fmt.Sprintf("New-%05d", index)
+			for link := range made.links {
+				line += fmt.Sprintf(" CORE-%d", firstCitedIssue+(index*made.links+link)%made.targets)
+			}
+			return line
+		})
+		document := h.written(t, h.service, fmt.Sprintf("new-%d-%d-%d", made.links, made.targets, run), text)
+		h.passAlone(t, h.service, lockMeasurement{row: "N", run: run, what: "a new document of 1,900 paragraphs, " + made.what, limit: lockHoldLimit}, document)
+	}
+}
