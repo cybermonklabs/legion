@@ -48,8 +48,11 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	})
 	takeRefusalPlanGrant(r, client)
 	s := newPlanRefusals(r, client, &reads)
-	if empty := s.state(t); empty.selected() || len(empty.starts) != 0 || empty.records != 0 {
-		t.Fatalf("the issue already holds a selected plan, a task start or a plan record: %s", empty)
+	testwait.Eventually(t, "the daemon to start the planner of the generated default plan", func() bool {
+		return taskRoleRuntimeStarts(r, claim.RolePlanner) == 1
+	})
+	if empty := s.state(t); empty.selected() || !maps.Equal(empty.starts, map[claim.Role]int{claim.RolePlanner: 1}) || empty.records != 0 {
+		t.Fatalf("the issue already holds a selected plan, a task start besides the default planner or a plan record: %s", empty)
 	}
 
 	work := refusalTask{id: "work", role: "implementer", agent: "writer", merges: "false", workspace: "worktree"}
@@ -151,8 +154,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 		t.FailNow()
 	}
 	takeAttestationTask(r, client, "extra", claim.RoleImplementer, base, 0)
-	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RoleImplementer: 2}) {
-		t.Fatalf("after the refusals the daemon started %v, want the running work and the added implementation alone", started)
+	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RolePlanner: 1, claim.RoleImplementer: 2}) {
+		t.Fatalf("after the refusals the daemon started %v, want the default planner, the running work and the added implementation alone", started)
 	}
 
 	s.refuse(t, "dropping the last check of running work", []refusalTask{work, needsOnly, extra, secondReview}, uncheckedCause("work"))
@@ -168,7 +171,7 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 		{id: "u", role: "planner", needs: []string{"ma"}},
 		{id: "t", role: "reviewer", needs: []string{"a", "u"}, attests: []string{"a"}}},
 		"cycle of task dependencies through merge delivery: u (ready) needs ma (delivered) needs t (ready) needs u (ready)")
-	s.refuse(t, "two checks that wait on each other's delivery", []refusalTask{work, review, extra, secondReview,
+	s.refuse(t, "two checks that wait on the delivery of each other", []refusalTask{work, review, extra, secondReview,
 		producerA, mergeA, {id: "ua", role: "planner", needs: []string{"ma"}}, {id: "ta", role: "reviewer", needs: []string{"ub"}, attests: []string{"a"}},
 		producerB, mergeB, {id: "ub", role: "planner", needs: []string{"mb"}}, {id: "tb", role: "reviewer", needs: []string{"ua"}, attests: []string{"b"}}},
 		"cycle of task dependencies through merge delivery: ua (ready) needs ma (delivered) needs ta (ready) needs ub (ready) needs mb (delivered) needs tb (ready) needs ua (ready)")
@@ -232,8 +235,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	running.worker.endTurn()
 	contextReview := takeAttestationTask(r, client, "review", claim.RoleReviewer, "", 0, pull)
 	requireAttestationInputs(t, readTypedPlan(t, client, r.key), contextReview.start.Run, []dispatch.WorkflowInput{{Attempt: receipt.Run}})
-	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RoleImplementer: 2, claim.RoleReviewer: 1}) {
-		t.Fatalf("after the report the daemon started %v, want the two implementations and the context reviewer alone", started)
+	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RolePlanner: 1, claim.RoleImplementer: 2, claim.RoleReviewer: 1}) {
+		t.Fatalf("after the report the daemon started %v, want the default planner, the two implementations and the context reviewer alone", started)
 	}
 	s.refuse(t, "dropping the last check of reported work", []refusalTask{work, needsOnly, extra, secondReview}, uncheckedCause("work"))
 	t.Run("the reported work keeps its receipt and pull request", func(t *testing.T) {
