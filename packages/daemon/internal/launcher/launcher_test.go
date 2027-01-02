@@ -2249,7 +2249,7 @@ func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ompsessions.Endpoint{SocketDir: dir, Database: testDatabase.Name, User: testDatabase.User}.AgentURL()
+	want := ompsessions.Endpoint{SocketDir: dir, Database: testDatabase.Name, User: testDatabase.User}.URL()
 	if string(body) != want {
 		t.Fatalf("the connection file holds %q, want %q", body, want)
 	}

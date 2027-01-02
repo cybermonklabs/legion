@@ -6,8 +6,6 @@
 ["TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter"]	300
 ["TestATransactionUsesAtMostFourServerConnections"]	300
 ["TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection"]	300
-["TestAgentURLNamesTheSocketAndSurvivesARoundTrip"]	300
-["TestClientURLNamesTheSocketsDirectoryAndSurvivesARoundTrip"]	300
 ["TestConnectNamesTheFileOrTheAddressAndNeverThePassword"]	300
 ["TestConnectURLUsesDescribeExec"]	300
 ["TestDescribeFileLimitsTheHeadRead"]	300
@@ -27,7 +25,6 @@
 ["TestOpeningMetadataRefusalSendsNoSQL"]	300
 ["TestOpeningSelectionFollowsAReopenedConnection"]	300
 ["TestOpeningVersionParserRefusesWhatItCannotRead"]	300
-["TestPgxReadsClientURLBackToTheSocketsDirectory"]	300
 ["TestReadDSNNamesNoPath"]	300
 ["TestReadDSNRefusesAURLWhosePasswordSpills"]	300
 ["TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert"]	300

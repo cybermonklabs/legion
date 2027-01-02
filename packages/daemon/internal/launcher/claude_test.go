@@ -442,7 +442,7 @@ func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
 	}
 	c := claudeRigOn(t, g, file)
 	command := c.command(1, "exec sleep 600", false)
-	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+filepath.Join(g.generationDir(1), ompsessions.DSNFileName))
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+roleOnlyDSNFile(t, database))
 	if got := c.start(command); !got.OK {
 		t.Fatalf("start = %#v", got)
 	}

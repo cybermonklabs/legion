@@ -185,7 +185,7 @@ func inTheDatabase(t *testing.T, url func(dsn string) string) (*ohmypi.OhMyPi, f
 	sessions := ""
 	if url != nil {
 		sessions, file = url(dsn), filepath.Join(t.TempDir(), ompsessions.DSNFileName)
-		role := ompsessions.Endpoint{SocketDir: "/var/run/legion/private/generation-1", Database: "sessions", User: "legion"}.AgentURL()
+		role := ompsessions.Endpoint{SocketDir: "/var/run/legion/private/generation-1", Database: "sessions", User: "legion"}.URL()
 		if err := os.WriteFile(file, []byte(role), 0o600); err != nil {
 			t.Fatal(err)
 		}

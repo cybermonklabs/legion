@@ -52,7 +52,7 @@ func TestRDSSessionProxyAdmitsOnlyItsPeerAndRelaysSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer proxy.Close()
-	conn, err := pgconn.Connect(ctx, endpoint.ClientURL())
+	conn, err := pgconn.Connect(ctx, endpoint.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestRDSSessionProxyAdmitsOnlyItsPeerAndRelaysSQL(t *testing.T) {
 	}
 	wrong := endpoint
 	wrong.User = "another_writer"
-	if other, err := pgconn.Connect(ctx, wrong.ClientURL()); err == nil {
+	if other, err := pgconn.Connect(ctx, wrong.URL()); err == nil {
 		_ = other.Close(ctx)
 		t.Fatal("the proxy admitted a startup naming another database user")
 	}
@@ -113,7 +113,7 @@ func TestRDSSessionProxyAdmitsOnlyItsPeerAndRelaysSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(ctx, executable, "-test.run=^TestRDSProxyPeerHelper$", "-test.v")
-	child.Env = append(os.Environ(), rdsProxyPeerDSN+"="+endpoint.ClientURL(), "TEST_TOTAL_SHARDS=")
+	child.Env = append(os.Environ(), rdsProxyPeerDSN+"="+endpoint.URL(), "TEST_TOTAL_SHARDS=")
 	if out, err := child.CombinedOutput(); err != nil || !strings.Contains(string(out), "observed the peer refusal") {
 		t.Fatalf("the child did not observe a refusal: %v\n%s", err, out)
 	}
