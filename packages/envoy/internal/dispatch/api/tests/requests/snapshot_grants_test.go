@@ -237,6 +237,32 @@ func TestAListOfQuestionsNamesTheHolderOfARouteByTheGrantsOfItsOwnSnapshot(t *te
 	}
 }
 
+// An API v2 list of an issue's questions reads once what its caller sees: the list and the source of each
+// priority go by that one reading.
+func TestAListOfQuestionsNamesTheSourceOfAPriorityByItsOwnReading(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the priority", nil)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Inherits the priority", nil)
+	askTheReader(t, rig, issue)
+	apitest.SeedExec(t, rig.Database, "a priority from a parent in "+apitest.PrivateTestProject,
+		`update issues set priority = case key when $1 then 1 end, parent_key = case key when $2 then $1 end where key in ($1, $2)`, parent, issue)
+	path := "/api/v2/issues/" + issue + "/asks"
+	source := `"priority_from":"` + parent + `"`
+	if before := readAsTheReader(t, rig, path); !strings.Contains(before, source) {
+		t.Fatalf("control: %s as %s, who reads %s: %s, want %s", path, apitest.SnapshotReader, apitest.PrivateTestProject, before, source)
+	}
+	hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+	hook.Armed.Store(true)
+	answer := readAsTheReader(t, rig, path)
+	if !hook.Ran.Load() || strings.Contains(answer, parent) || !strings.Contains(answer, `"resolved_priority":1`) {
+		t.Errorf("%s as %s, without %s in the list's own reading (taken: %t): %s, want priority 1 and no source %s",
+			path, apitest.SnapshotReader, apitest.PrivateTestProject, hook.Ran.Load(), answer, parent)
+	}
+}
+
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
 // binding in: the reader loses the project between the sight gate's read of what it sees and that
 // snapshot, and the binding written after is not answered; the project answers as one that does
