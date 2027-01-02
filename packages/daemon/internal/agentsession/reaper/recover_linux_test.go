@@ -22,6 +22,7 @@ func TestReconnectingClientRecoversEveryAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.TrustReadOnlyUnmapped()
 	go s.Serve()
 
 	first, err := Dial(socket, 7)
@@ -89,6 +90,7 @@ func TestRecoveredAttemptsKeepTheirRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.TrustReadOnlyUnmapped()
 	go s.Serve()
 	first, err := Dial(socket, 7)
 	if err != nil {
