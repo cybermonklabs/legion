@@ -2506,6 +2506,8 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   The started server then walks every table again, unless `paused` is true or `watched_until` has passed in `key_fill_control`.
+  If this version's migrations have run on the database, start this version or a later one first after the reset: it ends the row of each dropped table before its first step.
+  An earlier release that starts first tries the dropped `project_role_holder_marks`, and its fill stops.
 
 - Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
   name the build claims for itself: the stamped commit; in a build
