@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -63,10 +64,12 @@ func TestLineLeave(t *testing.T) {
 		{name: "stoppedbeside", stands: "stoppedbeside"},
 		{name: "returnwaits", stands: "returnwaits"},
 		{name: "passedwaits", stands: "passedwaits"},
+		{name: "inputreturned", stands: "inputreturned"},
 		{name: "signedwaits", stands: "signedwaits", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
+		{name: "stoppedmerged", stands: "stoppedmerged", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -100,7 +103,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	var two *tasksRig
 	var r *ownerStepsRig
-	if stands == "twotasks" || stands == "stoppedbeside" || stands == "returnwaits" || stands == "passedwaits" {
+	if stands == "twotasks" || stands == "stoppedbeside" || slices.Contains([]string{"returnwaits", "passedwaits", "inputreturned"}, stands) {
 		two = newTasksPodRig(t, &proof, false)
 		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
 		two.boot()
@@ -124,6 +127,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "returnwaits" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer:k reviewer:ar", "b": "implementer:k reviewer:br", "c": "tester"}}
+		}
+		if stands == "inputreturned" {
+			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
+				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -225,6 +232,24 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if !waits {
 			t.Fatalf("the second task passed its last check and does not wait for a check of the first task's later commit: %+v", two.taskRows())
 		}
+	case "inputreturned":
+		starts := two.takeStarts("a", "b")
+		for _, id := range []string{"a", "b"} {
+			step, _ := taskStepOf(starts[id].prompt)
+			two.workStep(starts[id].agent, step)
+		}
+		tester, tested := two.nextStep("the tester of the last task")
+		failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: two.repo.Head(t, tested.branch), Verdict: "fail", FailedTasks: []string{"a"}}
+		failed.Report = two.report(tester.session, "test")
+		if status, body := r.complete(tester, failed); status != http.StatusOK {
+			t.Fatalf("the failed report of the last task = %d %s", status, body)
+		}
+		tester.endTurn()
+		two.assertAttestationReturn()
+		last, _ = two.nextStep("the returned first task")
+		last.endTurn()
+		two.assertAttestationReturn()
+		fmt.Printf("OLD %s the tasks stand at %+v\n", name, two.taskRows())
 	case "signedwaits":
 		for i, step := range steps[:len(steps)-1] {
 			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
@@ -243,6 +268,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 			return waits == string(record.StepWaitAttestation)
 		})
+	case "stoppedmerged":
+		for i, step := range steps[:len(steps)-1] {
+			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
+		}
+		last = r.worker(claim.RoleArchitect)
+		stopTask(t, r, last, "a")
+		stoppedMerged(r, name)
 	case "step", "stopped":
 		r.runStep("implementer", answerPass, phase.Testing)
 		last = idle(claim.RoleTester)
@@ -473,4 +505,47 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			identity.Migration, identity.Total, len(identity.Rows), identity.File, identity.Bytes, identity.SHA256)
 	}
 	fmt.Printf("OLD %s LEFT %d runs, %d live agents\n", name, len(facts.Runs), len(facts.Live))
+}
+
+func stoppedMerged(r *ownerStepsRig, name string) {
+	r.t.Helper()
+	read := func(query string, args ...any) []string {
+		rows, err := r.st.Pool().Query(context.Background(), query, args...)
+		if err != nil {
+			r.t.Fatalf("run %q: %v", query, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			r.t.Fatalf("read %q: %v", query, err)
+		}
+		return lines
+	}
+	task := func() []string {
+		return read(`select task || ' ' || state || ' at ' || position from plan_tasks where issue = $1 order by task`, r.key)
+	}
+	testwait.WithinPolling(r.t, 45*time.Second, 100*time.Millisecond, "the only task to stop at its acceptance", func() bool {
+		return slices.Equal(task(), []string{"a stopped at 4"})
+	})
+	before := task()
+	r.github.merged(r.number)
+	r.github.mu.Lock()
+	r.github.find(r.number).mergeSHA = lineMergeCommit
+	r.github.mu.Unlock()
+	payload, err := json.Marshal(map[string]string{
+		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(r.number), "merged": "true",
+		"merge_commit_sha": lineMergeCommit, "head_sha": stepRecordsHead, "base_ref": "main", "head_ref": claim.IssueBranch(r.key), "head_repo": liveRepo,
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), r.number), "github", fmt.Sprintf("pr-%d-merged", r.number), string(payload))
+	testwait.WithinPolling(r.t, 45*time.Second, 100*time.Millisecond, "the old daemon to read the merge beside the stopped task", func() bool {
+		return slices.Equal(read(`select state || ' ' || coalesce(merge_sha, '') from pull_requests where issue = $1`, r.key), []string{"merged " + lineMergeCommit})
+	})
+	time.Sleep(20 * time.Second)
+	fmt.Printf("OLD %s the task before the merge %q, after it %q; issue %q; runs %q; checks %q\n", name, before, task(),
+		read(`select phase || ' ' || status || ' held from ' || coalesce(held_from, '-') || ' reason ' || coalesce(nullif(hold_reason, ''), '-') from issues where key = $1`, r.key),
+		read(`select kind || ' ' || coalesce(role, '') || ' ' || run from step_starts where issue = $1 order by started_at`, r.key),
+		read(`select merge_sha || ' closed ' || (closed_at is not null) from production_checks where issue = $1`, r.key))
 }
