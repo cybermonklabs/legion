@@ -9,8 +9,8 @@ the `leanlink` build of the Go tests links (`link.go` in this directory):
 * `.lake/build/cgo/include/lean`: the toolchain's C headers;
 * `.lake/build/cgo/lib*.a`: copies of the library archives of `Policy`, `LeanWire` and
   `CipherBytes` and of the toolchain's static runtime (`libInit`, `libleanrt`, `libc++`,
-  `libc++abi`, `libunwind`, `libgmp`, `libuv`), which `link.go` names in one linker group.
-  They are archives, not a linker script, since go 1.27 refuses a script in `#cgo LDFLAGS`.
+  `libc++abi`, `libunwind`, `libgmp`, `libuv`), which the models runner names in one linker
+  group in `CGO_LDFLAGS`. go 1.27 refuses a linker script, and `libc++.a`, in `#cgo LDFLAGS`.
   `libunwind` is there because the Zig C compiler of CI's Bazel tests links no unwinder.
 
 The copy imports `Init` alone, so neither `libLean` nor `libleancpp` is linked.

@@ -4,18 +4,10 @@ package lean
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-#cgo LDFLAGS: -Wl,--start-group
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libairlock_Airlock.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libairlock_LeanWire.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libairlock_CipherBytes.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libInit.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libleanrt.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libc++.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libc++abi.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libunwind.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libgmp.a
-#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libuv.a
-#cgo LDFLAGS: -Wl,--end-group -lpthread -ldl -lm -lrt
+// The archives of .lake/build/cgo come from CGO_LDFLAGS, in one -Wl,--start-group, as the
+// models runner sets it: go refuses them in #cgo LDFLAGS, where libc++.a holds embedded linker
+// options.
+#cgo LDFLAGS: -lpthread -ldl -lm -lrt
 #include <lean/lean.h>
 #include <signal.h>
 #include <stdlib.h>
