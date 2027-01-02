@@ -5,8 +5,6 @@ package legion
 import (
 	"context"
 
-	"github.com/jackc/pgerrcode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -50,8 +48,8 @@ func (h StepHooks) afterGate() {
 
 // RaiseHooks are a test's barriers and failure observer in a raise (RaiseFence); each may be nil.
 // BeforeLocks runs after the initial read and before BeginTx; AfterGate holds the gate before
-// commit. SetupFailed identifies errors originating in the initial read, transaction start,
-// activation setup or registry read, excluding lock-timeout refusals and gate or post-gate errors.
+// commit. SetupFailed identifies errors originating in the initial read, the transaction's start or
+// the bound of its lock waits, excluding gate and post-gate errors.
 type RaiseHooks struct {
 	BeforeLocks func()
 	AfterGate   func()
@@ -71,7 +69,7 @@ func (h RaiseHooks) afterGate() {
 }
 
 func (h RaiseHooks) afterSetupFailed(err error) {
-	if err == nil || h.SetupFailed == nil || store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if err == nil || h.SetupFailed == nil {
 		return
 	}
 	h.SetupFailed(err)

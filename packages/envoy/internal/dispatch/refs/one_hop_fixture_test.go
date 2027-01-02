@@ -45,8 +45,7 @@ var oneHopTables = []copyTable{
 	{"comment_blocks", []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "changed_revision", "changed_at"}},
 	{"messages", []string{"id", "issue_key", "author", "body"}},
 	{"message_blocks", []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at"}},
-	{"components", []string{"project_key", "id", "title", "prose", "parent", "snapshot_id", "source_id"}},
-	{"component_facts", []string{"project_key", "id", "made_at", "changed_at"}},
+	{"components", []string{"project_key", "id", "title", "prose", "parent", "snapshot_id", "source_id", "made_at", "changed_at"}},
 	{"refs", []string{"from_kind", "from_id", "to_kind", "to_id", "kind"}},
 	{"block_refs", []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_version", "to_types"}},
 	{"ask_block_refs", []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
@@ -438,8 +437,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		if index > 0 {
 			parent = "c" + strconv.Itoa(index/2)
 		}
-		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
-		add("component_facts", "OPS", id, at, at)
+		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1, at, at)
 		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
 		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeState, graphstore.KindValue, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
 		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeVisibility, graphstore.KindValue, graphstore.VisibilityProject, at, edgesFixtureActor, int(graphstore.NoEvent))

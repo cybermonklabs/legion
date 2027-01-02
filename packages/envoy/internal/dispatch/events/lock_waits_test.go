@@ -14,11 +14,10 @@ import (
 // An append of an owned event in a transaction that took no lock of that owner before it waits
 // for the owner's lock past the role's default statement_timeout: the append's own owner lock
 // (lockEventOwner, store.QueueLockOwner) is then that transaction's first wait for the lock, and
-// another writer of the owner holds it to its commit. Request writers append so: a project's spec
-// and architecture sources (api/checks/spec_source.go putSpecSourceFrom and deleteSpecSource,
-// api/checks/architecture_source.go), a decision's keep on its issue (api/issues/issuekit/decisions.go
-// WriteDecisionKeep), and the architecture importer's synced and failed events
-// (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
+// another writer of the owner holds it to its commit. Request writers append so: a project's
+// architecture sources (api/checks/architecture_source.go), a decision's keep on its issue
+// (api/issues/issuekit/decisions.go WriteDecisionKeep), and the architecture importer's synced and
+// failed events (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestAnOwnedEventsAppendWaitsForItsOwnersLockPastTheRolesDefault(t *testing.T) {

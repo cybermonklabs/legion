@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `DispatchClient` no longer has `listSpecSources`, since Dispatch no longer serves spec sources. The command `dispatch spec-source` is retired: it sends no request and prints the call of `dispatch architecture-source` that lists the repositories whose architecture files Dispatch reads.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-10507

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The worker no longer refreshes the word statistics in `search_term_stats` and `search_term_totals`, which nothing else reads, and a write no longer queues a row in `search_term_queue`. The three tables stay for older releases until a later release drops them. No request may use `search_term_queue`, so `envoy-dispatch row-security status` no longer names it. Each process that runs `worker` opens one lease connection fewer: 50, and 140 connections in all, with the lease that the architecture import gave up counted.
+time: 2027-01-01T03:20:00Z
+custom:
+  Issue: INFRA-10507

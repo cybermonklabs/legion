@@ -16,7 +16,20 @@ interface RetiredWrite {
   readonly rule?: string;
 }
 
-export type RetiredCommand = RetiredRead | RetiredWrite;
+interface RetiredCommandCall {
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly does: string;
+}
+
+interface RetiredForCommand extends RetiredCommandCall {
+  readonly name: string;
+  readonly path?: undefined;
+  readonly method?: undefined;
+  readonly rule: string;
+}
+
+export type RetiredCommand = RetiredRead | RetiredWrite | RetiredForCommand;
 
 const ISSUE = "/api/v2/issues/DSP-1";
 const SPEC = "dispatch://DSP-1/spec";
@@ -107,6 +120,13 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
       dry_run: false,
     },
   },
+  {
+    name: "spec-source",
+    rule: "No project has a spec source.",
+    tool: "dispatch_architecture_source",
+    args: { action: "list", project: "DSP" },
+    does: "this command lists the repositories whose architecture files Dispatch reads",
+  },
 ];
 
 export function retiredCommand(name: string): RetiredCommand | undefined {
@@ -116,9 +136,14 @@ export function retiredCommand(name: string): RetiredCommand | undefined {
 export function retiredCommandCall(
   command: RetiredCommand,
   session: string | undefined
-): Record<string, unknown> {
+): RetiredCommandCall {
+  if (command.path === undefined) return command;
   const { path, method } = command;
-  if (method === undefined) return { path };
+  const api = { tool: "dispatch_api", does: "this call does the job" };
+  if (method === undefined) return { ...api, args: { path } };
   const actor = session === undefined ? {} : { actor: { kind: "session", id: session } };
-  return { path, method, body: JSON.stringify({ ...command.body, ...actor }) };
+  return {
+    ...api,
+    args: { path, method, body: JSON.stringify({ ...command.body, ...actor }) },
+  };
 }

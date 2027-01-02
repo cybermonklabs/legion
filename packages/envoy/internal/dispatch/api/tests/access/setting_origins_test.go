@@ -21,7 +21,7 @@ import (
 const settingsAgent = `{"kind":"session","id":"` + apitest.SightHiddenSession + `","project":"` + apitest.SightHidden + `","origin":{"session_title":"At work in HIDDEN"}}`
 
 func TestASettingNamesAHiddenAgentWithoutItsOrigin(t *testing.T) {
-	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/seen"))
+	options := testserver.ArchitectureAppOptions(t, apitest.ReadableGitHubApp("acme/seen"))
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
 	f := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {

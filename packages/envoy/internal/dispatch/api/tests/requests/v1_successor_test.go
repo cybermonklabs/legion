@@ -80,14 +80,13 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	testserver.CreateTestIssue(t, handler, "AWAIT", "Awaiting")
 	for _, test := range []struct {
 		what, method, target string
 		status               int
 		code                 string
 	}{
-		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/spec-sources", http.StatusOK, ""},
-		{"the read of no project", http.MethodGet, "/api/v1/projects/NOPE/spec-sources", http.StatusNotFound, "NOT_FOUND"},
+		{"the read", http.MethodGet, "/api/v1/people", http.StatusOK, ""},
+		{"the refusal of a read", http.MethodGet, "/api/v1/me/agreements?limit=0", http.StatusBadRequest, "INVALID_QUERY"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
 		if refusal := apitest.GateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {

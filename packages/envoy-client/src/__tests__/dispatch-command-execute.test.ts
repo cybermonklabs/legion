@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { FakeDispatchCall } from "../../test/fake-dispatch";
 import { pageOf } from "../../test/page-answer";
-import {
-  architectureSource,
-  projectBody,
-  specSourceBody,
-} from "./dispatch-command-surface-responses";
+import { architectureSource, projectBody } from "./dispatch-command-surface-responses";
 import { run } from "./dispatch-command-test-run";
 
 describe("proven sessions in config and project listings", () => {
@@ -79,66 +75,6 @@ describe("proven sessions in config and project listings", () => {
   });
 });
 
-describe("spec source listing and config removal", () => {
-  test("list of a project that names none sends GET and says so", async () => {
-    const { result, requests } = run(
-      "dispatch_spec_source",
-      { action: "list", project: "CORE" },
-      ({ url }) => Response.json(pageOf([], url))
-    );
-
-    const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v2/projects/CORE/spec-sources",
-    ]);
-    expect(answered.text).toBe("CORE names no spec source.");
-    expect(answered.details).toEqual({ project: "CORE", sources: [] });
-  });
-
-  test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, ({ url }) =>
-      Response.json(
-        pageOf(
-          [
-            specSourceBody("CORE", "acme/app", "release"),
-            specSourceBody("CORE", "acme/lib", "main"),
-          ],
-          url
-        )
-      )
-    );
-
-    const answered = await result;
-
-    expect(answered.text).toBe("Spec sources of CORE:\n- acme/app@release\n- acme/lib@main");
-    expect(answered.details).toEqual({
-      project: "CORE",
-      sources: [
-        { repo: "acme/app", branch: "release", enabled: true },
-        { repo: "acme/lib", branch: "main", enabled: true },
-      ],
-    });
-  });
-
-  test("config removal sends the acting session and preserves the 204", async () => {
-    const { result, requests } = run(
-      "dispatch_config",
-      { action: "unset", project: "CORE", setting: "spec-sources/acme/app" },
-      () => new Response(null, { status: 204 })
-    );
-    const answered = await result;
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v2/projects/CORE/spec-sources/acme/app?session=session-1"]
-    );
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-      actor: { kind: "session", id: "session-1" },
-    });
-    expect(JSON.parse(answered.text)).toBeNull();
-    expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
-  });
-});
-
 describe("lists longer than one page", () => {
   const served = (path: string, rows: readonly unknown[]) => (call: FakeDispatchCall) =>
     call.url.pathname === path
@@ -191,26 +127,6 @@ describe("lists longer than one page", () => {
     expect(answered.text.split("\n").slice(1)).toEqual(
       repos.map((repo) => `- ${repo}@main: commit abc1234, 3 components`)
     );
-    expect(requests.map((call) => call.url.search)).toEqual([
-      "?limit=200&offset=0",
-      "?limit=200&offset=199",
-    ]);
-  });
-
-  test("spec-source prints each of 201 sources once, in Dispatch's order", async () => {
-    const repos = Array.from({ length: 201 }, (_, at) => `acme/repo-${1000 - at}`);
-    const { result, requests } = run(
-      "dispatch_spec_source",
-      { action: "list", project: "CORE" },
-      served(
-        "/api/v2/projects/CORE/spec-sources",
-        repos.map((repo) => specSourceBody("CORE", repo, "main"))
-      )
-    );
-
-    const answered = await result;
-
-    expect(answered.text.split("\n").slice(1)).toEqual(repos.map((repo) => `- ${repo}@main`));
     expect(requests.map((call) => call.url.search)).toEqual([
       "?limit=200&offset=0",
       "?limit=200&offset=199",

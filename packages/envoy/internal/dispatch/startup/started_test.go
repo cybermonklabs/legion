@@ -178,7 +178,7 @@ func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance := processes.Instance{Commit: commit, SigningKeys: keys.Fingerprints()}
+	instance := processes.Instance{SchemaVersion: 25, Commit: commit, SigningKeys: keys.Fingerprints()}
 	if heartbeats != nil {
 		instance.Clock = heartbeats
 	}

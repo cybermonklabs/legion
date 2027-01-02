@@ -16,8 +16,8 @@
 // changed marks it owed in the transaction that records the event: a push of its branch
 // (Importer.Pushed, in the delivery intake's transaction that claims the push's delivery, so a
 // delivery that comes back marks nothing and asks GitHub nothing, and its read starts only once that
-// transaction commits), which also ends a backoff so the source is due at once; a save in Settings of
-// a source turned on, whose read waits until 5 minutes after the first save no read has served yet
+// transaction commits), which also ends a backoff so the source is due at once; a save in Settings,
+// whose read waits until 5 minutes after the first save no read has served yet
 // (a save of a source owed nothing, a save during a read, which it fences, and the save that adds a
 // source each hold the read 5 minutes; a later save keeps the earlier time), so saves within those 5
 // minutes share one read, while a save leaves a read already due at once due at once and shortens a
@@ -37,9 +37,8 @@
 // and claims the read itself once the read that holds the source may ask GitHub nothing more (2
 // minutes after that read's claim) and no stored answer covers its mark; a read still storing then
 // loses its claim and stores nothing, and the person's own read stores the answer. A save in
-// Settings sets answered_marks to 0, so only an answer for the settings in force covers a mark. A
-// person's sync reads a source turned off in Settings too; no other mark reaches one, and no claim
-// takes one. Each process marks, as it starts and each hour, each source no answer of GitHub
+// Settings sets answered_marks to 0, so only an answer for the settings in force covers a mark.
+// Each process marks, as it starts and each hour, each source no answer of GitHub
 // reached for a day, and each source the release before marked by clearing succeeded_at (Run). It
 // asks GitHub nothing to do so. While the push intake's hold is live (PushIntakeHold), it leaves
 // out a source whose last read refused its notes at the tree it read, as the release before then

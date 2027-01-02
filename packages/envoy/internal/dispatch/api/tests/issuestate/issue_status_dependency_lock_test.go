@@ -18,32 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// holdDeploymentDependencyLock begins a transaction of the test's own that holds the deployment's
-// issue dependency lock, the first lock that each write of the wait graph takes, until the caller
-// commits it or the test ends.
-func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
+// holdIssueTree begins a transaction of the test's own that holds the lock of the issue tree whose root
+// is root, until the caller commits it or the test ends.
+func holdIssueTree(t *testing.T, database *store.Store, root string) pgx.Tx {
 	t.Helper()
 	gate, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
+	if err := core.LockIssueTreeForTest(t.Context(), gate, root); err != nil {
 		t.Fatal(err)
 	}
 	return gate
 }
 
-// serveBesideTheDependencyLock serves request on a connection of its own while gate holds the
-// deployment's dependency lock, and answers whether the request queued behind gate (pg_locks). A
+// serveBesideTheIssueTree serves request on a connection of its own while gate holds the lock of its
+// issue's tree, and answers whether the request queued behind gate (pg_locks). A
 // request that queued is answered after this commits gate.
-func serveBesideTheDependencyLock(t *testing.T, deps core.Deps, gate pgx.Tx, request *http.Request) (*httptest.ResponseRecorder, bool) {
+func serveBesideTheIssueTree(t *testing.T, deps core.Deps, gate pgx.Tx, request *http.Request) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	handler, pid := testserver.OneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -63,11 +61,10 @@ func serveBesideTheDependencyLock(t *testing.T, deps core.Deps, gate pgx.Tx, req
 
 // TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue: a close, a reopen, a
 // planned stop (a park into the backlog or the icebox from a status that is not parked) and an
-// acceptance write take the dependency locks; a move between two open statuses, or between two
+// acceptance write take the lock of their issue's tree; a move between two open statuses, or between two
 // parked ones, takes none. Such a move changes no blocker (issue_unmet_blockers meets a blocker by
 // its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (stopCauseOf).
-// Each write runs on a connection of its own beside a transaction that holds the deployment's
-// dependency lock.
+// Each write runs on a connection of its own beside a transaction that holds that lock.
 func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -91,11 +88,11 @@ func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *te
 		t.Run(row.name, func(t *testing.T) {
 			key := keys[index]
 			apitest.SetIssueStatus(t, handler, key, row.from)
-			gate := holdDeploymentDependencyLock(t, database)
-			response, queued := serveBesideTheDependencyLock(t, deps, gate,
+			gate := holdIssueTree(t, database, key)
+			response, queued := serveBesideTheIssueTree(t, deps, gate,
 				apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+key, row.body, "alice"))
 			if queued != row.waits {
-				t.Fatalf("%v on %s in %s queued behind the held dependency lock: %t, want %t (answer %d %s)",
+				t.Fatalf("%v on %s in %s queued behind the held issue tree: %t, want %t (answer %d %s)",
 					row.body, key, row.from, queued, row.waits, response.Code, response.Body.String())
 			}
 			if got := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "the write", response, http.StatusOK)).Status; got != row.want {
@@ -108,7 +105,7 @@ func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *te
 // TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens: a status write plans its
 // dependency locks from its issue as it reads it before any lock. A move to in_progress that reads
 // its issue open plans none; if the issue closes before the write locks it, the write would reopen
-// it holding no dependency lock, beside a checked admission that read it as a met blocker. It is
+// it holding no issue tree, beside a checked admission that read it as a met blocker. It is
 // refused with 409 PARENT_CONTENDED and changes nothing; its retry reads the issue closed, takes
 // the locks and reopens it.
 func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testing.T) {
@@ -149,16 +146,16 @@ func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key s
 
 // TestACheckedAdmissionTakesTheDependencyLock: the daemon's checked admission reads the issue's
 // blockers (CheckIssueAdmission) under the dependency locks, so it queues behind a transaction that
-// holds the deployment's dependency lock and is admitted once that commits.
+// holds the lock of the issue's tree and is admitted once that commits.
 func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}})
 	sequence := readIssueSequence(t, rig.Database, key)
-	gate := holdDeploymentDependencyLock(t, rig.Database)
-	response, queued := serveBesideTheDependencyLock(t, (*api.ServerDepsForTest(rig.Served)), gate, checkedAdmissionRequest(t, rig, key, sequence))
+	gate := holdIssueTree(t, rig.Database, key)
+	response, queued := serveBesideTheIssueTree(t, (*api.ServerDepsForTest(rig.Served)), gate, checkedAdmissionRequest(t, rig, key, sequence))
 	if !queued {
-		t.Fatalf("the checked admission of %s answered %d %s without waiting on the held dependency lock", key, response.Code, response.Body.String())
+		t.Fatalf("the checked admission of %s answered %d %s without waiting on the held issue tree", key, response.Code, response.Body.String())
 	}
 	apitest.RequireAdmitted(t, "the checked admission after the lock's release", response, sequence)
 }

@@ -489,8 +489,8 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	r.t.Helper()
 	tx := r.begin()
 	for _, statement := range []string{
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('TAKE', 'acme/arch', 'main', true, 77, '{"kind":"user","id":"alice"}')`,
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ('TAKE', 'acme/arch', 'main', 77, '{"kind":"user","id":"alice"}')`,
 		`update delivery_settings set last_reconcile_at = null, last_error = null`,
 		`insert into comments (issue_key, author, body) values ('TAKE-1', '{"kind":"user","id":"alice"}', 'zqxpl')`,
 		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1'`,
@@ -503,14 +503,14 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into document_block_versions (artifact_id) values (` + takeoverBlockDoc + `)
 			on conflict (artifact_id) do update set version = null, store_owed_at = now()`,
 		`insert into refs_forms_owed (kind, id) values ('artifact', ` + takeoverFormsDoc + `)
-			on conflict (kind, id) do update set enqueued_at = now()`,
+			on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()`,
 		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = 'TAKE-3'`,
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
 		`with stale as (
-				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `, 25)
 				returning instance
 			)
 			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,

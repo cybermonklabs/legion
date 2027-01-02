@@ -185,7 +185,6 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
-  type SpecSource,
   type StepClaimPlan,
   type StepTask,
   type VerifiedCloseRecord,
@@ -2550,10 +2549,6 @@ export class DispatchClient {
       WRITE_ROWS.syncArchitectureSources,
       repo === undefined ? undefined : { repos: [repo] }
     );
-  }
-
-  async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {

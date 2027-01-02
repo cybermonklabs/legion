@@ -38,8 +38,6 @@
 ["TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent"]	300
 ["TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion"]	300
 ["TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite"]	300
-["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuild"]	300
 ["TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost"]	300
-["TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes"]	300
 ["TestTheSpecVectorSweepNamesAVectorThatChanged"]	300
 ["TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce"]	300

@@ -279,7 +279,6 @@
     "ExpectsReply": "type",
     "ExternalLink": "type",
     "FENCE_BUSY_CODE": "constant",
-    "FENCE_NOT_CHECKED_CODE": "constant",
     "GATED_STEPS": "constant",
     "GHOSTWISPR_TOPIC_PREFIX": "constant",
     "GITHUB_TOPIC_PREFIX": "constant",

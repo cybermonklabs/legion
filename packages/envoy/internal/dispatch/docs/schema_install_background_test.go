@@ -18,8 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+func owedScopes(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	var scopes []string
+	if err := database.Pool.QueryRow(t.Context(), `select array(select id::text from refs_forms_owed where kind = 'scope')`).Scan(&scopes); err != nil {
+		t.Fatalf("read the scopes of refs_forms_owed: %v", err)
+	}
+	return scopes
+}
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
@@ -28,18 +38,17 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	spec := createRawSpec(t, database, ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	comment := createRawComment(t, database, "Answered by #q1.")
 	settle(t, database, spec)
-	reconcileBlockIndex(t, service, "")
+	reconcileRefsForms(t, service)
 	ask := settleQuestion(t, database, spec, "q1", "Ship it?")
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from block_grammar_owed;
-		delete from refs_grammar_owed where kind <> 'scope';
+		delete from refs_forms_owed where kind <> 'scope';
 		update comment_block_state set owed_at = null;
 		update message_block_state set owed_at = null;
 		update ask_block_state set owed_at = null;
 	`); err != nil {
 		t.Fatalf("settle every queue but the scope's: %v", err)
 	}
-	if owed := owedTexts(t, database); !slices.Contains(owed, "scope "+spec) {
+	if owed := owedScopes(t, database); !slices.Contains(owed, spec) {
 		t.Fatalf("the queue holds %v before the tick, want the scope of %s owed", owed, spec)
 	}
 	installed := false
@@ -50,15 +59,15 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		}
 	})
 	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
-	reconcileBlockIndex(t, service, "")
+	reconcileRefsForms(t, service)
 	if !installed {
 		t.Fatal("the tick re-indexed no source, so no install landed during the scope's re-index")
 	}
-	if owed := owedTexts(t, database); !slices.Contains(owed, "scope "+spec) {
+	if owed := owedScopes(t, database); !slices.Contains(owed, spec) {
 		t.Fatalf("after the tick an install overtook the queue holds %v, want the scope of %s still owed", owed, spec)
 	}
-	reconcileBlockIndex(t, service, "")
-	if owed := owedTexts(t, database); slices.Contains(owed, "scope "+spec) {
+	reconcileRefsForms(t, service)
+	if owed := owedScopes(t, database); slices.Contains(owed, spec) {
 		t.Fatalf("after the next tick the queue holds %v, want the scope settled", owed)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)

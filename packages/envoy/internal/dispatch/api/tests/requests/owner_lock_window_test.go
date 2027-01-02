@@ -29,12 +29,7 @@ type sourceWindow struct {
 	table, eventType string
 }
 
-var (
-	architectureSourceWindow = sourceWindow{apitest.SourcePath, "architecture_sources", "settings.architecture_source.updated"}
-	specSourceWindow         = sourceWindow{func(project, repo string) string {
-		return "/api/v2/projects/" + project + "/spec-sources/" + repo
-	}, "spec_sources", "settings.spec_source.updated"}
-)
+var architectureSourceWindow = sourceWindow{apitest.SourcePath, "architecture_sources", "settings.architecture_source.updated"}
 
 func (w sourceWindow) adds(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
@@ -53,7 +48,7 @@ func (w sourceWindow) removes(t *testing.T, base testserver.RouteFixture) apites
 
 func (w sourceWindow) write(t *testing.T, base testserver.RouteFixture, method string, stored bool) apitest.LockedItemWrite {
 	t.Helper()
-	base.Options = testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/app"))
+	base.Options = testserver.ArchitectureAppOptions(t, apitest.ReadableGitHubApp("acme/app"))
 	fixture := base.Issue(t, "Source")
 	target := w.path("LOCK", "acme/app")
 	if stored {
@@ -84,23 +79,6 @@ func (w sourceWindow) write(t *testing.T, base testserver.RouteFixture, method s
 		})
 	write.Owner = store.ProjectOwner("LOCK")
 	return write
-}
-
-func TestASpecSourceWriteThatMeetsTheEarlierLockOrderIsStoredOnce(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		ready func(*testing.T, testserver.RouteFixture) apitest.LockedItemWrite
-	}{
-		{"a source moved", specSourceWindow.moves},
-		{"a source removed", specSourceWindow.removes},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			apitest.CrossEarlierLockOrder(t, row.ready(t, testserver.RouteFixture{}),
-				`select 1 from spec_sources where project_key = 'LOCK' and repo = 'acme/app' for update`)
-		})
-	}
 }
 
 func readyDecisionKeep(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {

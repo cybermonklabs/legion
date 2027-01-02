@@ -126,7 +126,8 @@ func waitForSwitchCommentWindows(t *testing.T, run *upkeepRemovalBuilds, comment
 	t.Helper()
 	waitForBlockIndex(t, run.database, "the earlier block worker to write the comment's windows", `select
 		exists (select from comment_block_state where comment_id = $1::uuid and owed_at is null and windows_owed_at is null)
-		and exists (select from embedding_window_states where kind = 'comment_block' and owner_key = $2)`,
+		and exists (select from (select kind, id from embeddings union all select kind, id from embedding_queue) window_row
+			where kind = 'comment_block' and split_part(id, '#', 1) = $2)`,
 		comment, refs.ItemComment.WindowOwnerKey(comment))
 }
 

@@ -522,8 +522,8 @@ func TestTheBacklogLaneTakesNoFileOnceARollBeganInItsPause(t *testing.T) {
 	membership := make(chan struct{})
 	extractor := documents.NewPausedFileTextExtractorForTest(database, func(context.Context) error {
 		execFileText(t, database, "register a process of the release before", `
-			insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour', $1)`, store.OwnerLockProtocol)
+			insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol, schema_version)
+			values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour', $1, 25)`, store.OwnerLockProtocol)
 		for range 2 {
 			membership <- struct{}{}
 		}
@@ -715,8 +715,8 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	joins := func() {
 		t.Helper()
 		execFileText(t, database, "register a process of the release before", `
-			insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour', $1)`, store.OwnerLockProtocol)
+			insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol, schema_version)
+			values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour', $1, 25)`, store.OwnerLockProtocol)
 	}
 	leaves := func() {
 		t.Helper()

@@ -207,7 +207,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	expectedTables := []string{
 		"people",
 		"projects",
-		"repo_projects",
 		"issues",
 		"issue_external_links",
 		"artifacts",
@@ -495,8 +494,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"projects_pkey",
 		"projects_key_check",
 		"projects_default_repo_check",
-		"repo_projects_pkey",
-		"repo_projects_project_fkey",
 		"issues_pkey",
 		"issues_project_key_fkey",
 		"issues_project_key_number_key",

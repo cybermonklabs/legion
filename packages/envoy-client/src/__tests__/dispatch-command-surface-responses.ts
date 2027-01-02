@@ -446,7 +446,6 @@ export function architectureSource(fields: Partial<ArchitectureSource> = {}) {
     project: "CORE",
     repo: "acme/infra",
     branch: "main",
-    enabled: true,
     created_by: { kind: "user", login: "sjawhar" },
     created_at: AT,
     last_sync_at: AT,
@@ -480,18 +479,6 @@ export function deployBody() {
     source: "route",
     run_attempt: null,
     url: "",
-  };
-}
-
-export function specSourceBody(project: string, repo: string, branch: string) {
-  return {
-    project,
-    repo,
-    branch,
-    enabled: true,
-    created_by: actor,
-    created_at: AT,
-    updated_at: AT,
   };
 }
 

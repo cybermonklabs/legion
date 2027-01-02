@@ -34,7 +34,7 @@ beforeEach(() => {
   requests = [];
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";
-  sources = { "architecture-sources": {}, "spec-sources": {} };
+  sources = { "architecture-sources": {} };
   otherProjects = 0;
   newIssue = { label: "", session: "" };
   server = Bun.serve({
@@ -238,18 +238,15 @@ describe("config setting shapes through the CLI", () => {
     await expectValue("default-repository", "acme/last");
     await expectValue("default-assignee", "last@example.com");
     const names = Array.from({ length: 201 }, (_, at) => `acme/r${at}`);
-    for (const setting of ["architecture-sources", "spec-sources"]) {
-      sources[setting] = Object.fromEntries(names.map((name) => [name, "main"]));
-      await expectValue(
-        setting,
-        names.map((repo) => ({ repo, branch: "main" }))
-      );
-    }
+    sources["architecture-sources"] = Object.fromEntries(names.map((name) => [name, "main"]));
+    await expectValue(
+      "architecture-sources",
+      names.map((repo) => ({ repo, branch: "main" }))
+    );
     const list = await run("list", "--project", "CORE");
     const rows = JSON.parse(list.stdout) as ListRow[];
     expect(rows.find((row) => row.setting === "default-repository")?.value).toBe("acme/last");
     expect(rows.find((row) => row.setting === "architecture-sources")?.value).toHaveLength(201);
-    expect(rows.find((row) => row.setting === "spec-sources")?.value).toHaveLength(201);
   });
 
   test("sets new-issue defaults and restores the environment on unset", async () => {
@@ -313,7 +310,8 @@ describe("config setting shapes through the CLI", () => {
     );
   });
 
-  test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
+  test("round-trips architecture-sources", async () => {
+    const setting = "architecture-sources";
     const source = `${setting}/acme/widgets`;
     const base = `/api/v2/projects/CORE/${setting}`;
     expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
@@ -328,11 +326,6 @@ describe("config setting shapes through the CLI", () => {
       { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
       { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
     ]);
-    if (setting === "spec-sources") {
-      expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
-        "?session=settings-session"
-      );
-    }
   });
 
   test.each([
@@ -362,13 +355,6 @@ describe("config setting shapes through the CLI", () => {
       ["architecture-sources/acme/infra", "main"],
       "PUT",
       "/api/v2/projects/CORE/architecture-sources/acme/infra",
-      "",
-      { branch: "main" },
-    ],
-    [
-      ["spec-sources/acme/app", "main"],
-      "PUT",
-      "/api/v2/projects/CORE/spec-sources/acme/app",
       "",
       { branch: "main" },
     ],

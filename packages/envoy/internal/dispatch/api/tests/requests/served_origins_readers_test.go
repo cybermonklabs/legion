@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -236,14 +237,14 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			}
 			return rig.cited(t, "ask", askID)
 		}},
-		{"refs.ReindexOwed, run by the document service's block-index reconciliation", func(t *testing.T) map[string]bool {
+		{"refs.ReindexOwed, run by the document service's reference-forms duty", func(t *testing.T) map[string]bool {
 			comment := apitest.CreateReferenceAPIComment(t, rig.handler, rig.Issue(t, "An owed comment's links", "").Key, rig.text)
 			if _, err := rig.database.Pool.Exec(ctx, `delete from refs where from_kind = 'comment' and from_id = $1`, comment.ID); err != nil {
 				t.Fatalf("delete the comment's references: %v", err)
 			}
-			apitest.OweBlockGrammar(t, rig.database, "comment", comment.ID)
-			if tick, err := rig.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Items == 0 {
-				t.Fatalf("the block-index reconciliation = %+v, %v; want the owed comment re-indexed", tick, err)
+			apitest.OweRefsForms(t, rig.database, "comment", comment.ID)
+			if tick, err := rig.documents.ReconcileRefsForms(ctx, refs.Owed{}, apitest.ZeroFormsMemo(rig.documents.ReconcileRefsForms)); err != nil || tick.Texts == 0 {
+				t.Fatalf("the reference-forms duty = %+v, %v; want the owed comment re-indexed", tick, err)
 			}
 			return rig.cited(t, "comment", comment.ID)
 		}},

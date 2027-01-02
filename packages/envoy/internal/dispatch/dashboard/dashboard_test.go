@@ -556,8 +556,8 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	}
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `
-		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{shared-key}', $2)`, builds[1].Build, store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), $1, '{shared-key}', $2, 25)`, builds[1].Build, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 
@@ -639,8 +639,8 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 	// Commit the admission row in the session that held the registry lock. The build's old
 	// retention timestamp is unchanged, so only the newly visible live process can save it.
 	if _, err := tx.Exec(ctx, `
-		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{same-key}', $2)`, old.Build, store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), $1, '{same-key}', $2, 25)`, old.Build, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -781,8 +781,8 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 
 	// The second build is live: a process serving it is in the registry the prune reads.
 	if _, err := pool.Exec(ctx, `
-		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{shared-key}', $2)`, secondBuild.Build, store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), $1, '{shared-key}', $2, 25)`, secondBuild.Build, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
 	assets := NewStore(pool)

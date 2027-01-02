@@ -348,33 +348,20 @@ func TestASnoozeWhoseTimePassedWhileItWaitedIsRefused(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARemovalThatWaitedRemovesTheSourceAddedMeanwhile(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, path, table, add string }{
-		{
-			"an architecture source", apitest.SourcePath("TEST", "acme/app"), "architecture_sources",
-			`insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('TEST', 'acme/app', 'main', 1, '{"kind":"user","id":"alice"}')`,
-		},
-		{
-			"a spec source", "/api/v1/projects/TEST/spec-sources/acme/app", "spec_sources",
-			`insert into spec_sources (project_key, repo, branch, created_by) values ('TEST', 'acme/app', 'main', '{"kind":"user","id":"alice"}')`,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-			turnProject(t, process.handler, "TEST")
-			release := recordHold(t, process.store, store.ProjectOwner("TEST"))
-			removal := process.send(t, turnRequest{name: "the removal", method: http.MethodDelete, target: test.path})
-			if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
-				t.Fatalf("the removal is not in memory while its project is busy: %s", place)
-			}
-			apitest.SeedExec(t, process.seen, "add "+test.name, test.add)
-			release()
-			testwait.Receive(t, "the removal to answer", removal.done)
-			apitest.RequireTaken(t, "the removal", removal.response, http.StatusNoContent)
-			if left := apitest.CountRows(t, process.seen, `select count(*) from `+test.table); left != 0 {
-				t.Errorf("%d rows of %s are left, want none", left, test.table)
-			}
-		})
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	release := recordHold(t, process.store, store.ProjectOwner("TEST"))
+	removal := process.send(t, turnRequest{name: "the removal", method: http.MethodDelete, target: apitest.SourcePath("TEST", "acme/app")})
+	if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
+		t.Fatalf("the removal is not in memory while its project is busy: %s", place)
+	}
+	apitest.SeedExec(t, process.seen, "add an architecture source",
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('TEST', 'acme/app', 'main', 1, '{"kind":"user","id":"alice"}')`)
+	release()
+	testwait.Receive(t, "the removal to answer", removal.done)
+	apitest.RequireTaken(t, "the removal", removal.response, http.StatusNoContent)
+	if left := apitest.CountRows(t, process.seen, `select count(*) from architecture_sources`); left != 0 {
+		t.Errorf("%d architecture sources are left, want none", left)
 	}
 }
 

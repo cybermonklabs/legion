@@ -41,8 +41,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/projects/{key}/architecture-source":  {Target: "/api/v1/projects/$project/architecture-source", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture": {Target: "/api/v1/projects/$project/architecture",
 		Statement: apitest.StatementOf(`\bfrom\s+components\s+c\s+join\s+architecture_sources\b`)},
-	"GET /api/v1/projects/{key}/spec-sources": {Target: "/api/v1/projects/$project/spec-sources",
-		Statement: apitest.StatementOf(`\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)},
 	"GET /api/v1/projects/{key}/results": {Target: "/api/v1/projects/$project/results?commit=0123456789abcdef0123456789abcdef01234567",
 		Statement: apitest.StatementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {Target: "/api/v1/projects/$project/plans",

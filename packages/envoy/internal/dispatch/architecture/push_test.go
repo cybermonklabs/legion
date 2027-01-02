@@ -208,7 +208,7 @@ func (c *headClock) latestLookup() time.Time {
 	return c.latest
 }
 
-func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
+func TestAPushImportsEverySourceOfItsRepositoryAndBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -216,13 +216,11 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee)
-		values ('OPS', 'Operations', 'alice'), ('OLD', 'Retired', 'alice'), ('DEV', 'Development', 'alice'), ('CAPS', 'Capitals', 'alice');
+		values ('OPS', 'Operations', 'alice'), ('DEV', 'Development', 'alice'), ('CAPS', 'Capitals', 'alice');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('OPS', 'legion/arch', 'main', 11, '{"kind":"user","id":"alice"}'),
-		       ('OLD', 'legion/arch', 'main', 11, '{"kind":"user","id":"alice"}'),
 		       ('DEV', 'legion/arch', 'release', 11, '{"kind":"user","id":"alice"}'),
 		       ('CAPS', 'legion/arch', 'Main', 11, '{"kind":"user","id":"alice"}');
-		update architecture_sources set enabled = false where project_key = 'OLD';
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
@@ -248,7 +246,6 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		"CORE legion/arch@main " + commitOne,
 		"CORE acme/infra@main never imported",
 		"DEV legion/arch@release never imported",
-		"OLD legion/arch@main never imported",
 		"OPS legion/arch@main " + commitOne,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -464,7 +461,6 @@ func TestAnImportThatTheDatabaseEndsNamesNoComponent(t *testing.T) {
 	for table, want := range map[string]string{
 		"components":        "project component: ERROR: the test ends the write",
 		"component_depends": "project dependency: ERROR: the test ends the write",
-		"component_facts":   "record the facts of component: ERROR: the test ends the write",
 	} {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
