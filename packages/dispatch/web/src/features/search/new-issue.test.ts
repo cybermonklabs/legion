@@ -84,3 +84,42 @@ test("after a lost answer, the same words sent from a wider scope send the first
   expect(sent[1]?.context, "the scope of the second send").toEqual(narrow.context);
   expect(started?.write.context, "the scope the filing was made in").toEqual(narrow.context);
 });
+
+async function sentAgainWithMode(
+  first: NewIssueWrite["mode"],
+  now: NewIssueWrite["mode"]
+): Promise<readonly NewIssueWrite[]> {
+  const sent: NewIssueWrite[] = [];
+  const file = (write: NewIssueWrite) => {
+    sent.push(write);
+    return sent.length === 1
+      ? Promise.reject(new NetworkError("/api/v2/going-runs", new TypeError("Failed to fetch")))
+      : Promise.resolve({ id: "run-1" });
+  };
+  const { result } = renderHook(() => useFiling(file));
+  await act(async () => {
+    await result.current.send({ ...WRITE, mode: first })?.catch(() => undefined);
+  });
+  await act(async () => {
+    await result.current.send({ ...WRITE, mode: now });
+  });
+  return sent;
+}
+
+test("after a lost answer, a bar that now shows Ask sends the filing again with Ask under its key", async () => {
+  const sent = await sentAgainWithMode("auto_review", "ask");
+  expect(sent[1]?.key).toBe(sent[0]?.key);
+  expect(sent[1]?.mode, "the mode sent again").toBe("ask");
+});
+
+test("after a lost answer, a bar that now shows a looser mode sends the filing again with the mode it was first sent with", async () => {
+  expect((await sentAgainWithMode("ask", "auto_review"))[1]?.mode, "from Ask to Auto-review").toBe(
+    "ask"
+  );
+  expect((await sentAgainWithMode(undefined, "auto_review"))[1]?.mode, "from the saved mode").toBe(
+    undefined
+  );
+  expect((await sentAgainWithMode("auto_review", undefined))[1]?.mode, "to a mode not read").toBe(
+    "auto_review"
+  );
+});
