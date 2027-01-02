@@ -89,6 +89,7 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/credential-requests",
 	"/api/v2/dashboard-builds",
 	"/api/v2/definitions",
+	"/api/v2/deleted-projects",
 	"/api/v2/deploys",
 	"/api/v2/events",
 	"/api/v2/going-actions",
