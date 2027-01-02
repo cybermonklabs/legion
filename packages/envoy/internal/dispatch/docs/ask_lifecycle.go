@@ -90,7 +90,8 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 		return errUnjoined
 	}
 	var authored []string
-	if ledger := queueFor(ctx, tx); ledger != nil {
+	ledger := queueFor(ctx, tx)
+	if ledger != nil {
 		for room, authors := range ledger.askAuthors {
 			if len(authors) > 0 {
 				authored = append(authored, room)
@@ -109,7 +110,13 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 	if len(documents) == 0 {
 		return nil
 	}
-	return markSettlementPending(ctx, tx, documents, nil, false, true, nil, false)
+	if err := markSettlementPending(ctx, tx, documents, nil, false, true, nil, false); err != nil {
+		return err
+	}
+	if ledger != nil {
+		ledger.owedSettlements = append(ledger.owedSettlements, documents...)
+	}
+	return nil
 }
 
 type ClosedIssueVersion struct {

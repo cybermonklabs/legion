@@ -80,7 +80,6 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 		opened[index] = event
 		return ask, err
 	}
-	var questions []asks.Ask
 	var questionIDs []string
 	var requested []model.AskApprovalDocument
 	for index, stored := range withdrawn {
@@ -92,7 +91,7 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 		if err != nil {
 			return Restoration{}, err
 		}
-		questions, questionIDs = append(questions, question), append(questionIDs, question.ID)
+		questionIDs = append(questionIDs, question.ID)
 	}
 	versions, err := a.Docs.ClosedIssueVersions(ctx, issue, requested)
 	if err != nil {
