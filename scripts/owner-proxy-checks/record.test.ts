@@ -6,6 +6,8 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { listWaitingAsks, readEventPage } from "./dispatch-source.ts";
 import { runRecordCommand } from "./record.ts";
 import { DispatchRecorder } from "./record-dispatch.ts";
+import { SourceError } from "./record-model.ts";
+import { dispatchAnswerRequest, projectReply } from "./request-evidence.ts";
 
 const repo = "example/widget";
 const owner = "owner@example.invalid";
@@ -416,6 +418,188 @@ test("Dispatch answer attribution separates the owner, cover and proxy", async (
   } finally {
     f.stop();
   }
+});
+
+test("Dispatch standalone review attribution requires matching native, request and broker evidence", async () => {
+  const f = fixture();
+  const cover = "93e57aef-a0e2-7579-975a-18f948164a6a";
+  const judge = "f85127b2-dfc0-7764-af10-62d153dfd4da";
+  const otherJudge = "6c03c0da-302b-4b52-b712-2be6c953f262";
+  const tokenId = "fixture-owner-token-id";
+  const credential = "owner-write";
+  const route = { path: "/api/v2/answers" };
+  const names = {
+    projects: new Set<string>(),
+    repositories: new Set<string>(),
+    brokerSecrets: new Map<string, string>(),
+  };
+  const otherArtifact = "6c03c0da-302b-4b52-b712-2be6c953f261";
+  const cases = [
+    { event: 12, outcome: "approved" },
+    { event: 13, outcome: "changes_requested" },
+    { event: 14, outcome: "approved", receiptVersion: 4 },
+    { event: 15, outcome: "approved", receiptOutcome: "changes_requested" },
+    { event: 16, outcome: "approved", receiptEvent: 99 },
+    { event: 17, outcome: "approved", receiptArtifact: otherArtifact },
+    { event: 18, outcome: "approved", ask: crypto.randomUUID() },
+    { event: 19, outcome: "approved", carried: 1 },
+    { event: 20, outcome: "approved", replayed: true },
+    { event: 21, outcome: "approved", sender: otherJudge },
+  ];
+  f.dispatch(8, "issue.created", {});
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const requests = cases.map((sample) => {
+    const item = crypto.randomUUID();
+    const session = sample.sender ?? judge;
+    const actor = {
+      kind: "user",
+      id: owner,
+      proven: true,
+      act: { session, token_id: tokenId },
+    };
+    const at = f.dispatch(
+      sample.event,
+      `artifact.${sample.outcome}`,
+      {
+        artifact_id: item,
+        version: 3,
+        kind: "person",
+        ask_id: sample.ask ?? null,
+        carries_version: sample.carried ?? null,
+        actor,
+        name: "spec.md",
+        reason: "private review reason",
+      },
+      actor
+    );
+    const request = {
+      outcome: sample.receiptOutcome ?? sample.outcome,
+      artifacts: [{ id: sample.receiptArtifact ?? item, version: sample.receiptVersion ?? 3 }],
+    };
+    const write = dispatchAnswerRequest(
+      route,
+      new TextEncoder().encode(JSON.stringify(request)).buffer
+    );
+    expect(write).toBeDefined();
+    const projected = projectReply(
+      "dispatch",
+      route.path,
+      {
+        ...request,
+        ask_id: null,
+        created_at: new Date(Date.parse(at) - 1).toISOString(),
+        write_recipients: { event_ids: [sample.receiptEvent ?? sample.event] },
+      },
+      names,
+      undefined,
+      write
+    );
+    if (!("requestItem" in projected)) throw new Error("Missing standalone review receipt");
+    const { requestItem, ...reply } = projected;
+    return {
+      id: `request-${sample.event}`,
+      service: "dispatch",
+      route: route.path,
+      item: requestItem,
+      phase: "response",
+      method: "POST",
+      status: 201,
+      idempotency_replayed: sample.replayed ?? false,
+      credential,
+      judge_session: session,
+      reply,
+    };
+  });
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const evidence = f.read();
+  expect(evidence.filter((row) => row.type === "event")).toEqual([]);
+  expect(
+    evidence.filter((row) => row.type === "dispatch_artifact_review").map((row) => row.event_id)
+  ).toEqual(["12", "13", "14", "15", "16", "17", "20", "21"]);
+  expect(readFileSync(f.output, "utf8")).not.toContain("private review reason");
+  const config = `${f.output}.attribution`;
+  const log = `${f.output}.requests`;
+  const grantLog = `${f.output}.grants`;
+  const bindings = `${f.output}.bindings`;
+  const controls = `${f.output}.controls`;
+  const grantId = crypto.randomUUID();
+  const secret = "fixture-dispatch-secret";
+  writeFileSync(
+    grantLog,
+    JSON.stringify({
+      id: 42,
+      kind: "grant.used",
+      at: old,
+      grant_id: grantId,
+      session: { session_id: judge },
+      raw: { names: [secret] },
+    })
+  );
+  writeFileSync(
+    bindings,
+    JSON.stringify({
+      release_id: 42,
+      grant_id: grantId,
+      secret,
+      credential,
+      token_id: tokenId,
+      control_event_id: "7",
+    })
+  );
+  writeFileSync(
+    controls,
+    JSON.stringify({
+      type: "event",
+      source: "dispatch",
+      source_type: "ask.answered",
+      event_id: "7",
+      actor: { kind: "user", id: owner, proven: true },
+      answer_by: owner,
+      answer_at: old,
+      answer_act: { session: judge, token_id: tokenId, has_personal_token: true },
+    })
+  );
+  writeFileSync(
+    config,
+    JSON.stringify({
+      owner,
+      cover_session: cover,
+      proxy_senders: [judge, otherJudge].map((session) => ({
+        session,
+        token_id: tokenId,
+        credential,
+      })),
+      broker_grant_log: grantLog,
+      dispatch_grant_bindings: bindings,
+      dispatch_grant_controls: controls,
+    })
+  );
+  writeFileSync(log, requests.map((request) => JSON.stringify(request)).join("\n"));
+  const checker = new URL("./dispatch-answer-check.ts", import.meta.url).pathname;
+  const child = Bun.spawn([process.execPath, checker, config, f.output, log], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+  expect(JSON.parse(stdout)).toMatchObject({
+    checked: 8,
+    answers: [
+      { event_id: "12", attribution: "proxy", request_id: "request-12" },
+      { event_id: "13", attribution: "proxy", request_id: "request-13" },
+      { event_id: "14", attribution: "other" },
+      { event_id: "15", attribution: "other" },
+      { event_id: "16", attribution: "other" },
+      { event_id: "17", attribution: "other" },
+      { event_id: "20", attribution: "other" },
+      { event_id: "21", attribution: "other" },
+    ],
+  });
 });
 
 test.each([
@@ -1086,4 +1270,170 @@ test("Dispatch list readers refuse an old array, incomplete population, or unpro
   await expect(
     readEventPage(async () => ({ body: [], headers }), { limit: 1, asOf: old })
   ).rejects.toThrow("did not contain an object");
+  await expect(
+    readEventPage(async () => ({ body: { ...eventPage, items: null }, headers }), {
+      limit: 1,
+      asOf: old,
+    })
+  ).rejects.toThrow("did not contain a list");
+});
+
+function pollDispatchPages(pages: Readonly<Record<number, object>>) {
+  const requested: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      requested.push(`${url.pathname}${url.search}`);
+      const page = pages[Number(url.searchParams.get("after"))];
+      if (
+        request.method !== "GET" ||
+        request.headers.get("Authorization") !== "Bearer fixture" ||
+        url.pathname !== "/api/v2/events" ||
+        page === undefined
+      ) {
+        return new Response(null, { status: 400 });
+      }
+      return Response.json(page);
+    },
+  });
+  onTestFinished(() => server.stop(true));
+  const recorder = new DispatchRecorder({ url: server.url.origin, owner, token_env: tokenEnv });
+  const poll = () =>
+    recorder.poll(
+      {
+        dispatch: 50,
+        dispatch_at: old,
+        github: 0,
+        github_stream: null,
+        github_through: null,
+        github_offset: 0,
+      },
+      new Map(),
+      old,
+      null
+    );
+  return { poll, requested };
+}
+
+const pollEventTime = "2027-01-01T00:00:00.123456Z";
+function pollEvent(id: number) {
+  return {
+    id,
+    issue_key: "TEST-7",
+    artifact_id: null,
+    project: "TEST",
+    seq: id - 50,
+    type: "issue.updated",
+    notify: false,
+    created_at: pollEventTime,
+    payload: {},
+    actor: { kind: "session", id: "fixture" },
+  };
+}
+
+test("Dispatch polling refuses a continuation that narrows the whole log", async () => {
+  const { poll, requested } = pollDispatchPages({
+    50: { items: [], total: null, next: "/api/v2/events?after=55&issue=OTHER-1" },
+    55: { items: [], total: null, next: null },
+  });
+  await expect(poll()).rejects.toThrow("continuation changed its scope or order");
+  expect(requested).toEqual(["/api/v2/events?after=50&limit=1000"]);
+});
+
+test.each([
+  ["skips a known event", [pollEvent(51)], 60],
+  ["advances from an empty page", [], 60],
+  ["moves behind the last observed event", [pollEvent(52)], 51],
+] as const)("Dispatch polling refuses a continuation that %s", async (_label, items, after) => {
+  const { poll, requested } = pollDispatchPages({
+    50: { items, total: null, next: `/api/v2/events?after=${after}&limit=1000` },
+    51: { items: [pollEvent(52)], total: null, next: null },
+    60: { items: [], total: null, next: null },
+  });
+  const result = await poll().catch((error: unknown) => error);
+  expect(requested).toEqual(["/api/v2/events?after=50&limit=1000"]);
+  expect(result).toBeInstanceOf(SourceError);
+});
+
+test("Dispatch polling follows a continuation at the last observed event", async () => {
+  const { poll, requested } = pollDispatchPages({
+    50: {
+      items: [pollEvent(51)],
+      total: null,
+      next: "/api/v2/events?after=51&limit=1000",
+    },
+    51: { items: [pollEvent(52)], total: null, next: null },
+  });
+  expect(await poll()).toEqual({
+    events: [],
+    reviews: [],
+    count: 2,
+    after: 52,
+    through: pollEventTime,
+  });
+  expect(requested).toEqual([
+    "/api/v2/events?after=50&limit=1000",
+    "/api/v2/events?after=51&limit=1000",
+  ]);
+});
+
+test("Dispatch polling stops at an explicit terminal continuation on a full page", async () => {
+  const { poll, requested } = pollDispatchPages({
+    50: {
+      items: Array.from({ length: 1000 }, (_, index) => pollEvent(51 + index)),
+      total: null,
+      next: null,
+    },
+    1050: { items: [pollEvent(1051)], total: null, next: null },
+  });
+  expect(await poll()).toEqual({
+    events: [],
+    reviews: [],
+    count: 1000,
+    after: 1050,
+    through: pollEventTime,
+  });
+  expect(requested).toEqual(["/api/v2/events?after=50&limit=1000"]);
+});
+
+test("Dispatch polling advances through a current offset page only when it is full", async () => {
+  const { poll, requested } = pollDispatchPages({
+    50: {
+      items: Array.from({ length: 1000 }, (_, index) => pollEvent(51 + index)),
+      total: null,
+      limit: 1000,
+      offset: 0,
+    },
+    1050: { items: [pollEvent(1051)], total: null, limit: 1000, offset: 0 },
+  });
+  expect(await poll()).toEqual({
+    events: [],
+    reviews: [],
+    count: 1001,
+    after: 1051,
+    through: pollEventTime,
+  });
+  expect(requested).toEqual([
+    "/api/v2/events?after=50&limit=1000",
+    "/api/v2/events?after=1050&limit=1000",
+  ]);
+});
+
+test("Dispatch event pages require an explicit continuation for historical and scoped reads", async () => {
+  const body = { items: [pollEvent(51)], total: null, limit: 1, offset: 0 };
+  await expect(
+    readEventPage(async () => ({ body, headers: new Headers({ "Dispatch-As-Of": old }) }), {
+      limit: 1,
+      asOf: old,
+    })
+  ).rejects.toThrow("lacked the event log continuation envelope");
+  await expect(
+    readEventPage(async () => ({ body, headers: new Headers() }), {
+      issue: "TEST-7",
+      ids: [51],
+      limit: 1,
+    })
+  ).rejects.toThrow("lacked the event log continuation envelope");
 });

@@ -47,6 +47,15 @@ export interface DispatchAnswerAct {
   has_personal_token: boolean;
 }
 
+export function dispatchArtifactReviewOutcome(eventType: unknown) {
+  switch (eventType) {
+    case "artifact.approved":
+      return "approved";
+    case "artifact.changes_requested":
+      return "changes_requested";
+  }
+}
+
 export interface HistoryEvent extends EvidenceItem {
   type: "event";
   source: Source;

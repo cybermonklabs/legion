@@ -141,6 +141,12 @@ const nonCredentialOperations = {
     "GET /v1/nats/sessions",
   ],
 };
+const retiredDispatchReads = new Set([
+  "/api/v1/events/log",
+  "/api/v1/inbox",
+  "/api/v1/issues/{key}/events",
+  "/api/v1/whoami",
+]);
 const retiredAskOperations: Readonly<Record<string, true>> = {
   "DELETE {id}/followers/{session_id}": true,
   "GET open": true,
@@ -159,7 +165,10 @@ const retiredAskOperations: Readonly<Record<string, true>> = {
 
 function credentialCases(service: "dispatch" | "broker") {
   const listed = nonCredentialOperations[service];
-  const requiredDeclarations = listed.filter((operation) => !operation.startsWith("? "));
+  const requiredDeclarations = listed.filter(
+    (operation) =>
+      !operation.startsWith("? ") && (service === "broker" || !/ \/api\/v1(?:\/|$)/.test(operation))
+  );
   const ordinary = new Set(listed.map((operation) => operation.replace(/^\? /, "")));
   const declared = declaredOperations(service);
   const operations = new Set(declared.map(({ method, route }) => `${method} ${route}`));
@@ -170,6 +179,7 @@ function credentialCases(service: "dispatch" | "broker") {
   const credentials = declared.filter(({ method, route }) => {
     if (ordinary.has(`${method} ${route}`)) return false;
     if (service === "broker") return true;
+    if (method === "GET" && retiredDispatchReads.has(route)) return false;
     const [, api, version, resource, ...suffix] = route.split("/");
     return (
       api !== "api" ||
@@ -1260,17 +1270,23 @@ test("CLI reports unknown for a contradictory GitHub deployment decision", async
       stderr: "",
     };
     const approved = await submit("approved");
-    expect(await check(approved.receipts)).toEqual(matched);
     const rejected = await submit("rejected");
-    expect(await check(rejected.receipts)).toEqual(unknownState);
     expect([approved.receipt.state, rejected.receipt.state]).toEqual(["approved", "rejected"]);
 
     const privateState = "fixture-private-deployment-state";
     const unrecognized = await submit(privateState);
     expect(unrecognized.receipt.state).toBeUndefined();
     expect(unrecognized.evidence).not.toContain(privateState);
-    expect(await check(unrecognized.receipts)).toEqual(unknownState);
-    expect(await check(unrecognized.receipts, stateAgnostic)).toEqual(matched);
+    const [approvedCheck, rejectedCheck, unrecognizedCheck, senderCheck] = await Promise.all([
+      check(approved.receipts),
+      check(rejected.receipts),
+      check(unrecognized.receipts),
+      check(unrecognized.receipts, stateAgnostic),
+    ]);
+    expect(approvedCheck).toEqual(matched);
+    expect(rejectedCheck).toEqual(unknownState);
+    expect(unrecognizedCheck).toEqual(unknownState);
+    expect(senderCheck).toEqual(matched);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -1455,6 +1471,30 @@ test("the recorder projects only supported Dispatch answer writes", async () => 
     artifact_id: grantId,
     event_ids: ["61", "62"],
   };
+  const standaloneRequest = {
+    outcome: "changes_requested",
+    artifacts: [{ id: grantId, version: 3 }],
+    reason: requestPayload,
+  };
+  const standaloneReceipt = {
+    id: "63",
+    type: "review",
+    ask_id: null,
+    outcome: standaloneRequest.outcome,
+    artifacts: [{ id: grantId, version: 3, review_id: brokerId }],
+    created_at: at,
+    text: responsePayload,
+    write_recipients: { known: true, items: [], event_ids: [63] },
+  };
+  const standaloneReply = {
+    schema: "dispatch-answer",
+    item: grantId,
+    artifact_id: grantId,
+    version: 3,
+    outcome: "changes_requested",
+    at,
+    event_ids: ["63"],
+  };
   const unexpected = { schema: "unexpected" };
   const uninspected = { schema: "uninspected" };
   const trials = [
@@ -1480,6 +1520,33 @@ test("the recorder projects only supported Dispatch answer writes", async () => 
       answerReply,
       questionId,
     ],
+    [
+      "standalone review",
+      "POST",
+      answers,
+      standaloneRequest,
+      standaloneReceipt,
+      201,
+      standaloneReply,
+      grantId,
+    ],
+    ...[
+      ["different artifact", { ...standaloneReceipt, artifacts: [{ id: approvalId, version: 3 }] }],
+      ["different version", { ...standaloneReceipt, artifacts: [{ id: grantId, version: 4 }] }],
+      ["linked receipt", { ...standaloneReceipt, ask_id: questionId }],
+      ["empty write events", { ...standaloneReceipt, write_recipients: { event_ids: [] } }],
+    ].map(
+      ([label, receipt]) =>
+        [
+          `standalone review with ${label}`,
+          "POST",
+          answers,
+          standaloneRequest,
+          receipt,
+          201,
+          unexpected,
+        ] as const
+    ),
     [
       "POST answer receipt without write events",
       "POST",
@@ -1641,22 +1708,44 @@ test("the recorder projects only supported Dispatch answer writes", async () => 
 
 test("CLI records destination and native replay for Dispatch comment and artifact creates", async () => {
   const cases = [
-    { issue: "SCRATCH-5", kind: "comments", key: "wake.6:comment" },
-    { issue: "SCRATCH-6", kind: "comments", key: "wake.7:comment" },
-    { issue: "SCRATCH-6", kind: "artifacts", key: "wake.7:full-list" },
+    {
+      item: "SCRATCH-5",
+      path: "/api/v2/comments",
+      route: "/api/v2/comments",
+      body: { issue: "SCRATCH-5", body: requestPayload },
+      key: "wake.6:comment",
+    },
+    {
+      item: questionId,
+      path: "/api/v2/comments",
+      route: "/api/v2/comments",
+      body: { ask: questionId, body: requestPayload },
+      key: "wake.7:comment",
+    },
+    {
+      item: "SCRATCH-6",
+      path: "/api/v2/artifacts?issue=SCRATCH-6",
+      route: "/api/v2/artifacts",
+      body: { name: "Fixture list", content: requestPayload },
+      key: "wake.7:full-list",
+    },
   ] as const;
   const writes = new Set<string>();
   const upstream = Bun.serve({
     ...loopback,
     async fetch(request) {
-      const path = new URL(request.url).pathname;
-      const entry = cases.find(({ issue, kind }) => path === `/api/v1/issues/${issue}/${kind}`);
+      const { pathname, search } = new URL(request.url);
       const key = request.headers.get("Idempotency-Key");
+      const entry = cases.find((candidate) => {
+        return (
+          pathname + search === candidate.path &&
+          (key === candidate.key || key === `"${candidate.key}"`)
+        );
+      });
       if (
-        !entry ||
         request.method !== "POST" ||
-        (key !== entry.key && key !== `"${entry.key}"`) ||
-        (await request.text()) !== requestPayload
+        !entry ||
+        (await request.text()) !== JSON.stringify(entry.body)
       )
         return new Response(null, { status: 400 });
       const headers = { "Idempotency-Key": entry.key, "X-Private": responsePayload };
@@ -1672,12 +1761,11 @@ test("CLI records destination and native replay for Dispatch comment and artifac
   try {
     run = await launch({ dispatch: { origin: upstream.url.origin } });
     const { url } = run;
-    for (const { issue, kind, key } of cases) {
-      const path = `/dispatch/api/v1/issues/${issue}/${kind}`;
+    for (const { path, body, key } of cases) {
       const send = (wireKey: string) =>
-        through(url, keyA, path, {
+        through(url, keyA, `/dispatch${path}`, {
           method: "POST",
-          body: requestPayload,
+          body: JSON.stringify(body),
           headers: { "Idempotency-Key": wireKey, "Idempotency-Replayed": "?1" },
         });
       const first = await send(key);
@@ -1686,53 +1774,104 @@ test("CLI records destination and native replay for Dispatch comment and artifac
       expect(first.headers.get("Idempotency-Replayed")).toBeNull();
       expect(retry.headers.get("Idempotency-Replayed")).toBe("?1");
     }
+    const invalidKey = "wake.8:ambiguous";
+    for (const [path, body] of [
+      ["/api/v2/comments", { issue: "SCRATCH-5", ask: questionId, body: requestPayload }],
+      [
+        "/api/v2/artifacts?issue=SCRATCH-5&issue=SCRATCH-6",
+        { name: "Fixture list", content: requestPayload },
+      ],
+    ] as const) {
+      const response = await through(url, keyA, `/dispatch${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Idempotency-Key": invalidKey },
+      });
+      expect(response.status).toBe(400);
+    }
     const evidence = await readFile(run.log, "utf8");
     const responses = evidence
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line))
       .filter((row) => row.phase === "response");
-    expect(responses).toMatchObject([
-      {
-        route: "/api/v1/issues/{key}/comments",
-        item: "SCRATCH-5",
-        idempotency_key: "wake.6:comment",
-        idempotency_replayed: false,
-      },
-      {
-        route: "/api/v1/issues/{key}/comments",
-        item: "SCRATCH-5",
-        idempotency_key: "wake.6:comment",
-        idempotency_replayed: true,
-      },
-      {
-        route: "/api/v1/issues/{key}/comments",
-        item: "SCRATCH-6",
-        idempotency_key: "wake.7:comment",
-        idempotency_replayed: false,
-      },
-      {
-        route: "/api/v1/issues/{key}/comments",
-        item: "SCRATCH-6",
-        idempotency_key: "wake.7:comment",
-        idempotency_replayed: true,
-      },
-      {
-        route: "/api/v1/issues/{key}/artifacts",
-        item: "SCRATCH-6",
-        idempotency_key: "wake.7:full-list",
-        idempotency_replayed: false,
-      },
-      {
-        route: "/api/v1/issues/{key}/artifacts",
-        item: "SCRATCH-6",
-        idempotency_key: "wake.7:full-list",
-        idempotency_replayed: true,
-      },
-    ]);
+    expect(responses.filter((row) => row.status === 201)).toMatchObject(
+      cases.flatMap(({ route, item, key }) =>
+        [false, true].map((idempotency_replayed) => ({
+          route,
+          item,
+          idempotency_key: key,
+          idempotency_replayed,
+        }))
+      )
+    );
+    const refused = responses.filter((row) => row.status === 400);
+    expect(refused).toHaveLength(2);
+    for (const row of refused) {
+      expect(row.item).toBeUndefined();
+      expect(row.idempotency_replayed).toBeUndefined();
+    }
+    expect(evidence).not.toContain(invalidKey);
     for (const secret of [requestPayload, responsePayload, proof, authorization.slice(7)]) {
       expect(evidence).not.toContain(secret);
     }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI preserves validated event filters even when every page is empty", async () => {
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (request.method !== "GET" || url.pathname !== "/api/v2/events")
+        return new Response(null, { status: 400 });
+      return Response.json({ items: [], next: null });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const base = "/dispatch/api/v2/events?issue=SAMPLE-1";
+    const cases = [
+      {
+        query: "&waiting_on=me&types=ask.opened,ask.edited&ids=51,52",
+        params: {
+          issue: ["SAMPLE-1"],
+          waiting_on: ["me"],
+          types: ["ask.opened", "ask.edited"],
+          ids: ["51", "52"],
+        },
+      },
+      {
+        query: "&waiting_on=me&exclude_types=ask.opened&ids=53",
+        params: {
+          issue: ["SAMPLE-1"],
+          waiting_on: ["me"],
+          exclude_types: ["ask.opened"],
+          ids: ["53"],
+        },
+      },
+      {
+        query: `&waiting_on=${queryToken}&types=ask.opened,${queryToken}&ids=51,${queryToken}`,
+        params: { issue: ["SAMPLE-1"], waiting_on: ["other"] },
+      },
+    ];
+    for (const { query } of cases) {
+      const response = await through(run.url, keyA, base + query);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ items: [], next: null });
+    }
+    const evidence = await readFile(run.log, "utf8");
+    expect(evidence).not.toContain(queryToken);
+    const rows = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(rows.map((row) => row.params)).toEqual(cases.map(({ params }) => params));
+    expect(rows.map((row) => row.reply)).toEqual(
+      cases.map(() => ({ schema: "events", count: 0, items: [] }))
+    );
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -2311,7 +2450,7 @@ test("CLI distinguishes waiting ask pages, event scopes, failed reads, and defin
       rows.find(
         (row) => row.phase === "response" && row.route === "/api/v2/events" && row.params.issue
       )?.params
-    ).toEqual({ issue: ["SAMPLE-1"] });
+    ).toEqual({ issue: ["SAMPLE-1"], ids: ["51"] });
     expect(
       rows.find((row) => row.phase === "response" && row.params.state?.includes("other"))?.status
     ).toBe(503);

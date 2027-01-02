@@ -8,6 +8,7 @@ import {
   type Cursor,
   compareTime,
   type DispatchKind,
+  dispatchArtifactReviewOutcome,
   dispatchIdentity,
   dispatchKinds,
   dispatchLog,
@@ -27,6 +28,7 @@ import {
   text,
   time,
 } from "./record-model.ts";
+import { dispatchUUID } from "./request-evidence.ts";
 
 const pageSize = 1000;
 const askEvents = new Set([
@@ -43,6 +45,16 @@ interface DispatchEvent {
   type: string;
   at: string;
   row: Row;
+}
+
+function answerAct(value: unknown) {
+  if (value == null) return null;
+  const act = object(value, "Dispatch answer act");
+  return {
+    session: text(act.session),
+    token_id: text(act.token_id),
+    has_personal_token: act.token_id != null || act.token_name != null,
+  };
 }
 
 function kindOf(value: unknown): DispatchKind {
@@ -142,6 +154,7 @@ export class DispatchRecorder {
     end: string | null
   ) {
     const events: HistoryEvent[] = [];
+    const reviews: Row[] = [];
     const waiting = new Map(active);
     let after = cursor.dispatch;
     let through = cursor.dispatch_at;
@@ -151,7 +164,6 @@ export class DispatchRecorder {
         after,
         limit: pageSize,
       });
-      const requestedAfter = after;
       count += page.items.length;
       for (const row of page.items) {
         const event = { id: row.id, type: row.type, at: row.created_at, row };
@@ -159,6 +171,8 @@ export class DispatchRecorder {
         if (through === null || compareTime(event.at, through) > 0) through = event.at;
         if (compareTime(event.at, start) <= 0 || (end !== null && compareTime(event.at, end) > 0))
           continue;
+        const review = this.artifactReview(event);
+        if (review) reviews.push(review);
         const normalized = await this.lifecycle(event, waiting);
         if (normalized !== undefined) {
           events.push(normalized);
@@ -166,16 +180,54 @@ export class DispatchRecorder {
           else waiting.delete(normalized.item);
         }
       }
-      if (page.next === null) {
-        if (page.items.length < pageSize) return { events, count, after, through };
-      } else {
-        const values = new URLSearchParams(page.next.slice(dispatchLog.length + 1)).getAll("after");
+      if (page.next != null) {
+        const query = new URLSearchParams(page.next.slice(dispatchLog.length + 1));
+        if (
+          [...query.keys()].some((key) => key !== "after" && key !== "limit" && key !== "sort") ||
+          query.getAll("sort").some((sort) => sort !== "id")
+        ) {
+          throw new SourceError("Dispatch event continuation changed its scope or order");
+        }
+        const values = query.getAll("after");
         const next = values.length === 1 && /^[0-9]+$/.test(values[0]) ? Number(values[0]) : NaN;
-        if (!Number.isSafeInteger(next) || next < after || next <= requestedAfter)
-          throw new SourceError("Dispatch event continuation did not advance");
-        after = next;
+        if (page.items.length === 0 || next !== after)
+          throw new SourceError(
+            "Dispatch event continuation did not match the last observed event"
+          );
+      } else if (page.next === null || page.items.length < pageSize) {
+        return { events, reviews, count, after, through };
       }
     }
+  }
+
+  private artifactReview(event: DispatchEvent): Row | undefined {
+    if (dispatchArtifactReviewOutcome(event.type) === undefined) return;
+    const a = object(event.row.actor, "Dispatch review actor");
+    if (a.kind !== "user" || a.proven !== true || !matching(a.id, this.config.owner)) return;
+    const payload = object(event.row.payload, "Dispatch artifact review event payload");
+    if (payload.kind !== "person" || payload.ask_id !== null || payload.carries_version !== null)
+      return;
+    const item = dispatchUUID(payload.artifact_id);
+    const version = id(payload.version, "Dispatch artifact review version");
+    if (!item || version === 0 || (event.row.artifact_id != null && event.row.artifact_id !== item))
+      throw new SourceError("Dispatch standalone review did not name a valid artifact and version");
+    const actorId = required(a.id, "Dispatch review actor ID");
+    return {
+      type: "dispatch_artifact_review",
+      source: "dispatch",
+      transport: dispatchLog,
+      scope: this.config.owner,
+      item,
+      version,
+      event_id: String(event.id),
+      source_type: event.type,
+      source_at: event.at,
+      observed_at: recordTime(),
+      actor: { kind: "user", id: actorId, proven: true },
+      answer_at: event.at,
+      answer_by: actorId,
+      answer_act: answerAct(a.act),
+    };
   }
 
   private async lifecycle(
@@ -258,7 +310,6 @@ export class DispatchRecorder {
     const actingOwner = text(a.owner);
     if (actingOwner !== null) actor.owner = actingOwner;
     const answer = payload.answer == null ? null : object(payload.answer, "Dispatch event answer");
-    const act = answer?.act == null ? null : object(answer.act, "Dispatch answer act");
     return {
       ...capture,
       item,
@@ -279,16 +330,7 @@ export class DispatchRecorder {
       ...(text(answer?.at) ? { answer_at: time(answer?.at, "Dispatch answer time") } : {}),
       ...(text(answer?.user) ? { answer_by: required(answer?.user, "Dispatch answer actor") } : {}),
       ...(event.type === "ask.answered" && answer !== null
-        ? {
-            answer_act:
-              act === null
-                ? null
-                : {
-                    session: text(act.session),
-                    token_id: text(act.token_id),
-                    has_personal_token: act.token_id != null || act.token_name != null,
-                  },
-          }
+        ? { answer_act: answerAct(answer.act) }
         : {}),
     };
   }

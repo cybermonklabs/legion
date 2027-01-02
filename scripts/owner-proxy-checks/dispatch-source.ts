@@ -195,33 +195,35 @@ export async function readEventPage(
     ids?: readonly number[];
     asOf?: string;
   }
-): Promise<{ items: DispatchSourceEvent[]; path: string; headers: Headers; next: string | null }> {
+): Promise<{
+  items: DispatchSourceEvent[];
+  path: string;
+  headers: Headers;
+  next: string | null | undefined;
+}> {
   const label = "Dispatch event page";
-  const query = new URLSearchParams({ limit: String(limit) });
-  if (after !== undefined) query.set("after", String(after));
-  if (sort !== undefined) query.set("sort", sort);
+  const query = new URLSearchParams();
   if (issue !== undefined) query.set("issue", issue);
   if (ids !== undefined) query.set("ids", ids.join(","));
+  if (after !== undefined) query.set("after", String(after));
+  if (sort !== undefined) query.set("sort", sort);
+  query.set("limit", String(limit));
   const path = `${dispatchLog}?${query}`;
   const { body, headers } = await get(path, asOf);
   confirmedCut(headers, asOf, label);
   const page = object(body, label);
   const next = page.next;
-  const basic =
-    next === undefined && issue === undefined && ids === undefined && asOf === undefined;
   if (
-    (!basic &&
+    (next === undefined &&
+      (issue !== undefined || ids !== undefined || asOf !== undefined || page.total !== null)) ||
+    (next !== undefined &&
       next !== null &&
-      (typeof next !== "string" || !next.startsWith(`${dispatchLog}?`))) ||
-    (page.total !== undefined && page.total !== null)
+      (typeof next !== "string" || !next.startsWith(`${dispatchLog}?`) || next.includes("#")))
   ) {
     throw new SourceError(`${label} lacked the event log continuation envelope`);
   }
-  const items = basic
-    ? pageItems(page, limit, 0, true, label)
-    : page.items === null
-      ? []
-      : rows(page.items, label);
+  const items =
+    next === undefined ? pageItems(page, limit, 0, true, label) : rows(page.items, label);
   if (items.length > limit) throw new SourceError(`${label} exceeded its requested limit`);
   knownItems(headers, ["id", "type", "created_at", "actor", "payload"], label);
   let previous: number | undefined;
@@ -241,5 +243,5 @@ export async function readEventPage(
       created_at: time(row.created_at, "Dispatch event time"),
     };
   });
-  return { items: events, path, headers, next: typeof next === "string" ? next : null };
+  return { items: events, path, headers, next };
 }

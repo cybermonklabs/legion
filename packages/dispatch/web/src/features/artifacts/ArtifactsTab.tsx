@@ -60,6 +60,7 @@ import { artifactSign } from "./artifact-signs";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
   DocumentForm,
+  loadedTitleCheck,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -527,7 +528,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   );
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
-    documents: orderedArtifacts,
+    check: loadedTitleCheck(orderedArtifacts),
     owner: { issue: issueKey ?? "" },
     refusal,
   });

@@ -6,6 +6,7 @@ import {
   dispatchAnswerStatus,
   dispatchAnswersRoute,
   dispatchArtifactReviewRoute,
+  dispatchNoticeItem,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
   idempotencyKey,
@@ -324,8 +325,11 @@ function serverFor(config: RequestConfig, fd: number) {
         headers.delete("host");
         headers.delete("content-length");
         headers.delete("expect");
-        if (route.dispatchNoticeCreate)
+        const noticeItem = dispatchNoticeItem(route, target, body);
+        if (noticeItem !== undefined) {
+          fields.item = noticeItem;
           notice = noticeKeyEvidence(headers, request.headers, config);
+        }
         const deployment =
           service === "github" &&
           request.method === "POST" &&
@@ -441,7 +445,7 @@ function serverFor(config: RequestConfig, fd: number) {
             run_attempt: beforeAttempt === afterAttempt ? (beforeAttempt ?? null) : null,
           }),
           ...(service === "dispatch" &&
-            (route.dispatchNoticeCreate || answerWriteStatus !== undefined) && {
+            (noticeItem !== undefined || answerWriteStatus !== undefined) && {
               idempotency_replayed:
                 answerReplay === "?1"
                   ? true

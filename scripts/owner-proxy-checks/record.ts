@@ -382,6 +382,7 @@ class Recorder {
       for (const event of dispatch.events) this.include(event);
       this.journal.append(
         ...dispatch.events,
+        ...dispatch.reviews,
         diagnostic(
           "dispatch",
           this.dispatchOwner,
@@ -391,7 +392,7 @@ class Recorder {
           {
             cursor: dispatch.after,
             horizon: dispatch.through,
-            matched: dispatch.events.length,
+            matched: dispatch.events.length + dispatch.reviews.length,
           }
         ),
         { type: "checkpoint", cursor: this.cursor }

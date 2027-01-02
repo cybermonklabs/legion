@@ -1,5 +1,6 @@
 import {
   compareTime,
+  dispatchArtifactReviewOutcome,
   matching,
   object,
   type Row,
@@ -12,6 +13,7 @@ import {
 import {
   dispatchAnswerMatchesEvent,
   dispatchAnswerRequestItem,
+  dispatchAnswersRoute,
   isRecordedDispatchAnswer,
   judgeSessionId,
 } from "./request-evidence";
@@ -77,16 +79,30 @@ function byReceipt(requests: Row[]) {
     const item = dispatchAnswerRequestItem(request, reply);
     const at = text(reply.at);
     if (reply.schema !== "dispatch-answer" || !item || item !== reply.item || !at) continue;
-    const key = JSON.stringify([item, at]);
-    const hits = index.get(key) ?? [];
-    hits.push(request);
-    index.set(key, hits);
+    const standalone = request.route === dispatchAnswersRoute && reply.artifact_id !== undefined;
+    const keys =
+      standalone && Array.isArray(reply.event_ids)
+        ? [...new Set(reply.event_ids)].map((event) => JSON.stringify(["review", item, event]))
+        : [JSON.stringify(["ask", item, at])];
+    for (const key of keys) {
+      const hits = index.get(key) ?? [];
+      hits.push(request);
+      index.set(key, hits);
+    }
   }
   return index;
 }
 
-function isDispatchAnswer(row: Row) {
+function isDispatchAskAnswer(row: Row) {
   return row.type === "event" && row.source === "dispatch" && row.source_type === "ask.answered";
+}
+
+function isDispatchArtifactReview(row: Row) {
+  return (
+    row.type === "dispatch_artifact_review" &&
+    row.source === "dispatch" &&
+    dispatchArtifactReviewOutcome(row.source_type) !== undefined
+  );
 }
 
 function matchesNativeControl(
@@ -114,7 +130,7 @@ function matchesNativeControl(
 function byIssuedCredential(grantLog: Row[], bindings: Row[], controls: Row[], owner: string) {
   const nativeControls = new Map<string, Row | null>();
   for (const row of controls) {
-    if (!isDispatchAnswer(row)) continue;
+    if (!isDispatchAskAnswer(row)) continue;
     const event = required(row.event_id, "native control event ID");
     nativeControls.set(event, nativeControls.has(event) ? null : row);
   }
@@ -188,14 +204,22 @@ function attribute(
   issuances: ReadonlyMap<string, Issuance[]>
 ) {
   const event = required(source.event_id, "Dispatch event ID");
-  const item = required(source.item, "Dispatch ask ID");
+  const item = required(source.item, "Dispatch item ID");
   const at = text(source.answer_at);
-  const location = { event_id: event, item, at };
+  const review = isDispatchArtifactReview(source);
+  const outcome = dispatchArtifactReviewOutcome(source.source_type);
+  const location = {
+    event_id: event,
+    item,
+    at,
+    ...(review && { version: source.version, outcome }),
+  };
   const other = { ...location, attribution: "other" as const };
   const actor = source.actor == null ? null : object(source.actor, "Dispatch event actor");
   if (
     !at ||
     actor?.kind !== "user" ||
+    (review && actor.proven !== true) ||
     !matching(actor.id, config.owner) ||
     !matching(source.answer_by, config.owner)
   )
@@ -206,9 +230,14 @@ function attribute(
   if (act.session === config.cover && act.has_personal_token === false && act.token_id === null)
     return { ...location, attribution: "cover" as const };
   if (act.has_personal_token !== true) return other;
-  const matches = (receipts.get(JSON.stringify([item, at])) ?? []).filter((request) =>
-    dispatchAnswerMatchesEvent(request.route, object(request.reply, "recorder reply"), event)
-  );
+  const key = review ? ["review", item, event] : ["ask", item, at];
+  const matches = (receipts.get(JSON.stringify(key)) ?? []).filter((request) => {
+    const reply = object(request.reply, "recorder reply");
+    return (
+      dispatchAnswerMatchesEvent(request.route, reply, event) &&
+      (!review || (reply.version === source.version && reply.outcome === outcome))
+    );
+  });
   if (matches.length !== 1) return other;
   const [request] = matches;
   const session = judgeSessionId(request.judge_session);
@@ -219,7 +248,7 @@ function attribute(
   if (senders.length !== 1) return other;
   const [sender] = senders;
   if (request.credential !== sender.credential) return other;
-  if (act.session == null) {
+  if (review || act.session == null) {
     if (request.idempotency_replayed !== false) return other;
     const granted = issuances.get(JSON.stringify([session, sender.token, sender.credential])) ?? [];
     if (
@@ -241,11 +270,13 @@ async function main() {
   if (!configPath || !sourcePath || !requestPath || process.argv.length !== 5)
     throw new SourceError(
       "Usage: bun dispatch-answer-check.ts IDENTITIES.json SOURCE.jsonl REQUESTS.jsonl\n" +
-        "For sessionless answers, set broker_grant_log, dispatch_grant_bindings and dispatch_grant_controls in IDENTITIES.json."
+        "For standalone reviews or sessionless answers, set broker_grant_log, dispatch_grant_bindings and dispatch_grant_controls in IDENTITIES.json."
     );
   const config = identities(await Bun.file(configPath).json());
   const sourceRows = await readJsonLines(sourcePath, "source evidence row");
-  const sourceAnswers = sourceRows.filter(isDispatchAnswer);
+  const sourceAnswers = sourceRows.filter(
+    (row) => isDispatchAskAnswer(row) || isDispatchArtifactReview(row)
+  );
   if (!sourceAnswers.length)
     throw new SourceError("No independent Dispatch answer events in the source evidence");
   const receipts = byReceipt(await readJsonLines(requestPath, "request evidence row"));

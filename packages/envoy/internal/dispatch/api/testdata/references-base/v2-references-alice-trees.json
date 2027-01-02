@@ -352,11 +352,12 @@
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "message/<uuid-7>#b1",
+        "id": "comment/<uuid-7>#b1",
         "block_id": "b1",
         "issue_key": "ACME-3",
         "project": "ACME",
-        "ref": "dispatch://ACME-3/message/<uuid-7>#b-b1",
+        "ref": "dispatch://ACME-3/comment/<uuid-7>#b-b1",
+        "changed_version": 1,
         "made_by": [
           {
             "kind": "session",
@@ -372,12 +373,12 @@
         ],
         "changed_at": "2026-01-01T09:10:00Z",
         "parent": {
-          "kind": "message",
+          "kind": "comment",
           "id": "<uuid-7>",
-          "ref": "dispatch://ACME-3/message/<uuid-7>",
+          "ref": "dispatch://ACME-3/comment/<uuid-7>",
           "question_document": "<uuid-8>"
         },
-        "parent_version": null,
+        "parent_version": 1,
         "state": "live",
         "visibility": "project"
       },

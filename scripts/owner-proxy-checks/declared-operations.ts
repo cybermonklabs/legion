@@ -7,10 +7,8 @@ interface Operation {
 }
 
 const checkout = resolve(import.meta.dir, "../..");
-const openAPIPaths = [
-  "packages/contracts/schemas/dispatch-openapi/paths",
-  "packages/contracts/schemas/dispatch-openapi-v2/paths",
-];
+const openAPIV1Paths = "packages/contracts/schemas/dispatch-openapi/paths";
+const openAPIV2Paths = "packages/contracts/schemas/dispatch-openapi-v2/paths";
 const brokerTable = "packages/envoy/internal/cipher/api/routes_table.go";
 const brokerRouteDefinitions = [
   "packages/envoy/internal/cipher/api/handlers_ordinary_grade.go",
@@ -71,10 +69,16 @@ function readPathItem(name: string, directory: string): Operation[] {
   return operations;
 }
 
-function readOpenAPI(directory: string): Operation[] {
+function readOpenAPI(directory: string, optional = false): Operation[] {
   const path = join(checkout, directory);
-  const entries = readdirSync(path).sort();
-  if (entries.length === 0) throw new Error(`No OpenAPI path items in ${path}`);
+  let entries: string[];
+  try {
+    entries = readdirSync(path).sort();
+  } catch (error) {
+    if (optional && error instanceof Error && Reflect.get(error, "code") === "ENOENT") return [];
+    throw error;
+  }
+  if (!optional && entries.length === 0) throw new Error(`No OpenAPI path items in ${path}`);
   return entries.flatMap((name) => readPathItem(name, path));
 }
 
@@ -221,7 +225,11 @@ function readBrokerRoutes(): Operation[] {
 
 export function declaredOperations(service: "dispatch" | "broker"): readonly Operation[] {
   if (service === "broker") return readBrokerRoutes();
-  const operations = [...openAPIPaths.flatMap(readOpenAPI), ...readDispatchMounts()];
+  const operations = [
+    ...readOpenAPI(openAPIV1Paths, true),
+    ...readOpenAPI(openAPIV2Paths),
+    ...readDispatchMounts(),
+  ];
   return [
     ...new Map(operations.map((entry) => [`${entry.method} ${entry.route}`, entry])).values(),
   ];
