@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"compress/gzip"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"slices"
@@ -142,7 +145,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			reads[read.Push] = read
 		}
 	}
-	var pushes, accepted, named, unnamed, seconds, firsts []buildPush
+	var pushes, accepted, secondPushes, seconds, firsts []buildPush
 	for _, p := range s.Pushes {
 		if p.Build != nil {
 			pushes = append(pushes, p)
@@ -150,20 +153,17 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	slices.SortFunc(pushes, func(x, y buildPush) int { return cmp.Compare(x.N, y.N) })
 	for _, p := range pushes {
-		switch {
-		case len(p.Named) > 0:
-			named = append(named, p)
-		case p.Reason == "second_run":
-			unnamed = append(unnamed, p)
+		second := isSecondRun(p)
+		if second {
+			secondPushes = append(secondPushes, p)
 		}
 		if !acceptedBuild(p.Build) {
 			continue
 		}
 		accepted = append(accepted, p)
-		switch {
-		case len(p.Named) > 0:
+		if second {
 			seconds = append(seconds, p)
-		case p.Reason != "second_run":
+		} else {
 			firsts = append(firsts, p)
 		}
 	}
@@ -215,7 +215,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	first := firsts[0]
 	twice := map[string]bool{}
-	for _, p := range named {
+	for _, p := range secondPushes {
 		counts := map[string]int{}
 		for _, label := range p.Named {
 			counts[label]++
@@ -232,12 +232,18 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		}
 	}
 	sortedNamed := func(p buildPush) []string { return slices.Compact(slices.Sorted(slices.Values(p.Named))) }
-	if len(named) > 1 {
-		want := sortedNamed(named[0])
-		for _, p := range named[1:] {
-			if got := sortedNamed(p); !slices.Equal(got, want) || !sameNamedOf(p.NamedOf, named[0].NamedOf) {
-				out.fail("staging %s: push %d names %s of push %s, but push %d names %s of push %s", s.ID, p.N, strings.Join(got, ", "), namedOfText(p.NamedOf),
-					named[0].N, strings.Join(want, ", "), namedOfText(named[0].NamedOf))
+	namesText := func(names []string) string {
+		if len(names) == 0 {
+			return "no target"
+		}
+		return strings.Join(names, ", ")
+	}
+	if len(secondPushes) > 1 {
+		want := sortedNamed(secondPushes[0])
+		for _, p := range secondPushes[1:] {
+			if got := sortedNamed(p); !slices.Equal(got, want) || !sameNamedOf(p.NamedOf, secondPushes[0].NamedOf) {
+				out.fail("staging %s: push %d names %s of push %s, but push %d names %s of push %s", s.ID, p.N, namesText(got), namedOfText(p.NamedOf),
+					secondPushes[0].N, namesText(want), namedOfText(secondPushes[0].NamedOf))
 			}
 		}
 	}
@@ -259,13 +265,13 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		counted = &seconds[len(seconds)-1]
 	}
 	ref := counted
-	if ref == nil && len(named) > 0 {
-		ref = &named[0]
+	if ref == nil && len(secondPushes) > 0 {
+		ref = &secondPushes[0]
 	}
 	switch {
 	case ref == nil:
 	case ref.NamedOf == nil:
-		out.unread("staging %s: push %d names targets but no first run (named_of)", s.ID, ref.N)
+		out.unread("staging %s: push %d is a second run, but names no first run (named_of)", s.ID, ref.N)
 	case *ref.NamedOf != first.N:
 		out.fail("staging %s: the second run names push %d as its first run, not push %d", s.ID, *ref.NamedOf, first.N)
 	}
@@ -284,7 +290,12 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		}
 		checkFailedTargetStatuses(out, "run "+pushRun(s.ID, first.N), firstRead.Evidence.Parts, firstRead.FailedTargets)
 		var entries map[string][]shadowEntry
-		entries, uncompared = firstRunEntries(firstRead.FailedTargets)
+		var unsure string
+		entries, uncompared, unsure = runEntries(firstRead.Evidence.Parts, firstRead.FailedTargets)
+		if unsure != "" {
+			out.unread("run %s/%d: %s, so the second run's target set is unknown", s.ID, first.N, unsure)
+			setKnown = false
+		}
 		for _, part := range firstRead.Evidence.Parts {
 			for _, label := range slices.Sorted(maps.Keys(part.BEP.Tests)) {
 				if test := part.BEP.Tests[label]; test.Status == "FAILED" && len(test.Attempts) == 0 {
@@ -308,11 +319,14 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	}
 	if setKnown {
 		switch {
-		case len(named) == 0 && len(set) > 0:
+		case len(secondPushes) == 0 && len(set) > 0:
 			out.fail("the first run of staging %s failed with target set %s and has no second run", s.ID, strings.Join(set, ", "))
-		case len(named) > 0 && len(set) == 0:
-			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, named[0].N)
-		case len(named) > 0:
+		case len(secondPushes) == 0:
+		case len(set) == 0:
+			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, secondPushes[0].N)
+		case len(ref.Named) == 0:
+			checkWholeSecondRun(out, s.ID, ref.N, set, reads[first.N].Batches, pushRun(s.ID, first.N))
+		default:
 			names := sortedNamed(*ref)
 			for _, label := range set {
 				if slices.Contains(names, label) {
@@ -339,15 +353,8 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			}
 		}
 	}
-	for _, p := range unnamed {
-		if setKnown && len(set) == 0 {
-			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, p.N)
-		} else {
-			out.unread("staging %s: push %d has reason second_run, but names no target", s.ID, p.N)
-		}
-	}
 	switch {
-	case len(named) == 0:
+	case len(secondPushes) == 0:
 		a.left, a.leftKnown = set, setKnown
 	case counted == nil:
 		out.unread("staging %s: no push of the second run has an accepted result, so its tests are unread", s.ID)
@@ -374,7 +381,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			}
 		}
 		for _, label := range slices.Sorted(maps.Keys(a.secondStatus)) {
-			if !slices.Contains(counted.Named, label) {
+			if len(counted.Named) > 0 && !slices.Contains(counted.Named, label) {
 				out.fail("staging %s: the second run tested %s outside its set", s.ID, label)
 			}
 		}
@@ -384,6 +391,81 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			}
 		}
 		a.left, a.leftKnown = failed[counted.N], true
+		if base.known {
+			entries, uncompared, unsure := runEntries(parts, read.FailedTargets)
+			if unsure != "" {
+				out.unread("run %s/%d: %s, so the failed tests left after the second run are unknown", s.ID, counted.N, unsure)
+				a.leftKnown = false
+			}
+			a.left = slices.DeleteFunc(slices.Clone(a.left), func(label string) bool {
+				_, skip := uncompared[label]
+				return !skip && base.firstMatches(label, a.secondStatus[label], entries[label])
+			})
+		}
 	}
 	return a
+}
+
+func isSecondRun(p buildPush) bool {
+	return len(p.Named) > 0 || p.NamedOf != nil || p.Reason == "second_run"
+}
+
+const (
+	botCommandLimit = 128 << 10
+	botCommandRoom  = 64 << 10
+)
+
+func checkWholeSecondRun(out *result, staging string, n int, set []string, batches []targetReportBatch, firstRun string) {
+	var missing []string
+	if i := slices.IndexFunc(batches, func(b targetReportBatch) bool { return b.Run == firstRun }); i >= 0 {
+		for _, report := range batches[i].Reports {
+			if report.MissingOutput && !slices.Contains(set, report.Target) && !slices.Contains(missing, report.Target) {
+				missing = append(missing, report.Target)
+			}
+		}
+	}
+	slices.Sort(missing)
+	tests, known := countOf(len(set), "test"), botCommandBytes(set)
+	switch {
+	case len(missing) == 1:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when a test of "+
+			"its first run, %s, has no output", staging, n, missing[0]))
+	case len(missing) > 1:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when tests of "+
+			"its first run, %s, have no output", staging, n, strings.Join(missing, ", ")))
+	case known >= botCommandLimit:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when the names of "+
+			"its set of %s do not fit in its command, which the bot keeps below %d bytes", staging, n, tests, botCommandLimit))
+	case botCommandLimit-known > botCommandRoom:
+		out.fail("staging %s: the second run, push %d, repeats the whole run, although the names of its set of %s fit in its command: with them, the lines of "+
+			"the command that the check knows take %d bytes, which leaves %d of the bot's %d for its scripts and settings, more than the %d the check allows them; "+
+			"the bot also repeats the whole run when it reads again a stored result that does not list all its failed tests or all its tests with no output, "+
+			"and the check does not read the bot's stored results",
+			staging, n, tests, known, botCommandLimit-known, botCommandLimit, botCommandRoom)
+	default:
+		out.unread("staging %s: the second run, push %d, repeats the whole run: with the names of its set of %s, the lines of the command that the check knows "+
+			"take %d bytes, which leaves %d of the bot's %d for its scripts and settings; the check does not read them, so whether the names fit is unknown",
+			staging, n, tests, known, botCommandLimit-known, botCommandLimit)
+	}
+}
+
+func botCommandBytes(names []string) int {
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	for _, label := range slices.Sorted(slices.Values(names)) {
+		_, _ = fmt.Fprintln(w, label)
+	}
+	_ = w.Close()
+	job, commit := strings.Repeat("j", 40), strings.Repeat("f", 64)
+	lines := [][2]string{
+		{"MB_ROLE", "part"}, {"MB_JOB", job}, {"MB_COMMIT", commit}, {"MB_BASE", commit}, {"MB_PART", "999"}, {"MB_PARTS", "999"},
+		{"MB_ARCH", "amd64"}, {"MB_PLAN_JOB", job}, {"MB_BUCKET", ""}, {"MB_PREFIX", ""}, {"MB_BAZEL_OPTIONS", ""},
+		{"MB_NATIVE_PLATFORM", ""}, {"MB_ARM_PLATFORM", ""}, {"MB_MAX_OBJECT_BYTES", ""}, {"MB_MAX_RUN_BYTES", ""},
+		{"MB_TARGETS", base64.StdEncoding.EncodeToString(packed.Bytes())}, {"MB_SECOND_RUN", "1"},
+	}
+	n := len("RT_CMD=") + len("\n")
+	for _, line := range lines {
+		n += len(line[0]) + len("=''\n") + len(line[1])
+	}
+	return n
 }

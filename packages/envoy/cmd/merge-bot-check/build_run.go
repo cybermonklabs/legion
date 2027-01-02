@@ -325,6 +325,7 @@ type bepRead struct {
 	BaseMetadata bool `json:"base_metadata,omitempty"`
 	// The forms in which the stream named its base.
 	baseAsMetadata, baseAsOption bool
+	BuildFailed                  []string `json:"build_failed,omitempty"`
 }
 
 type bepTest struct {
@@ -641,7 +642,8 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 	if reads.exitAndBase {
 		names = []string{"group.exit", "part.json", runner.BazelBEPFile}
 	}
-	for _, name := range names {
+	for i := 0; i < len(names); i++ {
+		name := names[i]
 		o, ok := objects[name]
 		if !ok {
 			return fmt.Errorf("part %s lists no object %s", job.Name, name)
@@ -674,6 +676,9 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 				// A part that ran no Bazel stores a bep.json of 0 bytes. The check decides from
 				// the part's share and exit whether it tested nothing (testedNothing).
 				read.BEP = &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+				if !reads.exitAndBase {
+					names = append(names, "group.exit", "part.json")
+				}
 				continue
 			}
 			bep, err := readBEP(bytes.NewReader(b))
@@ -1552,7 +1557,7 @@ func (bep *bepRead) nameBase(base string, metadata bool) error {
 
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
-	built := map[string]bool{}
+	built, buildFailed := map[string]bool{}, map[string]bool{}
 	events := map[string]*bepLabelEvents{}
 	of := func(label string) *bepLabelEvents {
 		if events[label] == nil {
@@ -1613,7 +1618,7 @@ func readBEP(r io.Reader) (bepRead, error) {
 			if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
 				failure = detail.Message
 			}
-			bep.Failed[label] = failure
+			bep.Failed[label], buildFailed[label] = failure, true
 			of(label).builds[e.ID.Completed.Configuration.ID]++
 		}
 		return nil
@@ -1622,6 +1627,9 @@ func readBEP(r io.Reader) (bepRead, error) {
 		return bep, err
 	}
 	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, append([]string{}, slices.Sorted(maps.Keys(built))...)
+	if len(buildFailed) > 0 {
+		bep.BuildFailed = slices.Sorted(maps.Keys(buildFailed))
+	}
 	for label, test := range bep.Tests {
 		bep.Tests[label] = events[label].judge(test)
 	}

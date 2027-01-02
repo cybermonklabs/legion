@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"
@@ -19,6 +21,23 @@ const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:3
 // recording, and both pass.
 func TestBuildShadowPasses(t *testing.T) {
 	t.Parallel()
+	unusedFirstFile := func(file func(*mergebot.FailedTargetsFile)) func(*testing.T) *shadowWorld {
+		return func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.withFile("mbb-0001-1-p1", file)
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}
+	}
+	bothRerun := []string{
+		"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test",
+		"//b:b_test: first run failed, second run failed, train failed, base match yes",
+		"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave failed (outcome failed, verdict leaves)",
+		"the train's full run gives failed: new failures //a:a_test",
+	}
 	for _, tc := range []struct {
 		name  string
 		world func(*testing.T) *shadowWorld
@@ -106,6 +125,38 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
+		{"a-first-run-file-that-leaves-out-a-failed-test", unusedFirstFile(leaveOut(shadowA)), bothRerun},
+		{"a-first-run-file-that-lists-targets-only", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.TargetsOnly = true }), bothRerun},
+		{"a-first-run-file-that-names-no-packages", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.Packages = []string{} }), bothRerun},
+		{"a-base-file-that-leaves-out-a-target-bazel-aborted", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			setShadowPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+				r.BEP.Failed = map[string]string{"//a:lib": "ANALYSIS_FAILURE: //a:lib does not compile"}
+			})
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
+		{"a-second-run-that-repeats-the-whole-run-because-the-names-do-not-fit", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldLong(t, 800)
+			w.push(shadowGroupStaging, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run, push 2, repeats the whole run and names no test, as the bot does when the names of its set of 801 tests " +
+				"do not fit in its command, which the bot keeps below 131072 bytes",
+			"//b:b_test: first run failed, second run failed, train failed, base match yes",
+			"//c:c_test: first run passed, second run passed, train passed, base match no",
+			"the train's full run gives failed: new failures //a:a_test",
+		}},
+		{"a-second-run-that-repeats-the-whole-run-after-one-with-no-result", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldLong(t, 800)
+			w.noResult(shadowGroupStaging, 2, "second_run", nil, 1)
+			w.push(shadowGroupStaging, 3, "runs_again", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run, push 3, repeats the whole run and names no test, as the bot does when the names of its set of 801 tests " +
+				"do not fit in its command, which the bot keeps below 131072 bytes",
+			"the train's full run gives failed: new failures //a:a_test",
+		}},
 		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."

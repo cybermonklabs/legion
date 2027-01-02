@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"github-tester-planted-group-passed":                                 {2, "the planted rules still judge a group the build service did not test"},
 		"report-with-missing-output-and-no-result":                           {2, "one line for each member"},
 		"report-with-missing-output-and-no-result-beside-an-unread-test-xml": {3, "one line for each member, beside the other part's unread test.xml"},
+		"full-second-run-after-a-first-run-test-with-no-output":              {2, "one line for each member"},
 		"second-run-has-no-result-of-a-named-target": {4, "the report of //a:a_test claims a result and output that the part lacks (2 lines), and with no " +
 			"result no failure is left, so the train's new failure is on one side only"},
 		"github-tester-group-beside-an-unread-planted-day": {3, "the unread day that would hold the planted staging reads UNKNOWN beside the group's FAIL, and with the group " +
@@ -124,6 +126,10 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"failed-group-with-a-passing-train-beside-an-unread-base": "UNKNOWN: the run of main at " + shadowBaseCommit + " was not read: part mbm-0000-1-p1's object bep.json at " +
 			stubObjects + "rk-mbm-0000-1-p1/bep.json#",
 		"staging-holds-a-member-twice": "FAIL: group " + shadowGroupID + " holds 1 member, fewer than its size 2, while #102 was ready",
+		"full-second-run-after-a-first-run-test-with-no-output": "staging " + g + ": the second run, push 2, repeats the whole run and names no test, as the bot does " +
+			"when a test of its first run, //b:b_test, has no output",
+		"second-run-that-repeats-the-whole-run-although-the-names-fit": "the check allows them; the bot also repeats the whole run when it reads again a stored result " +
+			"that does not list all its failed tests or all its tests with no output, and the check does not read the bot's stored results",
 	}
 	unusedBase := "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 		", so the train's new failures are unknown: part "
@@ -455,7 +461,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		{"second-run-names-a-target-twice", newShadowWorldB, func(w *shadowWorld) {
 			w.staging(g).Pushes[1].Named = []string{shadowA, shadowA}
 		}, 1, "staging " + g + ": the second run names //a:a_test twice"},
-		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 0, nil, nil) }, 1,
+		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
 		{"first-run-timeout-with-a-stale-failed-entry", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
@@ -474,6 +480,19 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
 		{"second-run-with-an-empty-set", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", []string{shadowA}, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
+		{"second-run-that-repeats-the-whole-run-although-the-names-fit", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.firstRunB(1)
+			w.push(g, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, 1, "staging " + g + ": the second run, push 2, repeats the whole run, although the names of its set of 1 test fit in its command"},
+		{"full-second-run-after-a-first-run-test-with-no-output", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.firstRunB(1)
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.TestXML = map[string][]testCase{shadowA: r.TestXML[shadowA]} })
+			report := &w.reports[shadowGroupCommit][0].Reports[1]
+			report.Result, report.MissingOutput, report.Cases = "", true, []testCase{}
+			w.push(g, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, 1, "run " + g + "/1: //b:b_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"},
 		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.firstRunB(1)
@@ -632,6 +651,30 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.parts["mbm-0000-1-p1"] = part
 			trainFailsA(w)
 		}, 1, omitsB},
+		{"base-file-leaves-out-a-test-bazel-halted-and-aborted", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.Exit = new(1)
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+				r.BEP.Failed = map[string]string{shadowB: "INCOMPLETE: the build was interrupted"}
+				r.BEP.Tests[shadowB] = bepTest{Status: "TOOL_HALTED_BEFORE_TESTING", Ran: true}
+			})
+			part := w.parts["mbm-0000-1-p1"]
+			part.extra = []string{buildFailedEvent("//a:lib")}
+			w.parts["mbm-0000-1-p1"] = part
+			w.withFile("mbm-0000-1-p1", func(f *mergebot.FailedTargetsFile) {
+				f.Targets = []mergebot.FailedTarget{{Label: "//a:lib", Status: "FAILED_TO_BUILD", Inputs: []string{}, Class: "go_library"}}
+			})
+		}, 3, "main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's failed-targets.json leaves out //b:b_test, a test that Bazel halted before " +
+			"testing and aborted; the bot excuses such a test only when the part failed in build setup alone, which the check does not read, so the base's " +
+			"failure records are unknown"},
+		{"second-run-file-that-leaves-out-a-failure-keeps-a-base-failure", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.firstRunB(1)
+			w.withFile("mbb-0001-1-p1", func(f *mergebot.FailedTargetsFile) { f.TargetsOnly = true })
+			w.push(g, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.withFile("mbb-0001-2-p1", leaveOut(shadowA))
+		}, 1, "the failed tests left after the second run of staging " + g + " differ from the train's new failures: //b:b_test only after the second run"},
 		{"accepted-second-run-with-no-first-run", newShadowWorldB, func(w *shadowWorld) {
 			s := w.staging(g)
 			s.Pushes = s.Pushes[1:]
@@ -834,9 +877,15 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			land.MainRuns[0].Build.Jobs = land.MainRuns[0].Build.Jobs[:1]
 			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther + ", so the base's failure records are unknown"},
-		{"second-run-reason-with-no-target-beside-a-target-set", newShadowWorldB, func(w *shadowWorld) {
-			w.push(shadowGroupStaging, 3, "second_run", nil, 0, nil, nil)
-		}, "UNKNOWN: staging " + shadowGroupStaging + ": push 3 has reason second_run, but names no target"},
+		{"full-second-run-with-no-first-run", func(t *testing.T) *shadowWorld { return newShadowWorldLong(t, 800) }, func(w *shadowWorld) {
+			w.push(shadowGroupStaging, 2, "second_run", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, "UNKNOWN: staging " + shadowGroupStaging + ": push 2 is a second run, but names no first run (named_of)"},
+		{"full-second-run-whose-names-may-fit", func(t *testing.T) *shadowWorld { return newShadowWorldLong(t, 520) }, func(w *shadowWorld) {
+			w.push(shadowGroupStaging, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+		}, "UNKNOWN: staging " + shadowGroupStaging + ": the second run, push 2, repeats the whole run: with the names of its set of 521 tests, " +
+			"the lines of the command that the check knows take "},
 		{"staging-has-not-ended", nil, func(w *shadowWorld) {
 			s := w.staging(shadowGroupStaging)
 			s.EndedAt, s.Verdict = nil, ""
@@ -930,7 +979,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 		{"base-commit-dated-after-the-read", nil, func(w *shadowWorld) { w.baseDates[shadowBaseCommit] = shadowTime("2026-12-27T00:00:00Z") },
 			"UNKNOWN: the runs of main at the base " + shadowBaseCommit + " were not read: GitHub dates the base commit at 2026-12-27T00:00:00Z, after the read at 2026-12-26T12:00:00Z"},
 		{"named-push-with-no-first-run", newShadowWorldB, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[1].NamedOf = nil },
-			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 names targets but no first run (named_of)"},
+			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 is a second run, but names no first run (named_of)"},
 		{"push-reason-outside-the-producer-values", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[0].Reason = "bogus" },
 			"UNKNOWN: Dispatch's stagings of 2026-12-24 were not read: Dispatch staging for 2026-12-24: stagings[0].pushes[0].reason is not one of first, outside_cancel, runs_again, retry, second_run"},
 		{"push-outcome-outside-the-producer-values", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).Pushes[0].Build.Result.Outcome = "bogus" },
@@ -1102,6 +1151,23 @@ func TestBuildShadowTrainNeedsTheBotsBase(t *testing.T) {
 			run.Build.Result.Outcome = "failed"
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 			", so the train's new failures are unknown: it lists no part Job"},
+		{"a-failed-run-of-main-whose-file-leaves-out-a-failed-test", func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"base-a"}, shadowB: {"base-b"}})
+			w.withFile("mbm-0000-1-p1", leaveOut(shadowA))
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: part mbm-0000-1-p1 has a failed-targets.json that leaves out //a:a_test, which failed in the part"},
+		{"a-failed-run-of-main-whose-file-leaves-out-a-target-that-failed-to-build", func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+			setShadowPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+			})
+			part := w.parts["mbm-0000-1-p1"]
+			part.extra = []string{buildFailedEvent("//a:lib")}
+			w.parts["mbm-0000-1-p1"] = part
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: part mbm-0000-1-p1 has a failed-targets.json that leaves out //a:lib, which failed in the part"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

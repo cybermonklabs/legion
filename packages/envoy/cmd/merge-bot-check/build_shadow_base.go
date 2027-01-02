@@ -181,15 +181,28 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 			}
 		}
 	}
+	halted := ""
 	for _, part := range run.Parts {
 		if !partFailed(part) {
 			continue
 		}
 		file, listed := run.FailedTargets[part.Job]
-		if why := baseFileUnused(file, listed); why != "" {
+		why := baseFileUnused(file, listed)
+		if label, excused := fileLeavesOut(part, file); why == "" && label != "" {
+			if excused {
+				halted = cmp.Or(halted, fmt.Sprintf("main's run at base %s: part %s's %s leaves out %s, %s, so the base's failure records are unknown",
+					s.BaseSHA, part.Job, mergebot.FailedTargetsName, label, haltedExcuse))
+				continue
+			}
+			why = fmt.Sprintf("has a %s that leaves out %s, which failed in the part", mergebot.FailedTargetsName, label)
+		}
+		if why != "" {
 			unusable("part " + part.Job + " " + why)
 			return noRecords("main's run at base %s: part %s %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, part.Job, why)
 		}
+	}
+	if halted != "" {
+		return unknown("%s", halted)
 	}
 	if !said["statuses "+s.BaseSHA] {
 		checkFailedTargetStatuses(out, "main's run at the base "+s.BaseSHA, run.Parts, run.FailedTargets)
@@ -235,14 +248,52 @@ func baseFileUnused(file shadowFailedFile, listed bool) string {
 	return ""
 }
 
-func firstFileUncompared(file shadowFailedFile) string {
+const haltedExcuse = "a test that Bazel halted before testing and aborted; the bot excuses such a test only when the part failed in build setup alone, " +
+	"which the check does not read"
+
+func fileLeavesOut(part buildPartRead, file shadowFailedFile) (label string, excused bool) {
+	if file.TargetsOnly || part.BEP == nil {
+		return "", false
+	}
+	listed := map[string]bool{}
+	for _, t := range file.Targets {
+		listed[strings.TrimPrefix(t.Label, "@@")] = true
+	}
+	bep, halted := part.BEP, ""
+	for _, label := range slices.Sorted(maps.Keys(bepStatuses(bep))) {
+		status, buildFailed := bep.Tests[label].Status, slices.Contains(bep.BuildFailed, label)
+		_, aborted := bep.Failed[label]
+		switch {
+		case listed[label] || !buildFailed && (status == "" || status == "PASSED"):
+		case !buildFailed && aborted && status == "TOOL_HALTED_BEFORE_TESTING" && part.Exit != nil && *part.Exit == 1 && len(bep.BuildFailed) > 0:
+			halted = cmp.Or(halted, label)
+		default:
+			return label, false
+		}
+	}
+	return halted, halted != ""
+}
+
+func fileUncompared(part buildPartRead, file shadowFailedFile) (why, unsure string) {
+	name := mergebot.FailedTargetsName
 	switch {
 	case file.Version != mergebot.FailedTargetsVersion:
-		return fmt.Sprintf("its %s is version %d", mergebot.FailedTargetsName, file.Version)
+		return fmt.Sprintf("its %s is version %d", name, file.Version), ""
 	case file.Infrastructure != "" && !buildServiceMark(file):
-		return fmt.Sprintf("its %s marks infrastructure %q", mergebot.FailedTargetsName, file.Infrastructure)
+		return fmt.Sprintf("its %s marks infrastructure %q", name, file.Infrastructure), ""
+	case file.TargetsOnly:
+		return "its " + name + " lists targets only", ""
+	case len(file.Packages) == 0 || len(file.GlobalNames) == 0:
+		return "its " + name + " names no packages or no global files", ""
 	}
-	return ""
+	switch label, excused := fileLeavesOut(part, file); {
+	case label == "":
+		return "", ""
+	case excused:
+		return "", fmt.Sprintf("part %s's %s leaves out %s, %s", part.Job, name, label, haltedExcuse)
+	default:
+		return fmt.Sprintf("its %s leaves out %s, which failed in the part", name, label), ""
+	}
 }
 
 func checkFailedTargetStatuses(out *result, run string, parts []buildPartRead, files map[string]shadowFailedFile) {
@@ -295,11 +346,17 @@ type shadowEntry struct {
 
 type shadowUncompared struct{ part, why string }
 
-func firstRunEntries(files map[string]shadowFailedFile) (map[string][]shadowEntry, map[string]shadowUncompared) {
+func runEntries(parts []buildPartRead, files map[string]shadowFailedFile) (map[string][]shadowEntry, map[string]shadowUncompared, string) {
 	entries, uncompared := map[string][]shadowEntry{}, map[string]shadowUncompared{}
+	byJob := map[string]buildPartRead{}
+	for _, part := range parts {
+		byJob[part.Job] = part
+	}
+	unsure := ""
 	for _, job := range slices.Sorted(maps.Keys(files)) {
 		file := files[job]
-		why := firstFileUncompared(file)
+		why, excused := fileUncompared(byJob[job], file)
+		unsure = cmp.Or(unsure, excused)
 		for _, t := range file.Targets {
 			entries[t.Label] = append(entries[t.Label], shadowEntry{t, job, file.BazelOptions})
 			if _, said := uncompared[t.Label]; why != "" && !said {
@@ -307,7 +364,7 @@ func firstRunEntries(files map[string]shadowFailedFile) (map[string][]shadowEntr
 			}
 		}
 	}
-	return entries, uncompared
+	return entries, uncompared, unsure
 }
 
 func (b shadowBase) firstMatches(label, status string, entries []shadowEntry) bool {
@@ -438,7 +495,7 @@ func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 func shadowDecisionTime(s shadowStaging, readAt time.Time) time.Time {
 	first := -1
 	for i, p := range s.Pushes {
-		if len(p.Named) > 0 && (first < 0 || p.N < s.Pushes[first].N) {
+		if isSecondRun(p) && (first < 0 || p.N < s.Pushes[first].N) {
 			first = i
 		}
 	}

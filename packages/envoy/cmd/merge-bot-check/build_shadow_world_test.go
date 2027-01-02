@@ -121,6 +121,7 @@ type shadowWorld struct {
 	answer      func(w http.ResponseWriter, r *http.Request) bool
 	group       string
 	planted     string
+	moreTests   []string
 	// extra holds flags the live run takes after the world's own, such as the staging ids.
 	extra []string
 }
@@ -338,7 +339,7 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 			}
 		}
 		share := slices.Clone(byPart[part])
-		if part == 1 && len(labels) == len(shadowTests) {
+		if part == 1 && len(labels) >= len(shadowTests) && slices.Equal(labels[:len(shadowTests)], shadowTests) {
 			read.BEP.Built = append(read.BEP.Built, "//a:lib")
 			share = append(share, "//a:lib")
 		}
@@ -364,6 +365,9 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 	labels := named
 	if len(named) == 0 {
 		labels = shadowTests
+		if id == shadowGroupStaging {
+			labels = append(slices.Clone(shadowTests), w.moreTests...)
+		}
 	}
 	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
 	plan := buildJob{Name: prefix + "-plan", Run: "rk-" + prefix + "-plan", Role: "plan", ManagerUID: "uid-" + prefix + "-plan", End: "complete", Objects: []buildObject{}}
@@ -389,6 +393,26 @@ func pushNamedOf(n int) *int {
 		return nil
 	}
 	return &n
+}
+
+func (w *shadowWorld) withFile(job string, file func(*mergebot.FailedTargetsFile)) {
+	part, ok := w.parts[job]
+	if !ok {
+		panic("no part " + job)
+	}
+	part.file = file
+	w.parts[job] = part
+}
+
+func leaveOut(label string) func(*mergebot.FailedTargetsFile) {
+	return func(f *mergebot.FailedTargetsFile) {
+		f.Targets = slices.DeleteFunc(f.Targets, func(t mergebot.FailedTarget) bool { return t.Label == label })
+	}
+}
+
+func buildFailedEvent(label string) string {
+	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":"k8"}}},"completed":{"success":false,"failureDetail":{"message":"%s failed to build"}}}`,
+		label, label)
 }
 
 // buildOnlyPart moves //a:lib out of part 1 into part 3, which then builds it and tests nothing.
@@ -453,7 +477,7 @@ func failedLog(text string) shadowTrainLog {
 
 func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string) {
 	w.train = nil
-	for n, labels := range [][]string{{shadowA, shadowB}, {shadowC}} {
+	for n, labels := range [][]string{append([]string{shadowA, shadowB}, w.moreTests...), {shadowC}} {
 		bep := &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 		partLogs := map[string][]shadowTrainLog{}
 		for _, label := range labels {
@@ -467,6 +491,47 @@ func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string
 		w.train = append(w.train, shadowWorldTrain{url: run + "run-record.json", archive: run + "artifacts.tar.gz", commit: shadowGroupCommit,
 			labels: slices.Clone(labels), bep: bep, logs: partLogs})
 	}
+}
+
+func (w *shadowWorld) addTests(labels []string) {
+	w.moreTests = slices.Clone(labels)
+	query := slices.Clone(shadowQuery)
+	for _, label := range labels {
+		query = append(query, queryTarget{Label: label, Class: "sh_test", Tags: []string{}})
+	}
+	w.queries[shadowGroupCommit] = query
+}
+
+func longTestLabels(n int) []string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	labels := make([]string, n)
+	for i := range labels {
+		var name []byte
+		for k := 0; len(name) < 180; k++ {
+			sum := sha256.Sum256(fmt.Appendf(nil, "%d/%d", i, k))
+			for _, b := range sum {
+				name = append(name, alphabet[int(b)%len(alphabet)])
+			}
+		}
+		labels[i] = fmt.Sprintf("//big:t%04d_%s_test", i, name[:180])
+	}
+	return labels
+}
+
+func newShadowWorldLong(t *testing.T, n int) *shadowWorld {
+	t.Helper()
+	w := newShadowWorldB(t)
+	long := longTestLabels(n)
+	w.addTests(long)
+	w.resetPushes(shadowGroupStaging)
+	results := map[string]string{shadowA: "FAILED", shadowB: "FAILED"}
+	records := map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}}
+	for _, label := range long {
+		results[label], records[label] = "FAILED", []string{"new-" + label[len("//big:"):len("//big:t0000")]}
+	}
+	w.push(shadowGroupStaging, 1, "first", nil, 0, results, records)
+	w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string]string{shadowA: "new-a", shadowB: "base-b"})
+	return w
 }
 
 func (w *shadowWorld) comment(id, created, body string) shadowComment {
