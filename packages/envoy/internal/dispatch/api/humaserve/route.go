@@ -24,7 +24,7 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	}
 	registered := at.Huma
 	policy, answers := facts.Policy, facts.Answers
-	policy.Undecoded = at.Reader == routing.ReadByModule
+	policy.Undecoded = at.Reader != routing.ReadByDecoder
 	policy.ProjectOf = core.ProjectPathOf(policy.ProjectOf, facts.Huma.Path)
 	route := core.RouteFromPolicy(registered.Method, registered.Path, policy, facts.Query, facts.Body)
 	route.Shape = core.RouteShape{

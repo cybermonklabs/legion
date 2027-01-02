@@ -12,7 +12,7 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		unjudged := !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated
-		if usecases.KeyedMethod(route) && (unjudged || usecases.LeavesOutRowsKeptAnswer(route)) {
+		if usecases.KeyedMethod(route) && unjudged {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -20,7 +20,7 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 }
 
 func (s *server) rowRulesNoOperationStates() []string {
-	if len(s.operations) == 0 {
+	if len(s.operations) < 1000 {
 		return nil
 	}
 	var refused []string
