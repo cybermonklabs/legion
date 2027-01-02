@@ -19,7 +19,7 @@ func duplicateRefusal(err error, title string, link func(string) string) error {
 	if len(candidates) == 0 {
 		return err
 	}
-	return clikit.Failure(clikit.Problem{Code: "POSSIBLE_DUPLICATE", Status: 409, Applied: clikit.AppliedNo, Detail: duplicateDetail(title, candidates, link)})
+	return clikit.Failure(clikit.Problem{Code: "POSSIBLE_DUPLICATE", Status: 409, Applied: clikit.AppliedNo, Detail: duplicateDetail(title, candidates, link), Members: remote.Members()})
 }
 
 func duplicateCandidates(remote *dispatchclient.Error) []issues.DuplicateCandidate {

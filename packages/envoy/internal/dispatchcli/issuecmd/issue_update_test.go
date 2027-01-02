@@ -231,6 +231,17 @@ func TestIssueUpdateIncludeChildrenNamesEachIssueItMoved(t *testing.T) {
 	}
 }
 
+func TestIssueUpdateIncludeChildrenRefusesAListWithNoTotal(t *testing.T) {
+	children := []any{map[string]any{"key": "DSP-2", "title": "child", "status": "todo"}}
+	x := &cmdtest.Exec{Place: place, Replies: map[string][]cmdtest.Reply{
+		"read-issue": {issueRead("in_progress", map[string]any{"children": children})},
+		"list-issue": {cmdtest.JSON(map[string]any{"items": []any{entry("DSP-1", "in_progress", nil)}, "limit": 200, "offset": 0})},
+	}}
+	err := runLeaf(t, x, "issue", "update", "DSP-1", "--status", "done", "--reason", "All shipped", "--include-children")
+	requireFailure(t, err, "INVALID_LIST", "Dispatch returned an invalid list.")
+	requireNames(t, x, "read-issue", "list-issue")
+}
+
 func TestIssueUpdateUnlinkChildrenNamesTheUnlinkedAndTheReopened(t *testing.T) {
 	children := []any{map[string]any{"key": "DSP-2", "title": "child", "status": "in_progress"}}
 	x := &cmdtest.Exec{Place: place, Replies: map[string][]cmdtest.Reply{

@@ -127,6 +127,8 @@ func TestIssueCreateArchitectureGuidance(t *testing.T) {
 	}{
 		{"model", cmdtest.JSON(map[string]any{"items": []map[string]string{{"repo": "acme/app"}}, "total": 1}),
 			"Project DSP has an architecture model, but this issue is not linked to any of its current components. " + architectureAction, 1},
+		{"no total", cmdtest.JSON(map[string]any{"items": []map[string]string{{"repo": "acme/app"}}}),
+			"Could not check whether project DSP has an architecture model: Dispatch returned an invalid list. " + architectureAction, 1},
 		{"no model", cmdtest.JSON(map[string]any{"items": []any{}, "total": 0}), "", 0},
 		{"unread", cmdtest.Reply{Err: &dispatchclient.Error{Problem: dispatchwire.Problem{Code: "FORBIDDEN", Detail: "not allowed"}}},
 			"Could not check whether project DSP has an architecture model: not allowed. " + architectureAction, 1},
@@ -287,6 +289,17 @@ func TestIssueCreateDuplicateRefusalNamesTheCandidatesOfTheBody(t *testing.T) {
 	failure := requireFailure(t, err, "POSSIBLE_DUPLICATE", want)
 	if failure.Problem.Detail != want || failure.Problem.Status != 409 || failure.Problem.Applied != clikit.AppliedNo || len(x.Printed) != 0 {
 		t.Fatalf("problem %+v, printed %+v", failure.Problem, x.Printed)
+	}
+	printed, err := json.Marshal(failure.Problem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problem struct {
+		Code       string            `json:"code"`
+		Candidates []json.RawMessage `json:"candidates"`
+	}
+	if json.Unmarshal(printed, &problem) != nil || problem.Code != "POSSIBLE_DUPLICATE" || len(problem.Candidates) != 2 || !strings.Contains(string(problem.Candidates[1]), `"key":"DSP-7"`) {
+		t.Fatalf("the --json problem %s does not keep the server's candidates", printed)
 	}
 	requireNames(t, x, "create-issue")
 }

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
@@ -225,6 +224,9 @@ func ordinaryUpdate(ctx context.Context, x dispatchcli.Exec, key string, a updat
 				Detail: fmt.Sprintf("Dispatch read %s without a valid last_seq. Nothing was sent. Upgrade the server or use --expected-sequence from your own read.", key)})
 		}
 		fence = &before.LastSeq
+	}
+	if a.done() && a.foldedInto == nil && before.ClosedAt != nil {
+		return closedRefusal(key, *before.ClosedAt)
 	}
 	if a.labels != nil {
 		if problems := labelProblems(*a.labels, exemptOwn(ownRepoLabel(before.Labels, before.ExternalLinks))); len(problems) > 0 {
@@ -495,9 +497,9 @@ func stateLines(named string, namedLine func(string) string, status string, befo
 
 func projectIssues(ctx context.Context, x dispatchcli.Exec, project string) ([]issues.IssueRow, error) {
 	read := func(ctx context.Context, limit, offset int) (wholelist.Page[issues.IssueRow], error) {
-		var page dispatchwire.Page[issues.IssueRow]
+		var page wholelist.Page[issues.IssueRow]
 		_, err := x.Step(ctx, "list-issue", dispatchcli.StepInput{Query: issues.ListPageQuery{Project: project, Limit: limit, Offset: offset}.Values()}, &page)
-		return wholelist.Page[issues.IssueRow]{Items: page.Items, Total: &page.Total}, err
+		return page, err
 	}
 	return wholelist.Read(ctx, read, func(row issues.IssueRow) string { return row.Key }, wholelist.KeptChanging)
 }

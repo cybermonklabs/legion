@@ -40,6 +40,15 @@ func TestClosedIssueGuardRefusesACloseOfAClosedIssue(t *testing.T) {
 	requireNames(t, x)
 }
 
+func TestIssueUpdateMixedCloseOfAClosedIssueWritesNothing(t *testing.T) {
+	x := &cmdtest.Exec{Place: place, Replies: map[string][]cmdtest.Reply{
+		"read-issue": {issueRead("done", map[string]any{"closed_at": "2027-01-01T10:00:00.000Z"})},
+	}}
+	err := runLeaf(t, x, "issue", "update", "DSP-1", "--title", "New title", "--status", "done", "--reason", "Shipped")
+	requireFailure(t, err, "ISSUE_CLOSED", "issue is closed; DSP-1 closed at 2027-01-01T10:00:00.000Z, so the close and its reason were not sent")
+	requireNames(t, x, "read-issue")
+}
+
 func TestDuplicateDetailNamesEachCandidate(t *testing.T) {
 	candidates := []issues.DuplicateCandidate{
 		{Key: "DSP-4", Title: "Port the command", Status: "todo", Href: "/issues/DSP-4"},

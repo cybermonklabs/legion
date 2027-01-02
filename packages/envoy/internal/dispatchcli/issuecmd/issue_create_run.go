@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
@@ -180,12 +179,12 @@ func architectureGuidance(ctx context.Context, x dispatchcli.Exec, project strin
 		return ""
 	}
 	read := func(ctx context.Context, limit, offset int) (wholelist.Page[issues.ArchitectureSource], error) {
-		var page dispatchwire.Page[issues.ArchitectureSource]
+		var page wholelist.Page[issues.ArchitectureSource]
 		_, err := x.Step(ctx, "list-architecture-source", dispatchcli.StepInput{
 			Path:  map[string]string{"key": project},
 			Query: issues.ListPageQuery{Limit: limit, Offset: offset}.Values(),
 		}, &page)
-		return wholelist.Page[issues.ArchitectureSource]{Items: page.Items, Total: &page.Total}, err
+		return page, err
 	}
 	sources, err := wholelist.Read(ctx, read, func(s issues.ArchitectureSource) string { return s.Repo }, wholelist.KeptChanging)
 	if err != nil {
