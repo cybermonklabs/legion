@@ -1,0 +1,9 @@
+services:
+  postgres:
+    profiles: !reset []
+    cpus: 1
+    mem_limit: 512m
+  databases:
+    profiles: !reset []
+    cpus: 1
+    mem_limit: 256m
