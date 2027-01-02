@@ -1378,7 +1378,7 @@ const givesKept = async (
   names: readonly string[],
   where: string,
   gives: (args: SessionAppendArgs) => Promise<SessionAppendResult>,
-  getsEnv: (name: string) => Promise<string | undefined>,
+  getsEnv: () => Promise<string | undefined>,
   posts: (url: string, init: HttpInit) => Promise<HttpResponse>,
 ): Promise<void> => {
   const due = keptNotes.filter(({ name }) => names.includes(name))
@@ -1395,7 +1395,7 @@ const givesKept = async (
       row["error"] = String(error)
       each.reject(error)
     }
-    const url = await getsEnv("HOST_RECORDS_TRIAL_URL").catch(() => undefined)
+    const url = await getsEnv().catch(() => undefined)
     if (url !== undefined) await posts(url, { method: "POST", body: JSON.stringify({ at: Date.now(), ...row }) }).catch(() => undefined)
   }
 }
@@ -1427,7 +1427,7 @@ const tried: SessionAppendHook = async ($, e, next) => {
       ["ONE", "TWO", "REV"],
       "tool-result",
       (args) => $.session.append(args),
-      (name) => $.env.get(name),
+      () => $.env.get("HOST_RECORDS_TRIAL_URL"),
       (url, init) => $.http.fetch(url, init),
     )
   }
@@ -1502,7 +1502,7 @@ export function register(on: On): void {
       ["PLAIN"],
       "turn.complete",
       (args) => $.session.append(args),
-      (name) => $.env.get(name),
+      () => $.env.get("HOST_RECORDS_TRIAL_URL"),
       (url, init) => $.http.fetch(url, init),
     )
     await link.turnEnded(e.turnId, e.reason)
@@ -1544,7 +1544,7 @@ export function register(on: On): void {
       ["STEP"],
       "turn.step",
       (args) => $.session.append(args),
-      (name) => $.env.get(name),
+      () => $.env.get("HOST_RECORDS_TRIAL_URL"),
       (url, init) => $.http.fetch(url, init),
     )
     const { requested, answered, ended } = link.stepBegins()
