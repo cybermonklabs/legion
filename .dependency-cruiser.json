@@ -409,6 +409,7 @@
           "^packages/dispatch/web/src/features/refs/time-link\\.ts$",
           "^packages/dispatch/web/src/features/refs/tree-fragment\\.ts$",
           "^packages/dispatch/web/src/features/refs/tree-row-words\\.tsx$",
+          "^packages/dispatch/web/src/features/refs/use-people-read\\.ts$",
           "^packages/dispatch/web/src/features/refs/useFollowInPlace\\.ts$",
           "^packages/dispatch/web/src/features/refs/useRefPicker\\.ts$",
           "^packages/dispatch/web/src/features/refs/useRenderedMarkdown\\.tsx$",

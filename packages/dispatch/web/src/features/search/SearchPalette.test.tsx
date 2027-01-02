@@ -1989,6 +1989,14 @@ function bar(): HTMLElement {
   return controlBar("the search bar");
 }
 
+function fieldRow(label: string): HTMLElement {
+  return screen.getByRole("button", { name: `Filter by ${label}` });
+}
+
+function barChips(): HTMLElement[] {
+  return within(bar()).queryAllByRole("button", { name: /^Remove / });
+}
+
 test("the bar's controls are one control row, and nothing above the hits draws a second box", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -2014,7 +2022,7 @@ test("the bar's controls are one control row, and nothing above the hits draws a
   }
 });
 
-test("a chip narrows the search, reads back in the person's words, and comes off again", async () => {
+test("a row narrows the search, reads back in the person's words, and Clear takes it off again", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -2024,7 +2032,8 @@ test("a chip narrows the search, reads back in the person's words, and comes off
     expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
 
     await openFilters(user);
-    await user.click(screen.getByRole("button", { name: "Status" }));
+    expect(fieldRow("status")).toHaveTextContent("Any");
+    await user.click(fieldRow("status"));
     await user.click(screen.getByRole("option", { name: "In progress" }));
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
@@ -2034,17 +2043,20 @@ test("a chip narrows the search, reads back in the person's words, and comes off
       )
     );
 
-    const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
-    expect(chip.textContent).toContain("Status In progress");
-    expect(chip.textContent).not.toContain("status:in_progress");
+    expect(screen.queryByRole("listbox", { name: "Status options" })).toBeNull();
+    expect(fieldRow("status")).toHaveFocus();
+    expect(fieldRow("status")).toHaveTextContent("In progress");
+    expect(fieldRow("status").textContent).not.toContain("in_progress");
     expect(within(bar()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
-    expect(chip.getAttribute("data-control")).toBe(CONTROL.chip);
-    expect(chip.closest(`[data-control="${CONTROL.controlRow}"]`)).not.toBeNull();
+    expect(barChips()).toEqual([]);
 
-    await user.click(chip);
-    await waitFor(() => expect(screen.queryByText("Status In progress")).toBeNull());
-    await openFilters(user);
-    expect(screen.getByRole("button", { name: "Status" })).not.toBeNull();
+    await user.click(fieldRow("status"));
+    await user.click(screen.getByRole("button", { name: "Clear status" }));
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+    );
+    expect(fieldRow("status")).toHaveTextContent("Any");
+    expect(within(bar()).getByRole("button", { name: "Filter" })).toBeTruthy();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2052,7 +2064,7 @@ test("a chip narrows the search, reads back in the person's words, and comes off
   }
 });
 
-test("a date typed in Updated since narrows the search only once its year is whole", async () => {
+test("a date typed in Updated since narrows the search only once its year is whole, and the box stays with the focus", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -2060,17 +2072,28 @@ test("a date typed in Updated since narrows the search only once its year is who
   try {
     await searchFor(user, "astrolabe");
     await openFilters(user);
+    await user.click(fieldRow("updated since"));
     const box = screen.getByLabelText("Updated since");
-    // reports is set as it would report it.
+    expect(box).toHaveFocus();
     fireEvent.change(box, { target: { value: "0002-11-22" } });
-    expect(screen.getByLabelText("Updated since")).toBe(box);
-    expect(screen.queryByRole("button", { name: /^Remove Updated since/ })).toBeNull();
-    // The same box once the year's last digit is typed.
+    expect(fieldRow("updated since")).toHaveTextContent("Any");
+    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
     fireEvent.change(box, { target: { value: "2026-11-22" } });
     await waitFor(() =>
-      expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { from: new Date(2026, 10, 22).toISOString(), keywords_only: true },
+        aborts
+      )
     );
+    expect(fieldRow("updated since")).toHaveTextContent("November");
+    expect(screen.getByLabelText("Updated since")).toBe(box);
+    expect(box).toHaveFocus();
+    expect(barChips()).toEqual([]);
+
+    await user.keyboard("{Enter}");
     expect(screen.queryByLabelText("Updated since")).toBeNull();
+    expect(fieldRow("updated since")).toHaveFocus();
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2090,7 +2113,7 @@ test("a filter changed under the same words marks the first hit, and not the one
     expect(input).toHaveAttribute("aria-activedescendant", optionId(second));
 
     await openFilters(user);
-    await user.click(screen.getByRole("button", { name: "Status" }));
+    await user.click(fieldRow("status"));
     await user.click(screen.getByRole("option", { name: "In progress" }));
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
@@ -2107,27 +2130,26 @@ test("a filter changed under the same words marks the first hit, and not the one
   }
 });
 
-test("a project picked in the panel narrows the search and reads back as its chip", async () => {
+test("each project picked in the panel narrows the search with the others, and the Project row reads them back", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
-    {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(
+    ["INFRA", "CORE"].map((key) => ({
       created_at: "2026-09-01T00:00:00Z",
       gated_steps: [],
-      key: "INFRA",
-      name: "Infra",
+      key,
+      name: key === "INFRA" ? "Infra" : "Core",
       open_asks: 0,
       proven_sessions: false,
-    },
-  ]);
+    }))
+  );
   const view = renderPalette();
 
   try {
     await searchFor(user, "astrolabe");
     await openFilters(user);
-    await user.click(await screen.findByRole("button", { name: "Project" }));
+    await user.click(fieldRow("project"));
     await user.click(await screen.findByRole("option", { name: "INFRA" }));
-
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
@@ -2135,9 +2157,18 @@ test("a project picked in the panel narrows the search and reads back as its chi
         aborts
       )
     );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Project INFRA filter" })
-    ).not.toBeNull();
+    await user.click(screen.getByRole("option", { name: "CORE" }));
+    await waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { keywords_only: true, project: ["INFRA", "CORE"] },
+        aborts
+      )
+    );
+    expect(screen.getByRole("listbox", { name: "Project options" })).toBeTruthy();
+    expect(fieldRow("project")).toHaveTextContent("INFRA, CORE");
+    expect(within(bar()).getByRole("button", { name: "Filter · 2" })).toBeTruthy();
+    expect(barChips()).toEqual([]);
   } finally {
     listProjects.mockRestore();
     search.mockRestore();
@@ -2175,13 +2206,13 @@ test("the bar's Project and Status lists each hold a text box that narrows their
 
   try {
     const lists = [
-      { menu: "Project", word: "COR", kept: /^CORE\b/, gone: /^INFRA\b/ },
-      { menu: "Status", word: "progress", kept: /^In progress\b/, gone: /^Todo\b/ },
+      { menu: "project", word: "COR", kept: /^CORE\b/, gone: /^INFRA\b/ },
+      { menu: "status", word: "progress", kept: /^In progress\b/, gone: /^Todo\b/ },
     ];
     for (const { menu, word, kept, gone } of lists) {
       await openFilters(user);
       const before = new Set(textBoxes());
-      await user.click(await screen.findByRole("button", { name: menu }));
+      await user.click(await screen.findByRole("button", { name: `Filter by ${menu}` }));
       await waitFor(() => expect(picks(gone).length).toBeGreaterThan(0));
       const own = textBoxes().filter((box) => !before.has(box));
       expect(own, `the ${menu} list holds no text box of its own`).toHaveLength(1);
@@ -2210,7 +2241,7 @@ test("the bar's Project list says its projects are loading, then that they could
 
   try {
     await openFilters(user);
-    await user.click(await screen.findByRole("button", { name: "Project" }));
+    await user.click(await screen.findByRole("button", { name: "Filter by project" }));
     const list = await screen.findByRole("listbox", { name: "Project options" });
     const panel = list.parentElement as HTMLElement;
     expect(list).toHaveTextContent("Loading projects…");
@@ -2251,12 +2282,13 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
 
   try {
     await openFilters(user);
-    await user.click(await screen.findByRole("button", { name: "Project" }));
+    await user.click(await screen.findByRole("button", { name: "Filter by project" }));
     const box = await screen.findByRole("combobox", { name: "Search projects" });
     act(() => box.focus());
     await user.tab({ shift: true });
     expect(screen.queryByRole("listbox", { name: "Project options" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Project" })).toHaveFocus();
+    expect(fieldRow("project")).toHaveAttribute("aria-expanded", "false");
+    expect(fieldRow("project")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
@@ -2270,7 +2302,7 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
   }
 });
 
-test("the author is one of the people, or a typed text, and comes off again", async () => {
+test("the author is one of the people, or a typed text, and Clear author takes it off", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -2281,13 +2313,13 @@ test("the author is one of the people, or a typed text, and comes off again", as
 
   try {
     await searchFor(user, "astrolabe");
+    await openFilters(user);
+    expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
     for (const [typed, row, author] of [
       ["ali", "alice@example.com", "alice@example.com"],
       ["Session-01A", "Use Session-01A", "Session-01A"],
     ] as const) {
-      await openFilters(user);
-      expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Author" }));
+      await user.click(fieldRow("author"));
       await screen.findByRole("option", { name: "alice@example.com" });
       await user.click(screen.getByRole("combobox", { name: "Search people" }));
       await user.paste(typed);
@@ -2300,13 +2332,17 @@ test("the author is one of the people, or a typed text, and comes off again", as
           aborts
         )
       );
+      expect(screen.queryByRole("listbox", { name: "Author options" })).toBeNull();
+      expect(fieldRow("author")).toHaveTextContent(author);
+      expect(barChips()).toEqual([]);
 
-      const chip = within(bar()).getByRole("button", { name: `Remove Author ${author} filter` });
-      expect(chip.textContent).toContain(`Author ${author}`);
-      await user.click(chip);
+      await user.click(fieldRow("author"));
+      await user.click(screen.getByRole("button", { name: "Clear author" }));
       await waitFor(() =>
         expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
       );
+      await user.keyboard("{Escape}");
+      expect(fieldRow("author")).toHaveTextContent("Any");
     }
   } finally {
     listUsers.mockRestore();
@@ -2316,7 +2352,7 @@ test("the author is one of the people, or a typed text, and comes off again", as
   }
 });
 
-test("the page's project is the search's context, not a chip narrowing it", async () => {
+test("the page's project is the search's context, not a narrowing in the Project row", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
@@ -2338,9 +2374,9 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
       { keywords_only: true, number_project: "LEGION" },
       aborts
     );
-    expect(screen.queryByRole("button", { name: /^Remove Project/ })).toBeNull();
+    expect(barChips()).toEqual([]);
     await openFilters(user);
-    expect(screen.getByRole("button", { name: "Project" })).not.toBeNull();
+    expect(fieldRow("project")).toHaveTextContent("Any");
   } finally {
     search.mockRestore();
     getIssue.mockRestore();

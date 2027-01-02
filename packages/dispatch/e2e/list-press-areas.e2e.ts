@@ -482,7 +482,7 @@ besideTouchTest(
   }
 );
 
-test("by touch at 1280 px, the three lists in the filters of Search take a 44 px press that meets no other control", async ({
+test("by touch at 1280 px, the four rows in the Filter of Search take a 44 px press that meets no other control", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -494,8 +494,8 @@ test("by touch at 1280 px, the three lists in the filters of Search take a 44 px
       .tap();
     const lists = page
       .getByRole("dialog", { exact: true, name: "Filter" })
-      .getByRole("button", { name: /^(Project|Status|Author)/u });
-    await expectClear(lists, 3, "the filters of Search at 1280 px");
+      .getByRole("button", { name: /^Filter by (project|status|author|updated since)$/u });
+    await expectClear(lists, 4, "the Filter of Search at 1280 px");
   });
 });
 

@@ -1,6 +1,8 @@
 /** @stack real each form of a key is resolved by the server, and the row reads the rows it
  *  answers */
+import { CONTROL } from "../web/src/components/control-names";
 import { createIssue, createProject } from "./api";
+import { control, controlRow } from "./filters";
 import { pressOnceTheShellListens } from "./keyboard";
 import { searchable } from "./search";
 import { setNextIssueNumber } from "./seed";
@@ -50,7 +52,9 @@ test("every form of an issue key puts that issue first on a page of its project"
         .soft(dialog.getByRole("option").first(), `the form "${form}" heads the list`)
         .toHaveAttribute("id", `search-option-issue-${key}`);
     }
-    await expect.soft(dialog.getByRole("button", { name: /^Remove Project/ })).toHaveCount(0);
+    await expect
+      .soft(control(controlRow(dialog), CONTROL.panelTrigger), "the search bar's own narrowing")
+      .toHaveAccessibleName("Filter");
     await expect
       .soft(dialog.getByRole("option").filter({ hasText: decoyTitle }), "both projects' decoys")
       .toHaveCount(2);
@@ -73,7 +77,7 @@ test("on a page naming no project the bare number heads the list with every proj
     await expect(page).toHaveTitle("Inbox · Dispatch");
     await openSearch(page);
     const dialog = page.getByRole("dialog", { name: "Search" });
-    await expect(dialog.getByRole("button", { name: /^Remove Project/ })).toHaveCount(0);
+    await expect(control(controlRow(dialog), CONTROL.panelTrigger)).toHaveAccessibleName("Filter");
     await page.getByRole("combobox", { name: "Search" }).fill("1042");
 
     const options = dialog.getByRole("option");

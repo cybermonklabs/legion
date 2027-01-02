@@ -25,6 +25,8 @@ export interface PickManyField extends FieldBase {
   readonly people?: (logins: readonly string[]) => readonly string[];
   readonly searchLabel?: string;
   readonly selected: readonly string[];
+  readonly single?: boolean;
+  readonly typed?: (words: string) => string;
   readonly value?: string;
 }
 
@@ -42,13 +44,20 @@ export interface RemoveField extends FieldBase {
   readonly value: string;
 }
 
+export interface DayField extends FieldBase {
+  readonly kind: "day";
+  readonly day: string;
+  readonly onChange: (day: string) => void;
+  readonly value: string | undefined;
+}
+
 export interface LinkField extends FieldBase {
   readonly kind: "link";
   readonly to: string;
   readonly value: string;
 }
 
-export type MenuField = LinkField | PickManyField | PickOneField | RemoveField;
+export type MenuField = DayField | LinkField | PickManyField | PickOneField | RemoveField;
 
 export interface FieldGroupFoot {
   readonly label: string;

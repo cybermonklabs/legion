@@ -64,6 +64,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
 import { INBOX_ANSWERED_BY, type InboxAnsweredBy, type InboxShow } from "../refs/routes";
+import { usePeopleRead } from "../refs/use-people-read";
 import { useThreadOrder } from "../threads/thread-order";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { pressStillReaders } from "../writes/write-store";
@@ -161,7 +162,6 @@ import {
   sectionTitles,
 } from "./sections";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
-import { usePeopleRead } from "./use-people-read";
 import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks } from "./useInboxAsks";
 import { offersMute } from "./useInboxDismiss";

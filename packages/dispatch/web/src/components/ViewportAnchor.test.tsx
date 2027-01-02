@@ -2366,13 +2366,13 @@ function NarrowedByControlRow(): ReactNode {
     <>
       <ControlRow
         chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
-        search={{ label: "Search", onChange: () => undefined, value: "" }}
-        trigger={{
-          children: () => null,
+        filter={{
           count: narrowed ? 1 : 0,
+          fields: () => [],
           onOpenChange: () => undefined,
           open: false,
         }}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
       />
       <List rows={narrowed ? ids(9, 4) : ids(12)} />
     </>

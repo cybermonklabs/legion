@@ -20,9 +20,9 @@ import type { BarActionProps } from "../BarAction";
 import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
+import type { PickOneField } from "../field-menu";
 import type { FilterChip } from "../filter-chips";
 import { pressArmed } from "../focus-place";
-import { MultiSelect } from "../MultiSelect";
 import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
@@ -88,6 +88,18 @@ const SORT: DisplayMenuSection = {
   value: "newest",
 };
 
+const TYPE_FIELD: PickOneField = {
+  id: "type",
+  kind: "one",
+  label: "Type",
+  onChange: () => undefined,
+  options: [
+    { label: "Any", value: "" },
+    { label: "Question", value: "question" },
+  ],
+  value: "question",
+};
+
 const ICON = "funnel";
 
 const PLACEHOLDER = "Issue, title, question or author";
@@ -142,6 +154,12 @@ function Bar({
           open: displayOpen,
           sections: [SORT],
         }}
+        filter={{
+          count: on.length,
+          fields: () => [TYPE_FIELD],
+          onOpenChange: setFilterOpen,
+          open: filterOpen,
+        }}
         hint={{
           children: () => <p>What this view lists.</p>,
           label: "i",
@@ -164,13 +182,6 @@ function Bar({
             { count: 2, label: "Blocked on you", value: "needs-you" },
           ],
           value: "all",
-        }}
-        trigger={{
-          children: () => <p>The fields.</p>,
-          count: on.length,
-          onOpenChange: setFilterOpen,
-          open: filterOpen,
-          stacked: true,
         }}
         {...props}
       />
@@ -316,7 +327,6 @@ test("a bar with filters and no search box takes the narrow form at 733 px, and 
   try {
     const inRow = within(row());
     expect(lineChips()).toEqual([]);
-    expect(inRow.queryByRole("button", { name: /more filter/ })).toBeNull();
     expect(inRow.queryByRole("button", { name: "View" })).toBeNull();
     expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
 
@@ -721,9 +731,9 @@ test("below 640 px Clear filters is drawn at no count", () => {
         <Bar
           chips={narrowings.map((label) => ({ label, remove: () => undefined }))}
           clear={() => undefined}
-          trigger={{
-            children: () => null,
+          filter={{
             count,
+            fields: () => [],
             onOpenChange: () => undefined,
             open: false,
           }}
@@ -1026,14 +1036,14 @@ test("a focus a live update left on the page's body stays there as the bar narro
   });
 });
 
-test("a narrow bar with no trigger keeps one +N more that lists its chips", async () => {
+test("a narrow bar with no Filter keeps one +N more that lists its chips", async () => {
   const user = userEvent.setup();
   const chips = ["Owner: alice", "State: live"].map((label) => ({
     label,
     remove: () => undefined,
   }));
   const restore = layOutBar({ width: 390 });
-  const view = render(<Bar chips={chips} clear={undefined} trigger={undefined} />);
+  const view = render(<Bar chips={chips} clear={undefined} filter={undefined} />);
   try {
     expect(lineChips()).toEqual([]);
     const more = within(row()).getByRole("button", { name: "2 more filters" });
@@ -1079,132 +1089,6 @@ test("More that goes hands the focus to the main action, else the control before
   }
   expect(landed).toEqual({ "with a main action": "New message", "with none": "View" });
 });
-
-test("the trigger's panel lists each chip at its top, at every width, each with its remove control", async () => {
-  const user = userEvent.setup();
-  for (const width of [1280, 390]) {
-    const restore = layOutBar({ width });
-    const view = render(<Bar narrowings={["Type: Question", "Urgency: High"]} />);
-    try {
-      await user.click(within(row()).getByRole("button", { name: "Filter · 2" }));
-      const panel = screen.getByRole("dialog", { name: "Filter" });
-      const listed = within(panel).getAllByRole("button", { name: /^Remove / });
-      expect(listed.map((each) => each.getAttribute("aria-label"))).toEqual([
-        "Remove Type: Question filter",
-        "Remove Urgency: High filter",
-      ]);
-      const fields = within(panel).getByText("The fields.");
-      for (const each of listed) {
-        expect(precedes(each, fields)).toBe(true);
-      }
-      await user.click(listed[0] as HTMLElement);
-      const still = screen.getByRole("dialog", { name: "Filter" });
-      expect(
-        within(still)
-          .getAllByRole("button", { name: /^Remove / })
-          .map((each) => each.getAttribute("aria-label"))
-      ).toEqual(["Remove Urgency: High filter"]);
-      expect(within(row()).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
-    } finally {
-      view.unmount();
-      restore();
-    }
-  }
-});
-
-test("a chip taken off in the trigger's panel hands the focus to the next chip, else the one before", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <Bar
-      narrowings={["Alpha", "Beta", "Gamma"]}
-      trigger={{
-        children: () => <button type="button">First field</button>,
-        onOpenChange: () => undefined,
-        open: true,
-        stacked: true,
-      }}
-    />
-  );
-  try {
-    const panel = screen.getByRole("dialog", { name: "Filter" });
-    const chip = (name: string) =>
-      within(panel).getByRole("button", { name: `Remove ${name} filter` });
-    const take = async (name: string) => {
-      const taken = chip(name);
-      act(() => taken.focus());
-      await user.keyboard("{Enter}");
-      expect(taken.isConnected).toBe(false);
-    };
-    await take("Alpha");
-    expect(chip("Beta")).toHaveFocus();
-    await take("Gamma");
-    expect(chip("Beta")).toHaveFocus();
-    await take("Beta");
-    expectSameElements(within(panel).queryAllByRole("button", { name: /^Remove / }), []);
-    expect(within(panel).getByRole("button", { name: "First field" })).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
-
-const PLACES = ["Berth", "Crane", "Depot"];
-
-function PickedPlaces({ firstDrawn }: { readonly firstDrawn: boolean }): ReactNode {
-  const [picked, setPicked] = useState<readonly string[]>([]);
-  const [listed, setListed] = useState<string | null>(null);
-  return (
-    <Bar
-      narrowings={[]}
-      trigger={{
-        children: () => (
-          <div>
-            {firstDrawn ? <span>Pick a place</span> : null}
-            {PLACES.filter((place) => !picked.includes(place)).map((place) => (
-              <MultiSelect
-                emptyMessage="No side matches that."
-                key={place}
-                label={place}
-                mode="single"
-                onOpenChange={(open) => setListed(open ? place : null)}
-                onPick={() => setPicked((before) => [...before, place])}
-                open={listed === place}
-                options={["North", "South"]}
-                searchLabel="Search sides"
-              />
-            ))}
-          </div>
-        ),
-        onOpenChange: () => undefined,
-        open: true,
-        stacked: true,
-      }}
-    />
-  );
-}
-
-for (const firstDrawn of [false, true]) {
-  test(`a list in the trigger's panel that its own pick takes away hands the focus to the list now at its place, ${firstDrawn ? "with words" : "with nothing"} drawn before it`, async () => {
-    const user = userEvent.setup();
-    const view = render(<PickedPlaces firstDrawn={firstDrawn} />);
-    try {
-      const panel = screen.getByRole("dialog", { name: "Filter" });
-      const list = (name: string) => within(panel).getByRole("button", { name });
-      const pickIn = async (name: string) => {
-        const taken = list(name);
-        act(() => taken.focus());
-        await user.keyboard("{Enter}");
-        await user.keyboard("South{Enter}");
-        expect(taken.isConnected).toBe(false);
-      };
-      await pickIn("Berth");
-      expect(list("Crane")).toHaveFocus();
-      await pickIn("Crane");
-      expect(list("Depot")).toHaveFocus();
-    } finally {
-      view.unmount();
-    }
-  });
-}
 
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
   const view = render(<Bar />);
@@ -1302,8 +1186,8 @@ function ChipsBar({
         clear={on.length === 0 ? undefined : () => setOn([])}
         search={{ label: "Search", onChange: () => undefined, value: query }}
         searchGivesWay={searchGivesWay}
-        trigger={{
-          children: () => null,
+        filter={{
+          fields: () => [],
           count: on.length,
           onOpenChange: () => undefined,
           open: false,
@@ -1413,8 +1297,8 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
           },
         ]}
         search={{ label: "Search", onChange: () => undefined, value: "" }}
-        trigger={{
-          children: () => null,
+        filter={{
+          fields: () => [],
           count: 1,
           onOpenChange: () => undefined,
           open: false,
@@ -1813,10 +1697,10 @@ test("a focused chip that a change of the chips folds away hands the focus to no
   }
 });
 
-test("+N more that goes hands its focus to the last chip in the line when the reader widens the line, and to Filter when they narrow the bar below 640 px", async () => {
+test("+N more that goes hands its focus to the last chip in the line when the reader widens the line, and keeps it, counting every chip, when they narrow the bar below 640 px", async () => {
   for (const [change, line, bar, focus] of [
     ["the line widens", 440, 0, "Remove Delta filter"],
-    ["the bar narrows", 300, 390, "Filter · 4"],
+    ["the bar narrows", 300, 390, "4 more filters"],
   ] as const) {
     const sizes = installResizeObserver();
     const room = { width: 440 };
@@ -1846,10 +1730,10 @@ test("+N more that goes hands its focus to the last chip in the line when the re
   }
 });
 
-test("the focus that the bar hands to +N more, to Filter or to More asks for no scroll", () => {
+test("the focus that the bar hands to +N more or to More asks for no scroll", () => {
   for (const [from, bar, to] of [
     ["Remove Delta filter", 0, "2 more filters"],
-    ["Remove Delta filter", 390, "Filter · 4"],
+    ["Remove Delta filter", 390, "4 more filters"],
     ["New document", 390, "More"],
   ] as const) {
     const sizes = installResizeObserver();
@@ -1885,7 +1769,7 @@ test("the focus that the bar hands to +N more, to Filter or to More asks for no 
   }
 });
 
-test("a focused chip hands the focus to Filter when the reader's key narrows the bar below 640 px", () => {
+test("a focused chip hands the focus to +N more when the reader's key narrows the bar below 640 px", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
   const restore = layOutBar(bar);
@@ -1896,7 +1780,7 @@ test("a focused chip hands the focus to Filter when the reader's key narrows the
     bar.width = 390;
     sizes.resize();
     expect(queryChip("Type: Question")).toBeNull();
-    expect(within(row()).getByRole("button", { name: "Filter · 1" })).toHaveFocus();
+    expect(within(row()).getByRole("button", { name: "1 more filter" })).toHaveFocus();
   } finally {
     view.unmount();
     restore();
@@ -1962,8 +1846,8 @@ function SelfRemovingActions({ names }: { names: readonly string[] }) {
         })
       )}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
-      trigger={{
-        children: () => null,
+      filter={{
+        fields: () => [],
         count: 0,
         onOpenChange: () => undefined,
         open: false,
@@ -2003,10 +1887,10 @@ test("a control of the bar that takes itself away hands the focus past the searc
         <ControlRow
           actions={shown ? [pressAction("New priority", { onPress: () => setShown(false) })] : []}
           search={{ label: "Search priorities", onChange: () => undefined, value: "" }}
-          trigger={
+          filter={
             withTrigger
               ? {
-                  children: () => null,
+                  fields: () => [],
                   count: 0,
                   onOpenChange: () => undefined,
                   open: false,
@@ -2036,15 +1920,7 @@ test("a control of the bar that takes itself away hands the focus past the searc
 function LivePage({ names }: { names: readonly string[] }) {
   return (
     <main>
-      <ControlRow
-        actions={names.map((name) => pressAction(name))}
-        trigger={{
-          children: () => null,
-          count: 0,
-          onOpenChange: () => undefined,
-          open: false,
-        }}
-      />
+      <ControlRow actions={names.map((name) => pressAction(name))} />
     </main>
   );
 }
@@ -2089,8 +1965,8 @@ function PanelInBar() {
         open,
         title: "Session groups",
       }}
-      trigger={{
-        children: () => null,
+      filter={{
+        fields: () => [],
         count: 0,
         onOpenChange: () => undefined,
         open: false,
@@ -2143,7 +2019,6 @@ function PhoneRow({
 }) {
   const [on, setOn] = useState(names);
   const [markAll, setMarkAll] = useState(true);
-  const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   return (
     <ControlRow
@@ -2170,12 +2045,6 @@ function PhoneRow({
           { label: "Blocked on you", short: "You", value: "needs-you" },
         ],
         value: "all",
-      }}
-      trigger={{
-        children: () => <button type="button">Project</button>,
-        count: on.length,
-        onOpenChange: setFilterOpen,
-        open: filterOpen,
       }}
     >
       {(place) =>
@@ -2222,7 +2091,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     expectSameElements(Array.from(row().children), [bar]);
     expect(queryChip("Alpha")).toBeNull();
     expect(bar.contains(screen.getByRole("searchbox", { name: "Search" }))).toBe(true);
-    for (const name of ["All", "Blocked on you", "Filter · 1", "Mark all read", "View"]) {
+    for (const name of ["All", "Blocked on you", "Mark all read", "View"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     expect(options).toHaveAttribute("aria-expanded", "false");
@@ -2252,7 +2121,7 @@ test("on a phone the row draws the page's bar in its first line's place, and its
       within(line as HTMLElement)
         .getAllByRole("button")
         .map((each) => each.textContent)
-    ).toEqual(["All", "Blocked on you", "Filter · 1", "Mark all read", "View"]);
+    ).toEqual(["All", "Blocked on you", "Mark all read", "View"]);
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(panel.contains(document.activeElement)).toBe(true);
@@ -2267,30 +2136,6 @@ test("on a phone the row draws the page's bar in its first line's place, and its
     await user.click(screen.getByRole("searchbox", { name: "Search" }));
     expect(screen.queryByRole("dialog", { name: "Options" })).toBeNull();
     expect(screen.getByRole("searchbox", { name: "Search" })).toHaveFocus();
-  } finally {
-    view.unmount();
-    restoreLayout();
-  }
-});
-
-test("on a phone removing the last chip keeps the focus in Filter, and closing each panel returns it to its trigger", async () => {
-  const user = userEvent.setup();
-  const restoreLayout = layOutBar({ width: 390 });
-  const view = render(<PhoneRow names={["Alpha"]} />);
-  try {
-    const options = screen.getByRole("button", { name: "Options" });
-    await user.click(options);
-    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
-    const filter = screen.getByRole("dialog", { name: "Filter" });
-    const alpha = within(filter).getByRole("button", { name: "Remove Alpha filter" });
-    act(() => alpha.focus());
-    await user.keyboard("{Enter}");
-    expect(queryChip("Alpha")).toBeNull();
-    expect(within(filter).getByRole("button", { name: "Project" })).toHaveFocus();
-    await user.keyboard("{Escape}");
-    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
-    await user.keyboard("{Escape}");
-    expect(options).toHaveFocus();
   } finally {
     view.unmount();
     restoreLayout();

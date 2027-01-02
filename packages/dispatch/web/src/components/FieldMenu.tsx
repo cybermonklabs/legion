@@ -1,4 +1,4 @@
-import { Icon, ListboxAction, listboxOpeningWords } from "@legion/design/ui";
+import { Field, Icon, Input, ListboxAction, listboxOpeningWords } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -20,7 +20,8 @@ import {
   textMutedOnSurface,
 } from "../theme/shell-classes";
 import { FieldChoices } from "./FieldChoices";
-import { type FieldGroup, fieldValue, type MenuField } from "./field-menu";
+import { FieldClear, useKeptFoot } from "./field-list";
+import { type DayField, type FieldGroup, fieldValue, type MenuField } from "./field-menu";
 
 const ROW = `grid w-full grid-cols-[88px_140px_16px] items-center gap-x-2 rounded-md px-2 text-left outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`;
 
@@ -60,6 +61,55 @@ function Face({
         {children}
       </span>
     </>
+  );
+}
+
+function DayChoice({
+  close,
+  field,
+  listId,
+}: {
+  readonly close: () => void;
+  readonly field: DayField;
+  readonly listId: string;
+}): ReactNode {
+  const input = useRef<HTMLInputElement>(null);
+  const picked = field.day === "" ? 0 : 1;
+  const drawsFoot = useKeptFoot(true, picked);
+  useLayoutEffect(() => {
+    input.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div className="px-2 pt-1 pb-1" id={listId}>
+      <Field label={field.label} labelHidden>
+        <Input
+          defaultValue={field.day}
+          onChange={(event) => {
+            const { value } = event.target;
+            if (value === "" || Number(value.slice(0, 4)) >= 1000) field.onChange(value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || inputMethodKey(event)) return;
+            event.preventDefault();
+            close();
+          }}
+          ref={input}
+          type="date"
+        />
+      </Field>
+      {drawsFoot ? (
+        <FieldClear
+          disabled={false}
+          label={field.label}
+          onClickCapture={undefined}
+          onPress={() => {
+            if (input.current !== null) input.current.value = "";
+            field.onChange("");
+          }}
+          picked={picked}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -244,6 +294,17 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   const walk = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || inputMethodKey(event)) return;
     const { target } = event;
+    if (event.key === "Tab" && event.shiftKey) {
+      const was = openNow.current;
+      const row = was === undefined ? undefined : rowRefs.current.get(was);
+      const from = row?.parentElement;
+      if (row === undefined || !(target instanceof Node) || row.contains(target)) return;
+      if (from?.contains(target) !== true) return;
+      const back = () => closeNow.current();
+      row.addEventListener("focus", back, { once: true });
+      setTimeout(() => row.removeEventListener("focus", back));
+      return;
+    }
     if (!(target instanceof HTMLElement) || !target.hasAttribute(FIELD_ROW)) return;
     const rows = rowsIn(root.current);
     const at = rows.indexOf(target);
@@ -305,6 +366,9 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
                   />
                   {isOpen && (field.kind === "many" || field.kind === "one") ? (
                     <FieldChoices close={closeField} field={field} listId={listId} typed={typed} />
+                  ) : null}
+                  {isOpen && field.kind === "day" ? (
+                    <DayChoice close={closeField} field={field} listId={listId} />
                   ) : null}
                 </div>
               );

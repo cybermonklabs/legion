@@ -575,9 +575,7 @@ test("a menu inside the panel that goes with the focus in its own list hands the
   }
 });
 
-function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
-  const [open, setOpen] = useState(false);
-  const [listOpen, setListOpen] = useState(false);
+function useHeldPicks(answers: (() => void)[]) {
   const [picked, setPicked] = useState<readonly string[]>(["PANE", "ZZZ"]);
   const pick = (next: readonly string[]) => {
     const answered = holdHandOff();
@@ -586,6 +584,37 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
       answered();
     });
   };
+  return { pick, picked };
+}
+
+function ProjectFilterPanel({ answers }: { readonly answers: (() => void)[] }) {
+  const [open, setOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const { pick, picked } = useHeldPicks(answers);
+  return (
+    <PanelTrigger label="Filter" onOpenChange={setOpen} open={open} stacked>
+      {() => (
+        <>
+          <button type="button">Blocked on you</button>
+          <MultiSelect
+            emptyMessage="No matching project."
+            label="Project"
+            onChange={pick}
+            onOpenChange={setListOpen}
+            open={listOpen}
+            options={["PANE", ...picked.filter((project) => project !== "PANE")]}
+            searchLabel="Search project"
+            selected={picked}
+            triggerAriaLabel="Filter by project"
+          />
+        </>
+      )}
+    </PanelTrigger>
+  );
+}
+
+function ProjectChips({ answers }: { readonly answers: (() => void)[] }) {
+  const { pick, picked } = useHeldPicks(answers);
   return (
     <ControlRow
       chips={picked.map((project) => ({
@@ -593,27 +622,6 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
         remove: () => pick(picked.filter((other) => other !== project)),
       }))}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
-      trigger={{
-        children: () => (
-          <>
-            <button type="button">Blocked on you</button>
-            <MultiSelect
-              emptyMessage="No matching project."
-              label="Project"
-              onChange={pick}
-              onOpenChange={setListOpen}
-              open={listOpen}
-              options={["PANE", ...picked.filter((project) => project !== "PANE")]}
-              searchLabel="Search project"
-              selected={picked}
-              triggerAriaLabel="Filter by project"
-            />
-          </>
-        ),
-        onOpenChange: setOpen,
-        open,
-        stacked: true,
-      }}
     />
   );
 }
@@ -644,7 +652,7 @@ test("a focused option its unpick takes out of a list the panel portals out hand
   const landed: Record<string, readonly string[]> = {};
   for (const key of ["{Enter}", " "]) {
     const answers: (() => void)[] = [];
-    const view = render(<ProjectFilterRow answers={answers} />);
+    const view = render(<ProjectFilterPanel answers={answers} />);
     try {
       await openProjectList(user);
       const search = screen.getByRole("combobox", { name: "Search project" });
@@ -667,39 +675,24 @@ test("a focused option its unpick takes out of a list the panel portals out hand
   expect(landed).toEqual({ " ": ["Search project"], "{Enter}": ["Search project"] });
 });
 
-test("a chip taken off the row hands the focus to the chip before it, with the panel shut or its list holding the focus", async () => {
+test("a chip taken off the row hands the focus to the chip before it once its removal commits", async () => {
   const user = userEvent.setup();
-  const landed: Record<string, readonly string[]> = {};
-  for (const way of ["the panel shut", "the panel's list on ZZZ's row"] as const) {
-    const answers: (() => void)[] = [];
-    const view = render(<ProjectFilterRow answers={answers} />);
-    try {
-      const chip = screen.getByRole("button", { name: "Remove Project: ZZZ filter" });
-      if (way === "the panel shut") {
-        act(() => chip.focus());
-        await user.keyboard("{Enter}");
-      } else {
-        await openProjectList(user);
-        const zzz = screen.getByRole("option", { name: "ZZZ" });
-        act(() => zzz.focus());
-        await user.click(chip);
-        expect(screen.queryByRole("dialog", { name: "Filter" })).not.toBeInTheDocument();
-      }
-      expect(answers.length, "the chip's removal was not handed to the host").toBe(1);
-      const moves = recordFocusMoves();
-      act(() => answers.shift()?.());
-      landed[way] = moves();
-      expect(chip.isConnected, "the answer did not take ZZZ's chip away").toBe(false);
-      expect(screen.getByRole("button", { name: "Remove Project: PANE filter" })).toHaveFocus();
-    } finally {
-      view.unmount();
-      disarm();
-    }
+  const answers: (() => void)[] = [];
+  const view = render(<ProjectChips answers={answers} />);
+  try {
+    const chip = screen.getByRole("button", { name: "Remove Project: ZZZ filter" });
+    act(() => chip.focus());
+    await user.keyboard("{Enter}");
+    expect(answers.length, "the chip's removal was not handed to the host").toBe(1);
+    const moves = recordFocusMoves();
+    act(() => answers.shift()?.());
+    expect(chip.isConnected, "the answer did not take ZZZ's chip away").toBe(false);
+    expect(screen.getByRole("button", { name: "Remove Project: PANE filter" })).toHaveFocus();
+    expect(moves()).toEqual(["Remove Project: PANE filter"]);
+  } finally {
+    view.unmount();
+    disarm();
   }
-  expect(landed).toEqual({
-    "the panel shut": ["Remove Project: PANE filter"],
-    "the panel's list on ZZZ's row": ["Remove Project: PANE filter"],
-  });
 });
 
 function PanelInDialog({ children }: { children: ReactNode }) {
