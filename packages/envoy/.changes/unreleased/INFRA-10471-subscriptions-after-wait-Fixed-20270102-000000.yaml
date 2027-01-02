@@ -4,6 +4,7 @@ body: |-
   and the read of its subscribers repeat the checks that they made before the wait: of the caller, of the
   issue or document, and, for the end of a subscription, of each session that the request names. They
   answer what the next request would, and the end of a subscription is stored only after these checks.
+  A message to an agent names its recipients by the same rule.
 time: 2027-01-02T00:00:00Z
 custom:
   Issue: INFRA-10471

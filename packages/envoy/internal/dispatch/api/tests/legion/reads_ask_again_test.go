@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -233,6 +234,40 @@ func (reads *ownerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query
 }
 
 func (*ownerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAMessageToAnAgentAsksAgainAfterAWaitAsTheNextOneDoes(t *testing.T) {
+	t.Parallel()
+	reader := &eventfulPodReader{}
+	f, _, _ := newAgainRig(t, reader, nil)
+	reader.BindingsField[againUnplaced] = podview.Binding{Pod: "example-pod-d", Owner: apitest.SightOutsider}
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
+	send := func() (known bool, sessions []string) {
+		t.Helper()
+		told := apitest.DecodeBody[struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, apitest.WantStatus(t, "a message to "+againUnplaced, apitest.PostAgentMessage(t, f.Rig.Handler, againUnplaced,
+			map[string]any{"body": "Do you hold the lock?", "delivery": "btw"}, apitest.SightOutsider), http.StatusCreated)).Recipients
+		for _, item := range told.Items {
+			sessions = append(sessions, item.ID)
+		}
+		return told.Known, sessions
+	}
+	if known, sessions := send(); !known || !slices.Contains(sessions, againUnplaced) {
+		t.Fatalf("UNKNOWN: before the change a message answers the recipients %v, known %t, want %s", sessions, known, againUnplaced)
+	}
+	happened := false
+	reader.atBindings = func() {
+		memberOfAnotherKind(t, f)
+		happened = true
+	}
+	known, sessions := send()
+	if !happened {
+		t.Fatal("UNKNOWN: the message did not make the wait that the change happens in")
+	}
+	if nextKnown, next := send(); nextKnown || known != nextKnown || !slices.Equal(sessions, next) {
+		t.Errorf("after the wait a message answers the recipients %v, known %t, want those of the next one, which are not known: %v, %t", sessions, known, next, nextKnown)
+	}
+}
 
 func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	t.Parallel()
