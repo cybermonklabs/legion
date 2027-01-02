@@ -633,11 +633,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	if verdict == CauseLands {
-		if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-			return moved, err
-		}
-	}
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
