@@ -361,6 +361,39 @@ func TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes(t *testing.T) {
 	}
 }
 
+// An operator's resume reports the actor RUNNING only from a link of the activation its owner record
+// holds. The actor's launcher serves a link of act-2 while the record holds act-3, as in the
+// registration test whose role hello is refused there: the resume is sent to Agent Substrate, whose
+// answer (act-2) the record takes, and the actor runs on the link of that activation. Control: the
+// fast path that took any serving link of the actor's UID, which reports RUNNING with no resume
+// while the record and the link disagree.
+func TestAnOperatorsResumeReportsRunningOnlyFromALinkOfTheRecordedActivation(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.activation = "act-2"
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	g.owners.setActivation(owner.UID, "act-3")
+	resumes := g.resumes.Load()
+	got, err := g.r.Serve(g.ctx, actorrequests.OpResume, owner.Atespace, owner.UID, nil)
+	if err != nil {
+		t.Fatalf("an operator's resume of the actor whose link is of act-2 and whose record holds act-3 = %v, want it resumed", err)
+	}
+	if outcome, ok := got.(Outcome); !ok || outcome.State != substrate.StateRunning.String() {
+		t.Fatalf("the operator's resume answered %+v, want the actor RUNNING", got)
+	}
+	if sent := g.resumes.Load() - resumes; sent != 1 {
+		t.Fatalf("Agent Substrate took %d resumes at the operator's resume, want one: a link of act-2 is no proof that the actor runs in act-3, the activation its record holds", sent)
+	}
+	link, recorded := g.r.links.Link(owner.UID, owner.UID), g.owner(testIssue)
+	if link == nil || recorded.Activation != "act-2" || link.ActivationUID != recorded.Activation {
+		t.Fatalf("after the resume the record holds activation %q and the link is %+v, want both act-2, the activation Agent Substrate answered", recorded.Activation, link)
+	}
+}
+
 // A resume records its phase and keeps what the record held of the suspend, the timer deadline among
 // it, until the resume is confirmed. A daemon that stops after the resume's record, before Agent
 // Substrate answers, so leaves the next daemon what a refusal puts back: the replay sends the resume

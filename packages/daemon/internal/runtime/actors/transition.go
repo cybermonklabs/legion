@@ -186,14 +186,15 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
 // resume before the call, unless prior is that record already, and keeps what prior held of a suspend, the timer
-// deadline among it, until the resume is confirmed; the call goes until Agent Substrate answers; the
-// record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
-// launcher's link; a link that comes while the record holds no activation, as after a refused resume of an actor that
-// ran already, has the resume sent again for it (resumeForActivation); and the record says the actor runs only once its
-// launcher serves the link. A resume of an actor that runs can be refused
-// while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
-// ends, and the record holds what prior held. A launcher that does not connect after a resume leaves the transition
-// recorded, so the next settle sends the resume again.
+// deadline among it, until the resume is confirmed; the call goes until Agent Substrate answers; the record takes
+// what the answer said of the actor (recordAnswer), its new activation and its volumes, before the launcher's link,
+// and the resume waits for a link of that activation; a link that comes while the record holds no activation or
+// another one, as after a refused resume of an actor that ran already, has the resume sent again for it
+// (resumeForActivation), and the resume then waits for a link of the activation that answer names; and the record
+// says the actor runs only once its launcher serves a link of the activation the record holds. A resume of an actor
+// that runs can be refused while its launcher reconnects, so a refusal counts only when no link comes within
+// launchBound: the transition then ends, and the record holds what prior held. A launcher that does not connect
+// after a resume leaves the transition recorded, so the next settle sends the resume again.
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
 	if prior.Phase != SleepResuming {
 		// A refused resume puts back what the record held before it, also when a later daemon finishes it from the
@@ -232,7 +233,13 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		wait, cancel = context.WithTimeout(ctx, launchBound)
 		defer cancel()
 	}
-	link, err := r.links.Await(wait, owner.UID, owner.UID)
+	activation := owner.Activation
+	if resumeErr != nil {
+		// A refused resume recorded no answer: the link of any activation ends the wait, and its activation is
+		// checked below.
+		activation = ""
+	}
+	link, err := r.awaitActivation(wait, owner.UID, activation)
 	switch {
 	case err != nil && resumeErr == nil:
 		return nil, owner, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
@@ -245,10 +252,21 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		}
 		return nil, back, refused
 	}
-	if owner.Activation == "" {
-		// The link came with no activation in the record, as after a refused resume of an actor that ran already:
-		// each role's hello is admitted only in the activation the record holds, so the resume goes again.
+	if owner.Activation == "" || link.ActivationUID != owner.Activation {
+		// The link came with no activation in the record, or another one, as after a refused resume of an actor that
+		// ran already: each role's hello is admitted only in the activation the record holds, so the resume goes
+		// again, and the actor runs once its launcher serves a link of the activation that answer names.
 		owner = r.resumeForActivation(ctx, owner)
+		if owner.Activation == "" {
+			return nil, owner, fmt.Errorf("resume actor %s (uid %s): its launcher serves a link of activation %q, and the record holds no activation after the resume sent again for it",
+				owner.Name, owner.UID, link.ActivationUID)
+		}
+		serving, cancel := context.WithTimeout(ctx, launchBound)
+		link, err = r.awaitActivation(serving, owner.UID, owner.Activation)
+		cancel()
+		if err != nil {
+			return nil, owner, fmt.Errorf("wait for the launcher of actor %s in the activation %s its record holds: %w", owner.Name, owner.Activation, err)
+		}
 	}
 	running, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
 	if err != nil {
@@ -257,8 +275,27 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	return link, running, nil
 }
 
+// awaitActivation waits until the actor's launcher serves a link of activation, and returns it. An empty activation
+// takes a link of any activation.
+func (r *Runtime) awaitActivation(ctx context.Context, uid, activation string) (*launcherconn.Link, error) {
+	for {
+		link, err := r.links.Await(ctx, uid, uid)
+		if err != nil {
+			return nil, err
+		}
+		if activation == "" || link.ActivationUID == activation {
+			return link, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the launcher of actor %s serves a link of activation %q, not %q: %w", uid, link.ActivationUID, activation, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
 // resumeForActivation sends ResumeActor again for the owner's actor, whose launcher serves its link while the record
-// holds no activation, and records what the answer says of the actor (recordAnswer). Agent Substrate answers the
+// holds no activation, or another one than the link's, and records what the answer says of the actor (recordAnswer). Agent Substrate answers the
 // resume of an actor that runs with no error and the actor as it runs, its activation among it (Resumed false; the
 // pinned fork's controlapi ResumeActor, and atefake's lifecycle.go). A refusal, no answer or an answer that names no
 // activation leaves the record as it is, so each role's hello is still refused. The caller holds the actor's lock.

@@ -397,11 +397,14 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 	return bound, nil
 }
 
-// ensureRunning returns the actor's launcher link that its connection serves. It first finishes a
-// transition that the owner's record holds (settle); a rescue holds the actor until its pod's
-// removal is confirmed. An actor that its record holds running and whose launcher has a link needs
-// nothing more once its connection serves the link. Any other is resumed: the record takes the
-// resume before the call, and says the actor runs only once its launcher serves the link.
+// ensureRunning returns the actor's launcher link that its connection serves, in the activation its
+// owner record holds. It first finishes a transition that the owner's record holds (settle); a
+// rescue holds the actor until its pod's removal is confirmed. An actor that its record holds
+// running, in an activation, and whose launcher has a link of that activation needs nothing more
+// once its connection serves the link. Any other is resumed: the record takes the resume before the
+// call, and says the actor runs only once its launcher serves a link of the activation the record
+// then holds. A link of another activation is no proof that the actor runs: no role's hello is
+// admitted on it.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -411,9 +414,9 @@ func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn
 	if err != nil {
 		return nil, err
 	}
-	if !sleep.Suspended && r.links.Link(owner.UID, owner.UID) != nil {
+	if link := r.links.Link(owner.UID, owner.UID); !sleep.Suspended && owner.Activation != "" && link != nil && link.ActivationUID == owner.Activation {
 		serving, cancel := context.WithTimeout(ctx, launchBound)
-		link, err := r.links.Await(serving, owner.UID, owner.UID)
+		link, err := r.awaitActivation(serving, owner.UID, owner.Activation)
 		cancel()
 		if err == nil {
 			return link, nil
