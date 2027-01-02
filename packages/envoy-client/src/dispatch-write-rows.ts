@@ -247,6 +247,21 @@ const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
   })
 );
 
+const changedIssue = /* @__PURE__ */ lazySchema("changedIssue", () =>
+  z.looseObject({
+    key: issueFields.key,
+    status: issueFields.status,
+    parent: z.string().nullable(),
+  })
+);
+
+const statusChangedIssue = /* @__PURE__ */ lazySchema("statusChangedIssue", () =>
+  z.looseObject({
+    status: issueFields.status,
+    external_links: z.array(externalLink).nullish(),
+  })
+);
+
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
     writeObject({
@@ -280,19 +295,14 @@ export const WRITE_ROWS = {
   releaseIssueClaim: claimedIssue,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
-      changed: z
-        .array(
-          z.looseObject({
-            key: issueFields.key,
-            status: issueFields.status,
-            parent: z.string().nullable(),
-          })
-        )
-        .nullable(),
-      issue: z.looseObject({
-        status: issueFields.status,
-        external_links: z.array(externalLink).nullish(),
-      }),
+      changed: z.array(changedIssue).nullable(),
+      issue: statusChangedIssue,
+    })
+  ),
+  setIssueState: /* @__PURE__ */ lazySchema("WRITE_ROWS.setIssueState", () =>
+    writeObject({
+      changed: z.array(changedIssue.extend({ previous_last_seq: issueFields.last_seq })).nullable(),
+      issue: statusChangedIssue.extend({ last_seq: issueFields.last_seq }),
     })
   ),
   dryRunStatusChange: storesNothing(
@@ -504,6 +514,18 @@ export const WRITE_ROWS = {
       nodes: z.array(
         z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
       ),
+    })
+  ),
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
+    z.looseObject({
+      reminder: z.looseObject({
+        id: z.string(),
+        due_at: z.string(),
+        recorded_at: z.string(),
+        message: z.string(),
+      }),
+      next_due_at: z.string(),
+      now: z.string(),
     })
   ),
 } satisfies Record<string, z.ZodType>;

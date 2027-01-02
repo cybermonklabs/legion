@@ -1,11 +1,10 @@
-import type { CreateCommentInput } from "@legion/contracts";
+import type { CommentWithTrees, CreateCommentInput, DeliveryCapability } from "@legion/contracts";
 import { Button, GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
-import type { CommentWithTrees, DeliveryCapability } from "../../api/types";
 import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -153,7 +152,7 @@ export function MessageBox({
       }}
     >
       <div className="flex min-w-0 items-end gap-2">
-        <div className={`touch-floor:min-w-[44px] ${pageLineField}`}>
+        <div className={`touch-floor:min-w-[44px] touch-floor:pb-0 ${pageLineField}`}>
           <GrowingTextarea
             focusShownBy="container"
             label={label}

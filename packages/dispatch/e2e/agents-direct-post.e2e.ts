@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { sessionLabel } from "@legion/contracts";
 import { agentRow, listedSession, openAgents, setLiveSessions } from "./agents";
 import { listAgentComments, listAgents, replyToDirectPost } from "./api";
+import { keepDatabase } from "./block-seed";
 import { expect, type Locator, type Page, test } from "./test";
 
 const STACK_ROW = "c-direct-post: a person's Send from the Agents page reaches the stack's session";
@@ -105,12 +106,7 @@ test("Send from the Agents page stores one direct post to the chosen session, sh
 });
 
 test.describe("on the release-one stack", () => {
-  test.use({
-    // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
-    freshDatabase: async ({}, use) => {
-      await use(undefined);
-    },
-  });
+  keepDatabase();
 
   // SLOW(>=2s): the post waits for a live session's take and its answer through a real model turn.
   test(STACK_ROW, async ({ page }) => {

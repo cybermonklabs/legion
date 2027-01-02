@@ -5,6 +5,11 @@ import { Ajv2020 } from "ajv/dist/2020";
 import { segmentOf } from "./endpoint";
 
 export interface OpenApiOperation {
+  parameters?: readonly {
+    readonly in?: string;
+    readonly name?: string;
+    readonly required?: boolean;
+  }[];
   requestBody?: unknown;
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
@@ -123,7 +128,8 @@ type OffContract = (
   path: string,
   status: number,
   body: unknown,
-  contentType?: string
+  contentType?: string,
+  responseCode?: "default"
 ) => string | undefined;
 
 export function contractReader(documents: readonly ContractDocument[]): OffContract {
@@ -132,7 +138,7 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
     ajv.addSchema({ $id: given.id, ...given.document });
     return { ...given, routes: routeTable(given.document) };
   });
-  return (method, path, status, body, contentType = "application/json") => {
+  return (method, path, status, body, contentType = "application/json", responseCode) => {
     const contract = contracts.find(({ root }) => underRoot(path, root));
     if (contract === undefined) return undefined;
     const upper = method.toUpperCase();
@@ -147,7 +153,8 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
     const operation = contract.document.paths[route]?.[lower];
     if (operation === undefined) return `${where}: the contract declares no ${upper} on ${route}`;
     const declared = operation.responses ?? {};
-    const code = declared[String(status)] === undefined ? "default" : String(status);
+    const code =
+      responseCode ?? (declared[String(status)] === undefined ? "default" : String(status));
     if (declared[code] === undefined) {
       return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
     }
@@ -184,10 +191,11 @@ export function offContract(
   path: string,
   status: number,
   body: unknown,
-  contentType?: string
+  contentType?: string,
+  responseCode?: "default"
 ): string | undefined {
   dispatchReader ??= contractReader(
     DISPATCH_CONTRACTS.map(({ file, id, root }) => ({ document: readDocument(file), id, root }))
   );
-  return dispatchReader(method, path, status, body, contentType);
+  return dispatchReader(method, path, status, body, contentType, responseCode);
 }

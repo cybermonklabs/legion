@@ -47,6 +47,7 @@ import { pushDeviceQuery } from "../features/push/browser-push";
 import { PushBrowser } from "../features/push/PushBrowser";
 import { type StepsCatchUpStart, useStepsCatchUp } from "../features/steps/steps-catch-up";
 import { api, createApiClient } from "./client";
+import { donePageQuery, everyDoneIssueQuery, issueCountQuery, planFactsQuery } from "./done-issues";
 import { githubAccountQuery, useGitHubAccountSharing } from "./github-account";
 import { liveSocketFor } from "./live-socket";
 import {
@@ -214,6 +215,25 @@ test("the text and the name of a document with kept edits keep the purpose of th
     view.unmount();
     await discardPendingEdits((await readKeptRows(id, "alice")).map(({ key }) => key));
   }
+});
+
+const doneReads: readonly [string, (client: DispatchQueryClient) => Promise<unknown>, number][] = [
+  ["the count on a tab", (client) => client.fetchQuery(issueCountQuery("CORE", ["done"])), 1],
+  [
+    "a page",
+    (client) => client.fetchQuery(donePageQuery("CORE", undefined, { limit: 100, offset: 0 })),
+    2,
+  ],
+  ["the whole list", (client) => client.fetchQuery(everyDoneIssueQuery("CORE", undefined)), 1],
+  ["the facts of rows", (client) => client.fetchQuery(planFactsQuery("CORE", ["CORE-1"])), 1],
+];
+
+test.each(doneReads)("%s of Done keeps the purpose of its read", async (_name, read, requests) => {
+  answerWith((url) =>
+    Response.json(url.pathname.startsWith("/api/v1/") ? [] : { items: [], total: 0 })
+  );
+  await inBackground(() => read(page()));
+  expect(words("/issues")).toEqual(times(requests, "background"));
 });
 
 test.each([

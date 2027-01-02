@@ -10,8 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -43,10 +43,8 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
-	if len(routes) == 0 {
-		t.Fatal("the table holds no route")
-	}
+	routes := core.RoutesAndEntries(apptest.Table(true))
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		var want []int
@@ -67,6 +65,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		if err != nil || !admitted || !slices.Equal(judged, want) {
 			t.Errorf("%s: layersAdmit answers %t and %v after the judges of the rows %v, want it admitted after %v", name, admitted, err, judged, want)
 		}
+		visits.Add(route)
 	}
 }
 
@@ -74,13 +73,13 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 	t.Parallel()
 	served := &api.ServerForTest{Server: &core.Server{}}
 	(*api.ServerPublisherRefusalForTest(served)) = api.LegionPublisherRefusalForForTest(api.ServerRoutesForTest(served))
-	judgeService, publisherService := oauthwire.DispatchJudge, "legion-full-suite-publisher"
+	judgeService, publisherService := cipheroauth.DispatchJudge, "legion-full-suite-publisher"
 	dispatchJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone}}
 	writingJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ProjectScope: ciphertoken.ProjectScopeNone}}
+		Credential: &model.Credential{ProjectScope: cipheroauth.ProjectScopeNone}}
 	projectJudge := model.Actor{Kind: "session", ID: "judge", Service: &judgeService,
-		Credential: &model.Credential{ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Projects: []string{"D"}}}
+		Credential: &model.Credential{ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Projects: []string{"D"}}}
 	writingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{}}
 	readingPublisher := model.Actor{Kind: "session", ID: "publisher", Service: &publisherService, Credential: &model.Credential{ReadOnly: true}}
 	publisherNamedAccount := model.Actor{Service: &publisherService,
@@ -101,7 +100,7 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",
 			publisherNamedAccount, false, testserver.LayerVerdict{Passed: true}},
 	} {
-		route := testserver.TableRoute(t, row.route)
+		route := apptest.TableRoute(t, row.route)
 		request := httptest.NewRequest(route.Method, row.path, nil)
 		if row.broker {
 			request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.actor})))
@@ -148,9 +147,13 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		core.CallerIssueCloserForTest,
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	judgedForItsCaller := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && route.Method != http.MethodGet && slices.Contains(writers, route.Caller.Kind)
+	}
+	visits := apptest.VisitsOfEntries(t, false, judgedForItsCaller)
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
+		if !judgedForItsCaller(route) {
 			continue
 		}
 		values := core.StepPathForTest{"key": project, "session_id": "s-path"}
@@ -195,6 +198,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			}
 			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.Passed
 		}
+		visits.Add(route)
 	}
 	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest, core.CallerIssueCloserForTest} {
 		if !refused[kind] {

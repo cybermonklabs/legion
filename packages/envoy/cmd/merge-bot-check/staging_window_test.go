@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +63,10 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+func dropStep(r *windowRun, name string) {
+	r.Jobs[0].Steps = slices.DeleteFunc(r.Jobs[0].Steps, func(step runStep) bool { return step.Name == name })
+}
+
 func addWindowPackageJobs(run *windowRun) {
 	run.Jobs = stagingPackageJobs(run.Jobs[0], run.Run.HeadSHA)
 	run.JobsTotal = new(len(run.Jobs))
@@ -83,7 +88,7 @@ func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -160,6 +165,37 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"lost-run-runner-lost", func(t *testing.T, w *stagingWindowRecord) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": ""})
 		}, 0, "PASS: staging"},
+		// A job cancelled, or whose runner died, before "Build and test" started lists the other
+		// steps and not that one. A lost run and a last run that no verdict
+		// rests on show their loss; a run that a verdict rests on, a failed step and a passing run
+		// still need the step.
+		{"lost-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "cancelled", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success"})
+			dropStep(r, "Build and test")
+		}, 0, "PASS: staging"},
+		{"lost-run-runner-lost-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success"})
+			dropStep(r, "Build and test")
+		}, 0, "PASS: staging"},
+		{"last-run-cancelled-before-build-and-test-cancelled-three-times", func(t *testing.T, w *stagingWindowRecord) {
+			windowStagingOf(t, w, windowS2).Verdict = "cancelled_three_times"
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "cancelled", nil)
+			r.Run.Conclusion, r.BazelBEP = "cancelled", nil
+			dropStep(r, "Build and test")
+		}, 0, "cancelled_three_times 1"},
+		{"split-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "cancelled", nil)
+			r.Run.Conclusion, r.BazelBEP = "cancelled", nil
+			dropStep(r, "Build and test")
+		}, 3, `run 9003's attempt-1 job "ci" does not record the configured "Build and test" step`},
+		{"lost-run-failed-step-without-build-and-test", func(t *testing.T, w *stagingWindowRecord) { dropStep(windowRunOf(t, w, 9002), "Build and test") }, 3,
+			`run 9002's attempt-1 job "ci" does not record the configured "Build and test" step`},
+		{"passing-run-without-build-and-test", func(t *testing.T, w *stagingWindowRecord) { dropStep(windowRunOf(t, w, 9001), "Build and test") }, 3,
+			`run 9001's attempt-1 job "ci" does not record the configured "Build and test" step`},
 
 		{"no-push", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Pushes, w.Journal = []windowPush{}, w.Journal[:1]
@@ -304,6 +340,15 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
 		}, 3, `run 9001's "Build and test" step succeeded, and its bazel-bep artifact holds no test invocation`},
+		{"a-renamed-work-step-without-a-test-invocation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
+			for i := range r.Jobs[0].Steps {
+				if r.Jobs[0].Steps[i].Name == "Build and test" {
+					r.Jobs[0].Steps[i].Name = "Build the group"
+				}
+			}
+		}, 3, `run 9001's attempt-1 job "ci" does not record the configured "Build and test" step`},
 		{"a-red-run-with-only-a-build-invocation", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
@@ -336,11 +381,46 @@ func TestStagingWindowFromFile(t *testing.T) {
 	}
 }
 
-var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push"}
+func TestStagingWindowReplaySelectors(t *testing.T) {
+	const since = "2026-12-20T00:00:00Z"
+	const until = "2026-12-20T12:00:00Z"
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"another prefix", []string{"--ref-prefix", "another/prefix/"}, 3, `--ref-prefix "another/prefix/" differs from the recorded ref-prefix "automation/merge-bot/"`},
+		{"another start", []string{"--since", until}, 3, `--since "` + until + `" differs from the recorded since "` + since + `"`},
+		{"another end", []string{"--until", since}, 3, `--until "` + since + `" differs from the recorded until "` + until + `"`},
+		{"invalid start", []string{"--since", "yesterday"}, 2, "--since must use RFC 3339"},
+		{"a window has no selected run", []string{"--run", "9001"}, 3, `--run "9001" differs from the window record, which has no recorded run`},
+		{"a window has no expected SHA", []string{"--sha", windowSHA}, 3, `--sha "` + windowSHA + `" differs from the window record, which has no recorded sha`},
+		{"a window has no forbidden job", []string{"--forbid-job", "ci"}, 3, `--forbid-job "ci" differs from the window record, which has no recorded forbid-job`},
+		{"empty prefix", []string{"--ref-prefix="}, 2, "--ref-prefix must end in /"},
+		{"empty start", []string{"--since="}, 2, "--since must use RFC 3339"},
+		{"empty end", []string{"--until="}, 2, "--until must use RFC 3339"},
+		{"empty work step", []string{"--build-step="}, 2, "--build-step must name a work step"},
+		{"empty bot login", []string{"--bot-login="}, 2, "--bot-login must name"},
+		{"zero bot user ID", []string{"--bot-user-id=0"}, 2, "--bot-user-id must be"},
+		{"matching selectors", []string{"--ref-prefix", "automation/merge-bot/", "--since", since, "--until", until}, 0, "PASS: staging"},
+		{"same instants with offsets", []string{"--since", "2026-12-19T19:00:00-05:00", "--until", "2026-12-20T13:00:00+01:00"}, 0, "PASS: staging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+var severalFindings = []string{"restart-after-window-end", "two-ci-runs-at-one-push", "a-ref-prefix-that-matches-no-recorded-push", "package-jobs-missing-test",
+	"split-run-cancelled-before-build-and-test", "lost-run-failed-step-without-build-and-test"}
 
 func TestStagingWindowArguments(t *testing.T) {
 	t.Parallel()
-	window := []string{"staging", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1"}
+	window := append([]string{"staging", "--build-step", "Build and test", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1"}, legionBotFlags()...)
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -415,13 +495,16 @@ func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []c
 }
 
 type windowStandIn struct {
-	mu         sync.Mutex
-	days       []string
-	runsReads  []string
-	fail       string
-	buildOff   bool
-	uncached   bool
-	hiddenRuns int
+	mu          sync.Mutex
+	days        []string
+	runsReads   []string
+	fail        string
+	buildOff    bool
+	uncached    bool
+	artifact    string
+	hiddenJobs  int
+	partialRuns bool
+	hiddenRuns  int
 }
 
 func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.HandlerFunc {
@@ -430,7 +513,7 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 		return map[string]any{"ref": ref, "after": after, "activity_type": kind, "timestamp": at, "actor": standInBot}
 	}
 	pushJSON := func(p windowPush) map[string]any {
-		return activity(p.Ref, p.After, p.Type, p.Timestamp.Format(time.RFC3339))
+		return map[string]any{"ref": p.Ref, "after": p.After, "activity_type": p.Type, "timestamp": p.Timestamp.Format(time.RFC3339), "actor": p.Actor}
 	}
 	runs := map[int64]windowRun{}
 	for _, p := range fixture.Pushes {
@@ -487,13 +570,17 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 					}
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list) + s.hiddenRuns, "workflow_runs": list})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list) + s.hiddenRuns, "incomplete_results": s.partialRuns, "workflow_runs": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/attempts/1/jobs", &id):
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs[id].Jobs), "jobs": runs[id].Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs[id].Jobs) + s.hiddenJobs, "jobs": runs[id].Jobs})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/artifacts", &id):
 			list := []artifact{{ID: 200000 + id, Name: "failed-test-reports"}}
 			if bep := runs[id].BazelBEP; bep != nil {
-				a := artifact{ID: 100000 + id, Name: "bazel-bep"}
+				name := s.artifact
+				if name == "" {
+					name = "bazel-bep"
+				}
+				a := artifact{ID: 100000 + id, Name: name}
 				a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = bep.Identity.RunID, bep.Identity.HeadSHA
 				list = append(list, a)
 			}
@@ -521,6 +608,99 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 	}
 }
 
+func TestStagingWindowConfiguredRepository(t *testing.T) {
+	const prefix = "verification/stages/"
+	const workflow = ".github/workflows/ci.yaml"
+	const jobName = "ci"
+	const stepName = "Build and test"
+	const artifactName = "bazel-bep"
+	bot := runActor{Login: "example-ci[bot]", ID: 901234}
+	for _, tc := range []struct {
+		name, wrong, diagnostic string
+		hiddenJobs              int
+		partialRuns             bool
+		code                    int
+	}{
+		{name: "configured identities", diagnostic: "PASS: staging"},
+		{name: "wrong workflow", wrong: "workflow", diagnostic: "not " + workflow, code: 1},
+		{name: "wrong job", wrong: "job", diagnostic: "not one job named " + jobName, code: 1},
+		// UNKNOWN, not FAIL: a job that records no step of the configured name leaves the work step
+		// unread, and this check reports what it cannot read as unread.
+		{name: "wrong step is unread, not failed", wrong: "step", diagnostic: "does not record the configured " + strconv.Quote(stepName) + " step", code: 3},
+		{name: "wrong artifact", wrong: "artifact", diagnostic: "has no " + artifactName, code: 1},
+		{name: "wrong actor", wrong: "actor", diagnostic: "not example-ci[bot] (901234)", code: 1},
+		{name: "partial job list", hiddenJobs: 1, diagnostic: "total_count", code: 3},
+		{name: "incomplete run list", partialRuns: true, diagnostic: "incomplete_results", code: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+			replace := func(ref string) string { return strings.Replace(ref, "automation/merge-bot/", prefix, 1) }
+			for i := range fixture.Pushes {
+				p := &fixture.Pushes[i]
+				p.Ref, p.Actor = replace(p.Ref), &bot
+				for j := range p.Runs {
+					r := &p.Runs[j]
+					r.Run.Path, r.Run.HeadBranch, r.Run.Actor = workflow, replace(r.Run.HeadBranch), &bot
+					r.Run.HeadRepository.FullName = "acme/widgets"
+					r.Jobs[0].Name = jobName
+					for k := range r.Jobs[0].Steps {
+						if r.Jobs[0].Steps[k].Name == "Build and test" {
+							r.Jobs[0].Steps[k].Name = stepName
+						}
+					}
+				}
+			}
+			for i := range fixture.Journal {
+				for j := range fixture.Journal[i].Pushes {
+					p := &fixture.Journal[i].Pushes[j]
+					p.Ref = replace(p.Ref)
+				}
+			}
+			r := windowRunOf(t, &fixture, 9001)
+			standIn := &windowStandIn{hiddenJobs: tc.hiddenJobs, partialRuns: tc.partialRuns}
+			switch tc.wrong {
+			case "workflow":
+				r.Run.Path = ".github/workflows/other.yml"
+			case "job":
+				r.Jobs[0].Name = "some other job"
+			case "step":
+				for i := range r.Jobs[0].Steps {
+					if r.Jobs[0].Steps[i].Name == stepName {
+						r.Jobs[0].Steps[i].Name = "some other step"
+					}
+				}
+			case "artifact":
+				standIn.artifact = "some-other-artifact"
+			case "actor":
+				r.Run.Actor = &runActor{Login: bot.Login, ID: 901235}
+			}
+			server := httptest.NewServer(standIn.handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			actions := writeAuditActions(t, fmt.Sprintf(`{"workflow":%q,"singleJob":%q,"buildStep":%q}`, strings.TrimPrefix(workflow, ".github/workflows/"), jobName, stepName))
+			args := []string{"staging", "--repo", "acme/widgets", "--ref-prefix", prefix,
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z",
+				"--actions-config", actions, "--shared-cache", "required",
+				"--bot-login", bot.Login, "--bot-user-id", "901234", "--github-api", server.URL, "--record", record}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), args, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			stdout.Reset()
+			stderr.Reset()
+			replay := []string{"staging", "--from-file", record}
+			code = run(t.Context(), replay, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			if tc.code == 0 {
+				stdout.Reset()
+				stderr.Reset()
+				code = run(t.Context(), append(replay, "--bot-login", "another-ci[bot]"), &stdout, &stderr)
+				checkResult(t, fixtureCase{"replay bot mismatch", 3, "--bot-login"}, code, stdout.String()+stderr.String())
+			}
+		})
+	}
+}
+
 func sscan(path, format string, id *int64) bool {
 	n, err := fmt.Sscanf(path, format, id)
 	return err == nil && n == 1 && fmt.Sprintf(format, *id) == path
@@ -528,6 +708,7 @@ func sscan(path, format string, id *int64) bool {
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	config := "testdata/staging/actions.json"
 	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
 	for _, tc := range []struct {
 		name, fail, fault string
@@ -555,8 +736,9 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			if tc.sharedCache != "" {
 				setting = tc.sharedCache
 			}
-			code := run(t.Context(), []string{"staging", "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
-				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			args := append([]string{"staging", "--actions-config", config, "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
+			code := run(t.Context(), args, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
@@ -628,10 +810,10 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
-			args := append([]string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			args := append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append(args, "--github-api", server.URL, "--record", record), &stdout, &stderr)
+			code := run(t.Context(), append(append(args, legionBotFlags()...), "--github-api", server.URL, "--record", record), &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			data, err := os.ReadFile(record)
 			if err != nil {

@@ -103,7 +103,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 		lists = append(lists, searchBuiltinProjectedComments(projects, p))
 	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, searchBM25Label(projects), searchBM25Filters(projects, kinds, p),
+		lists = append(lists, searchBM25NewestSQL(p, kinds, searchBM25Label(projects), searchBM25Filters(projects, kinds, p),
 			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(searchParam(p.viewer)))))
 	}
 	everyWord := ""

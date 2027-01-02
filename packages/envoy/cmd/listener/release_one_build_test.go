@@ -108,17 +108,21 @@ func TestEachDirectPostFramePassesTheGuardsEdgeListener(t *testing.T) {
 		if _, err := client.JS().Publish(marker.Topic, marshalListenerEnvelope(t, marker)); err != nil {
 			t.Fatalf("store the marker for %s: %v", session, err)
 		}
-		received := map[string]bool{}
+		received := map[string]string{}
 		for {
 			frame := testwait.Receive(t, "the pinned edge listener's marker for "+session, standIn.frames)
 			if frame.item.EventID == marker.EventID {
 				break
 			}
-			received[frame.item.EventID] = true
+			received[frame.item.EventID] = frame.item.Payload
 		}
 		for _, send := range sends[session] {
-			if received[send.item.EventID] != send.passes {
-				t.Errorf("the pinned edge listener delivered %s to %s = %t, want %t: %s", send.kind, session, received[send.item.EventID], send.passes, send.item.Payload)
+			payload, passed := received[send.item.EventID]
+			if passed != send.passes {
+				t.Errorf("the pinned edge listener delivered %s to %s = %t, want %t: %s", send.kind, session, passed, send.passes, send.item.Payload)
+			}
+			if passed && payload != send.item.Payload {
+				t.Errorf("the pinned edge listener gave %s %s as %s, want %s", session, send.kind, payload, send.item.Payload)
 			}
 		}
 	}

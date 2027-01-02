@@ -32,6 +32,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["issue-update", "issue blocker add", "issue blocker remove"],
   },
   { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/state", commands: ["issue-update"] },
   { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
@@ -55,7 +56,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   {
     method: "POST",
     pattern: "/api/v1/issues/{key}/comments",
-    commands: ["comment", "suggest", "issue-update"],
+    commands: ["comment", "suggest"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
@@ -119,7 +120,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
@@ -189,6 +190,7 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-comment"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["comment"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [

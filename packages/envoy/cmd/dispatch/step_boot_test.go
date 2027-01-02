@@ -213,7 +213,7 @@ func installDDLWitness(t *testing.T, db *store.Store) func() {
 	return func() {
 		t.Helper()
 		if migrateRead[bool](t, db, `select is_called or exists (select from public.boot_ddl_commands) from public.boot_ddl_witness`) {
-			t.Error("the DDL event trigger recorded a command")
+			t.Errorf("the DDL event trigger recorded a command, of those that stand %q", migrateRead[[]string](t, db, `select coalesce(array_agg(tag), '{}') from public.boot_ddl_commands`))
 		}
 	}
 }
@@ -471,8 +471,8 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			}
 			seedReleaseFill(t, db, 1)
 			migrateSQL(t, db, `update workflow_step_fill set done = false;
-				drop table release_pass_receipts;
-				delete from schema_migrations where version = 20261222175000;`)
+				drop table pull_request_commit_read_heads;
+				delete from schema_migrations where version = 20261231073700;`)
 			p := stepProcess(t, db, env)
 			p.awaitLoggedLine(t, p.listeningWant())
 			requireReadyz(t, p.url(""), time.Second)
@@ -544,6 +544,12 @@ func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireParentStatusReceipts(t, db, aID)
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassMovedPostWritersCopy, bID); err != nil {
+		t.Fatal(err)
+	}
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassPersonNodesFill, bID); err != nil {
+		t.Fatal(err)
+	}
 
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "receipt-build-b-waiter"

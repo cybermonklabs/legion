@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -53,8 +54,9 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	apitest.DrainSearchItems(t, ctx, rig.Database)
 }
 
-// SearchByMeaningVectors embeds what the rig's database holds, turns the arms that read meaning_vectors on and runs each search that
-// has such an arm: at the present, at a past time and for what is related to a text.
+// SearchByMeaningVectors embeds what the rig's database holds, turns the arms that read meaning_vectors on and runs each search by
+// meaning: at the present and for what is related to a text, which have such an arm, and at a past
+// time, which reads the embeddings of the texts of that time.
 func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
@@ -72,19 +74,25 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	search := "/api/v1/search/results?project=" + apitest.ReleaseOneProject + "&q=meaning+vectors"
-	for _, target := range []string{
-		search, WithAsOf(t, search, cut), "/api/v1/projects/" + apitest.ReleaseOneProject + "/related?text=meaning+vectors",
-	} {
+	for _, target := range []string{search, WithAsOf(t, search, cut)} {
 		rig.Read(t, target)
 	}
+	rig.Answered(t, "the related search", rig.Alice(t, http.MethodPost,
+		"/api/v2/projects/"+apitest.ReleaseOneProject+"/related-searches", map[string]any{"text": "meaning vectors"}))
 	AwaitBackgroundWrites(t, rig.Served)
 	records := SearchRecordsWhere(t, rig.Database, `words = 'meaning vectors'`)
 	if len(records) == 0 {
 		t.Fatal("the searches made no search record")
 	}
+	past := 0
 	for _, record := range records {
-		if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+		if record.Shape == "meaning-as-of-scoped" {
+			past++
+		} else if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("search %s of %s recorded shape %q, want its meaning arms to read meaning_vectors", record.ID, record.Source, record.Shape)
 		}
+	}
+	if past != 1 {
+		t.Errorf("%d searches recorded the shape of a search by meaning at a past time, want the one that was sent", past)
 	}
 }

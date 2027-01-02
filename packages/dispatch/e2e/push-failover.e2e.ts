@@ -4,7 +4,7 @@ import { createAsk, createIssue, createProject } from "./api";
 import { alice, newSubscription, pushFor, received, signInAt } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
 
-pushTest.use({ channel: "chromium" });
+pushTest.use({ channel: "chromium", withStandby: true });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed servers");
 

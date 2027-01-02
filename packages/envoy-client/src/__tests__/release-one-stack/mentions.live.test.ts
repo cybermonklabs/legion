@@ -80,7 +80,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
           (db) => db`
             select e.notify, e.actor, e.published_destinations, e.refused_destinations,
                    i.claimed_by
-            from events e join issues i on i.key = e.issue_key
+            from event_delivery e join issues i on i.key = e.issue_key
             where e.type = 'comment.created' and e.payload->>'id' = ${id}`
         );
         throw new Error(
@@ -145,7 +145,8 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
         select id::text from comments where issue_key = ${closing} and body = ${reason}`
       );
       expect(comments).toHaveLength(1);
-      expect(wrote(mark, `/api/v1/issues/${closing}/comments`)).toHaveLength(1);
+      expect(wrote(mark, `/api/v1/issues/${closing}/comments`)).toEqual([]);
+      expect(wrote(mark, `/api/v2/issues/${closing}/state`, "PUT")).toHaveLength(1);
       expectNoMessageRoute(mark, "the close reason");
     }
   );

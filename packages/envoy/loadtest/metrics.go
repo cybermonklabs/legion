@@ -13,7 +13,9 @@ import (
 	"strings"
 )
 
-const metricsPrefix = "dispatch_"
+var metricsPrefixes = []string{"dispatch_", poolAcquireMetric}
+
+const poolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
@@ -34,7 +36,7 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -47,7 +49,7 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			out[metricKey(name, labels)] = value
 		}
 	}
@@ -148,12 +150,12 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, metricsPrefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(metricsPrefixes, "* or "))
 	}
 	return m, nil
 }
@@ -267,12 +269,12 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 
 	waiting := maxOf(by("dispatch_db_pool_waiting", "pool"))
 	inUse := maxOf(by("dispatch_db_pool_in_use_conns", "pool"))
-	checkouts := deltaOf(by("dispatch_db_pool_acquire_seconds_count", "pool"))
+	checkouts := deltaOf(by(poolAcquireMetric+"_count", "pool"))
 	buckets := map[string][]histBucket{}
 	if deltas {
 		for key, v := range last {
 			name, labels := splitMetricKey(key)
-			if name != "dispatch_db_pool_acquire_seconds_bucket" {
+			if name != poolAcquireMetric+"_bucket" {
 				continue
 			}
 			le, err := strconv.ParseFloat(labels["le"], 64)
@@ -314,7 +316,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		out.Pools[p] = pm
 	}
 	if c, has := checkouts["requests"]; has && answered > 0 {
-		v := c / float64(answered)
+		v := (c + checkouts["request-role"]) / float64(answered)
 		out.CheckoutsPerRequest = &v
 	}
 	nonEmpty := func(m map[string]float64) map[string]float64 {

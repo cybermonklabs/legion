@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -142,7 +142,7 @@
+ 		s.gapFirst = c.oweRowLost(s)
+ 	}
+ 	switch {
+-	case newest.Answer.Seq > s.row.Copy:
++	case newest.Answer.Seq > s.row.Copy && s.revision != 0:
+ 		c.landed(s, newest)
+ 	case newest.below != nil:
+ 		s.take(*newest.below)

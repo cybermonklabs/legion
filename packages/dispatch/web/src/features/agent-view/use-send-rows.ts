@@ -252,7 +252,7 @@ function reconcile(
       seen.add(streamedId);
       continue;
     }
-    const waiting = deferTurn(streamedId, turn);
+    const waiting = turn.via === "event" ? undefined : deferTurn(streamedId, turn);
     if (waiting === undefined) seen.add(streamedId);
     else deferred.set(streamedId, waiting);
   }

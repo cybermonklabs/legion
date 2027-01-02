@@ -14,7 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -372,7 +373,7 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
+	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}, Principal: named})
 	renewed := apitest.LiveNamedToken(rig.Caller.Jkt)
 	renewed.Session = apitest.DirectSession
@@ -624,7 +625,7 @@ func decodeBodyLoose(response *httptest.ResponseRecorder) apitest.RefusalAnswer 
 func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
+	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}, Principal: named})
 	routes := []string{"/api/v1/comments/%s/reply", "/api/v2/comments/%s/replies", "/api/v1/comments/%s/direct-replies", "/api/v2/comments/%s/direct-replies"}
 	credentials := []struct {

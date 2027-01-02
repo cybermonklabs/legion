@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,6 +115,13 @@ func requirePolicyOn(t *testing.T, q store.Queryer, table string) {
 	}
 	if !named {
 		t.Skipf("not applicable here: no policy on %s", table)
+	}
+}
+
+func requireJudgedProcesses(t *testing.T, q store.Queryer) {
+	t.Helper()
+	if server, loses := ServerLosesLeakyIndexConditions(t, q); !loses {
+		t.Skipf("not applicable here: the check at the end of a process judges nothing on PostgreSQL %s, which is older than 18.7", server)
 	}
 }
 
@@ -424,9 +430,8 @@ func TestTheIndexCheckNamesAStatementThatPostgresCannotPlan(t *testing.T) {
 	if len(faults) != 1 {
 		t.Fatalf("the check answered %v, want one fault", faults)
 	}
-	var refused *pgconn.PgError
-	if !errors.As(faults[0].Refused, &refused) || refused.Code != "22012" {
-		t.Errorf("the check answered %s, want Postgres's division by zero (22012)", faults[0])
+	if !store.ReadSQLState(faults[0].Refused).Is(pgerrcode.DivisionByZero) {
+		t.Errorf("the check answered %s, want Postgres's division by zero (%s)", faults[0], pgerrcode.DivisionByZero)
 	}
 	if !strings.Contains(faults[0].Place, "TestTheIndexCheckNamesAStatementThatPostgresCannotPlan (request_indexes_test.go:") {
 		t.Errorf("the place is %q, want this test", faults[0].Place)
@@ -534,8 +539,7 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 		t.Errorf("the check answered %v, want whole_probe searched without word", report.faults)
 	}
 	if !named(func(f IndexFault) bool {
-		var refused *pgconn.PgError
-		return f.Table == "empty_probe" && f.Place == "the empty read" && errors.As(f.Refused, &refused) && refused.Code == "22P02"
+		return f.Table == "empty_probe" && f.Place == "the empty read" && store.ReadSQLState(f.Refused).Is(pgerrcode.InvalidTextRepresentation)
 	}) {
 		t.Errorf("the check answered %v, want empty_probe not proved, with why it holds no row", report.faults)
 	}
@@ -1159,7 +1163,9 @@ const (
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		control string
 		exits   int

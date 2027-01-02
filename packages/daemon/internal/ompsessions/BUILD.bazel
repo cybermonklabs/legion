@@ -76,6 +76,7 @@ go_test(
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [

@@ -4,7 +4,7 @@
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
 @@ -279,7 +279,7 @@
- var subjectsWithoutAStore = []string{liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject}
+ var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
  
  func todaysSubjects(stores []nativeStore) []string {
 -	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}

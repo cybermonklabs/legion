@@ -63,7 +63,7 @@ func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, o
 	}
 	var mentions []storetest.BaseMessageMention
 	for _, pair := range itemBlockPairs(next, ids, located) {
-		mentions = append(mentions, storetest.BaseMessageMention{BlockID: pair.blockID, Kind: pair.kind, ToKind: pair.target.Kind, ToID: pair.target.ID})
+		mentions = append(mentions, storetest.BaseMessageMention{BlockID: pair.blockID, Kind: pair.kind.String(), ToKind: pair.target.Kind, ToID: pair.target.ID})
 	}
 	if err := storetest.IndexBaseMessage(ctx, tx, itemID, at, origins, mentions...); err != nil {
 		t.Fatal(err)

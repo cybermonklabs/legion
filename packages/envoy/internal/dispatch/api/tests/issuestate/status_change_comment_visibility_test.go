@@ -450,9 +450,9 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
 			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
 			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
-				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.LinkAliasOf, ToKind: graphstore.KindPerson,
 					ToID: apitest.UnlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
-				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.LinkDeliveredTo, ToKind: graphstore.KindSession,
 					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
 			})
 		}); err != nil {

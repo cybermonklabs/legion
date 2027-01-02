@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -102,7 +101,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
@@ -249,7 +248,7 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Person, answer.Session = "bob", "session-reader"
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says("hidden-subscription-reader", answer)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
 	target := "/api/v2/issues/" + issue.Key + "/subscribers/session-other"
@@ -784,7 +783,7 @@ func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
 			var kept bool
 			approved := core.NewGoingRouteMutationForTest(core.GoingRouteMutationFieldsForTest{Item: askID, Session: row.session, Following: &row.shown,
-				Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+				Keep: func(context.Context, pgx.Tx, core.GoingKept) error {
 					kept = true
 					return nil
 				}})

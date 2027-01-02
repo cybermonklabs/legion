@@ -91,7 +91,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	claim := core.RequestKeyClaim{Login: login, Key: "held-key", Attempt: 1}
 	if err := database.Pool.QueryRow(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		values ($1, $2, 'digest', 'POST', '/api/v1/broadcasts') returning created_at
+		values ($1, $2, 'digest', 'POST', '/api/v2/broadcasts') returning created_at
 	`, claim.Login, claim.Key).Scan(&claim.CreatedAt); err != nil {
 		t.Fatalf("write a request's key: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return documents.LockRemovedDocumentForTest(ctx, tx, document)
 	}
 	requestKey := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
+		return core.RecoveryHandle[core.BroadcastRecovery]{}.HoldUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
 	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
@@ -126,7 +126,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{post})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxThreadsForTest(ctx, tx, login, []string{post})
+		return inbox.LockInboxThreadsForTest(ctx, tx, login, post, "WAIT")
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -161,7 +161,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
-		{Name: "a request's key (HoldRequestKeyUntilBound)", Hold: requestKey, Wait: requestKey},
+		{Name: "a request's key (HoldUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},

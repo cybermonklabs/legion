@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
+import type { CommentThreadPage, CommentThreadRow, CommentWithTrees } from "@legion/contracts";
 
 import { commentThreadPage } from "../../../__tests__/comment-fixture";
-import type { CommentWithTrees } from "../../../api/types";
 import commentsMovedBareBody from "./fixtures/comments-moved-bare.json";
 import commentsMovedNoneBody from "./fixtures/comments-moved-none.json";
 import { recordChoice } from "./thread-address";

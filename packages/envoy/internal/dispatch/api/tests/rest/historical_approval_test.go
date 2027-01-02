@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +164,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 			}
 			for i, read := range reads {
 				got := apitest.DocumentRead(t, world.Handler, testserver.WithAsOf(t, read.target, before.cut))
-				comparison := testserver.AsOfComparison{Route: read.route, Cut: before.cut, World: &testserver.AsOfWorld{}}
+				comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, read.route), Cut: before.cut, World: &testserver.AsOfWorld{}}
 				for _, problem := range comparison.Problems(before.answers[i], got) {
 					t.Errorf("GET %s: %s", read.target, problem)
 				}

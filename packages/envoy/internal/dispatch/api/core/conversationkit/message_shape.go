@@ -12,11 +12,7 @@ import (
 )
 
 func AsMessageRoute(r *http.Request, shaped bool) *http.Request {
-	return r.WithContext(asMessageRoute(r.Context(), core.MessageRoute{Shaped: shaped}))
-}
-
-func asMessageRoute(ctx context.Context, route core.MessageRoute) context.Context {
-	return context.WithValue(ctx, core.MessageRouteKey{}, route)
+	return r.WithContext(context.WithValue(r.Context(), core.MessageRouteKey{}, core.MessageRoute{Shaped: shaped}))
 }
 
 func OnMessageRoute(ctx context.Context) bool {

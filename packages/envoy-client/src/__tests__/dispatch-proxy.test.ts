@@ -2369,6 +2369,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   updateIssue: "issue-update",
   closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
+  setIssueState: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
   releaseIssueClaim: "claim",
@@ -2426,6 +2427,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   reportUnsubscribeRequest: "api",
   reportHeldMessages: "api",
   writePersonWait: "api",
+  recordCheckInReminder: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };

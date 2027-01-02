@@ -4,7 +4,6 @@ package embedqueue
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,16 +111,4 @@ func Cover(ctx context.Context, deps Deps) error {
 	}
 	_, err := coverPass(ctx, deps)
 	return err
-}
-
-// RecountStatementOf answers the statement the recount counts the group of kind with
-// (countsGroups), and "" for a kind no group counts, exported so a test can find a session waiting
-// on it in pg_stat_activity (cmd/dispatch/coverage_recount_hooks_test.go).
-func RecountStatementOf(kind string) string {
-	for _, group := range countsGroups {
-		if slices.Contains(group.kinds, kind) {
-			return group.statement
-		}
-	}
-	return ""
 }

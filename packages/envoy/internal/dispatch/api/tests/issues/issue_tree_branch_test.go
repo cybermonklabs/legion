@@ -538,7 +538,7 @@ func TestTreeDocumentGrandchildrenResumeThroughTheEmittedCursor(t *testing.T) {
 	issue := apitest.CreateAtCutIssue(t, handler, "TRGC", "Document grandchildren", nil)
 	document := testserver.CreateIssueDocument(t, handler, issue, "notes.md", "The ordinary document.\n")
 	documentRef := apitest.QmArtifactRefKey(t, database, document.ID)
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 		"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke the ordinary document's lens", invoked, http.StatusCreated)
@@ -658,7 +658,7 @@ func TestTreeLongDocumentCheckpointResumesThroughRoute(t *testing.T) {
 			tailRef := apitest.QmArtifactRefKey(t, database, tail.ID)
 			var wantLenses []string
 			for range 51 {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the supported long document", created, http.StatusCreated)

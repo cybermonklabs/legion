@@ -33,9 +33,9 @@ func (m ResolvedMention) naming(session string) ResolvedMention {
 	return m
 }
 
-// holder is the session that the read behind m found to send to, and empty where it refused one.
+// holder is the session that the read behind m found to send to, and empty where it refused one or the attempt names none.
 func (m ResolvedMention) holder() string {
-	if m.ResolveError != "" {
+	if m.ResolveError != "" || m.namesNobody {
 		return ""
 	}
 	return core.Deref(m.SessionID)

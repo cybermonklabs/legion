@@ -41,7 +41,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
 import { holdRequests } from "./held-press";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -1039,7 +1039,7 @@ test.describe(() => {
 });
 
 // SLOW(>=2s): a project document opened in the Inbox's column at its block, and a quote.
-test("a comment drawn under its block in a document quotes into its thread's reply box", async ({
+test("a reply to a comment on a document's block quotes from the foot into its thread's reply box", async ({
   page,
 }) => {
   await seedProject();
@@ -1063,7 +1063,12 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   const thread = pane
     .locator(`[data-dispatch-thread-anchor="${root.anchor?.block_id ?? ""}"]`)
     .locator("[data-inbox-thread-body]");
-  const reply = thread.locator(".dispatch-markdown").filter({ hasText: "One hour" });
+  await expect(thread).toContainText("How far back does a cold start replay?");
+  const foot = pane.locator("[data-held-foot]");
+  await openFootConversation(foot);
+  const reply = foot
+    .locator("[data-foot-replies] .dispatch-markdown")
+    .filter({ hasText: "One hour" });
   await expect(reply).toBeVisible();
   await selectAcross(reply, "One hour", reply, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
@@ -1072,7 +1077,7 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
   await page.keyboard.press("q");
   await expectQuoted(
-    pane.locator("[data-held-foot]").getByRole("textbox", { name: "Reply" }),
+    foot.getByRole("textbox", { name: "Reply" }),
     "> One hour, then it **gives up**.\n\n"
   );
   await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);

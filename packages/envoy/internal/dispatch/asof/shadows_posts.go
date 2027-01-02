@@ -317,6 +317,10 @@ func commentsShadow(cut string) string {
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
 		c.answer_target as answer_target,
+		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
+		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
+		c.recipient_project, c.recipient_person, c.recipient_decided,
 		c.note as note
 	from public.comments c
 	cross join lateral (
@@ -340,7 +344,7 @@ func commentsShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery_reply.go). The
 // receipt of a post kept for a role with no holder names no session, and the reply that answers it
 // writes its author's on the row with no receipt, so from the reply on, the session is the row's
 // where the receipt names none. The columns its send wrote with that state (envelope_id,
@@ -396,7 +400,8 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session
+		d.queues_unknown_session as queues_unknown_session,
+		d.owner, d.parties
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

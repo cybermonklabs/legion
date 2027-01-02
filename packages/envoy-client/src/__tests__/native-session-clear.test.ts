@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   decodeSessionListRequest,
   decodeSessionReceiptRequest,
+  decodeSessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import { SESSION as A, rightsTo } from "../../test/native/hub-bench";
@@ -19,6 +20,7 @@ import { openSessionMail } from "../native/mail-open";
 
 const C = sessionNo(1);
 const E = sessionNo(2);
+const D = sessionNo(3);
 const none = new Uint8Array();
 const RIGHTS = rightsTo("ACME");
 const id = (n: number) => n.toString(16).padStart(64, "0");
@@ -32,13 +34,21 @@ const storeAtC = (bench: Bench, n: number) =>
 const lastPlaces = (bench: Bench) =>
   decodeSessionReceiptRequest(bench.calls("receipt").at(-1)?.request.body ?? none).places;
 
-/** C takes the place of A, which has no program any more. */
-function inPlaceOfA(bench: Bench) {
+/** C takes the place of these sessions. */
+function inPlaceOf(bench: Bench, ...sessions: readonly string[]) {
   const opening = bench.opening(C);
-  return openSessionMail({
-    ...opening,
-    start: { ...opening.start, replaced: [{ session: A }] },
-  });
+  const replaced = sessions.map((session) => ({ session }));
+  return openSessionMail({ ...opening, start: { ...opening.start, replaced } });
+}
+
+/** C takes the place of A, which has no program any more. */
+const inPlaceOfA = (bench: Bench) => inPlaceOf(bench, A);
+
+/** The host leaves these open, and handles all else. */
+function leavesOpen(bench: Bench, ...open: readonly string[]): void {
+  bench.onGive = () => {
+    bench.hold = open.includes(bench.seen.at(-1) ?? "") ? "session" : undefined;
+  };
 }
 
 /** The record of a new session, which has read nothing and follows nothing. */
@@ -309,6 +319,44 @@ test.each([
   }
 );
 
+test("a replaced session that runs again hears maybe of each event up to the last that its reader has finished in another mailbox", async () => {
+  const bench = new Bench();
+  for (const session of [E, A]) bench.service.predecessor(session, "ended", RIGHTS);
+  bench.store(1);
+  for (let n = 2; n <= 24; n++)
+    bench.service.storeForAll([E, A], { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+  bench.hold = "session";
+  const reader = bench.opening(C);
+  const replaced = [{ session: E }, { session: A }];
+  const mail = openSessionMail({ ...reader, start: { ...reader.start, replaced } });
+  await bench.run(1_000);
+  for (const text of texts(2, 9)) bench.answer(text, "handled");
+  await bench.run(1_000);
+  expect(new Set(bench.seen)).toEqual(new Set(texts(1, 24)));
+
+  const words: (readonly [string, string | undefined])[] = [];
+  const back = bench.opening(A);
+  const again = openSessionMail({
+    ...back,
+    start: { ...back.start, isNew: false },
+    host: {
+      ...back.host,
+      give: (item) => {
+        if (item.kind === "message" && !("role" in item))
+          words.push([item.envelope.payload_summary, item.handledElsewhere]);
+        item.answer("handled");
+      },
+    },
+  });
+  await bench.run(10 * 60_000);
+  expect(words).toEqual([
+    ...texts(1, 9).map((text) => [text, "maybe"] as const),
+    ...texts(10, 24).map((text) => [text, undefined] as const),
+  ]);
+  await again.close(0);
+  await mail.close(0);
+});
+
 describe("a message that nobody holds any more is read again", () => {
   test("SU3: where it waited in the mailbox of a session that runs again, and lies in the own one too", async () => {
     const bench = new Bench();
@@ -360,6 +408,177 @@ describe("a message that nobody holds any more is read again", () => {
     bench.answer("m3", "handled");
     await bench.run(1_000);
     expect(bench.service.place(C).seq).toBe(4n);
+    await mail.close(0);
+  });
+
+  const endings: Readonly<Record<string, (bench: Bench) => Promise<void> | void>> = {
+    "handles it": (bench) => bench.answer("m1", "handled"),
+    "refuses it": (bench) => bench.answer("m1", "never"),
+    "cannot read it": (bench) => bench.answer("unreadable", "handled"),
+    "puts it off, and handles it later": async (bench) => {
+      bench.answer("m1", "not-now");
+      await bench.run(130_000);
+      bench.answer("m1", "handled");
+    },
+    "refuses it after the loss of its project": async (bench) => {
+      bench.rights(["ACME"]);
+      await bench.run(60_000);
+      bench.answer("m1", "never");
+    },
+    "refuses it after that session has gone again": async (bench) => {
+      bench.service.predecessor(A, "ended", rightsTo("ACME", "SIDE"));
+      await bench.run(15 * 60_000);
+      bench.answer("m1", "never");
+    },
+  };
+  const places = [
+    { where: "another replaced session's mailbox", session: E },
+    { where: "the own mailbox", session: C },
+  ];
+  const ends = Object.keys(endings).flatMap((how) => places.map((place) => ({ how, ...place })));
+
+  test.each(ends)(
+    "SU3: where its session runs again, the host $how, and it lies in $where too",
+    async ({ how, session }) => {
+      const rights = rightsTo("ACME", "SIDE");
+      const bench = new Bench();
+      bench.rights(["ACME", "SIDE"]);
+      leavesOpen(bench, "m1", "unreadable");
+      const store = (at: string, n: number) =>
+        bench.service.store(at, {
+          id: id(n),
+          body: envelopeText(`m${n}`),
+          project: n === 1 ? "SIDE" : "ACME",
+          ...(n === 1 && how === "cannot read it" ? { kind: "unreadable" } : {}),
+        });
+      const storeAll = () => {
+        for (let n = 1; n <= 41; n++) store(session, n);
+      };
+      for (const one of [A, E]) bench.service.predecessor(one, "ended", rights);
+      store(A, 1);
+      if (session === E) storeAll();
+      const mail = inPlaceOf(bench, A, E);
+      await bench.run(1_000);
+      if (session === C) storeAll();
+      await bench.run(1_000);
+      bench.service.predecessor(A, "live", rights);
+      await bench.run(130_000);
+      await endings[how]?.(bench);
+      await bench.run(130_000);
+      expect(bench.seen.filter((text) => text !== "m1" && text !== "unreadable")).toEqual(
+        texts(2, 41)
+      );
+      expect(lastPlaces(bench).get(session)?.seq).toBe(42n);
+      await mail.close(0);
+    }
+  );
+
+  test("SU3: where its session is named again between two refusals, both go for the other copies", async () => {
+    const bench = new Bench();
+    for (const session of [A, E]) bench.service.predecessor(session, "ended", RIGHTS);
+    for (const n of [1, 2]) {
+      bench.store(n);
+      bench.service.copyAgain(E, id(n));
+    }
+    for (let n = 3; n <= 24; n++)
+      bench.service.store(E, { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+    leavesOpen(bench, "m1", "m2");
+    const mail = inPlaceOf(bench, A, E);
+    await bench.run(2_000);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(130_000);
+    bench.service.predecessor(A, "ended", RIGHTS);
+    await bench.run(300_000);
+    bench.answer("m1", "never");
+    await bench.run(200);
+    bench.answer("m2", "never");
+    await bench.run(600_000);
+    expect(bench.seen).toEqual(texts(1, 24));
+    await mail.close(0);
+  });
+
+  test("SU3: a refusal goes under no number that only a page before the connection has shown", async () => {
+    const bench = new Bench();
+    for (const session of [A, E, C]) bench.service.predecessor(session, "ended", RIGHTS);
+    bench.store(1);
+    for (const session of [E, C]) bench.service.copyAgain(session, id(1));
+    for (const n of [2, 3])
+      bench.service.store(E, { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+    leavesOpen(bench, "m1");
+    const mail = inPlaceOf(bench, A, E);
+    await bench.run(2_000);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(110_000);
+    bench.break();
+    await bench.run(1_000);
+    bench.service.hold(4n, 30_000);
+    bench.comeBack(C);
+    await bench.run(1_200);
+    bench.answer("m1", "never");
+    await bench.run(1_200);
+    const refused = bench
+      .calls("refuse")
+      .map(({ request }) => decodeSessionRefuseRequest(request.body).session);
+    expect(refused).toEqual([E]);
+    await mail.close(0);
+  });
+
+  test("SU3: a refusal keeps the wait that the service named, also for a copy in another mailbox", async () => {
+    const bench = new Bench();
+    for (const session of [A, E, D]) bench.service.predecessor(session, "ended", RIGHTS);
+    bench.store(1);
+    for (const session of [E, D]) bench.service.copyAgain(session, id(1));
+    bench.hold = "session";
+    const mail = inPlaceOf(bench, A, E, D);
+    await bench.run(3_000);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(175_000);
+    bench.service.settings.unavailable = 5_000;
+    bench.answer("m1", "never");
+    await bench.run(500);
+    delete bench.service.settings.unavailable;
+    bench.service.predecessor(E, "live", RIGHTS);
+    await bench.run(10_000);
+    const [first = 0, second = 0, ...more] = bench.calls("refuse").map(({ at }) => at);
+    expect(second - first).toBeGreaterThanOrEqual(5_000);
+    expect(more).toEqual([]);
+    await mail.close(0);
+  });
+
+  test("a refusal from a break of the connection still goes where the session ends then", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", RIGHTS);
+    bench.store(1);
+    bench.hold = "session";
+    const mail = inPlaceOfA(bench);
+    await bench.run(2_000);
+    bench.break();
+    await bench.run(500);
+    bench.answer("m1", "never");
+    const end = mail.close(20_000);
+    bench.comeBack();
+    await bench.run(20_000);
+    await end;
+    expect(bench.calls("refuse")).toHaveLength(1);
+  });
+
+  test("SU3: where the host refuses it once its session runs again, and it lies nowhere else, it comes no more", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", RIGHTS);
+    bench.store(1);
+    bench.hold = "session";
+    const mail = inPlaceOfA(bench);
+    await bench.run(1_000);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(130_000);
+    bench.answer("m1", "never");
+    await bench.run(60_000);
+    expect(bench.calls("refuse")).toEqual([]);
+    bench.service.predecessor(A, "ended", RIGHTS);
+    await bench.run(10 * 60_000);
+    expect(bench.seen).toEqual(["m1"]);
+    expect(bench.calls("refuse")).toHaveLength(1);
+    expect(lastPlaces(bench).get(A)?.seq).toBe(1n);
     await mail.close(0);
   });
 

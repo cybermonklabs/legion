@@ -40,7 +40,7 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createMessage(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.MessageRecovery]) {
 	var input core.CreateMessageInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -64,7 +64,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.IssueOwner(key), comment, nil)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.IssueOwner(key), comment, nil, core.RecoveryHandle[core.CommentRecovery]{})
 }
 
 type CreateAgentMessageInput struct {
@@ -77,7 +77,7 @@ type CreateAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
-func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -114,7 +114,7 @@ func (s *Server) SendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.writeDirectPost(w, r, actor, input.DirectPost())
+	s.writeDirectPost(w, r, actor, input.DirectPost(), core.RecoveryHandle[core.CommentRecovery]{})
 }
 
 func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, _ []byte) {

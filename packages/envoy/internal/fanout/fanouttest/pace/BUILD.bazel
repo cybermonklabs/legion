@@ -56,6 +56,7 @@ go_test(
     data = ["//bazel/tools:nats_server_2_15_4"],
     embed = [":pace"],
     env = _NATS_SERVER_ENV,
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -129,7 +130,7 @@ go_test_binary(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":pace_unit_test",
+        test = ":pace_unit_test_shard_1",
     )
     for fault, case, message in [
         ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),

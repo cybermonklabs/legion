@@ -27,6 +27,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the comment that the row belongs to names the same document or issue by a foreign key",
 	},
 	{
+		children: []string{"comments"},
+		parents:  []string{"comments"},
+		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
+	},
+	{
 		children: []string{"event_write_ids"},
 		parents:  []string{"issues"},
 		why:      "the event that the row names holds the same issue by a foreign key",
@@ -76,7 +81,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
-			"search_text_versions", "user_agent_thread_dismissed"},
+			"search_text_versions", "user_agent_comment_thread_dismissed", "user_agent_thread_dismissed"},
 		parents: []string{"comments", "messages"},
 		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
 	},

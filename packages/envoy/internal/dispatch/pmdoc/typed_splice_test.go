@@ -11,7 +11,7 @@ func TestSpliceKeepsAnAskItsReplacementDoesNotFit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := FindQuote(doc, "Which one?", nil, nil)
+	r, err := FindQuote(doc, "Which one?", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := FindQuote(doc, test.quote, nil, nil)
+			r, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -100,7 +100,7 @@ func TestSpliceKeepsATypedBlockAReplacementOfItsTypeUnderAnotherIDLandsIn(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := FindQuote(doc, test.quote, nil, nil)
+			r, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

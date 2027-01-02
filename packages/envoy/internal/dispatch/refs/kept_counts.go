@@ -179,10 +179,6 @@ func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		return scanBacklinkCounts(rows, "ask", counts)
-	})
-	restore()
+	queueCountStatement(b, "ask", statement, args, counts)
 	return nil
 }

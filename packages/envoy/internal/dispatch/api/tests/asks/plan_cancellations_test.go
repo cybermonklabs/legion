@@ -93,7 +93,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 					changed["cancellations"] = cancellations
 				}
 				answer := put(changed)
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != apicode.PlanInput.Name() {
 					t.Errorf("a replay with cancellations %v answered %d %s, want 400 PLAN_INPUT", cancellations, answer.Code, answer.Body.String())
 				}
 			}

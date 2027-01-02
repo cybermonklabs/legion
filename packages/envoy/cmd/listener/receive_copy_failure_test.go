@@ -113,7 +113,7 @@ func TestUnreadCopiesStayReportedWhileTheReceiverDelivers(t *testing.T) {
 				return errors.New("the interest copy has never been read")
 			}
 			if row == "without a lease" {
-				rig.receiver.lease = nil
+				rig.receiver.lease.Store(nil)
 			}
 			if row == "standby behind a live holder" {
 				other := startReceiverRigOnHeldLeaseClock(t, uri, "copy-failure-box", "live-copy-holder", handle, testReceiveTiming(), productionLeaseConfig())

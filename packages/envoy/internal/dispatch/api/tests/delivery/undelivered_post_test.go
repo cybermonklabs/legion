@@ -32,6 +32,7 @@ const (
 	servedRole     = "legion-test-planner"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
+	toTheLog       = "The details are in the server's log."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
@@ -248,7 +249,7 @@ func TestNoCommentTellsOfADirectPostToARole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("end the post: %v", err)
 	}
-	if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+	if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatalf("store the end of the post: %v", err)
 	}
 	if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
@@ -320,8 +321,8 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
-			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
-				"envoy listener: no answer. " + sendAgain},
+			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED. " +
+				toTheLog + " " + sendAgain},
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},

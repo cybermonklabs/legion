@@ -381,7 +381,7 @@ export function positionText(block: BlockPath): string {
 
 export async function openAnchoredThreads(
   client: DispatchClient,
-  resolved: ResolvedArtifact,
+  resolved: ResolvedArtifact<"open_asks">,
   read: AsOfRead = {}
 ): Promise<string[]> {
   const asksPromise =
