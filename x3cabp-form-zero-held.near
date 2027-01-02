@@ -1,0 +1,14 @@
+file pairs-build.py d9a6dfe2008adbddda44498d86bea06207fa700256a52b04e099146c5a7f8a20
+file pairs.sql f437accff6ac26946291736b97968f01ab17d3663369d5baac0dbf513545f4f0
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file held3.py 3b70f528e0a70c5668c9968b958361a719d814024926e956065c5bcb3f643614
+file form-zero-held2.py e974205962e0238b425a95e95a3e60b3be56f2f91759032d40c2cbe313bc2e94
+file one-word-statement.sql c29354c03c201c0d6e2355e60f4a60ab8e3adadc4c6dab4911af78fda762584c
+file phrase-count.py 051f1e76f6f0ee4e1a13c6ea2229dd90da58b3c2c7149e930f342b415022b639
+step script pairs-build.py allheld db=z_own_ends make=all
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=2219483
+step script server187.py is is=18.7 db=z_own_ends
+step script held3.py held start db=z_own_ends table=search_text_versions
+step script form-zero-held2.py fifty db=z_own_ends sql=one-word-statement.sql do=fifty rounds=2 cold=no plans=yes any=13700,23600,60000,89000 forms=today,today_with_the_pairs,own_statement,own_statement_with_the_pairs
+step script held3.py letgo stop db=z_own_ends table=search_text_versions
+step script pairs-build.py dropheld db=z_own_ends make=drop

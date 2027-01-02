@@ -1,0 +1,11 @@
+file pairs-build.py d9a6dfe2008adbddda44498d86bea06207fa700256a52b04e099146c5a7f8a20
+file pairs.sql f437accff6ac26946291736b97968f01ab17d3663369d5baac0dbf513545f4f0
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file pairs-plans4.py 4483911d9979091b8bbf64e0bc01c8fb0f3db2dc8a97eece067cb3ebcd646971
+file one-word-statement.sql c29354c03c201c0d6e2355e60f4a60ab8e3adadc4c6dab4911af78fda762584c
+file phrase-count.py 051f1e76f6f0ee4e1a13c6ea2229dd90da58b3c2c7149e930f342b415022b639
+step script pairs-build.py allkept db=z_own_ends make=all
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script pairs-plans4.py plans db=z_own_ends sql=one-word-statement.sql do=plans numbers=44,48,94,22,98,12,103,21 forms=today,today-kept,pairs,pairs-kept nodes=4
+step script pairs-build.py dropkept db=z_own_ends make=drop
