@@ -52,7 +52,7 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		natsgrant.KindDispatchListener: atNative(natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener),
 		natsgrant.KindListener:         atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
 		natsgrant.KindWebhookListener:  atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
-		natsgrant.KindDaemon:           daemon,
+		natsgrant.KindDaemon:           natslayout.AtNative(natsgrant.KindDaemon, daemon),
 		natslayout.KindSession:         session,
 		natslayout.KindProgram:         program,
 		natsgrant.KindCatchupStore:     natsgrant.CatchupStore(),

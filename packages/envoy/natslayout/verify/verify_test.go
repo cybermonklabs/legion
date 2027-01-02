@@ -55,6 +55,9 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
 			grant = natsgrant.Daemon()
+			if l.Step == natslayout.StepNative {
+				grant = natslayout.AtNative(p.Kind, grant)
+			}
 		case natsgrant.KindMeasure:
 			grant = natsgrant.Measure()
 		case natsgrant.KindBrokerWake:

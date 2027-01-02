@@ -1714,7 +1714,7 @@
     {
       "from": "JETSTREAM",
       "to": "CLIENTS",
-      "subject": "notifications.envoy.github_rate.>",
+      "subject": "notifications.envoy.github_rate.*.*",
       "answers": "one"
     },
     {
@@ -3106,7 +3106,7 @@
     {
       "from": "JETSTREAM",
       "to": "DAEMON",
-      "subject": "notifications.envoy.github_rate.>",
+      "subject": "notifications.envoy.github_rate.*.*",
       "answers": "one"
     },
     {

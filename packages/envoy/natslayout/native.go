@@ -181,7 +181,7 @@ func declareNative() (Layout, error) {
 	n.right(StepDownAccount, AtNative(natsgrant.KindStepDown, natsgrant.StepDown()).Publish)
 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
-	n.right(DaemonAccount, natsgrant.Daemon().Publish)
+	n.right(DaemonAccount, AtNative(natsgrant.KindDaemon, natsgrant.Daemon()).Publish)
 	n.service(JetStreamAccount, DaemonAccount, jsAPI+"CONSUMER.DELETE."+bus.Stream+".*", Response{})
 	n.right(ClickHouseAccount, natsgrant.ClickHouse().Publish)
 	n.right(AuditDrillAccount, natsgrant.AuditDrill().Publish[:1])
@@ -340,6 +340,9 @@ func (n *nativeBuilder) clients() {
 	}
 	n.service(JetStreamAccount, ClientsAccount, jsAPI+"STREAM.NAMES", readResponse)
 	for _, family := range clientsFamilies() {
+		if family == githubReadings {
+			family = githubReadingsOfTwoParts
+		}
 		if !slices.ContainsFunc(lanesWithoutAClient, func(lane string) bool { return bus.SubjectContains(lane, family) }) {
 			n.service(JetStreamAccount, ClientsAccount, family, Response{})
 		}
