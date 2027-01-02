@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A call that runs under a lock, on a connection that the client has just replaced, now always says which client
+  lost the connection. Before, when the state of the old connection could not be read at once, the error named no
+  client. The caller then took the loss for a lasting one and did not try again on the new connection.
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-9913
