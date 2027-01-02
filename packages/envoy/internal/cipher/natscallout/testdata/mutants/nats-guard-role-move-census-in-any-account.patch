@@ -1,0 +1,14 @@
+# nats-guard-role-move-census-in-any-account: the guard admits the grant of role-move's census in whatever account the answer names.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/role-move-census-in-callout-account
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -553,7 +553,7 @@
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
+ 	}
+-	if system && natsgrant.IsRoleMoveCensus(d.Grant) {
++	if natsgrant.IsRoleMoveCensus(d.Grant) {
+ 		return nil
+ 	}
+ 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {

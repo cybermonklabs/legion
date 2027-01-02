@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,6 +84,7 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 		logger:   logging.NewWithWriter("test", rig.logs),
 		tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test"),
 		keys:     map[string]roleKey{},
+		atOnce:   map[string]chan struct{}{bus.RoleGroupSmall: make(chan struct{}, 1), bus.RoleGroupRest: make(chan struct{}, 1)},
 	}
 	return rig
 }
@@ -198,6 +200,64 @@ func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: onSide(roles.GroupListener, 1), bus.RoleGroupRest: onSide(roles.GroupService, 1)}
 	rig.lookAll(t)
 	rig.require(t, "once it is finished", sidesRole, roles.GroupService, roleAtService)
+}
+
+func TestNoRoleServiceCountsForASmallGroupOnlyWhileTheOtherGroupHasNoRecord(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	servesAll := func(when string, want bool) {
+		t.Helper()
+		if got := rig.listenerServesAll(); got != want {
+			t.Errorf("%s the listener serves every role: %t, want %t", when, got, want)
+		}
+	}
+	rig.lookAll(t)
+	servesAll("on a hub without a role service", true)
+	rig.clock.Advance(roleKeyServes)
+	rig.require(t, "ten seconds after the last look", sidesRole, roles.GroupMoving, roleKeyUnread)
+	servesAll("ten seconds after the last look", true)
+	rig.lookAll(t)
+
+	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: onSide(roles.GroupListener, 1, sidesSmall), bus.RoleGroupRest: onSide(roles.GroupService, 2)}
+	_ = rig.look(t.Context(), bus.RoleGroupRest)
+	for _, role := range []string{sidesSmall, sidesRole} {
+		rig.require(t, "once the record of the other group is back", role, roles.GroupMoving, roleKeyMissing)
+	}
+	servesAll("once the record of the other group is back", false)
+	rig.lookAll(t)
+	rig.require(t, "once both records are back", sidesSmall, roles.GroupListener, "")
+	rig.require(t, "once both records are back", sidesRole, roles.GroupService, roleAtService)
+}
+
+func TestARecordOfTheOtherGroupHasTheSmallGroupLookedAtOnceMoreWithoutThePause(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	rig.lookAll(t)
+	var looks atomic.Int32
+	rig.read = func(_ context.Context, key string) (rolestore.GroupRead, error) {
+		switch {
+		case key == bus.RoleGroupRest:
+			return onSide(roles.GroupService, 2).read, nil
+		case looks.Add(1) == 1:
+			return gone.read, gone.err
+		}
+		return onSide(roles.GroupListener, 1, sidesSmall).read, nil
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	done := rig.follow(ctx)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the end of the looks", done)
+	}()
+	testwait.Eventually(t, "the listener to read the small group's record while the clock stands still", func() bool {
+		return rig.of(sidesSmall).listener() && rig.of(sidesRole).service()
+	})
+	rig.clock.AwaitArmed(t, "the listener to wait for its next look at each group", len(roleKeys))
+	if got := looks.Load(); got != 2 {
+		t.Errorf("the listener looked at the small group %d times, want its own look and one more", got)
+	}
 }
 
 func TestStoresThatCannotBeAskedForAreNotAbsent(t *testing.T) {

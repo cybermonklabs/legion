@@ -1185,6 +1185,7 @@ func refusals(t *testing.T) []refusalRow {
 	expired := newSession(t, "ses_expired", 15*time.Minute)
 	expired.answer.Active = false
 	dotted := newSession(t, "a.b", 15*time.Minute)
+	asProgram := newSession(t, "program_billing_billing-watch_00000000000000000000000000000000", 15*time.Minute)
 	other := newSession(t, "ses_other", 15*time.Minute)
 	otherKey := *a
 	otherKey.key = other.key
@@ -1235,7 +1236,7 @@ func refusals(t *testing.T) []refusalRow {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, approveOnly, publicForPerson, held, lapsed,
+	introspected := append([]*session{a, expired, dotted, asProgram, foreign, unbounded, readOnly, approveOnly, publicForPerson, held, lapsed,
 		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
@@ -1271,6 +1272,7 @@ func refusals(t *testing.T) []refusalRow {
 		{"a proof that is no base64url", deps, nil, badSig, labelProofInvalid, "proof invalid: jws"},
 		{"a token that names no expiry", deps, nil, unbounded.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
 		{"a session id that is not one subject token", deps, nil, dotted.request(t, "nonce"), labelBadSessionID, "session id is not one subject token"},
+		{"a session id that a program could have", deps, nil, asProgram.request(t, "nonce"), labelBadSessionID, "session id begins with program_, which only a program's name does; sign in as a session with another id"},
 		{"a broker that does not answer", unreachable, nil, a.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable"},
 		{"a token whose person's hold cannot be read", uncheckable, nil, a.request(t, "nonce"), labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read"},
 		{"a token whose person Dispatch holds", deps, nil, held.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},

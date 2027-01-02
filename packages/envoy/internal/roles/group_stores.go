@@ -103,11 +103,7 @@ func (g Group) Equal(other Group) bool {
 // atLeader says that both stores were asked for the decision that the note is for, and not that the process remembers
 // their answer.
 func (g Group) Note(atLeader bool) rolelease.GroupNote {
-	note := rolelease.GroupNote{
-		Side: rolelease.Side(g.Side), Unfinished: !g.StartedAt.IsZero(), Number: g.Number, Place: g.Place, AtLeader: atLeader,
-	}
-	if g.Side == GroupMoving {
-		note.Side, note.Stopped = rolelease.Side(g.From), true
-	}
+	note := rolelease.NoteOf(rolelease.Side(g.Side), rolelease.Side(g.From), g.StartedAt, g.Number)
+	note.Place, note.AtLeader = g.Place, atLeader
 	return note
 }

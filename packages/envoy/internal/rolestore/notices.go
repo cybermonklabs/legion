@@ -11,16 +11,22 @@ import (
 )
 
 type notices struct {
-	js    jetstream.JetStream
+	storer
 	calls *nats.Conn
 }
 
+type storer interface {
+	Store(ctx context.Context, subject, id string, body []byte) error
+}
+
+type log struct{ js jetstream.JetStream }
+
 // Store names the stream that has to take the message. Without that, a stream that keeps it for a shorter
 // time could acknowledge it.
-func (n notices) Store(ctx context.Context, subject, id string, body []byte) error {
+func (l log) Store(ctx context.Context, subject, id string, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
-	stored, err := n.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: body},
+	stored, err := l.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Data: body},
 		jetstream.WithMsgID(id), jetstream.WithExpectStream(bus.Stream), jetstream.WithRetryAttempts(0))
 	if err == nil {
 		err = bus.RefuseCrossedAck(stored, bus.Stream, 0)

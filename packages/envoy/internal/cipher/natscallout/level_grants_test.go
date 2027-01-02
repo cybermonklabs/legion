@@ -34,6 +34,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
+		config.NATSRoleMove:    "kind:" + natsgrant.KindRoleMove,
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
 		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
@@ -42,7 +43,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSWakeAdvisories: "WakeAdvisories",
 	}
 	unissued := []string{
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession", "Program",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
 		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
@@ -56,9 +57,14 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	grants := []grant{
 		{"Session", issued(inventory, Decision{Grant: joined(session, sends)})},
 		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()})},
+		{"RoleMoveCensus", issued(inventory, Decision{Grant: natsgrant.RoleMoveCensus()})},
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
+	signsIn, placed, err := programDecision("program_example", layouts[natslayout.StepNative])
+	require.NoError(t, err)
+	require.True(t, placed)
+	grants = append(grants, grant{"Program", issued(inventory, signsIn)})
 	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
 		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)

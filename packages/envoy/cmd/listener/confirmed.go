@@ -206,12 +206,8 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	}
 	if recipient != s.holder {
 		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
-		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+		named, namedErr := sessionShown(readCtx, s.d, s.scope, s.private, recipient)
 		cancel()
-		if namedErr == nil && named {
-			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
-			named = hideErr == nil && !hidden
-		}
 		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
 		if s.scope != nil {
 			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
@@ -438,12 +434,20 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
-	if err != nil || !named {
+	if scope == nil && !hold.mayHide() {
+		return true, nil
+	}
+	entry, listed, err := d.holderEntry(ctx, id)
+	if err != nil {
 		return false, err
 	}
-	hidden, err := hold.hidesSession(d.sessions, d.known, id)
-	return !hidden, err
+	if hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry); err != nil || hidden {
+		return false, err
+	}
+	if listed {
+		return scope.shows(entry), nil
+	}
+	return scope.showsConfirmed(ctx, d.sessions, id, entry)
 }
 
 func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
@@ -719,6 +723,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 	err := d.sides.atSide(ctx, rolelease.ActMessage, role, record.handedOver(),
 		func() error {
 			return begin(func() {
+				if vouched == nil {
+					send.stamp()
+				}
 				if !counted {
 					send.countTooLarge(r)
 					counted = true
@@ -734,14 +741,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 }
 
 func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptProject string) {
-	d, record, item, sender, role, vouched, arrived := send.d, send.record, send.item, send.sender, send.role, send.vouched, send.arrived
-	if vouched == nil {
-		named := item.SourceSession
-		if record.handedOver() && sender.daemon {
-			named = sender.tokenSession
-		}
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
-	}
+	d, item, role, vouched, arrived := send.d, send.item, send.role, send.vouched, send.arrived
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
