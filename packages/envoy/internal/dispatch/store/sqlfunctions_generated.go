@@ -144,8 +144,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"events_session_title":                                 {},
 	"file_text_search_items_queue":                         {},
 	"finish_qualified_need_activation":                     {},
-	"github_repository_decision_from_old":                  {},
-	"github_repository_decision_to_old":                    {},
 	"going_plan_rows_row_security_propagate":               {},
 	"going_plans_row_security_propagate":                   {},
 	"going_request_posts_row_security_propagate":           {},

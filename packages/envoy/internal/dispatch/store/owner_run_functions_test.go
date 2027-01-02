@@ -50,8 +50,6 @@ var ownerRunFunctions = []string{
 	"event_recipients_kept",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
-	"github_repository_decision_from_old",
-	"github_repository_decision_to_old",
 	"going_request_guard",
 	"going_requests_fill",
 	"going_requests_guard",

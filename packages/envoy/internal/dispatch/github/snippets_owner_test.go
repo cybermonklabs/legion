@@ -15,7 +15,7 @@ import (
 )
 
 var snippetTables = []string{
-	"github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_reader_proofs", "github_repository_generations",
 	"github_snippet_files", "github_snippet_refs",
 }
 

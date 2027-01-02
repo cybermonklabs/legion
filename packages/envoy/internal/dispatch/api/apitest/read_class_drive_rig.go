@@ -221,7 +221,7 @@ func readMayWrite(row, verb, table, statement string) bool {
 		return true
 	case "github_send_allowances":
 		return verb == "insert" || verb == "update" || verb == "delete"
-	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
+	case "github_repository_generations", "github_reader_proofs",
 		"github_snippet_files", "github_snippet_refs":
 		return true
 	case "duty_holds":

@@ -14,36 +14,11 @@ import (
 
 const decisionInTheRepositoryRow = 20270102033000
 
-const (
-	olderPublishesDecision = `insert into github_repository_visibility as v
-		(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
-		on conflict (repository) do update set repository_id = excluded.repository_id, visibility = excluded.visibility,
-		generation = excluded.generation, validated_at = excluded.validated_at
-		where v.generation < excluded.generation or (v.generation = excluded.generation and v.validated_at <= excluded.validated_at)`
-	olderPublishesID = `update github_repository_generations set repository_id = nullif($2::bigint, 0) where repository = $1`
-	olderReads       = `select repository_id, visibility, generation, validated_at from github_repository_visibility where repository = $1`
-)
-
 type storedDecision struct {
 	repositoryID int64
 	visibility   Visibility
 	generation   int64
 	after        time.Duration
-}
-
-func olderBuildPublishes(t *testing.T, database *store.Store, repository string, decisions ...storedDecision) {
-	t.Helper()
-	for _, d := range decisions {
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), olderPublishesDecision, repository, d.repositoryID, string(d.visibility), d.generation, decisionsStart.Add(d.after)); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), olderPublishesID, repository, d.repositoryID)
-			return err
-		}); err != nil {
-			t.Fatalf("the older build publishes %+v: %v", d, err)
-		}
-	}
 }
 
 func thisBuildPublishes(t *testing.T, database *store.Store, repository string, d storedDecision) {
@@ -62,85 +37,6 @@ func thisBuildPublishes(t *testing.T, database *store.Store, repository string, 
 }
 
 var decisionsStart = time.Now().Add(-time.Hour).Truncate(time.Microsecond)
-
-// TestBothBuildsShareOneDecisionOnAccess writes decisions as the release before does, by its own
-// two statements, and as this one does, and reads each from both places.
-func TestBothBuildsShareOneDecisionOnAccess(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	const repository = "acme/widgets"
-	exec(t, database, `insert into github_repository_generations (repository) values ($1)`, repository)
-	public := storedDecision{3130, Public, 0, 0}
-	private := storedDecision{3130, Private, 0, time.Second}
-	refused := storedDecision{0, "", 1, 2 * time.Second}
-	for _, step := range []struct {
-		name    string
-		act     func()
-		want    storedDecision
-		now     int64
-		verdict Verdict
-	}{
-		{"the older build stores a decision", func() {
-			olderBuildPublishes(t, database, repository, public)
-		}, public, 0, Serve},
-		{"this build stores a later one", func() {
-			thisBuildPublishes(t, database, repository, private)
-		}, private, 0, Deny},
-		{"both bring answers that are too old, with other ids", func() {
-			olderBuildPublishes(t, database, repository, storedDecision{4141, Public, 0, 0}, storedDecision{0, "", 0, 0})
-			thisBuildPublishes(t, database, repository, storedDecision{5151, Public, 0, 0})
-		}, private, 0, Deny},
-		{"the repository's authority ends by its id", func() {
-			if ended := endAuthorityForTest(t, database, AuthorityChange{RepositoryIDs: []int64{3130}}); ended.Repositories != 1 {
-				t.Fatalf("ended %+v, want the one repository", ended)
-			}
-		}, private, 1, AskVisibility},
-		{"this build brings an answer that it read before that end", func() {
-			thisBuildPublishes(t, database, repository, storedDecision{3130, Public, 0, 3 * time.Second})
-		}, private, 1, AskVisibility},
-		{"the older build stores that GitHub refused the App", func() {
-			olderBuildPublishes(t, database, repository, refused)
-		}, refused, 1, AskVisibility},
-	} {
-		step.act()
-		authority, err := Authority(t.Context(), database.Pool, repository, Reader{})
-		if err != nil {
-			t.Fatalf("after %q: %v", step.name, err)
-		}
-		if authority.Decision == nil {
-			t.Fatalf("after %q this build reads no decision, want %+v", step.name, step.want)
-		}
-		read := storedDecision{authority.RepositoryID, authority.Decision.Visibility, authority.Decision.Generation, authority.Decision.DecidedAt.Sub(decisionsStart)}
-		if verdict, _ := Judge(authority.State); read != step.want || authority.Generation != step.now || verdict != step.verdict {
-			t.Errorf("after %q this build reads %+v at generation %d and judges %v, want %+v, %d and %v",
-				step.name, read, authority.Generation, verdict, step.want, step.now, step.verdict)
-		}
-		var older storedDecision
-		var decided time.Time
-		if err := database.Pool.QueryRow(t.Context(), olderReads, repository).
-			Scan(&older.repositoryID, &older.visibility, &older.generation, &decided); err != nil {
-			t.Fatalf("after %q the older build reads: %v", step.name, err)
-		}
-		if older.after = decided.Sub(decisionsStart); older != step.want {
-			t.Errorf("after %q the older build reads %+v, want %+v", step.name, older, step.want)
-		}
-	}
-	var unnamed bool
-	if err := database.Pool.QueryRow(t.Context(), `select repository_id is null from github_repository_generations where repository = $1`, repository).Scan(&unnamed); err != nil || !unnamed {
-		t.Errorf("the id that GitHub did not say is stored as null: %t %v", unnamed, err)
-	}
-
-	const undecided = "acme/undecided"
-	exec(t, database, `insert into github_repository_generations (repository) values ($1)`, undecided)
-	authority, err := Authority(t.Context(), database.Pool, undecided, Reader{})
-	if err != nil || authority.Decision != nil {
-		t.Errorf("a repository with a generation alone reads the decision %+v, %v, want none", authority.Decision, err)
-	}
-	var older int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from github_repository_visibility where repository = $1`, undecided).Scan(&older); err != nil || older != 0 {
-		t.Errorf("the older build's table holds %d rows of it, %v, want none", older, err)
-	}
-}
 
 // TestTheDecisionsOnAccessMoveToTheRepositoryRow migrates a database that holds each form of a
 // stored decision.

@@ -75,3 +75,4 @@
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
 20270101222820_search_tables_closed.up.sql
 20270102033000_github_repository_decision.up.sql
+20270102033500_drop_github_repository_visibility.up.sql

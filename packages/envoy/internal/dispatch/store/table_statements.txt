@@ -198,7 +198,6 @@ github_read_attempts duty | when each kind of reading at GitHub was last tried, 
 github_read_claims duty | which reading of a quoted piece of a file at GitHub runs now, so that no second one asks for the same | until duty_holds holds its rows, then INFRA-10507 deletes it | into duty_holds
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid, and the last answer: public, private or internal, or that GitHub refused Dispatch's App
-github_repository_visibility observation | whether a repository is public or private | until no running release reads or writes it, then INFRA-10506 deletes it | into github_repository_generations
 github_send_allowances duty | how many requests to GitHub each share of them used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read

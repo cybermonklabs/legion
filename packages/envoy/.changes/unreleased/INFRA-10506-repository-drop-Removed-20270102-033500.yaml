@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Dispatch drops the table `github_repository_visibility`. Each decision on who can see a GitHub
+  repository stands in its row of `github_repository_generations`.
+
+  This release needs the release that moved those decisions as the rollback floor: an earlier one
+  fails on the missing table. A program of your own that reads the table reads the columns
+  `visibility`, `visibility_generation` and `visibility_checked_at` there instead.
+time: 2027-01-02T03:35:00Z
+custom:
+  Issue: INFRA-10506

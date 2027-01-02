@@ -189,7 +189,6 @@ const tables = [
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
-  "github_repository_visibility",
   "github_reader_proofs",
   "github_snippet_files",
   "github_snippet_refs",
