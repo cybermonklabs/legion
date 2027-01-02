@@ -32,9 +32,9 @@ func SnoozesApart(t testing.TB, database *store.Store) []string {
 }
 
 // PutAside writes login's snooze of ask until a time, as the program stores it, without a check of the time.
-func PutAside(t testing.TB, database *store.Store, login, ask string, until time.Time) {
+func PutAside(t testing.TB, database *store.Pool, login, ask string, until time.Time) {
 	t.Helper()
-	stored, err := database.Pool.Exec(t.Context(), `
+	stored, err := database.Exec(t.Context(), `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, snoozed_until)
 		select $1, a.id, 'ask', coalesce(i.project_key, d.project_key), a.issue_key,
 		       case when a.issue_key is null then a.artifact_id end, $3

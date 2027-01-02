@@ -304,7 +304,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				apitest.SeedExec(t, database, "dismiss the person's conversation",
 					`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2::uuid, now() - interval '1 hour')`,
 					login, seeded[login].conversation)
-				storetest.PutAside(t, database, login, seeded[login].rows[question], time.Now().Add(24*time.Hour))
+				storetest.PutAside(t, database.Pool, login, seeded[login].rows[question], time.Now().Add(24*time.Hour))
 			}
 			encoded, err := json.Marshal(write.body(login))
 			if err != nil {

@@ -138,7 +138,7 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	thread := apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "Who reviews this?"}, "bob").ID
 	ctx := context.Background()
 
-	project := trace.HoldStart(t, inbox.MarkProjectsForTest)
+	project := trace.HoldStart(t, inbox.MarkPlacesForTest)
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "issue", "id": left, "pinned": true},
 		{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)},

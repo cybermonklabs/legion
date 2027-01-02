@@ -277,7 +277,7 @@ func TestInboxSurfacesASnoozeWhoseMomentHasPassed(t *testing.T) {
 	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Issue question")
 
 	lapsed := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	storetest.PutAside(t, database, "alice", askID, lapsed)
+	storetest.PutAside(t, database.Pool, "alice", askID, lapsed)
 
 	got, listed := inboxSnoozes(t, handler, "alice")[askID]
 	if !listed {
@@ -344,7 +344,7 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 	}
 }
 
-func markOf(t *testing.T, handler http.Handler, login, kind, id string) inbox.MarkV2ForTest {
+func myMark(t *testing.T, handler http.Handler, login, kind, id string) inbox.MarkV2ForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/"+kind+"/"+id, nil, login)
 	if response.Code != http.StatusOK {
@@ -389,7 +389,7 @@ func TestAMentionInASnoozedQuestionIsUnreadAndKeepsTheSnooze(t *testing.T) {
 	if unread := apitest.UnreadThreads(t, handler, "carol"); !slices.Equal(unread, []string{ask}) {
 		t.Errorf("carol's unread threads after the mention are %v, want the question %s", unread, ask)
 	}
-	if got := markOf(t, handler, "carol", "ask", ask).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
+	if got := myMark(t, handler, "carol", "ask", ask).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
 		t.Errorf("carol's snooze after the mention is %v, want %s", got, until.Format(time.RFC3339Nano))
 	}
 }
@@ -401,7 +401,7 @@ func TestTheEndOfASnoozeLeavesTheThreadAsItWas(t *testing.T) {
 	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
 	commentOnAsk(t, handler, "carol", issue.Key, ask, "The first.")
 	commentOnAsk(t, handler, "bob", issue.Key, ask, "The second.")
-	before := markOf(t, handler, "carol", "thread", ask)
+	before := myMark(t, handler, "carol", "thread", ask)
 	if before.Version == nil || before.ReadThrough == nil {
 		t.Fatalf("carol's thread mark before the snooze is %+v, want her part in the thread", before)
 	}
@@ -410,7 +410,7 @@ func TestTheEndOfASnoozeLeavesTheThreadAsItWas(t *testing.T) {
 	markAsk(t, handler, "carol", ask, &until)
 	markAsk(t, handler, "carol", ask, nil)
 
-	if after := markOf(t, handler, "carol", "thread", ask); !reflect.DeepEqual(after, before) {
+	if after := myMark(t, handler, "carol", "thread", ask); !reflect.DeepEqual(after, before) {
 		t.Errorf("carol's thread mark after the snooze is %+v, want it as it was, %+v", after, before)
 	}
 	dismissed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/thread/"+ask, map[string]any{
@@ -419,7 +419,7 @@ func TestTheEndOfASnoozeLeavesTheThreadAsItWas(t *testing.T) {
 	if dismissed.Code != http.StatusOK {
 		t.Fatalf("carol dismisses the thread at the version from before the snooze: status=%d body=%s", dismissed.Code, dismissed.Body.String())
 	}
-	if got := markOf(t, handler, "carol", "thread", ask).Dismissed; got == nil || !*got {
+	if got := myMark(t, handler, "carol", "thread", ask).Dismissed; got == nil || !*got {
 		t.Error("the dismissal with the version from before the snooze left the thread in carol's Inbox")
 	}
 }
