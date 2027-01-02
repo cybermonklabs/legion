@@ -14,8 +14,6 @@
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
 
-create trigger verification_owe_dependents_insert after insert on verification_owed
-  for each row execute function verification_owe_dependents();
 create trigger verification_owe_dependents_update after update of issue_key, gen on verification_owed
   for each row when (old.issue_key is distinct from new.issue_key or old.gen is distinct from new.gen)
   execute function verification_owe_dependents();
