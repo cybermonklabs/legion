@@ -778,7 +778,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
-- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
+- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: the fill of a row below reads those keys. Until then such a row has no keys, or its owner alone where it finds its parent by one of the parent's keys. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
@@ -1074,6 +1074,9 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
+It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
+Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
@@ -1216,6 +1219,8 @@ The one-time repair of the windows still uses the other two.
 **What it refuses.**
 It drops nothing until the database has switched and search upkeep is active.
 On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
+Migration `20270101230811` refuses a database where such work waits, so a migrated database has some only where a restore of single tables brought it.
+The named release cannot write on this schema, so the error asks to run it on the database that the rows came from.
 The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
 
 **Its steps.**
@@ -1380,6 +1385,8 @@ The row of `direct_posts` says that every direct post, and every row that takes 
 
 A row takes no keys from a row that has none yet.
 So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+Where a table finds a parent by one of the parent's keys, as `agreements` finds a question, a row written before the parent had that key has its owner and no project.
+So the walk over such a table also reads each row without a project, and writes the row if its keys differ (`fillRows`).
 When a change gives a table a new source, a fill that is under way can have passed the table already.
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
@@ -1816,8 +1823,7 @@ Its primary key is the event id, and no other index depends on those changing va
 What each table holds, and why the nearest other table cannot hold it:
 
 - `event_delivery_state`: how far the outbox is with one event.
-  It replaces the eight columns of `events` with these names, which no statement of this release writes and a later release drops.
-  Beside the bridge, only the function `dispatch_person_words_event_keys` reads one of them, `published_destinations`, so it finds no event that is sent once `legacy_writes` is off.
+  `events` cannot hold it, because each send would then write a new version of the event's row and of every index entry of it.
 
 - `event_delivery_queue`: the events still to be sent, in the order of sending.
   `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
@@ -1825,77 +1831,27 @@ What each table holds, and why the nearest other table cannot hold it:
 - `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
   `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
 
-- `event_delivery_rollout`: one row that says whether every older event has its state (`seeded`) and whether a change is mirrored into the old columns (`legacy_writes`).
-  The release before reads it, and so does the bridge.
-  It is dropped with the old columns.
-
 The three `event_delivery*` views take every delivery value from those tables.
 A null `owed_keys` means that no snapshot is known.
 
 The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding`, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
 
-Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
-The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
-
-Migration `20270101185000` sets `legacy_writes = false`.
-Where `seeded` is true it asks nothing more.
-Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: run `legion-envoy-v90.0.0`, wait until `seeded` is true, and migrate again.
-Where there is none, as in a new database, it sets `seeded` itself.
-Beside an open transaction that wrote an event or read `legacy_writes` it gives up at once, and the migration runner tries again.
-
 An append writes its event's state row in its own statement.
-An event that the database writes itself, such as a controller feed of `append_controller_feed`, gets its row from the bridge.
-The bridge queues both from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
-While `legacy_writes` is off, the bridge refuses a change of one of the eight old columns with SQLSTATE `55000`.
-A change of another column of an event locks its state row and refreshes the schedule, which depends on the event's payload, owner and time, and replaces no delivery value.
-The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
+Two triggers on `events` do the rest:
+
+- `event_delivery_inserted` queues a new event, unless it is pending or published already, from the inserted row, and gives an event that the database writes itself, such as a controller feed of `append_controller_feed`, its state row.
+  It runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a queue row of that id stood before.
+
+- `event_delivery_source_changed` refreshes the schedule after a change of an event's payload, type, author, owner or time, which are what the schedule depends on.
+  It locks the event's state row first, so it waits for a settlement of the same event that has not committed, and it replaces no delivery value.
+
+The five trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
 The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
-The old columns go in three releases:
-
-1. The release before this one reads the state and, while `legacy_writes` is on, mirrors each change into the old columns.
-   It also runs while `legacy_writes` is off, beside this release or after a return to it: it asks the flag before it writes an old column, and it reads the same views and calls the same functions.
-
-2. This release reads and writes the state alone, and its migration turns `legacy_writes` off.
-   A build from before the state tables cannot publish beside it, since the bridge refuses what that build records.
-
-3. A later release drops the old columns, the bridge and `event_delivery_rollout`, and retires the columns' indexes through `retired_indexes.go`.
-   Its migration may run beside this release, and not beside the release before, whose statements name what it drops.
-   It needs two triggers in place of the bridge: one that gives an event that the database writes itself its state row, and one that refreshes the schedule after a change of an event's payload, owner or time.
-   It also replaces or drops `dispatch_person_words_event_keys`: PostgreSQL drops a column that only the text of an SQL function names, and from then on each call of that function fails.
-
-A return to the release before needs no step.
-
-A return to a build from before the state tables needs the old columns to hold what the state holds.
-The [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows no such return, but a removal of the schema starts with the first four of these steps:
-
-1. Stop every process that serves, publishes or writes to the database.
-
-2. Set `legacy_writes = true`, because the bridge refuses a change of the old columns until then.
-
-3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
-
-4. Run `20270101185000_event_delivery_state_only.down.sql`.
-   It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
-
-5. Start the older build.
-   It finds the columns that it reads and writes in place, and the bridge copies its changes into the state.
-
-Removing the schema is an offline step for every build, older ones included.
-Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
-The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
-A release that carries these migrations may start again only once `migrate` has applied them again.
-Do the first four steps above, then run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first of these, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
-Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
-The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
-The last file locks events, state and rollout in writer order before comparing the eight values.
-It refuses removal while `legacy_writes` is off or any state differs from its event.
-Run each down file in one transaction as [Rolling back a migration by hand](#rolling-back-a-migration-by-hand) requires.
-This removal undoes the later migrations first, which that section otherwise forbids.
-Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
-The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
+A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
+Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+Its `.down.sql` cannot run on this schema, because it reads the columns and the table that `20270101230812` and `20270101230813` drop: going back past `legion-envoy-v102.0.0` needs a backup.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
 Compare the logged workload digests of two runs before comparing their costs.
@@ -1908,7 +1864,7 @@ Run the two with `bazel test` on their labels in `//packages/envoy/internal/disp
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append with its insert trigger, deterministic timestamp setup, catch-up writes and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -1943,5 +1899,5 @@ The idle fixture never advances its fake hold clock, so lease renewal activity a
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
-`outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
 `store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.
+`store/delivery_columns_gone_test.go` holds the two triggers, and the schema to the absence of what the two migrations after it drop.

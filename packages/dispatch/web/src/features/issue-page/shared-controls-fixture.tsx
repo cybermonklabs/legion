@@ -14,7 +14,6 @@ import { renderWithQueries } from "../../__tests__/query-provider";
 import { issuePriority } from "../../components/list/issue-priority";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
-  focusBorder,
   focusRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
@@ -120,7 +119,7 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [focusBorder, focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
+  ["focus:border-focus", focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;

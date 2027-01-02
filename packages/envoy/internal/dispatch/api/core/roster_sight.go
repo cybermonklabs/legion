@@ -26,8 +26,12 @@ func (s *Server) sightQuestion(ctx context.Context) sightQuestion {
 }
 
 func (r RouteRoster) readBy(ctx context.Context) RouteRoster {
+	viewer, held := ViewerFrom(ctx)
+	if !held {
+		return r
+	}
 	r.sight = nil
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
+	if !access.SeesEveryRow(viewer) {
 		r.sight = &rosterSight{viewer: viewer}
 	}
 	return r
@@ -94,10 +98,8 @@ func (r RouteRoster) seeingAgentsOf(ctx context.Context, shown []RouteAndClaim, 
 }
 
 // SeeAgentsOf returns roster for an answer that shows those routes and claims and no others, to the caller whom ctx
-// names now. It reads which of their agents the caller is told of (ListenerVisibleSessions), in one statement, or two for a
-// limited member. They name the listed ones alone, and run for each answer with a route or a claim of a session, also
-// where it names none. A caller who sees every agent costs none. Before it a roster hides every agent from its caller, so an answer that leaves it out shows too little,
-// never too much.
+// names now, or where it names none, to the one whom roster was read for. Before it a roster hides every agent from its
+// caller, so an answer that leaves it out shows too little, never too much.
 func (s *Server) SeeAgentsOf(ctx context.Context, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
 	return roster.seeingAgentsOf(ctx, shown, s.sightQuestion(ctx))
 }
