@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const earlierDeployPullRequestsQuery = `
@@ -118,7 +119,7 @@ func moveAttribution(ctx context.Context, pool *store.Pool, pr attributedPullReq
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, `select delivery_change_log('pull_request', null::text, $1::text, $2::integer::text, $3::timestamptz, $3::timestamptz)`,
+	if _, err := tx.Exec(ctx, "select "+advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "$2::integer::text", "$3::timestamptz", "$3::timestamptz"),
 		pr.repo, pr.number, pr.mergedAt); err != nil {
 		return false, err
 	}

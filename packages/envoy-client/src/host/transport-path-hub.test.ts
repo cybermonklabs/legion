@@ -193,7 +193,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
     let dials = 0;
     let connection: NatsConnection | undefined;
     const guest = await connect({ servers: [cluster.url(0)] });
-    const service = new StandInRoleService({ calls: guest, pushes: guest, heartbeats: guest });
+    const service = new StandInRoleService({ calls: guest, heartbeats: guest });
     const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
       const { authenticator } = options;
       if (typeof authenticator !== "function") throw new Error("no broker credential");
