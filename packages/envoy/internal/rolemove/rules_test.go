@@ -428,6 +428,36 @@ func TestWhatComesAfterTheSwitchIsCopiedWithAnAlarm(t *testing.T) {
 	}
 }
 
+// TestAFirstStoreThatComesBackHasTheOlderRecord has a first store that takes one more record alone, and is then given up.
+// The mover ends the move in the second one.
+func TestAFirstStoreThatComesBackHasTheOlderRecord(t *testing.T) {
+	t.Parallel()
+	for name, to := range map[string]func(rolemove.Decision) bool{
+		"before the stop": atStep(rolemove.StepAhead),
+		"in the stop":     atStep(rolemove.StepRest),
+		"after it":        atStep(rolemove.StepLook),
+	} {
+		s := served(t, rolelease.SideListener, 1)
+		s.until(s.start(rolelease.SideService), to)
+		alone := s.stored()[0]
+		alone.Number, alone.RestoredAt = alone.Number+1, start
+		s.w.Notes.Put(0, bus.RoleGroupRest, alone)
+		s.w.Notes.Answer(0, rolemove.ReadMissing)
+		s.now = s.now.Add(time.Minute)
+		r := s.start(rolelease.SideService)
+		r.State.FirstGone = true
+		if d := s.runs(r); d.End != rolemove.EndDone {
+			s.fail("%s: %q: %s", name, d.End, d.Cause)
+		}
+		s.w.Notes.Answer(0, rolemove.ReadFound)
+		read := s.w.Notes.Read(t.Context()).Rest
+		got, second := roles.JoinGroup(read[0].Answer, read[1].Answer), read[1].Answer.Group
+		if got.Stop != "" || !got.Group.Equal(second) || !second.StartedAt.IsZero() || read[0].Answer.Group.Number != alone.Number {
+			s.fail("%s: the first store says %+v, the second one %+v, and nobody serves: %q", name, read[0].Answer.Group, second, got.Stop)
+		}
+	}
+}
+
 func TestWithoutTheFirstStoreAStartOnlyEndsTheMove(t *testing.T) {
 	t.Parallel()
 	gone := func(s *stage, goal rolelease.Side) *runner {

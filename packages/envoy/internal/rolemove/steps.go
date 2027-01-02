@@ -432,7 +432,7 @@ func (m *mover) beginAgain(cause string) Decision {
 // abandon takes the start time out of the record of a move that has not stopped the group, and ends.
 func (m *mover) abandon(end EndReason, cause string) Decision {
 	m.End, m.Cause = end, cause
-	d := m.write(withoutMove(m.Own))
+	d := m.write(m.withoutMove())
 	d.Cause = cause
 	return d
 }
@@ -441,7 +441,7 @@ func (m *mover) abandon(end EndReason, cause string) Decision {
 func (m *mover) giveUp(cause string) Decision {
 	const anyTime = time.Hour
 	note, _ := rolelease.GiveUpStop(m.Own.Note(true), true, anyTime)
-	record := withoutMove(m.Own)
+	record := m.withoutMove()
 	record.Side, record.Place = roles.GroupSide(note.Side), note.Place
 	m.Cause = cause
 	d := m.write(record)
@@ -794,7 +794,7 @@ func (m *mover) lookOnceMore() Decision {
 		}
 		return d
 	}
-	record := withoutMove(m.Own)
+	record := m.withoutMove()
 	if m.LateAt.Sequence > 0 && here == rolelease.SideListener {
 		record.Place = rolelease.Place{Number: m.LateAt.Sequence, At: m.LateAt.At}
 	}
