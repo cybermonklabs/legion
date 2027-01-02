@@ -275,9 +275,6 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 	case managingPark:
 		authorization.parkRole = managingParentParkRole
 	case ownParkResume:
-		if err := requireClearChildStop(ctx, q, step, session); err != nil {
-			return statusAuthorization{}, err
-		}
 		if step.StatusBefore == "backlog" {
 			reason, err := childTriageHold(ctx, q, step.Key, step.Project)
 			if err != nil {
@@ -286,9 +283,6 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 			if reason == "" {
 				return authorization, refuseAgentStatus(ctx, q, step, status, before, after, session)
 			}
-		}
-		if err := requireManagingParentPark(ctx, q, step, session, after.ArchitectOn); err != nil {
-			return statusAuthorization{}, err
 		}
 		authorization.ManagingResume = true
 		if !attribute {
