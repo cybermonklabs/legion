@@ -6,8 +6,26 @@
     "packages/envoy/internal/dispatch/workflowstore/task_ci_results.go",
     "packages/envoy/internal/dispatch/workflowstore/task_review_checks.go"
   ],
-  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_checks.go"],
-  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_checks.go"],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/workflowstore/task_checks.go"
+  ],
   "reads": [
     "packages/envoy/internal/dispatch/workflowstore/task_checks.go",
     "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
