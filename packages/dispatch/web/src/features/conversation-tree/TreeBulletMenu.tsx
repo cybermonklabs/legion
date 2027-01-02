@@ -7,7 +7,7 @@ import {
   MenuPopup,
   PaletteScope,
 } from "@legion/design/ui";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { usePanelNesting } from "../../components/panel-nesting";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
@@ -22,12 +22,15 @@ export type BulletAct =
   | "reopen"
   | "delete"
   | "fold"
-  | "zoom";
+  | "zoom"
+  | "take-back";
 
 export interface BulletItem {
   readonly act: BulletAct;
   readonly words: string;
   readonly keys?: string;
+  /** Held for the second after another write of the row's ask settles: drawn busy, and a press does nothing. */
+  readonly held?: boolean;
 }
 
 export function TreeBulletMenu({
@@ -41,7 +44,7 @@ export function TreeBulletMenu({
   readonly children: ReactNode;
   readonly label: string;
   readonly items: readonly BulletItem[];
-  readonly onAct: (act: BulletAct) => void;
+  readonly onAct: (act: BulletAct, press: MouseEvent<HTMLElement>) => void;
   readonly onClose: () => void;
   readonly row: string;
 }): ReactNode {
@@ -87,6 +90,8 @@ export function TreeBulletMenu({
             <MenuGroupLabel data-tree-menu-head="">{children}</MenuGroupLabel>
             {items.map((item) => (
               <MenuItem
+                aria-busy={item.held === true ? true : undefined}
+                aria-disabled={item.held === true ? true : undefined}
                 className={pageMenuItem}
                 closeOnClick={false}
                 data-tree-menu-act={item.act}
@@ -94,7 +99,7 @@ export function TreeBulletMenu({
                 label={item.words}
                 onClick={(event) => {
                   event.preventBaseUIHandler();
-                  onAct(item.act);
+                  onAct(item.act, event);
                 }}
               >
                 <span className="min-w-0 grow truncate">{item.words}</span>

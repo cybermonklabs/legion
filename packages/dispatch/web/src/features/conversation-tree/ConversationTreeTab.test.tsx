@@ -3071,6 +3071,7 @@ test("the reader's own approval offers its take-back from Edit, and an approval 
         await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
         const menu = await screen.findByRole("menu");
         expect(within(menu).queryByRole("menuitem", { name: /^Edit/ })).toBeNull();
+        expect(within(menu).queryByRole("menuitem", { name: /^Take back/ })).toBeNull();
       },
       { routed: true }
     );
@@ -3078,6 +3079,126 @@ test("the reader's own approval offers its take-back from Edit, and an approval 
     back();
   }
 });
+
+for (const [selected, label, words, width] of [
+  ["Approve", "Take back approval", "Ship it once the audit is done.", 1440],
+  ["Request changes", "Take back change request", "Name the rollback step.", 390],
+] as const) {
+  test(`at ${width} px, ${label} in the menu of the reader's own ${selected} answer row takes the answer back with no Edit form: it sends the answer's time and opens the request again with the words back in its box and the focus there`, async () => {
+    const back = atWidth(width);
+    const given = approvalServer(selected, words);
+    const at = given.asks?.find((ask) => ask.id === IDS.q1)?.answer?.at;
+    if (at === undefined) throw new Error("the approval request holds no answer");
+    const mocks = takeBackInTree(given);
+    try {
+      await withTree(
+        given,
+        async ({ row, user }) => {
+          await user.click(button(row(ANSWER_ROW), TREE_WORDS.menu.label));
+          const menu = await screen.findByRole("menu");
+          await user.click(await within(menu).findByRole("menuitem", { name: label }));
+          expect(
+            document.querySelector(`[data-tree-row="${ANSWER_ROW}"] [data-tree-answering]`),
+            "the menu opens no Edit form"
+          ).toBeNull();
+          await waitFor(() => expect(mocks.takeBack).toHaveBeenCalledTimes(1));
+          const [askId, answerAt] = mocks.takeBack.mock.calls[0] ?? [];
+          expect([askId, answerAt], "the request goes open at the answer's time").toEqual([
+            IDS.q1,
+            at,
+          ]);
+          await waitFor(() =>
+            expect(document.querySelector(`[data-tree-row="${ANSWER_ROW}"]`)).toBeNull()
+          );
+          const box = await waitFor(() => {
+            const found = row(Q1).querySelector<HTMLElement>("[data-tree-answering]");
+            if (found === null) throw new Error("the request opened again with no answer box");
+            return found;
+          });
+          const field = box.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+          await waitFor(() =>
+            expect(document.activeElement, "the focus is in the answer's field").toBe(field)
+          );
+          expect(field?.value, "the words taken back are in the field").toBe(words);
+        },
+        { routed: true }
+      );
+    } finally {
+      mocks.restore();
+      back();
+    }
+  });
+}
+
+for (const [state, head] of [
+  ["answered again", "Answered again"],
+  ["closed", "Answer taken back"],
+] as const) {
+  test(`a tree drawn cold shows the history of a question whose answer was taken back and which was then ${state}`, async () => {
+    const back = atWidth(1440);
+    const taken = {
+      at: "2026-12-20T11:00:00Z",
+      selected: ["In a list of its own"],
+      text: "The first words.",
+      user: "alice",
+      withdrawn_at: "2026-12-20T12:00:00Z",
+    };
+    const page = samplePage();
+    const given = server({
+      ...page,
+      nodes: page.nodes.map((node) => {
+        if (node.id !== IDS.q1) return node;
+        const { answer, ...open } = node;
+        const withdrawn_answer = {
+          at: taken.at,
+          by: READER,
+          selected: taken.selected,
+          text: taken.text,
+          withdrawn_at: taken.withdrawn_at,
+        };
+        return state === "closed"
+          ? {
+              ...open,
+              resolution: {
+                at: "2026-12-20T13:00:00Z",
+                by: READER,
+                kind: "declined" as const,
+                reason: "Not needed now.",
+              },
+              withdrawn_answer,
+            }
+          : { ...node, answer, withdrawn_answer };
+      }),
+    });
+    given.asks = sampleAsks(given.page.nodes).map((ask) =>
+      ask.id === IDS.q1 && state === "closed" ? { ...ask, state: "resolved" as const } : ask
+    );
+    const reads = spyOn(api, "getAsk").mockImplementation((async (id: string) => {
+      const read = askReadOf(given.asks ?? [], id);
+      if (read === undefined) throw new ApiError(404, { code: "NOT_FOUND" });
+      if (id !== IDS.q1) return read;
+      const again = read.ask.answer;
+      return { ...read, answers: again === null ? [taken] : [taken, again] };
+    }) as never);
+    try {
+      await withTree(given, async ({ row }) => {
+        const history = await waitFor(() => {
+          const found = row(Q1).querySelector<HTMLElement>(
+            '[data-tree-answer-history] [data-testid="ask-answer-history"]'
+          );
+          if (found === null) throw new Error("the question draws no answer history");
+          return found;
+        });
+        expect(history).toHaveTextContent(head);
+        expect(history).toHaveTextContent(taken.text);
+        expect(row(Q1).querySelector("[data-tree-answering]")).toBeNull();
+      });
+    } finally {
+      reads.mockRestore();
+      back();
+    }
+  });
+}
 
 test("an answer the reader did not give offers no change: no Edit in its menu, and e and a second press open nothing", async () => {
   const back = atWidth(1440);

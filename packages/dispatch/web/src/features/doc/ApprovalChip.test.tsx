@@ -2731,7 +2731,7 @@ for (const [state, selected, label] of [
   ["approved", "Approve", "Take back approval"],
   ["changes_requested", "Request changes", "Take back change request"],
 ] as const) {
-  test(`the viewer's own review made by answering the approval request offers ${label}, which sends the take-back with that answer's time and draws the request awaiting again`, async () => {
+  test(`the viewer's own review made by answering the approval request offers ${label}, which sends the take-back with that answer's time, draws the request awaiting again, and puts the note back in the Request changes reason`, async () => {
     const user = userEvent.setup();
     const given = requestAnswer(selected);
     const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -2752,6 +2752,7 @@ for (const [state, selected, label] of [
       sent.push({ body, id });
       return stateWritten(approvalRequest("ask-9", null));
     });
+    const reviewed = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
@@ -2770,14 +2771,63 @@ for (const [state, selected, label] of [
       expect(await screen.findByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
       expect(answerDraft("ask-9")).toBe(given.text ?? "");
+
+      await user.click(screen.getByRole("button", { name: "Request changes" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+      expect(dialog.getByLabelText("Reason")).toHaveValue(given.text ?? "");
+      await user.click(dialog.getByRole("button", { name: "Request changes" }));
+      await waitFor(() => expect(reviewed).toHaveBeenCalledTimes(1));
+      expect(reviewed.mock.calls[0]?.[1]).toEqual({
+        reason: given.text,
+        state: "changes_requested",
+      });
+      await waitFor(() => expect(answerDraft("ask-9")).toBe(""));
     } finally {
       view.unmount();
+      reviewed.mockRestore();
       reads.mockRestore();
       getAsk.mockRestore();
       whoAmI.mockRestore();
     }
   });
 }
+
+test("a stale review that is still the viewer's answer to the approval request offers its take-back", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) =>
+    thread(approvalRequest(id, requestAnswer("Approve")))
+  );
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ApprovalChip
+        artifact={artifact({
+          ask_id: "ask-9",
+          at: "2026-09-12T00:00:04Z",
+          by: { id: "alice", kind: "user" },
+          latest_version: 3,
+          state: "stale",
+          version: 2,
+        })}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+  try {
+    expect(await screen.findByRole("button", { name: "Take back approval" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    getAsk.mockRestore();
+    whoAmI.mockRestore();
+  }
+});
 
 test("the chip offers no take-back for another person's request review or for a header review with no request", async () => {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({

@@ -13,7 +13,7 @@ import {
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
 import { eventRefreshTargets } from "./event-refresh";
-import { myAsksKey, myRepliesKey } from "./queries";
+import { artifactReviewsQuery, myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
 
@@ -296,3 +296,59 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
     client.clear();
   }
 );
+
+const NAMED = "22222222-3333-4444-8555-666666666666";
+
+function approvalOpened(withdrawn: boolean): DispatchEvent {
+  const named = (artifact_id: string, name: string) => ({
+    artifact_id,
+    name,
+    requested_version: 3,
+    version: 3,
+  });
+  return eventOf(
+    "ask.opened",
+    {
+      ...PAYLOAD_BASE,
+      answer: null,
+      approval: {
+        ...named(DOCUMENT, "Spec"),
+        documents: [named(DOCUMENT, "Spec"), named(NAMED, "Plan")],
+      },
+      id: "ask-9",
+      kind: "approval",
+      state: "open",
+      ...(withdrawn
+        ? {
+            withdrawn_answer: {
+              at: "2026-12-20T00:00:00Z",
+              selected: ["Approve"],
+              text: "Reads well.",
+            },
+          }
+        : {}),
+    },
+    { artifact_id: DOCUMENT, issue_key: "CORE-1" }
+  );
+}
+
+test("an approval request opened again by a take-back reads the reviews and the approval of every document it names, in every tab; a request opened for the first time reads none of another document's", () => {
+  const client = new QueryClient();
+  const reads: readonly QueryKey[] = [
+    artifactReviewsQuery(DOCUMENT).queryKey,
+    artifactReviewsQuery(NAMED).queryKey,
+    ["artifact", NAMED],
+    ["artifact-ref", "CORE", "plan"],
+    ["artifacts", "CORE-7"],
+  ];
+  for (const queryKey of reads) client.setQueryData(queryKey, { held: true });
+  client.setQueryData(["artifact-ref", "CORE", "plan"], { id: NAMED });
+  client.setQueryData(["artifacts", "CORE-7"], [{ id: NAMED }]);
+  const reread = (event: DispatchEvent) => {
+    const targets = eventRefreshTargets(event, VIEWER);
+    return reads.filter((key) => refreshes(client, targets, key));
+  };
+  expect(reread(approvalOpened(true))).toEqual([...reads]);
+  expect(reread(approvalOpened(false))).toEqual([]);
+  client.clear();
+});
