@@ -29,6 +29,8 @@ import {
 } from "../../api/queries";
 import { removeReaderReads } from "../../api/query-client";
 import { PanelShown } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { outsideAskCard } from "../inbox/ask-card";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -37,8 +39,6 @@ import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
 import {
