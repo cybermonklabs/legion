@@ -105,8 +105,6 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 	switch {
 	case wait.attempt != launch.Attempt || wait.launch != launch.Number:
 		return "the agent has another launch or none"
-	case !wait.wakeAt.IsZero() && !wait.wakeAt.After(now):
-		return "its time has passed"
 	case slices.ContainsFunc(later, sameLaunch):
 		return "a later report or wait of its launch is saved"
 	case wait.passed:
