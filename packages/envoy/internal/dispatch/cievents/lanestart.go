@@ -155,10 +155,6 @@ func (l *laneState) scanTargets() []any {
 		&l.receiptContexts, &l.receiptFromStatus, &l.receiptsCaughtUp}
 }
 
-func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) ([]laneState, error) {
-	return lanesAtReceiptBoundary(ctx, q, asked, receiptCheckpoint{covered: true})
-}
-
 func lanesAtReceiptBoundary(ctx context.Context, q store.Queryer, asked askedHeads, checkpoint receiptCheckpoint) ([]laneState, error) {
 	return collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind,
 		checkpoint.covered, cievidence.ReceiptsDurable, checkpoint.epoch, checkpoint.consumerCreated, checkpoint.seq, checkpoint.coveredAt)
