@@ -27,6 +27,12 @@ function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => voi
   arm(currentTarget);
 }
 
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
+}
+
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {
   armClick(event, armAcceptedPress);
 }
