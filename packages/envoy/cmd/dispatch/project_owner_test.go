@@ -117,13 +117,8 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
 		t.Fatalf("make WID private: %v", err)
 	}
-	settings["DISPATCH_RECIPIENTS_AT_COMMIT"] = "off"
-	before = eventCount()
 	if code, out := run("WID", "olga@example.com"); code != 0 {
 		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
-	}
-	if after := eventCount(); after != before+1 {
-		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT off, the command wrote %d events, want 1", after-before)
 	}
 	var notes string
 	if err := database.Pool.QueryRow(ctx, `

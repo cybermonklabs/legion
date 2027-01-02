@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -178,23 +179,22 @@ type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.D
 type TestServerOptions struct {
 	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
 	// other routes gives a mount of its own.
-	Register            RegisterServer
-	TestHooks           bool
-	TestHookProcessID   func() string
-	ServedOrigins       []string
-	FormerOrigins       []string
-	PushPublicKey       string
-	PushEndpointOrigins []string
-	Store               *store.Store
-	Telemetry           *telemetry.Reader
-	Settle              time.Duration
-	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
-	RecipientsByLookup     bool
+	Register               RegisterServer
+	TestHooks              bool
+	TestHookProcessID      func() string
+	ServedOrigins          []string
+	FormerOrigins          []string
+	PushPublicKey          string
+	PushEndpointOrigins    []string
+	Store                  *store.Store
+	Telemetry              *telemetry.Reader
+	Settle                 time.Duration
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
 	IdentityCacheOff       bool
 	EnvoyURL               string
+	EnvoyDirectory         func(*envoy.Client) envoy.Directory
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -345,9 +345,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsByLookup {
-		broker.LeaveRecipients()
-	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
@@ -397,6 +394,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
+		EnvoyDirectory:         options.EnvoyDirectory,
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),

@@ -25,6 +25,11 @@
 -- send_ended_envelopes has the envelope's id as its name. It holds forward_unconfirmed for a copy that ended with nobody
 -- taking it, and session_id for one that the listener forwarded to a session. That one arrived, so the build before gets no notice of it.
 --
+-- The notice to the sender (delivery_attempt_notify). A commit that notifies holds one lock of the whole PostgreSQL instance
+-- until its WAL is flushed. So an attempt under an event of its own commit, which has that commit's time, gets none: the event
+-- wakes the outbox, and its batch sends the attempt or wakes the pass over what it leaves. An event of an earlier commit
+-- wakes nobody again, so a Retry and the first attempt of an answer that stood before do notify.
+--
 -- dispatch.attempt_followed, local to the transaction, is on while one of them writes the other table, so that the other
 -- table's trigger writes nothing back. PostgreSQL takes the setting back where a savepoint is rolled back, so a write that
 -- is refused inside one does not leave it on.
@@ -211,9 +216,11 @@ $$;
 revoke execute on function public.attempt_to_kept_delivery_expiries() from public;
 
 create function public.delivery_attempt_notify() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 begin
-  if tg_op = 'INSERT' or old.send_key is null then
+  if (tg_op = 'INSERT' or old.send_key is null)
+    and not exists (select from public.events e where e.id = new.send_event_id and e.created_at = new.send_queued_at) then
     perform pg_notify('dispatch_delivery_intents', '');
   end if;
   return null;

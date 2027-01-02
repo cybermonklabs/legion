@@ -158,17 +158,17 @@ func intentPastBoundOf(row string) string {
 // and whether a later attempt has the place of each: a newer pending one, which holds it back
 // (attempts.ReplacedSQL), or one that delivered its post (model.MentionAttemptDeliveredLaterSQL).
 // The relay settles an intent of the latter kind with no send, so it owes its addressee nothing.
-// An event's intents map is populated for every event that put at least one attempt into the
-// queue, pending or settled, so an event with none is one of a build that wrote no intents, or one
-// that names nobody.
+// An event that put no attempt into the queue, pending or settled, has no entry: a build that wrote
+// no intents wrote it, or it names nobody.
 //
 // It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
 // stopped process left looks in its row as one that is on its way. So the batch reads this before
 // its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
 // before that send.
-func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64) (map[int64][]eventIntent, error) {
+	found := map[int64][]eventIntent{}
 	if len(eventIDs) == 0 {
-		return nil
+		return found, nil
 	}
 	sending := map[string]model.DeliveryIntent{}
 	relaying.addTo(sending)
@@ -180,38 +180,56 @@ func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingI
 		order by d.send_event_id, d.send_queued_at, d.comment_id, d.target, d.attempt
 	`, eventIDs)
 	if err != nil {
-		return fmt.Errorf("load the batch's delivery intents: %w", err)
+		return nil, fmt.Errorf("load the batch's delivery intents: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var leftToLater, pastBound bool
 		intent, err := attempts.ScanSend(rows, &leftToLater, &pastBound)
 		if err != nil {
-			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
+			return nil, fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
 		intent.PastBound = pastBound
 		if intent.EventID == nil {
 			continue
 		}
 		eid := *intent.EventID
-		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
+		found[eid] = append(found[eid], eventIntent{
 			intent:      intent,
 			leftToLater: leftToLater,
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	relaying.addTo(sending)
 	for _, id := range eventIDs {
-		for index := range found.eventIntents[id] {
-			one := &found.eventIntents[id][index]
+		for index := range found[id] {
+			one := &found[id][index]
 			before, sent := sending[one.intent.ID]
 			if !sent {
 				before = one.intent
 			}
 			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
 		}
+	}
+	return found, nil
+}
+
+// readIntents reads the intents of those of events that can have one (loadEventIntents).
+func readIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, events []*batchEvent) error {
+	var carrying []int64
+	for _, item := range events {
+		if mayCarryIntents(item.event) || targetedMessage(item.event) {
+			carrying = append(carrying, item.event.ID)
+		}
+	}
+	found, err := loadEventIntents(ctx, db, relaying, carrying)
+	if err != nil {
+		return err
+	}
+	for _, item := range events {
+		item.intents = found[item.event.ID]
 	}
 	return nil
 }
@@ -622,10 +640,11 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue 
 // intentPasses runs the intent pass beside the holder's scan, under the same hold, until ctx ends
 // or the hold is lost (publish starts it for either loop, and stops it before the hold goes
 // back). A pass at once, then one on each wake - a dispatch_delivery_intents notice, every batch
-// that got as far as its record, a new LISTEN connection (Outbox.signalIntents) - and one when
-// its own timer ends, at the earliest back-off of a pending intent (nextIntentPass). It is a
-// goroutine of its own so that a send a listener holds for its window delays no event publish, and
-// no scan delays a direct message's or a Retry's relay, which a person's request waits a second for.
+// that got as far as its record, a new LISTEN connection, and with no publisher every new event
+// (Outbox.signalIntents) - and one when its own timer ends, at the earliest back-off of a pending
+// intent (nextIntentPass). It is a goroutine of its own so that a send a listener holds for its
+// window delays no event publish, and no scan delays a direct message's or a Retry's relay, which a
+// person's request waits a second for.
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
@@ -684,8 +703,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 // serveRelayOnly runs the holder loop when Deps.Publisher == nil (NATS off, plan v9 W4 "No
 // NATS"): the intent pass that publish runs beside it is the whole of this hold's work, so this
 // loop holds the hold and waits for its end - the process stopping, the hold lost or found
-// another's, or the pass's fence refused - and publishes no event. It takes the wakes an event's
-// insert gives, which nothing here reads, so that no wake nobody took is left behind.
+// another's, or the pass's fence refused - and publishes no event. It passes each wake that a new
+// event gives on to the pass: no batch runs here to wake the pass for the attempts of that event, and
+// such an attempt notifies nobody (intentsChannel).
 func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	for {
 		o.runBeforeServeWait()
@@ -697,6 +717,7 @@ func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <
 		case <-passLost:
 			return holdLost
 		case <-o.wake:
+			o.signalIntents()
 		}
 	}
 }

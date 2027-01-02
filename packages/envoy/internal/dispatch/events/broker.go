@@ -26,22 +26,14 @@ type Broker struct {
 	committed atomic.Pointer[committedCount]
 	delivery  atomic.Pointer[LiveDelivery]
 	// A nil logger means slog.Default at the time of each warning.
-	logger            *slog.Logger
-	recordsRecipients bool
+	logger *slog.Logger
 }
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write each event's static recipients, unless LeaveRecipients says otherwise.
+// NewBroker returns a broker whose appends write each event's static recipients.
 func NewBroker() *Broker {
-	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
-}
-
-// LeaveRecipients has b's appends write no static recipient, so that the outbox looks the recipients up when it sends the
-// event. Call it before b's first append. It returns b.
-func (b *Broker) LeaveRecipients() *Broker {
-	b.recordsRecipients = false
-	return b
+	return &Broker{stream: NewStream[model.Event]()}
 }
 
 func (b *Broker) log() *slog.Logger {
@@ -353,9 +345,6 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return nil
 		})
 	}
-	if !b.recordsRecipients {
-		return nil
-	}
 	return b.queueStaticRecipients(batch, e, payload)
 }
 
@@ -414,10 +403,10 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 // QueueRun appends events in their order, as Queue does one at a time, and writes each run of two
 // or more consecutive events of one owner with one statement. A run holds no ask.opened event, no
 // ask.anchor_refreshed whose payload names no opened event and no payload that takes a value from
-// its owner's row, which Queue writes one event at a time. While the broker records recipients, a run
-// holds no event that a recipient's rule can take (recipients.MayAdmitArm) either: the statement that
-// records an event's recipients finds it as the last event appended (queueStaticRecipients). A database
-// error in a run's statement fails the run before any of its callbacks.
+// its owner's row, which Queue writes one event at a time. A run holds no event that a recipient's
+// rule can take (recipients.MayAdmitArm) either: the statement that records an event's recipients
+// finds it as the last event appended (queueStaticRecipients). A database error in a run's statement
+// fails the run before any of its callbacks.
 func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
 	if a == nil || a.broker == nil {
 		return fmt.Errorf("event broker required")
@@ -453,7 +442,7 @@ func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
 	case ownerLastSeqPayload, ownerRankRevisionPayload, ownerClosedAtPayload, stopSourceSeqPayload, ownerEligibilityPayload:
 		return store.Owner{}, false
 	}
-	if a.broker.recordsRecipients && recipients.MayAdmitArm(e.Type, a.broker.Notify(e)) {
+	if recipients.MayAdmitArm(e.Type, a.broker.Notify(e)) {
 		return store.Owner{}, false
 	}
 	if _, err := eventOwnerKey(e); err != nil {

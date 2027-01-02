@@ -275,17 +275,13 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	const direct = "Which queue is next?"
 	all := []string{"Postgres", "The private queue needs a vacuum.", "The private queue needs an index.", direct}
-	for name, session := range map[string]struct {
-		recordedAtCommit  bool
-		unsent, outsiders []string
-	}{
-		"a session placed in the project": {recordedAtCommit: true, unsent: all, outsiders: []string{}},
-		"a session placed nowhere":        {recordedAtCommit: true, unsent: all, outsiders: []string{direct}},
-		"recipients recorded at the send": {unsent: []string{direct}, outsiders: []string{}},
+	for name, outsiders := range map[string][]string{
+		"a session placed in the project": {},
+		"a session placed nowhere":        {direct},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsByLookup: !session.recordedAtCommit})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
@@ -299,7 +295,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 			rig.Settle(t)
 			whilePublic := apitest.DatabaseCut(t, f.Database)
 			makeAnswersProjectPrivate(t, f)
-			if len(session.outsiders) != 0 {
+			if len(outsiders) != 0 {
 				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
@@ -326,12 +322,10 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 						t.Errorf("%s's %s read %s lists %q of %d, want %q", login, version, when, texts, list.Total, want)
 					}
 				}
-				for when, at := range map[string]asof.Cut{"while the project was public": whilePublic, "before the events were sent": unsent} {
-					requireTexts(when, "alice", at, session.unsent)
-					requireTexts(when, "bob", at, session.outsiders)
+				for when, at := range map[string]asof.Cut{"while the project was public": whilePublic, "before the events were sent": unsent, "after the events were sent": sent} {
+					requireTexts(when, "alice", at, all)
+					requireTexts(when, "bob", at, outsiders)
 				}
-				requireTexts("after the events were sent", "alice", sent, all)
-				requireTexts("after the events were sent", "bob", sent, session.outsiders)
 			}
 		})
 	}

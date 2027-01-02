@@ -2,12 +2,47 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func TestTheMigrationNamesAnEventThatWaitsWithNoRecordedRecipientsAndGoesOn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, 20270102054500))
+	var event int64
+	if err := database.Pool.QueryRow(ctx, appendDeliveryEvent, 1).Scan(&event); err != nil {
+		t.Fatalf("append an event as a server that records no recipients does: %v", err)
+	}
+	var mu sync.Mutex
+	var warnings []string
+	recording := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			if notice.SeverityUnlocalized == "WARNING" {
+				mu.Lock()
+				defer mu.Unlock()
+				warnings = append(warnings, notice.Message)
+			}
+		}
+	})
+
+	if err := recording.Migrate(ctx); err != nil {
+		t.Fatalf("migrate while the event waits: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, fmt.Sprintf("{%d}", event)) }) {
+		t.Errorf("the migration warned of %q, want one warning that names event %d", warnings, event)
+	}
+}
 
 func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
 	t.Parallel()
@@ -24,9 +59,7 @@ func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
 		alter table event_recipients_written enable row level security`)
 	role := contracts.ControllerRoleToken(strings.ToLower("A1B"))
 
-	for _, cause := range []struct {
-		name, issue, kind, changed string
-	}{
+	for _, cause := range []struct{ name, issue, kind, changed string }{
 		{"a create", "A1B-1", "issue.created", `[]`},
 		{"a change in another project", "SRC-1", "issue.updated", `["priority","resolved_priority"]`},
 	} {
@@ -44,13 +77,11 @@ func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
 			}
 			run(`select set_config('dispatch.viewer_sees', 'A1B,SRC', true), set_config('dispatch.viewer_open', 'true', true)`)
 			run(`set local role ` + RequestRole)
-			if _, err := tx.Exec(ctx, `
+			run(`
 				insert into events (issue_key, seq, type, actor, payload, notify)
 				select key, 1, $2::text, created_by,
 					jsonb_build_object('project', project_key, 'title', title, 'changed', $3::jsonb, 'priority', 2, 'resolved_priority', 2), false
-				from issues where key = $1`, cause.issue, cause.kind, cause.changed); err != nil {
-				t.Fatalf("write the cause as %s: %v", RequestRole, err)
-			}
+				from issues where key = $1`, cause.issue, cause.kind, cause.changed)
 			run(`reset role`)
 			run(`set constraints events_controller_feed immediate`)
 			var feeds int

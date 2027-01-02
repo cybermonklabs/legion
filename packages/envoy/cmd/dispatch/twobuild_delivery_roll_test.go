@@ -52,6 +52,7 @@ const (
 	rollToldSession     = "roll-told"
 
 	rollBesides = 12
+	rollRetries = 6
 
 	rollWriteWithin = 3 * time.Second
 	rollWaitWithin  = 20 * time.Second
@@ -411,6 +412,7 @@ type rollLoad struct {
 	mu      sync.Mutex
 	posts   []rollPost
 	asked   []rollPost
+	retried []rollPost
 	routes  []string
 	answers map[string]int
 	besides map[string]int
@@ -515,7 +517,10 @@ func (l *rollLoad) wrote(post rollPost) {
 	switch {
 	case post.reason == model.RecipientReasonRoute:
 		l.routes = append(l.routes, post.id)
-	case post.target != "" && !post.onNoIssue:
+	case post.target == "" || post.onNoIssue:
+	case len(l.posts)%rollRetries == 0:
+		l.retried = append(l.retried, post)
+	default:
 		l.asked = append(l.asked, post)
 	}
 }
@@ -621,7 +626,7 @@ func (l *rollLoad) broadcast(process *dispatchProcess, build string) {
 }
 
 func (l *rollLoad) retryOne(process *dispatchProcess, build string) {
-	asked, found := l.takeAsked()
+	asked, found := l.takeStored(&l.retried)
 	if !found {
 		return
 	}
@@ -661,22 +666,22 @@ func (l *rollLoad) changeOne(process *dispatchProcess, build string) {
 	l.wroteBeside("changes", build)
 }
 
-func (l *rollLoad) takeAsked() (asked rollPost, found bool) {
+func (l *rollLoad) takeStored(from *[]rollPost) (taken rollPost, found bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	at := slices.IndexFunc(l.asked, func(post rollPost) bool {
+	at := slices.IndexFunc(*from, func(post rollPost) bool {
 		return post.recipient != rollHeldSession && len(l.listener.storedOf(post.id)) != 0
 	})
 	if at < 0 {
 		return rollPost{}, false
 	}
-	asked = l.asked[at]
-	l.asked = slices.Delete(l.asked, at, at+1)
-	return asked, true
+	taken = (*from)[at]
+	*from = slices.Delete(*from, at, at+1)
+	return taken, true
 }
 
 func (l *rollLoad) answerOne(process *dispatchProcess, build string, repeat bool) {
-	asked, found := l.takeAsked()
+	asked, found := l.takeStored(&l.asked)
 	if !found {
 		return
 	}

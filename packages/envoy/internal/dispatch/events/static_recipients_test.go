@@ -163,15 +163,12 @@ func TestTheFeedThatTheDatabaseWritesIsRecordedAsTheBrokerRecordsOne(t *testing.
 func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name     string
-		broker   *Broker
-		queue    func(*OwnerAppender, []model.Event, func(model.Event)) error
-		recorded bool
-		inserts  int
+		name    string
+		queue   func(*OwnerAppender, []model.Event, func(model.Event)) error
+		inserts int
 	}{
-		{name: "one at a time, recipients recorded", broker: NewBroker(), queue: queueEach, recorded: true, inserts: 10},
-		{name: "in runs, recipients recorded", broker: NewBroker(), queue: (*OwnerAppender).QueueRun, recorded: true, inserts: 7},
-		{name: "in runs, recipients not recorded", broker: NewBroker().LeaveRecipients(), queue: (*OwnerAppender).QueueRun, inserts: 3},
+		{name: "one at a time", queue: queueEach, inserts: 10},
+		{name: "in runs", queue: (*OwnerAppender).QueueRun, inserts: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -212,7 +209,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 			since := log.mark()
 			var appended []model.Event
 			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-				return test.queue(test.broker.OwnerAppends(batch), planned, func(event model.Event) { appended = append(appended, event) })
+				return test.queue(NewBroker().OwnerAppends(batch), planned, func(event model.Event) { appended = append(appended, event) })
 			}); err != nil {
 				t.Fatalf("append the events: %v", err)
 			}
@@ -249,7 +246,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 						index, event.Type, stated, atCreation, published, queued, complete, !complete)
 				}
 				var want []staticIntent
-				if test.recorded && event.IssueKey != nil && event.Type == "comment.created" {
+				if event.IssueKey != nil && event.Type == "comment.created" {
 					want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
 				}
 				when := "for event " + strconv.Itoa(index) + " (" + event.Type + ")"
