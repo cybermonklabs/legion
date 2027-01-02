@@ -85,11 +85,12 @@ function holdsLineBreak({ type, value, children }: MarkdownNode): boolean {
   return children?.some(holdsLineBreak) === true;
 }
 
-function opensWithWords(block: MarkdownNode): boolean {
+function opensWithWords(block: MarkdownNode, above: "words" | "table"): boolean {
   if (block.type === "table") return true;
   if (block.type === "heading") return Number(block.depth) < 3 && holdsLineBreak(block);
   const html = htmlIn(block);
-  return block.type === "paragraph" && !(html && kindsRead(`w\n${html}`).length > 1);
+  if (html === undefined) return block.type === "paragraph";
+  return !kindsRead(above === "table" ? html : `w\n${html}`).includes("html");
 }
 
 function writeWithoutBlankLines(container: MarkdownNode): void {
@@ -226,7 +227,7 @@ function runsOnFrom(above: MarkdownNode, below: MarkdownNode, container: Markdow
   if (above.type === "blockquote" && below.type === "blockquote") return true;
   const open = leftOpen(above, container);
   if (open === "html") return true;
-  if (open === "table") return opensWithWords(below);
+  if (open === "table") return opensWithWords(below, open);
   if (open === "words") return false;
   let last: MarkdownNode | undefined = above;
   let around = container;
@@ -235,7 +236,8 @@ function runsOnFrom(above: MarkdownNode, below: MarkdownNode, container: Markdow
     last = last.children?.at(-1);
   }
   const inside = leftOpen(last, around);
-  return inside === "table" ? below.type === "table" : inside === "words" && opensWithWords(below);
+  if (inside === "table") return below.type === "table";
+  return inside === "words" && opensWithWords(below, inside);
 }
 
 function keepsBlankLineBelow(
@@ -264,7 +266,7 @@ const tightBlocksJoin: Join = (left, right, parent, state) => {
   if (runsOnFrom(above, below, container)) return 1;
   const ended = above.type === "paragraph" && leftOpen(above, container) === "nothing";
   if (ended && !isEmptyParagraph(above)) return 0;
-  if (below.type === "paragraph" && !opensWithWords(below)) return 0;
+  if (below.type === "paragraph" && !opensWithWords(below, "words")) return 0;
 };
 
 const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>

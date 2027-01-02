@@ -125,8 +125,9 @@ staysApartOnceItsItemIsTight(
     ["| a |\n  | - |", "| b |\n  | - |"],
     ["> | a |\n  > | - |", "| b |\n  | - |"],
     ["* a\n    | b |\n    | - |", "| c |\n  | - |"],
-    ["> a", "b\\\n  c\n  =="],
-    ["* a", "b\\\n  c\n  =="],
+    ["> a", "b\\\n  c\n  ="],
+    ["* a", "b\\\n  c\n  ="],
+    ["| a |\n  | - |", "<br> b"],
     ["<div>\n  </div>", "# b"],
     ["<br>", "> b"],
   ].map(([first, second]): Row => {
@@ -176,6 +177,11 @@ readsBackAsWritten("an item without blank lines writes none between the blocks i
   [
     `- a\n  :::callout${note}\n  > b\n  <!-- c -->\n  d\n  :::`,
     `* a\n  :::callout${note}\n  > b\n  <!-- c -->\n  d\n  :::\n`,
+  ],
+  ["- a\n  | b |\n  | - |\n  <br>", "* a\n  | b |\n  | - |\n  <br>\n"],
+  [
+    `- a\n  :::callout${note}\n  | b |\n  | - |\n  <br>\n  :::`,
+    `* a\n  :::callout${note}\n  | b |\n  | - |\n  <br>\n  :::\n`,
   ],
 ]);
 
