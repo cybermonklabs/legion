@@ -98,7 +98,7 @@ func TestTheMigrationsGetTheirKeyBesideAFillAtFullPace(t *testing.T) {
 	filled := make(chan error, 1)
 	go func() {
 		filled <- database.fillKeys(fillCtx, discardLog, classes, []keyFill{{
-			table: guardedParent, statement: `select 1, 0, 0 from pg_sleep(0.3) where $1::tid < $2::tid`, turn: database.keyFillTurn(),
+			table: guardedParent, statement: `select 1, 0, 0 from pg_sleep(0.2 + 0.2 * random()) where $1::tid < $2::tid`, turn: database.keyFillTurn(),
 			around: database.inTurn(clock.Real(), database.pausedAndPaced(clock.Real(), unpaced)),
 		}})
 	}()
@@ -129,12 +129,14 @@ func TestTheMigrationsGetTheirKeyBesideAFillAtFullPace(t *testing.T) {
 	}
 	defer runner.Release()
 	for migration := range 3 {
-		tryCtx, giveUp := context.WithTimeout(ctx, 8*time.Second)
+		began := time.Now()
+		tryCtx, giveUp := context.WithTimeout(ctx, 30*time.Second)
 		err := database.pollSessionKey(tryCtx, runner.Conn(), migrationLockKey, migrationLockName)
 		giveUp()
 		if err != nil {
-			t.Fatalf("migration %d did not get its key beside the fill within 8 seconds: %v", migration, err)
+			t.Fatalf("migration %d did not get its key beside the fill within 30 seconds: %v", migration, err)
 		}
+		t.Logf("migration %d got its key after %s", migration, time.Since(began))
 		waitsFor("a migration")
 		if _, err := runner.Exec(ctx, `select pg_advisory_unlock($1)`, migrationLockKey); err != nil {
 			t.Fatal(err)

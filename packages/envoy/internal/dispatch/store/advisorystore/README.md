@@ -165,6 +165,7 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf`).
 The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, and the tries of `issue-rank` that a create and a board move make (`Granted`, below).
+The lift of each of these waits, those that go through `store` included, also sets a `client_connection_check_interval` of 1 s where none is in force, for the wait alone (`LiftDefaultStatementTimeout`), so a wait whose client is gone and whose cancel is lost ends within a second of the close and gives back the locks its transaction took.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 

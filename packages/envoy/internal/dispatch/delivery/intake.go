@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/githubauthorityevents"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -238,8 +239,8 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, envelope *contr
 	} else {
 		switch kind {
 		case "review", "merge_group", "workflow":
-		case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-			contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+		case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
+			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
 			return failures
 		default:

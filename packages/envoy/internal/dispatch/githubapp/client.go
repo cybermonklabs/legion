@@ -62,6 +62,9 @@ var (
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App cannot read the repository"))
+	// ErrNoRepositoryID is an answer on a repository that leaves out its id, so it confirms no
+	// repository. It is an ErrRepositoryUnreadable that says nothing of who asked.
+	ErrNoRepositoryID = fmt.Errorf("%w: GitHub answered no id", ErrRepositoryUnreadable)
 )
 
 const (

@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var natsSettings = declareSettingGroup(settingGroup{
@@ -84,7 +84,7 @@ var natsSettings = declareSettingGroup(settingGroup{
 
 const (
 	machineIDSetting     = "ENVOY_MACHINE_ID"
-	roleDeliverySetting  = envconf.RoleDeliverySetting
-	roleDeliveryListener = envconf.RoleDeliveryListener
-	roleDeliveryService  = envconf.RoleDeliveryService
+	roleDeliverySetting  = roleresolution.RoleDeliverySetting
+	roleDeliveryListener = roleresolution.RoleDeliveryListener
+	roleDeliveryService  = roleresolution.RoleDeliveryService
 )

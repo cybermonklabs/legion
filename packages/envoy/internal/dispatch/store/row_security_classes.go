@@ -500,7 +500,6 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_window_slots":               {Class: RowSecurityNone, Surface: "content"},
 	"server_process_search_upkeep":             {Class: RowSecurityNone, Surface: "content"},
 	"event_horizon":                            {Class: RowSecurityNone, Surface: "content"},
-	"event_delivery_rollout":                   {Class: RowSecurityNone, Surface: "content"},
 	"file_text_backlog_turn":                   {Class: RowSecurityNone},
 	"github_connections":                       {Class: RowSecurityNone},
 	"github_pending_links":                     {Class: RowSecurityNone},
