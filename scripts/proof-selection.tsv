@@ -6,6 +6,7 @@ TestAReviewPassWaitsForQueuedCIOKBeforeOwnerAcceptanceLive	bazel	//packages/daem
 TestAReviewPassWithOnlyMergeChecksLeftStartsOwnerAcceptanceLive	bazel	//packages/daemon/internal/daemon:composed_review_pass_merge_only_joined_test
 TestARoleWritesEveryKindWithItsOwnToken	bazel	//scripts:dispatch_broker_role_test
 TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession	bazel	//scripts:dispatch_broker_tmux_pane_test
+TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey	missing	scripts/e2e/two-releases-earlier-refusals.sh runs the test of this name from the internal/api test build of the earlier release a6bfe1c402ae, not from this checkout
 TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	bazel	//scripts:parent_waits_held_boot_test
 TestBlockerCutoverWaitsForDoneThenForAProtectedDelivery	bazel	//packages/daemon/internal/daemon:composed_blocker_cutover_story_test
 TestBrokerDaemonPublishesProjectController	bazel	//scripts:dispatch_broker_controller_test
@@ -98,6 +99,8 @@ TestRHRReadOfTheSetNeedsItsHoldersList	unrun	a check of a helper of TestRoleHold
 TestRHRReadyQueuedNeedsTheQueueInsideTheReady	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestRHRTwoReadsMatchOnEachField	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestRHRWaitEndsAtItsBound	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestRegisterPlanTakesAPlanAndRefusesWithReasons	missing	scripts/e2e/two-releases-earlier-refusals.sh runs the test of this name from the internal/api test build of the earlier release a6bfe1c402ae, not from this checkout
+TestRegisterPlanTakesARoleARepositorysFileDefines	missing	scripts/e2e/two-releases-earlier-refusals.sh runs the test of this name from the internal/api test build of the earlier release a6bfe1c402ae, not from this checkout
 TestRetainedReassessmentFromTheReleasedPlanWriter	unrun	it needs a released plan writer's driver in LEGION_E2E_REASSESSMENT_WRITER_DRIVER, which no script sets
 TestRoleClaimSurvivesLostAnswers	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestScriptedStandinIdentifiesOnlyIssuedSystemContexts	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
@@ -118,4 +121,11 @@ TestTheLocalRuntimeGivesAnAgentItsStopGrace	bazel	//packages/daemon/internal/dae
 TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestTheRoleHolderProofReadsTheHeadsRequestLine	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestTheStartupRecoveryOfThreeHundredFiftyThousandClosedIssuesLive	bazel	//packages/daemon/internal/daemon:repository_recovery_at_scale_live_test
+TestTwoReleasesLive/a	bazel	//scripts:two_releases_a_test
+TestTwoReleasesLive/b	bazel	//scripts:two_releases_b_test
+TestTwoReleasesLive/events	bazel	//scripts:two_releases_events_test
+TestTwoReleasesLive/imported	bazel	//scripts:two_releases_imported_test
+TestTwoReleasesLive/imported-steps	bazel	//scripts:two_releases_imported_steps_test
+TestTwoReleasesLive/roles	bazel	//scripts:two_releases_roles_test
+TestTwoReleasesLive/routes	bazel	//scripts:two_releases_routes_test
 TestV34LegacyHandoffWorksAgainstNewDispatchLive	unrun	scripts/e2e/docs/handoff-report-v34.md names its entry script, handoff-report-v34.sh, which the tree does not hold

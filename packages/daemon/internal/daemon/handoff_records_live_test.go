@@ -1147,15 +1147,15 @@ func sameAcceptedHandoff(got, want report.Receipt) bool {
 	return sameHandoffReceipt(got, want) && got.Status == want.Status && got.Reason == want.Reason
 }
 
-func (r *handoffRecordsLive) importPlanner(c *handoffClaimant) store.SavedTaskLaunch {
+func (r *handoffRecordsLive) importPlanner(c *handoffClaimant, kept ...func(store.LegacyTaskRun) store.LegacyTaskPhaseReport) store.SavedTaskLaunch {
 	plan := dispatch.WorkflowTask{ID: "plan", Role: "planner", Agent: "planner", Type: "planning",
 		Merges: new(false), Needs: []string{}}
 	work := dispatch.WorkflowTask{ID: "work", Role: "implementer", Agent: "implementer", Type: "implementation",
 		Merges: new(false), Needs: []string{"plan"}}
-	return r.importHandoffWorker(c, plan, work)
+	return r.importHandoffWorker(c, plan, work, kept...)
 }
 
-func (r *handoffRecordsLive) importHandoffWorker(c *handoffClaimant, current, next dispatch.WorkflowTask) store.SavedTaskLaunch {
+func (r *handoffRecordsLive) importHandoffWorker(c *handoffClaimant, current, next dispatch.WorkflowTask, kept ...func(store.LegacyTaskRun) store.LegacyTaskPhaseReport) store.SavedTaskLaunch {
 	t := r.t
 	t.Helper()
 	ctx := t.Context()
@@ -1192,6 +1192,9 @@ func (r *handoffRecordsLive) importHandoffWorker(c *handoffClaimant, current, ne
 		Claims: []store.LegacyTaskClaim{worker},
 		Tasks:  []store.LegacyTaskState{task},
 	}}
+	for _, keep := range kept {
+		source.Phases = append(source.Phases, keep(run))
+	}
 	source.Issue.Repo, source.Issue.GitHubRepo = liveRepo, liveRepo
 	captured, err := json.Marshal(source)
 	if err != nil {

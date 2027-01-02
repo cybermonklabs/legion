@@ -83,6 +83,45 @@ func TestEnvoyModuleRejectsUnrelatedCheckout(t *testing.T) {
 	}
 }
 
+func TestBazelBinaryTakesOnlyBazelsOwnTrees(t *testing.T) {
+	t.Parallel()
+	runfiles, tmp, elsewhere := t.TempDir(), t.TempDir(), t.TempDir()
+	writeModuleFixture(t, runfiles, "packages/envoy/cmd/dispatch/dispatch", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(runfiles, "packages/envoy/cmd/dispatch/dispatch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, root string
+		taken      bool
+	}{
+		{"no checkout", "", true},
+		{"the runfiles", filepath.Join(runfiles, "_main"), true},
+		{"a copy under TEST_TMPDIR", filepath.Join(tmp, "checkout"), true},
+		{"a checkout outside both", elsewhere, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"LEGION_TEST_BUILD_BAZEL":    "1",
+				"TEST_SRCDIR":                runfiles,
+				"TEST_TMPDIR":                tmp,
+				"LEGION_TEST_BUILD_DISPATCH": "packages/envoy/cmd/dispatch/dispatch",
+				RootEnv:                      c.root,
+			}
+			binary, bazel, err := bazelBinary(dispatchCommand, func(key string) string { return env[key] })
+			if !bazel {
+				t.Fatal("bazelBinary did not act under LEGION_TEST_BUILD_BAZEL")
+			}
+			if c.taken && (err != nil || binary != filepath.Join(runfiles, "packages/envoy/cmd/dispatch/dispatch")) {
+				t.Fatalf("bazelBinary with %s = %q, %v; want the runfile", RootEnv, binary, err)
+			}
+			if !c.taken && err == nil {
+				t.Fatalf("bazelBinary with %s %s took %s; want a refusal", RootEnv, c.root, binary)
+			}
+		})
+	}
+}
+
 func writeModuleFixture(t *testing.T, root, relative, body string) {
 	t.Helper()
 	path := filepath.Join(root, filepath.FromSlash(relative))

@@ -1,0 +1,92 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const twoReleasesEarlierServed = "two-releases earlier server: "
+
+type twoReleasesEarlierBlock struct {
+	ID         string            `json:"id"`
+	Type       string            `json:"type"`
+	Attributes map[string]string `json:"attributes"`
+	Text       string            `json:"text"`
+}
+
+type twoReleasesEarlierFixture struct {
+	Name   string                    `json:"name"`
+	Blocks []twoReleasesEarlierBlock `json:"blocks"`
+}
+
+type twoReleasesEarlierClaim struct {
+	Fixture  string `json:"fixture"`
+	Issue    string `json:"issue"`
+	Artifact string `json:"artifact"`
+	Token    string `json:"token"`
+	Session  string `json:"session"`
+	Secret   string `json:"secret"`
+	Tree     string `json:"tree"`
+}
+
+func TestTwoReleasesEarlierServer(t *testing.T) {
+	raw := os.Getenv("TWO_RELEASES_EARLIER_FIXTURES")
+	if raw == "" {
+		t.Skip("TWO_RELEASES_EARLIER_FIXTURES names no plan fixture to serve")
+	}
+	var fixtures []twoReleasesEarlierFixture
+	if err := json.Unmarshal([]byte(raw), &fixtures); err != nil || len(fixtures) == 0 {
+		t.Fatalf("TWO_RELEASES_EARLIER_FIXTURES holds no plan fixture (%v): %q", err, raw)
+	}
+	models := strings.Fields(os.Getenv("TWO_RELEASES_EARLIER_MODELS"))
+	h := newHarness(t)
+	statuses := &statusRecorder{t: t, issues: map[string]dispatch.Issue{}, documents: map[string]string{},
+		approvals: map[string]dispatch.Approval{}, plans: map[string]dispatch.DocumentVersion{}}
+	claims := make([]twoReleasesEarlierClaim, len(fixtures))
+	for i, fixture := range fixtures {
+		issue := fmt.Sprintf("LEGION-%d", 700+i)
+		artifact := fmt.Sprintf("7e1f0c3e-2b7d-4e5a-9c81-%012d", i+1)
+		seedIssueAt(t, h, issue, phase.Admitted)
+		statuses.issues[issue] = dispatch.Issue{Key: issue, LastSeq: 7}
+		statuses.documents[artifact] = issue
+		statuses.approvals[artifact] = dispatch.Approval{State: "none", LatestVersion: 1}
+		blocks := make([]dispatch.DocumentBlock, len(fixture.Blocks))
+		for j, block := range fixture.Blocks {
+			blocks[j] = dispatch.DocumentBlock{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		}
+		statuses.givePlan(artifact, 1, blocks...)
+		claims[i] = twoReleasesEarlierClaim{Fixture: fixture.Name, Issue: issue, Artifact: artifact}
+	}
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles(), Models: models, ModelsShown: models}
+	h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+		DispatchProject: testDispatchProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+		Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{&factRecorder{}}, Dispatch: statuses,
+		Deployment: deployment}).Handler
+	for i := range claims {
+		architect := newLiveClaim(t, h, claims[i].Issue, claim.RoleArchitect)
+		claims[i].Token, claims[i].Session, claims[i].Secret, claims[i].Tree = string(architect.token), architect.session, architect.secret, architect.tree
+	}
+	server := httptest.NewServer(h.handler)
+	t.Cleanup(server.Close)
+	served, err := json.Marshal(map[string]any{"url": server.URL, "contract": DaemonAPIVersion(), "models": models, "claims": claims})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println(twoReleasesEarlierServed + string(served))
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatalf("read standard input until it closes: %v", err)
+	}
+}
