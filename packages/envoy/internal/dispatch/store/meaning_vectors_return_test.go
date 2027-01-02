@@ -632,6 +632,15 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			_, err := back.run(ctx, db, 2, time.Now().Add(time.Hour))
 			ended <- err
 		}()
+		err = testwait.Receive(t, "the attach to time out while the writer still holds its lock", ended)
+		if !errors.Is(err, errMeaningVectorPartitionsBusy) {
+			t.Fatalf("the control kept the writer open: attach answered %v, want the busy result", err)
+		}
+		if pid, queued := p.waitingForWithContext(t, ctx, int(BackendPID(writer))); pid != 0 || queued {
+			t.Fatalf("the finished attach still waits on the writer: pid %d, queued %t", pid, queued)
+		}
+		ended <- err
+		t.Logf("attach-wait control: worker returned %v and the writer is still open", err)
 		testwait.UntilBeforeAnswer(t, "the attach to wait for the writer", "the attach worker", ended, func() (int, bool) {
 			return p.waitingForWithContext(t, reading, int(BackendPID(writer)))
 		})
