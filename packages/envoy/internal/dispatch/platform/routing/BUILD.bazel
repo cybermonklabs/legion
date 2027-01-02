@@ -29,6 +29,7 @@ go_library(
         "operation.go",
         "operation_diff.go",
         "optional_testhooks.go",
+        "page_testhooks.go",
         "parameters.go",
         "path_form.go",
         "patterns.go",
