@@ -106,13 +106,12 @@ func TestProjectReleaseWaitsWithNoBoundWhileAStartedAgentHasAnUnfinishedTask(t *
 			tc.end(t, m, ends, row)
 			result, _ := rel.finished(t)
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-"+strings.ToLower(issue))
-			if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-				t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
+			if line.Outcome != api.ReleaseDeleted {
+				t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{issue}) {
 				t.Errorf("the release deleted the pods of %v, want %s's", deleted, issue)
 			}
-			rel.readNoWorkspace(t)
 		})
 	}
 }
@@ -132,8 +131,8 @@ func TestProjectReleaseTakesThePodOfAnIdleAgentWhoseReportDispatchTook(t *testin
 			at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 	}
 	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-"+strings.ToLower(issue))
-	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-		t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
+	if line.Outcome != api.ReleaseDeleted {
+		t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
 	}
 	if deleted := rel.deleted(); !slices.Equal(deleted, []string{issue}) {
 		t.Errorf("the release deleted the pods of %v, want %s's", deleted, issue)

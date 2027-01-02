@@ -70,9 +70,11 @@ type ResultWrite struct {
 }
 
 type IssueCheckResults struct {
-	Checks                 []displaymodel.CheckBlock `json:"checks"`
-	Issue                  string                    `json:"issue"`
-	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                      []displaymodel.CheckBlock `json:"checks"`
+	Issue                       string                    `json:"issue"`
+	VerificationArtifactID      string                    `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int                       `json:"approved_verification_version,omitempty"`
+	LiveVerificationVersion     int                       `json:"live_verification_version,omitempty"`
 }
 
 type ResultsView struct {
@@ -82,6 +84,7 @@ type ResultsView struct {
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
+	ApprovedOnly   bool   `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
@@ -124,13 +127,20 @@ func (s *Server) DiscoverIssueChecks(
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
+	case view.ApprovedOnly:
+		checks, body.ApprovedVerificationVersion, body.LiveVerificationVersion, err =
+			readApprovedVerificationChecks(ctx, s.Deps.Store.Pool, artifact, trees)
+	default:
+		checks, body.ApprovedVerificationVersion, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
+	}
+	if view.ApprovedOnly && len(checks) == 0 {
+		return body, nil, nil
 	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
 	if narrowed {

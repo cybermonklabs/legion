@@ -11,8 +11,8 @@ import (
 func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	const check = "E19"
-	answers := idleRigPlan{TakeTurn: true}
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": answers, "ended": answers}, "background", "ended")
+	quiet := idleRigPlan{TakeTurn: true}
+	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": quiet, "ended": quiet}, "background", "ended")
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
 
@@ -24,15 +24,15 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 		// A task with no report holds its pod with no bound; this test is about the reports of background work.
 		rig.reportTask(issue)
 	}
-	subagent := answers
+	subagent := quiet
 	subagent.Background = []string{"subagent"}
-	job := answers
+	job := quiet
 	job.Background = []string{"async-job"}
 	rig.agents.setPlan(background.key, string(background.role), subagent)
 	rig.agents.setPlan(ended.key, string(ended.role), job)
 	rig.awaitReported(rig.token(background), "subagent")
 	rig.awaitReported(rig.token(ended), "async-job")
-	rig.agents.setPlan(ended.key, string(ended.role), answers)
+	rig.agents.setPlan(ended.key, string(ended.role), quiet)
 	rig.awaitReported(rig.token(ended), "")
 	t.Logf("%s: %s's %s reports a running subagent; %s's %s reported an async job, then that nothing runs",
 		check, background.pod, background.role, ended.pod, ended.role)
@@ -42,8 +42,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 		t.Fatalf("the dry run exited %d with %+v (stderr %q), want 0 and a dry run", ran.code, dry, ran.stderr)
 	}
 	for _, issue := range []idleRigIssue{background, ended} {
-		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("the dry run's line of %s is %s, want deleted with nobody asked", issue.pod, lineJSON(line))
+		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted {
+			t.Errorf("the dry run's line of %s is %s, want deleted", issue.pod, lineJSON(line))
 		}
 	}
 
@@ -122,7 +122,7 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 		t.Logf("%s: %s stood %s after the release held it, its role still reporting a running subagent", check, background.pod,
 			time.Since(held).Round(time.Millisecond))
 
-		rig.agents.setPlan(background.key, string(background.role), answers)
+		rig.agents.setPlan(background.key, string(background.role), quiet)
 		reportEnded = time.Now()
 		rig.awaitReported(rig.token(background), "")
 		reported := time.Now()
@@ -144,8 +144,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 				deleted.UTC().Format(time.RFC3339Nano), release.BoundAt.UTC().Format(time.RFC3339Nano))
 		}
 		line := releaseLine(t, release, background.pod)
-		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted with nobody asked", background.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted {
+			t.Errorf("%s's line is %s, want deleted", background.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(background.key, background.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", background.pod, background.role, len(asks))
@@ -155,8 +155,8 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 	t.Run("a report that has ended holds nothing", func(t *testing.T) {
 		release := finish(t)
 		line := releaseLine(t, release, ended.pod)
-		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted with no role asked", ended.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted {
+			t.Errorf("%s's line is %s, want deleted", ended.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(ended.key, ended.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", ended.pod, ended.role, len(asks))
@@ -171,7 +171,7 @@ func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
 			t.Fatalf("%s's Sandbox was seen gone at %s, but the first subtest stopped before %s's subagent ended, so nothing shows the release held %s meanwhile",
 				ended.pod, endedGone.UTC().Format(time.RFC3339Nano), background.pod, background.pod)
 		case !endedGone.Before(reportEnded):
-			t.Fatalf("%s's Sandbox was seen gone at %s, want it gone at once after its last read, while %s was still held by its report (until %s)",
+			t.Fatalf("%s's Sandbox was seen gone at %s, want it gone at once while %s was still held by its report (until %s)",
 				ended.pod, endedGone.UTC().Format(time.RFC3339Nano), background.pod, reportEnded.UTC().Format(time.RFC3339Nano))
 		}
 		t.Logf("%s: the release deleted %s %s after the release started, %s before %s's subagent ended",

@@ -19,6 +19,7 @@ var forwarded = []struct {
 	{[]string{"start"}, "run the Legion daemon from legion.yaml in the foreground"},
 	{[]string{"config", "check"}, "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"},
 	{[]string{"controller", "start"}, clicmd.ControllerStartShort},
+	{[]string{"controller", "prompt"}, clicmd.ControllerPromptShort},
 	{[]string{"probe-boot"}, clicmd.ProbeBootShort},
 }
 
@@ -47,6 +48,10 @@ func addDaemonForwards(root *cobra.Command) {
 			}
 		}
 		cmd := &cobra.Command{Use: forward.words[len(forward.words)-1], Short: forward.short, DisableFlagParsing: true}
+		if slices.Equal(forward.words, []string{"controller", "prompt"}) {
+			cmd.Long = clicmd.ControllerPromptLong
+			clicmd.ControllerPromptFlags(cmd)
+		}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			signal.Reset(os.Interrupt, syscall.SIGTERM)
 			if status, ok := signalled(cmd.Context()); ok {

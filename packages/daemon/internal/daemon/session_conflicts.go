@@ -82,7 +82,7 @@ func (s *supervision) failSessionConflicts(ctx context.Context) error {
 			failed[token] = true
 			failing, endFailing := s.plan.claimCall(ctx, failConflictCall(token))
 			err := m.Handle(failing, supervise.SessionConflict{
-				Claim: token, Reason: fmt.Sprintf("session name not its own: %s %s", c.Hold.Kind, c.Hold.Name),
+				Claim: token, Reason: fmt.Sprintf("%s: %s %s", supervise.SessionNotItsOwn, c.Hold.Kind, c.Hold.Name),
 			})
 			ended := failing.Err()
 			endFailing()

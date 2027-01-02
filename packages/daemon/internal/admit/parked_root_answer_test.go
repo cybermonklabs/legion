@@ -58,9 +58,9 @@ func lastOutboxRow(t *testing.T, pool *pgxpool.Pool) int64 {
 
 // A person stops a running root by moving it to Backlog or Icebox and then answers an ask that is
 // open on it. The answer writes no status, starts no session and queues nothing for any agent of
-// the tree. The daemon keeps it, and the person's own move to todo starts the root's architect with
-// a task that names that answer.
-func TestAnAnswerOnAStoppedRootIsKeptForTheArchitectThePersonsTodoStarts(t *testing.T) {
+// the tree. The daemon keeps no copy of it: Dispatch keeps it for the root's next architect, and the
+// person's own move to todo starts that architect with a task that sends it to Dispatch.
+func TestAnAnswerOnAStoppedRootLeavesNoCopyForTheArchitectThePersonsTodoStarts(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		t.Run(status, func(t *testing.T) {
@@ -97,8 +97,8 @@ func TestAnAnswerOnAStoppedRootIsKeptForTheArchitectThePersonsTodoStarts(t *test
 			}
 			inTx(t, rig.pool, func(tx pgx.Tx) {
 				kept, err := record.NewStore().ParkedDecisions(ctx, tx, ownerRoot)
-				if err != nil || len(kept) != 1 || kept[0].Ref != ref || kept[0].Decision != record.DecisionAskAnswered {
-					t.Fatalf("decisions kept for %s after the answer = %+v, %v; want the answer %s", ownerRoot, kept, err, ref)
+				if err != nil || len(kept) != 0 {
+					t.Fatalf("decisions kept for %s after the answer = %+v, %v; want none: Dispatch keeps the answer %s", ownerRoot, kept, err, ref)
 				}
 			})
 
@@ -115,10 +115,10 @@ func TestAnAnswerOnAStoppedRootIsKeptForTheArchitectThePersonsTodoStarts(t *test
 					starts = append(starts, start)
 				}
 			}
-			told := ref + " (ask-answered by user:alice)"
-			if len(starts) != 1 || !strings.Contains(starts[0].Task, told) || starts[0].Kept == nil ||
-				len(starts[0].Kept.Decisions) != 1 || starts[0].Kept.Decisions[0].Ref != ref {
-				t.Fatalf("the architect starts the person's todo queued for %s = %+v; want one whose task names %q and keeps that answer", ownerRoot, starts, told)
+			if len(starts) != 1 || strings.Contains(starts[0].Task, ref) || starts[0].Kept != nil && len(starts[0].Kept.Decisions) != 0 ||
+				!strings.Contains(starts[0].Task, "Read the tree's questions, answers and approvals in Dispatch before continuing.") {
+				t.Fatalf("the architect starts the person's todo queued for %s = %+v; want one that names no copy of %s and sends its architect to Dispatch",
+					ownerRoot, starts, ref)
 			}
 		})
 	}

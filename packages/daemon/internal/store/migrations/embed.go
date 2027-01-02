@@ -45,6 +45,13 @@ const RetainedTaskHistory = 20261228153504
 
 const MergeHeadConfirmation = 20261228153506
 
+const GitHubReadRowsRemoved = 20261228153512
+
+const (
+	MergeReadUpgradeCaptureSource = "merge-read-upgrade-capture"
+	MergeReadUpgradeCaptured      = "complete"
+)
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

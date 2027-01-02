@@ -255,8 +255,9 @@ func TestPauseRoutes(t *testing.T) {
 		h.clock.advance(5 * time.Minute)
 		var resumed ProjectResumeResponse
 		decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
-		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
-			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
+		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator ||
+			resumed.Pause.EndedAt == nil || !resumed.Pause.EndedAt.Equal(pauseStartsAt.Add(5*time.Minute)) {
+			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator five minutes later", resumed.Pause, began.ID)
 		}
 
 		if notices := h.controllerNotices(); notices != 0 {

@@ -258,17 +258,24 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 			t.Fatalf("pod hold = %t, err %v, want %t", held, err, want)
 		}
 	}
+	findTold := func(want bool) {
+		t.Helper()
+		var told bool
+		if err := st.Pool().QueryRow(r.ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			record.PodTroubleToldSource, r.issue).Scan(&told); err != nil || told != want {
+			t.Fatalf("pod trouble told = %t, err %v, want %t", told, err, want)
+		}
+		if got := controllerNoticesOf(t, st.Pool(), r.issue); got != 0 {
+			t.Fatalf("the freezes queued %d controller notices, want none: the root's own pod goes to the daemon's log alone", got)
+		}
+	}
 	fail(1)
 	fail(2)
 	findHold(false)
-	if got := controllerNoticesOf(t, st.Pool(), r.issue); got != 0 {
-		t.Fatalf("two freezes queued %d controller notices, want none", got)
-	}
+	findTold(false)
 	fail(3)
 	findHold(true)
-	if got := controllerNoticesOf(t, st.Pool(), r.issue); got != 1 {
-		t.Fatalf("three freezes queued %d controller notices, want one", got)
-	}
+	findTold(true)
 	saved := map[claim.Token]supervise.Claim{}
 	for _, l := range first {
 		saved[l.Claim] = claimRow(l.Claim)

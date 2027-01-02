@@ -66,7 +66,6 @@ import {
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
-import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -410,7 +409,6 @@ export default function legionExtension(pi: PiApi): void {
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
     persistedTranscript,
-    pi,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
     repositorySkills: (registration) => {
@@ -568,12 +566,13 @@ export default function legionExtension(pi: PiApi): void {
       exitProcess(1);
     }
     await offerLegionTool();
-    if (session.kind === "phase-worker") {
+    if (session.kind === "phase-worker" || session.kind === "root-architect") {
       const callLimits = stallCallLimits(process.env, logger, process.env.LEGION_ROLE);
       if (callLimits.callBoundMs !== 0) {
         const observer = createStallNoticeObserver({
           now: Date.now,
           limits: callLimits,
+          nativeDeadlineOnly: session.kind === "root-architect",
           isIdle: () => paneClaim() === undefined || paneContext?.isIdle?.() === true,
           tree: async () => stallProcessTree(await readStallProcesses()),
           teller: createStallTeller({
@@ -583,15 +582,26 @@ export default function legionExtension(pi: PiApi): void {
             project: process.env.LEGION_PROJECT,
             readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
             publisher,
+            reportStallRecovery: async (claim, stallRecovery) => {
+              const request = sessionActivityRequest({
+                claim,
+                report: sessionActivity(
+                  asyncJobKinds(paneContext?.getAsyncJobSnapshot?.() ?? null),
+                  phaseReminder.phaseWake()
+                ),
+              });
+              await reportActivityWithin((body, signal) => roleDaemon().activity(body, { signal }), {
+                ...request,
+                stallRecovery,
+              });
+            },
             appendEntry: (customType, data) => pi.appendEntry(customType, data),
             log: logger,
           }),
           log: logger,
         });
         stallNotice = observer;
-        context.setInterval(() => {
-          void observer.sweep();
-        }, STALL_NOTICE_SWEEP_MS);
+        context.setInterval(observer.sweep, STALL_NOTICE_SWEEP_MS);
       }
     }
     if (session.kind === "controller") {
@@ -851,7 +861,6 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
-    clearStartupTurn(context.sessionManager.getSessionId());
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
@@ -870,7 +879,6 @@ export default function legionExtension(pi: PiApi): void {
     pendingChildTrial = undefined;
     claimSession.stop();
     controllerSession.stop();
-    clearStartupTurn(context.sessionManager.getSessionId());
   });
   const goalContext = createGoalContextHook();
 
@@ -1167,8 +1175,7 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.registerCommand("legion-controller-start", {
-    description:
-      "Claim the Legion controller and send its start message as the session's first turn; `legion controller start` passes this command on Oh My Pi's command line",
+    description: "Claim the Legion controller after terminal startup without starting a model turn",
     handler: async (_args, context) => {
       await controllerSession.startCommand(context);
     },

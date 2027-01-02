@@ -81,6 +81,7 @@ export type TestPi = {
       | "session_tree"
       | "session_shutdown"
       | "before_agent_start"
+      | "context"
       | "agent_end"
       | "message_start"
       | "session_stop"
@@ -112,6 +113,18 @@ export type Delivery = {
 
 export type EventHandler = (event: unknown, context: SessionContext) => Promise<unknown>;
 
+function chainTransforms(first: EventHandler, second: EventHandler): EventHandler {
+  return async (event, context) => {
+    const earlier = await first(event, context);
+    if (earlier === null || typeof earlier !== "object") return second(event, context);
+    if ("handled" in earlier && earlier.handled) return earlier;
+    const later = await second({ ...(event as object), ...earlier }, context);
+    if (later === null || typeof later !== "object") return earlier;
+    if ("handled" in later && later.handled) return later;
+    return { ...earlier, ...later };
+  };
+}
+
 export type BranchEntry = {
   readonly type: "custom";
   readonly customType: string;
@@ -133,7 +146,15 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     registerTool: (tool) => tools.push(tool),
     registerCommand: (name, command) => commands.push({ name, ...command }),
     registerMessageRenderer: (customType, renderer) => renderers.set(customType, renderer),
-    on: (event, handler) => handlers.set(event, handler),
+    on: (event, handler) => {
+      const previous = handlers.get(event);
+      handlers.set(
+        event,
+        previous !== undefined && (event === "input" || event === "context")
+          ? chainTransforms(previous, handler)
+          : handler
+      );
+    },
     sendMessage: (message, options) => {
       messages.push(message.content);
       deliveries.push({

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -33,8 +30,6 @@ type commandedController struct {
 	sup     *supervisor
 	records *store.Store
 	revoked []uint64
-	sent    []notify.Message
-	refuse  error
 	opened  chan struct{}
 }
 
@@ -58,15 +53,8 @@ func byCommand(sup *supervisor) {
 
 func (r *commandedController) restart() {
 	r.keeper = newControllerKeeper(context.Background(), r.sup, "legion", time.Minute, quietLogger())
-	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex), sender: dispatch.DaemonSession("LEGION"),
-		revoke: func(generation uint64) { r.revoked = append(r.revoked, generation) },
-		send: func(_ context.Context, m notify.Message) error {
-			if r.refuse != nil {
-				return r.refuse
-			}
-			r.sent = append(r.sent, m)
-			return nil
-		}, opened: r.opened}
+	r.keeper.byCommand = &controllerByCommand{records: r.records, lock: new(sync.Mutex),
+		revoke: func(generation uint64) { r.revoked = append(r.revoked, generation) }, opened: r.opened}
 }
 
 func (r *commandedController) keep() { r.t.Helper(); keepOnce(r.t, r.keeper) }
@@ -80,21 +68,29 @@ func (r *commandedController) record() controller.Record {
 	return record
 }
 
-func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *testing.T) {
+// refusedControllerRecords answers a read of the controller record with the error that refuse
+// returns, and reads the record when refuse returns nil.
+type refusedControllerRecords struct {
+	api.ControllerStore
+	refuse func() error
+}
+
+func (r refusedControllerRecords) Controller(ctx context.Context, project string) (controller.Record, bool, error) {
+	if err := r.refuse(); err != nil {
+		return controller.Record{}, false, err
+	}
+	return r.ControllerStore.Controller(ctx, project)
+}
+
+func TestTheDaemonRecordsAControllerByCommandOnceAndSendsItNoStartMessage(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
 	r.keep()
 	r.keeper.ready(controllerOf(t, r.sup))
 	r.keep()
 
-	token := claim.ControllerToken("legion")
-	want := notify.Message{Target: "ses_controller", SourceSession: dispatch.DaemonSession("LEGION"), Text: ControllerStartMessage,
-		IdempotencyKey: "legion-controller-start/" + string(token) + "/ses_controller/1", LiveOnly: true}
-	if len(r.sent) != 1 || r.sent[0] != want {
-		t.Errorf("two passes of the keeper sent %+v, want one message %+v", r.sent, want)
-	}
 	if pending := controllerOf(t, r.sup).Pending; pending != nil {
-		t.Errorf("the controller has the typed task %+v, want none", pending)
+		t.Errorf("the controller has the typed task %+v, want none: the daemon sends it no start message", pending)
 	}
 	record := r.record()
 	if record.Session != "ses_controller" || record.Generation != 1 || !slices.Equal(r.revoked, []uint64{1}) {
@@ -103,53 +99,51 @@ func TestTheDaemonRecordsAControllerByCommandAndSendsItsStartMessageOnce(t *test
 	}
 }
 
-func TestTheStartMessageOfAControllerByCommandIsTriedAgainUntilItsSessionTakesIt(t *testing.T) {
+func TestTheRecordOfAControllerByCommandIsTriedAgainUntilItIsWritten(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateReady)
-	r.refuse = errors.New("no live session")
+	refused := errors.New("the store is gone")
+	r.keeper.byCommand.records = refusedControllerRecords{ControllerStore: r.records, refuse: func() error { return refused }}
 	var waits []time.Duration
 	for range 8 {
-		r.keep()
+		if err := r.keeper.keep(); !errors.Is(err, refused) {
+			t.Fatalf("a pass of the keeper against a store that refuses the read returned %v, want the refusal", err)
+		}
 		waits = append(waits, r.keeper.byCommand.again)
 	}
 	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}
 	if !slices.Equal(waits, want) {
 		t.Errorf("the tries wait %v, want %v", waits, want)
 	}
-	r.refuse = nil
+	refused = nil
 	r.keep()
-	if len(r.sent) != 1 || r.keeper.byCommand.again != 0 {
-		t.Errorf("once the session is there, the keeper sent %d messages and tries again in %s, want one and no more tries", len(r.sent), r.keeper.byCommand.again)
+	if record := r.record(); record.Session != "ses_controller" || r.keeper.byCommand.again != 0 {
+		t.Errorf("once the store answers, the record names %q and the keeper tries again in %s, want ses_controller and no more tries",
+			record.Session, r.keeper.byCommand.again)
 	}
 }
 
-func TestARestartedDaemonTellsOnlyAControllerThatDidNotBeginToWork(t *testing.T) {
+func TestARestartedDaemonKeepsTheRecordOfItsControllerByCommand(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		state supervise.ClaimState
-		want  int
-	}{{supervise.StateReady, 2}, {supervise.StateWorking, 0}, {supervise.StateIdle, 0}} {
-		t.Run(string(tc.state), func(t *testing.T) {
+	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
-			r := newCommandedController(t, tc.state)
+			r := newCommandedController(t, state)
 			r.keep()
 			r.restart()
 			r.keep()
-			if len(r.sent) != tc.want {
-				t.Fatalf("two daemons sent %d messages to a controller that is %s, want %d", len(r.sent), tc.state, tc.want)
+			if record := r.record(); record.Session != "ses_controller" || record.Generation != 1 || !slices.Equal(r.revoked, []uint64{1}) {
+				t.Errorf("after two daemons the record is %+v with the grants below %v revoked, want the first one of ses_controller kept, written once",
+					record, r.revoked)
 			}
-			if tc.want == 2 && r.sent[0].IdempotencyKey != r.sent[1].IdempotencyKey {
-				t.Errorf("the second daemon's message has the key %q and the first one's %q, want one key, so that the agent gets one",
-					r.sent[1].IdempotencyKey, r.sent[0].IdempotencyKey)
-			}
-			if record := r.record(); record.Session != "ses_controller" || record.Generation != 1 {
-				t.Errorf("the record is %+v, want the first one of ses_controller kept", record)
+			if pending := controllerOf(t, r.sup).Pending; pending != nil {
+				t.Errorf("the controller has the typed task %+v, want none: the daemon sends it no start message", pending)
 			}
 		})
 	}
 }
 
-func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBeforeIt(t *testing.T) {
+func TestAControllerThatStartsAgainInItsConversationIsRecordedAgainAndEndsTheLoginsBeforeIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -160,8 +154,8 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 			session := sessionAged(time.Now(), time.Hour)
 			r := commandedControllerOn(t, supervise.StateIdle, session)
 			r.keep()
-			if record := r.record(); len(r.sent) != 0 || record.Session != session || record.Generation != 1 {
-				t.Fatalf("the daemon found a working controller, sent it %d messages and recorded %+v, want none and its session", len(r.sent), record)
+			if record := r.record(); record.Session != session || record.Generation != 1 {
+				t.Fatalf("the daemon found a working controller and recorded %+v, want its session", record)
 			}
 
 			controllerDies(t, r.sup, false)
@@ -187,9 +181,6 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 			if record := r.record(); record.Session != session || record.Generation != 2 || !slices.Equal(r.revoked, []uint64{1, 2}) {
 				t.Errorf("the record is generation %d of %q with the grants below %v revoked, want generation 2 of %s, written once for each start",
 					record.Generation, record.Session, r.revoked, session)
-			}
-			if len(r.sent) != 1 || !strings.HasSuffix(r.sent[0].IdempotencyKey, "/2") {
-				t.Errorf("the second start was sent %+v, want its one start message", r.sent)
 			}
 		})
 	}
@@ -263,7 +254,7 @@ func TestTheKeeperLeavesTheRecordOfAControllerThatRegistersWhileItWaits(t *testi
 
 func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	t.Parallel()
-	runs, sent := newTaskwayRuns(), make(chan notify.Message, 1)
+	runs := newTaskwayRuns()
 	opened, asked := make(chan struct{}), make(chan struct{}, 1)
 	k, _, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"}, func(sup *supervisor) {
 		sup.deps.TaskByCommand = func(supervise.Claim) bool {
@@ -279,17 +270,21 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 			}
 		}
 	})
-	refused := make(chan struct{}, 1)
-	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(_ context.Context, m notify.Message) error {
-			select {
-			case refused <- struct{}{}:
-				return errors.New("no live session")
-			default:
-				sent <- m
-				return nil
-			}
-		}, opened: runs.controllerOpened}
+	refused, revoked := make(chan struct{}, 1), make(chan uint64, 1)
+	records := refusedControllerRecords{ControllerStore: outboxTreeStore(t, isolatedOutboxPool(t)), refuse: func() error {
+		select {
+		case refused <- struct{}{}:
+			return errors.New("the store is gone")
+		default:
+			return nil
+		}
+	}}
+	k.byCommand = &controllerByCommand{records: records, lock: new(sync.Mutex), revoke: func(generation uint64) {
+		select {
+		case revoked <- generation:
+		default:
+		}
+	}, opened: runs.controllerOpened}
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); k.run(ctx, time.Hour) }()
@@ -302,12 +297,12 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 		t.Error("an architect that opened woke the keeper of the controller")
 	}
 	runs.opensController(supervise.Claim{Role: claim.RoleController})
-	if got := testwait.Receive(t, "the start message, sent again after a refusal without a tick of the keeper", sent); got.Text != ControllerStartMessage {
-		t.Errorf("the keeper sent %q, want the start message", got.Text)
+	if got := testwait.Receive(t, "the record of the controller, written again after a refusal without a tick of the keeper", revoked); got != 1 {
+		t.Errorf("the keeper wrote generation %d of the controller's record, want 1", got)
 	}
 }
 
-func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
+func TestABootedDaemonRecordsItsControllerByCommandAndSendsItNoStartMessage(t *testing.T) {
 	t.Parallel()
 	sent := make(chan listenerwire.SendRequest, 4)
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -323,7 +318,8 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleController: runtime.BackendClaude}
 	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
 	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})
-	o.workflowTokens, o.keeperTicks = &workflowTokenRecorder{}, make(chan time.Time)
+	ticks := make(chan time.Time)
+	o.workflowTokens, o.keeperTicks = &workflowTokenRecorder{}, ticks
 	o.environ = tmuxBootEnviron(cfg.StateDir, claudeCodeInstalled(t)...)
 	o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
 	d := startDaemon(t, cfg, o)
@@ -340,10 +336,15 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	}
 	runs.AgentStateTold(token, "pod-1", 1, shimwire.LauncherChild{Generation: launch.Generation, PID: 42,
 		Agent: &shimwire.LauncherAgent{Session: "ses_controller", Conversation: "ses_controller"}})
-	if got := testwait.Receive(t, "the controller's first message", sent); got.Message != ControllerStartMessage || got.TargetSession != "ses_controller" {
-		t.Errorf("Envoy got %q for %s, want the start message for the controller's session", got.Message, got.TargetSession)
-	}
-	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
-		t.Errorf("the state names the controller %+v, want the session that its launcher named", locator)
+	testwait.Eventually(t, "the state to name the session of the controller that the keeper records", func() bool {
+		locator := d.state().ControllerLocator
+		return locator != nil && locator.SessionID == "ses_controller"
+	})
+	sendKeeperTick(t, ticks)
+	sendKeeperTick(t, ticks)
+	select {
+	case got := <-sent:
+		t.Errorf("Envoy got %q for %s, want no message: the daemon sends its controller no start message", got.Message, got.TargetSession)
+	case <-time.After(time.Second):
 	}
 }

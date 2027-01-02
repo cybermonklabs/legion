@@ -14,10 +14,22 @@ import (
 )
 
 type MessagePost struct {
-	Body           string                  `json:"body"`
-	Artifact       *MessageArtifact        `json:"artifact,omitempty"`
-	HookPrompts    *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
-	NoticeFallback bool                    `json:"notice_fallback,omitempty"`
+	Body             string                   `json:"body"`
+	Artifact         *MessageArtifact         `json:"artifact,omitempty"`
+	HookPrompts      *UndeliveredHookPrompts  `json:"hook_prompts,omitempty"`
+	NoticeFallback   bool                     `json:"notice_fallback,omitempty"`
+	AssigneeDelivery *AssigneeMessageDelivery `json:"assignee_delivery,omitempty"`
+}
+
+// AssigneeMessageDelivery sends a message's body to the issue's assignee, or the project's default assignee, as an
+// issue message with notify_assignee. DefectID names a closed root's check defect the message asks about,
+// ProjectQuestion a project's upgrade question, and RootRanOut the claim of a tree root architect that ended with a
+// failure budget spent and that the daemon does not start again.
+type AssigneeMessageDelivery struct {
+	DefectID        int64       `json:"defect_id,omitempty"`
+	ProjectQuestion bool        `json:"project_question,omitempty"`
+	RootRanOut      claim.Token `json:"root_ran_out,omitempty"`
+	FirstAttemptAt  *time.Time  `json:"first_attempt_at,omitempty"`
 }
 
 type UndeliveredHookPrompts struct {

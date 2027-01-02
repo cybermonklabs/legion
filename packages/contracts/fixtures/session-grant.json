@@ -9,6 +9,7 @@
     "notifications.envoy.deliver.ses_fixture_placeholder",
     "agentstream.ses_fixture_placeholder.control",
     "envoy.acp.ses_fixture_placeholder.open",
-    "envoy.acp.ses_fixture_placeholder.down.*"
+    "envoy.acp.ses_fixture_placeholder.down.*",
+    "envoy.task.v1.ses_fixture_placeholder"
   ]
 }

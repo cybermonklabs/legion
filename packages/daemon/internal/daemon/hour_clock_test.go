@@ -63,12 +63,17 @@ func (c *hourClock) pass(d time.Duration) {
 	c.shift += d
 }
 
-func (c *hourClock) passBeyond(at time.Time) {
+// passBeyond moves the clock a millisecond past at and a second, unless it stands there already, and fires no timer.
+// It reports whether the clock moved.
+func (c *hourClock) passBeyond(at time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now := time.Now().Add(c.shift); !now.After(at.Add(time.Second)) {
-		c.shift += at.Add(time.Second).Sub(now) + time.Millisecond
+	now := time.Now().Add(c.shift)
+	if now.After(at.Add(time.Second)) {
+		return false
 	}
+	c.shift += at.Add(time.Second).Sub(now) + time.Millisecond
+	return true
 }
 
 func (c *hourClock) passTheHold(until time.Time) {

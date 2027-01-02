@@ -343,6 +343,7 @@ var rebuildFields = map[string]string{
 	"evicted":               "kept: an evicted machine decides nothing, whatever its row reads",
 	"evictionWaiting":       "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":             "kept: the waiting launch position, independent of a claim write",
+	"countRestartAtLaunch":  "kept: a counted restart whose launch has not passed the hold check yet, which the row does not hold; the launch that passes the check records its failed launch of the hour and clears it, and the next retry clears it",
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",

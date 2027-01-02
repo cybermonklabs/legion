@@ -72,6 +72,13 @@ func (r *clearRig) wantKeptThrough(spawns int) {
 		r.dies()
 	case IsGone(c.State):
 		r.must(RequestRetry{Claim: r.token})
+	case c.State == StateLaunching:
+		// The project's controller never ends on a failure budget: its launch was held, and the re-admission above
+		// may have ended the hold. A launch the hold still waits for starts when the hour is over.
+		r.advance(0)
+		if r.claim().Locator == nil {
+			r.advance(launchFailureWindow)
+		}
 	default:
 		r.must(RequestSpawn{Claim: r.token, Exempt: true})
 	}

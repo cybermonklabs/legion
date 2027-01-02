@@ -123,6 +123,8 @@ type RoleClaim struct {
 	Pending               *supervise.Delivery
 	ProjectReleaseStopped bool
 	PendingHasText        bool
+	// Failure is the failure the claim records, empty while it has none.
+	Failure string
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }

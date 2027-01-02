@@ -180,6 +180,7 @@ func TestADeleteLostAfterAnotherDeliverySettledTheMessageLeavesNoOpenFailure(t *
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
 	consumer := dispatchConsumerName(run.spec.Project)
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 1, time.Now())
@@ -380,25 +381,21 @@ func recordIssue(t *testing.T, pool *pgxpool.Pool, project, key string) {
 	}
 }
 
-// queuedNotices names each notice and controller notice row the outbox holds, as its row kind and
-// notice kind, in queue order.
-func queuedNotices(t *testing.T, pool *pgxpool.Pool) []string {
+func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (addressed, controller int) {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select kind || ' ' || coalesce(payload->>'kind', '') from outbox
-		where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
-	if err != nil {
-		t.Fatalf("read the queued notices: %v", err)
+	if err := pool.QueryRow(t.Context(), `select
+		count(*) filter (where kind = 'notice' and payload->>'kind' = 'event-given-up'),
+		count(*) filter (where kind = 'controller_notice' and payload->>'kind' = 'intake-gave-up')
+		from outbox`).Scan(&addressed, &controller); err != nil {
+		t.Fatalf("read the event give-up notices: %v", err)
 	}
-	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the queued notices: %v", err)
-	}
-	return queued
+	return addressed, controller
 }
 
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
@@ -495,6 +492,7 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 	t.Parallel()
 	pool := migratedPool(t)
 	recordCaptureIssue(t, pool, "CAPTURE-3")
+	registerCaptureController(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -510,8 +508,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		t.Fatalf("intake_failures after the failed termination = %+v, want the one give-up", records)
 	}
 	given := records[0]
-	if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
-		t.Fatalf("the outbox holds the notices %q, want the one to CAPTURE-3's architect", queued)
+	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
 	}
 
 	for _, delivery := range []struct {
@@ -529,8 +527,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		if records := intakeRecords(t, pool); len(records) != 1 || !reflect.DeepEqual(records[0], given) {
 			t.Fatalf("%s: intake_failures = %+v, want the one give-up as it was: %+v", delivery.name, records, given)
 		}
-		if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
-			t.Fatalf("%s: the outbox holds the notices %q, want the one to CAPTURE-3's architect", delivery.name, queued)
+		if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+			t.Fatalf("%s: queued %d owner notices and %d controller copies, want one owner notice only", delivery.name, addressed, controller)
 		}
 	}
 }

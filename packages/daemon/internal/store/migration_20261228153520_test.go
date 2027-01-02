@@ -438,6 +438,66 @@ func TestTheSandboxCheckCutoverRetiresQueuedCheckoutWarnings(t *testing.T) {
 	}
 }
 
+// TestTheBootRetiresQueuedStallNoticesOfWaitsThatEndByThemselves seeds the update-stalled rows an
+// earlier daemon queued. Rows I32 (two pods) and I36 (a busy role machine) of INFRA-9487's routing
+// table send nothing, so the boot deletes their queued rows, for the controller or the architect,
+// and logs how many it deleted. Each row that differs from them in one term stays: the row of a
+// round with no process to replace the pod through (row I33), the same words under another notice
+// kind or another outbox kind, the words after other text, and the same row of another project.
+func TestTheBootRetiresQueuedStallNoticesOfWaitsThatEndByThemselves(t *testing.T) {
+	t.Parallel()
+	st := seedSandboxCheckCutover(t)
+	const (
+		twoPods = "The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it."
+		busy    = "The bound of the update round is past. The pod replacement waits for a role''s machine, which was deciding something when the replacement tried to hold the role''s process. The daemon tries again at each sweep. The refusal, in quotes, is: the claim''s machine is busy."
+		noPod   = "The bound of the update round is past. No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through."
+	)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		values ('FOREIGN-900', 'FOREIGN-900', 'FOREIGN', 'Another project', 'done', 3, 1, 'backlog', 'A', 1)`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"`+twoPods+`"}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"`+busy+`"}', 0, now(), ''),
+		('notice', 'LEGION-104', '{"kind":"update-stalled","reason":"`+twoPods+`"}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"`+noPod+`"}', 0, now(), ''),
+		('notice', 'LEGION-104', '{"kind":"pod-wait-held","reason":"`+twoPods+`"}', 0, now(), ''),
+		('role_message', 'LEGION-104', '{"kind":"update-stalled","reason":"`+busy+`"}', 0, now(), ''),
+		('notice', 'LEGION-104', '{"kind":"update-stalled","reason":"Pod pod-claim of LEGION-104: `+twoPods+`"}', 0, now(), ''),
+		('controller_notice', 'LEGION-104', '{"kind":"update-stalled","reason":"Pod pod-claim of LEGION-104: `+busy+`"}', 0, now(), ''),
+		('notice', 'FOREIGN-900', '{"kind":"update-stalled","reason":"`+twoPods+`"}', 0, now(), ''),
+		('controller_notice', 'FOREIGN-900', '{"kind":"update-stalled","reason":"`+busy+`"}', 0, now(), '')`)
+	const queued = `select project || ' ' || kind || ' ' || (payload->>'kind') || ' ' || (payload->>'reason') from outbox
+		where payload->>'reason' like '%The bound of the update round is past.%' order by id`
+	if before := rowsAsText(t, st, queued); len(before) != 10 {
+		t.Fatalf("setup: %d queued rows with a stalled round's words, want 10: %q", len(before), before)
+	}
+
+	applyVersion(t, st, roundAndCloseReadNothingVersion)
+	log := captureLog(t, st.pool)
+	retireSandboxChecksFor(t, st, "LEGION")
+
+	want := []string{
+		"LEGION controller_notice update-stalled The bound of the update round is past. No claim of the issue records a process in the pod of the round. The daemon has no process to replace the pod through.",
+		"LEGION notice pod-wait-held The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it.",
+		"LEGION role_message update-stalled The bound of the update round is past. The pod replacement waits for a role's machine, which was deciding something when the replacement tried to hold the role's process. The daemon tries again at each sweep. The refusal, in quotes, is: the claim's machine is busy.",
+		"LEGION notice update-stalled Pod pod-claim of LEGION-104: The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it.",
+		"LEGION controller_notice update-stalled Pod pod-claim of LEGION-104: The bound of the update round is past. The pod replacement waits for a role's machine, which was deciding something when the replacement tried to hold the role's process. The daemon tries again at each sweep. The refusal, in quotes, is: the claim's machine is busy.",
+		"FOREIGN notice update-stalled The bound of the update round is past. The claims of the issue record two pods. A replacement is in flight, and the round waits for it.",
+		"FOREIGN controller_notice update-stalled The bound of the update round is past. The pod replacement waits for a role's machine, which was deciding something when the replacement tried to hold the role's process. The daemon tries again at each sweep. The refusal, in quotes, is: the claim's machine is busy.",
+	}
+	if got := rowsAsText(t, st, queued); !slices.Equal(got, want) {
+		t.Errorf("queued rows after the boot = %q, want every row but LEGION's three two-pod and busy notices %q", got, want)
+	}
+	const line = `msg="deleted obsolete outbox rows at boot"`
+	if n := logged(log, line, "project=LEGION ", " workspace_notices=4 ", " two_pod_and_busy_stall_notices=3 "); n != 1 {
+		t.Errorf("the log holds %d lines %s naming LEGION's 4 workspace notices and 3 two-pod and busy notices, want 1:\n%s", n, line, log.String())
+	}
+
+	retireSandboxChecksFor(t, st, "LEGION")
+	if n := logged(log, line); n != 1 {
+		t.Errorf("after a second boot that deletes nothing the log holds %d lines %s, want still 1:\n%s", n, line, log.String())
+	}
+}
+
 func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)

@@ -212,7 +212,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
 	var sessionStops sessionStopsInFlight
-	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole)
 	launches.runtime, launches.oldPods = rt, &sync.Map{}
 	conns, specs := stagedSupervision(listener, launches, sup, log)
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {

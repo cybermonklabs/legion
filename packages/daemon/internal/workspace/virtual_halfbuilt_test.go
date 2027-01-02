@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -34,10 +33,6 @@ func requireOriginAlone(t *testing.T, clone, when string) {
 
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 	t.Parallel()
-	jj, err := exec.LookPath("jj")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, interrupted := range []bool{true, false} {
 		name := "commit-history failed in the provision before"
 		if !interrupted {
@@ -90,30 +85,8 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			if err := probe.Run(); probe.ProcessState == nil || probe.ProcessState.ExitCode() != 1 {
 				t.Errorf("the read of the content %s, which no checkout needs, ended with %v, want exit 1: the partial clone's fetch leaves contents out", passed, err)
 			}
-			runIn := func(at string, args ...string) (string, error) {
-				command := exec.Command(args[0], args[1:]...)
-				command.Dir = at
-				command.Env = setupEnvironment()
-				var stderr bytes.Buffer
-				command.Stderr = &stderr
-				out, err := command.Output()
-				if err != nil {
-					return "", errors.New(stderr.String())
-				}
-				return strings.TrimSpace(string(out)), nil
-			}
 			runSetup(t, next.Dir, "jj", "describe", "-m", "work not pushed", "-R", next.Dir)
-			at := commitOf(t, next.Dir, "@")
-			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
-				t.Fatal(err)
-			}
-			head, _, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatalf("the release's read of the checkout's work: %v", err)
-			}
-			if head != at || !slices.Contains(work, at) {
-				t.Errorf("the read found head %s and work %v, want %s, the checkout's unpushed change", head, work, at)
-			}
+			requireOneCommitPastOrigin(t, next.Clone, commitOf(t, next.Dir, "@"), "the checkout's change")
 		})
 	}
 }

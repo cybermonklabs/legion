@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -543,20 +544,22 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	handover, err := e.personHandover(ctx, tx, fact)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	gates, err := e.store.GatesForArtifact(ctx, tx, fact.ArtifactID)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var step record.DesignStep
+	var parked bool
+	if len(gates) != 0 && fact.Kind == intake.DispatchArtifactApproved {
+		root, err := treeRootOf(ctx, tx, e.store, fact.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		parked = root != nil && dispatch.Parked(root.Status)
+	}
 	for _, gate := range gates {
 		carried := gate.Issue != fact.Key
-		if handover.kind != handoverNone && !carried {
-			step = gate.Step
-			if err := e.recordHandover(ctx, tx, gate, fact); err != nil {
+		if parked && !carried {
+			if err := e.recordParkedApproval(ctx, tx, gate, fact); err != nil {
 				return intake.Result{}, err
 			}
 			continue
@@ -568,60 +571,10 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 			return intake.Result{}, err
 		}
 	}
-	switch handover.kind {
-	case handoverRefused:
-		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
-	case handoverQueued:
-		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
-		if err != nil || pending {
-			return intake.Result{}, err
-		}
-		landed, err := record.OwnWriteLanded(ctx, e.store, tx, fact.Key, "todo", fact.Issue.LastSeq)
-		if err != nil || landed {
-			return intake.Result{}, err
-		}
-		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
-		if handover.root != nil && handover.root.StoppedBy != "" {
-			write.ApprovalSeq = fact.Mark.Seq
-		}
-		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
-			return intake.Result{}, err
-		}
-		e.logOnCommit(ctx, "admission: queued a person's handover", "issue", fact.Key, "source", "approval")
-	}
 	return intake.Result{}, nil
 }
 
-func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
-	outcome := record.RelayNone
-	ref := stepRef(fact.Key, step)
-	if handover.root != nil {
-		gates, err := e.store.GatesOf(ctx, tx, fact.Key)
-		if err != nil {
-			return err
-		}
-		approval := Decision{Kind: record.DecisionDesignApproved, Artifact: fact.ArtifactID, Version: fact.Version, Mark: fact.Mark}
-		if RefSuperseded(gates, e.cfg.Steps, fact.Key, ref, approval) == nil {
-			if outcome, err = e.relayRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
-				return err
-			}
-		}
-	}
-	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
-		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq,
-		"kept", outcome == record.RelayKeptParked || outcome == record.RelayKept)
-	return nil
-}
-
-func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
-	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
-		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
-			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
-		e.cfg.Steps)
-}
-
-func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {
+func (e *Engine) recordParkedApproval(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {
 	if ungated, stale := e.artifactIgnored(gate, fact); ungated || stale {
 		return nil
 	}
@@ -672,38 +625,6 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 	return classify.GateFact{Kind: classify.DesignGateEventKind(fact.Kind), Version: fact.Version, Mark: fact.Mark, Read: read, Latest: fact.Latest,
 		DigestOwed: fact.DigestOwed, Verdict: fact.Verdict, VerdictMark: fact.VerdictMark, Digest: digest, ApprovedSHA256: fact.ApprovedSHA256}
 }
-
-func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (handoverDecision, error) {
-	if !fact.MayQueueHandover() {
-		return handoverDecision{}, nil
-	}
-	stored, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil {
-		return handoverDecision{}, err
-	}
-	if stored != nil {
-		if live, err := record.TreeLive(ctx, e.store, tx, *stored, e.cfg.Steps); err != nil || live {
-			return handoverDecision{}, err
-		}
-	}
-	if fact.StatusChangedSeq > 0 {
-		return handoverDecision{kind: handoverRefused, root: stored}, nil
-	}
-	return handoverDecision{kind: handoverQueued, root: stored}, nil
-}
-
-type handoverDecision struct {
-	kind handoverKind
-	root *record.Issue
-}
-
-type handoverKind int
-
-const (
-	handoverNone handoverKind = iota
-	handoverQueued
-	handoverRefused
-)
 
 func copyTakes(gate record.DesignGate, fact intake.DispatchArtifact) bool {
 	standing := fact.Verdict != nil && *fact.Verdict

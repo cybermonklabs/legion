@@ -111,6 +111,8 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	const (
 		controller       = "live-pod-controller"
 		otherController  = "another-controller-session"
+		planner          = "planner-session"
+		fallback         = "fallback-reviewer"
 		namedWorker      = "ops-worker-session"
 		sessionlessNamed = "tester-session"
 		revoked          = "revoked-reviewer"
@@ -134,12 +136,14 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 
 	controllersOwn := ask("headless-controller-pod", controller, "legion-demo-controller", "")
 	controllerNamesWorker := ask("requesting-controller-pod", otherController, "legion-acme-controller", namedWorker)
+	workerNamesController := ask("controller-naming-pod", planner, "legion-demo-demo-7-planner", controller)
+	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
 	sessionless := ask("sessionless-pod", "", "legion-acme-acme-5-tester", sessionlessNamed)
 	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", revokedNamed)
 	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
 	}
-	all := []string{controllersOwn, controllerNamesWorker, sessionless, revokedRequest}
+	all := []string{controllersOwn, controllerNamesWorker, workerNamesController, fallbackRequest, sessionless, revokedRequest}
 	for _, id := range all {
 		if tag, err := db.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 second' where id=$1 and state='pending'`, id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("cannot expire pending request %s: %v (%d rows)", id, err, tag.RowsAffected())
@@ -164,9 +168,10 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	seen := receipts.received()
 
 	wants := map[string]string{
-		controller:       controllersOwn,
-		otherController:  controllerNamesWorker,
-		sessionlessNamed: sessionless,
+		controller:      controllersOwn,
+		otherController: controllerNamesWorker,
+		planner:         workerNamesController,
+		fallback:        fallbackRequest,
 	}
 	var targets []string
 	for _, send := range seen {
@@ -182,7 +187,7 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		got[send.TargetSession] = id
 	}
 	if !maps.Equal(got, wants) {
-		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own) and %s (not %s, which its request named); one to %s, which the request of the enrollment that records no session named; and none for the revoked enrollment's %s or the %s its request named",
-			targets, controller, otherController, namedWorker, sessionlessNamed, revoked, revokedNamed)
+		t.Fatalf("broker sent expiry receipts to %v, want %v. Neither a sessionless pod naming %s nor a revoked pod recording %s and naming %s gets a wake",
+			targets, wants, sessionlessNamed, revoked, revokedNamed)
 	}
 }

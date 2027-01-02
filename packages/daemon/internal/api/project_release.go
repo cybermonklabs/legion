@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,40 +60,44 @@ type ProjectReleaseResult struct {
 type ReleaseOutcome string
 
 const (
-	ReleaseWaiting            ReleaseOutcome = "waiting"
-	ReleaseDeletedClean       ReleaseOutcome = "deleted_clean"
-	ReleaseDeletedUnread      ReleaseOutcome = "deleted_unread"
-	ReleaseDeletedLost        ReleaseOutcome = "deleted_lost"
-	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
-	ReleaseDeleted            ReleaseOutcome = "deleted"
-	ReleaseLeft               ReleaseOutcome = "left"
+	ReleaseWaiting ReleaseOutcome = "waiting"
+	ReleaseDeleted ReleaseOutcome = "deleted"
+	ReleaseLeft    ReleaseOutcome = "left"
 )
 
-var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost,
-	ReleaseDeletedReadRefused, ReleaseDeleted, ReleaseLeft}
-
-var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused, ReleaseDeleted}
+var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeleted, ReleaseLeft}
 
 type ReleasedSandbox struct {
-	Name               string                     `json:"name"`
-	Kind               runtime.ProjectSandboxKind `json:"kind"`
-	Issue              string                     `json:"issue,omitempty"`
-	Outcome            ReleaseOutcome             `json:"outcome"`
-	Reason             string                     `json:"reason,omitempty"`
-	Commits            *int                       `json:"commits,omitempty"`
-	WorkingCopyChanged *bool                      `json:"workingCopyChanged,omitempty"`
-	Refusal            string                     `json:"refusal,omitempty"`
-	OtherImage         bool                       `json:"otherImage,omitempty"`
-	Asked              []ReleasedAsk              `json:"asked,omitempty"`
+	Name       string                     `json:"name"`
+	Kind       runtime.ProjectSandboxKind `json:"kind"`
+	Issue      string                     `json:"issue,omitempty"`
+	Outcome    ReleaseOutcome             `json:"outcome"`
+	Reason     string                     `json:"reason,omitempty"`
+	OtherImage bool                       `json:"otherImage,omitempty"`
 }
 
-func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
+func (s ReleasedSandbox) Deleted() bool { return s.Outcome == ReleaseDeleted }
 
-type ReleasedAsk struct {
-	Token      claim.Token `json:"token"`
-	Role       claim.Role  `json:"role"`
-	AnsweredAt *time.Time  `json:"answeredAt,omitempty"`
-	Bound      bool        `json:"bound,omitempty"`
+// UnmarshalJSON reads historical deletions as deletions without exposing old checkout or ask fields.
+func (s *ReleasedSandbox) UnmarshalJSON(data []byte) error {
+	type wire ReleasedSandbox
+	var line wire
+	if err := json.Unmarshal(data, &line); err != nil {
+		return err
+	}
+	if legacyReleaseOutcome(line.Outcome) {
+		line.Outcome, line.Reason = ReleaseDeleted, ""
+	}
+	*s = ReleasedSandbox(line)
+	return nil
+}
+
+func legacyReleaseOutcome(outcome ReleaseOutcome) bool {
+	switch outcome {
+	case "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused":
+		return true
+	}
+	return false
 }
 
 type ReleasedClaimEnd string

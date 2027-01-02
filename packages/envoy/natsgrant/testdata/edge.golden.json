@@ -94,14 +94,23 @@
     "envoy.private.direct_send.handled.*.*.*.*.*.*",
     "$JS.API.STREAM.INFO.KV_envoy_transfers",
     "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-    "envoy.roles.v1.successors.listener.m"
+    "envoy.roles.v1.successors.listener.m",
+    "envoy.task.v1.*",
+    "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
+    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer-reply.v1.PRIV.*.*",
+    "$KV.envoy_exact_session_tasks.PRIV.*"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>",
     "envoy.dispatch.edge-controller-claim-reply.m.*",
-    "envoy.controller-feed.intake-answers.m.*"
+    "envoy.controller-feed.intake-answers.m.*",
+    "envoy.task.v1.*",
+    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer-reply.v1.PRIV.m.*"
   ],
   "publish_deny": [
     "notifications.dispatch.>",

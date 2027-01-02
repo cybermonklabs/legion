@@ -322,12 +322,6 @@ func (r *pauseRuntime) deletedPods() []string {
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
-	for _, call := range r.CallsOf("WorkspaceWork") {
-		read = append(read, call.Issue)
-	}
-	for _, call := range r.CallsOf("PodWorkspaceWork") {
-		read = append(read, call.Issue)
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.deleted), read
@@ -924,8 +918,7 @@ func (r *pauseDaemonRig) controllerUpWithSecret() (*shim, string) {
 	}, false); status != http.StatusNoContent {
 		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
 	}
-	r.takeTurn(sh, ControllerStartMessage)
-	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
+	r.awaitState(token, supervise.StateReady, "the controller reports ready")
 	return sh, registration.Secret
 }
 

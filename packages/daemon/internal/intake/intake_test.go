@@ -926,6 +926,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 func TestAnIssueEventThatTheWorkerSettledIsAcknowledgedOnceItsOpenFailureIsDeleted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	dispatch := dispatchConsumerName(spec.Project)

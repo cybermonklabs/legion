@@ -768,7 +768,7 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		}
 		admitted := []string{}
 		for _, value := range field.Values {
-			if value.Since <= contract {
+			if value.Since <= contract && !retiredReleaseOutcome(field, value, contract) {
 				admitted = append(admitted, value.Value)
 			}
 		}
@@ -776,6 +776,11 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		domains[field.KeyPath] = admitted
 	}
 	return domains
+}
+
+func retiredReleaseOutcome(field EnumeratedField, value EnumeratedValue, contract int) bool {
+	return field.Answer == AnswerState && field.KeyPath == "projectRelease.result.sandboxes.*.outcome" &&
+		contract >= entryNumber(projectReleaseActivityContract) && legacyReleaseOutcome(ReleaseOutcome(value.Value))
 }
 
 const shapeCaller = "192.0.2.1:41000"
@@ -1092,15 +1097,19 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
-	{answer: AnswerRefusal, path: "heldPods"}:                 heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*"}:               heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.issue"}:         heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.pause"}:         heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:        heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims"}:        heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:      heldPodsNoLongerWritten,
-	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:    podReleaseRecordsNoLongerWritten,
-	{answer: AnswerState, path: "issues.*.podReleaseRecords"}: podReleaseRecordsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods"}:                                           heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:                                         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:                                   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:                                   heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:                                  heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:                                  heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:                                heldPodsNoLongerWritten,
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.asked"}:              "a historical optional field retired with project release checkout inspection and asks",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.commits"}:            "a historical optional field retired with project release checkout inspection and asks",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.refusal"}:            "a historical optional field retired with project release checkout inspection and asks",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.workingCopyChanged"}: "a historical optional field retired with project release checkout inspection and asks",
+	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:                              podReleaseRecordsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podReleaseRecords"}:                           podReleaseRecordsNoLongerWritten,
 
 	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
 	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
@@ -1291,7 +1300,7 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 				continue
 			}
 			asked++
-			if carriedValues[field.Answer][field.KeyPath][value.Value] {
+			if carriedValues[field.Answer][field.KeyPath][value.Value] || retiredReleaseOutcome(field, value, DaemonAPIVersion()) {
 				continue
 			}
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s` at `%s`, arriving at %d, and no fixture body carries that value there, so the value comparison never holds it to the records of the contracts below %d. Give a fixture body of the answer (answerFixtures) that value at that key path.",

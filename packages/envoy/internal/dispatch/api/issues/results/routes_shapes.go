@@ -3,10 +3,11 @@
 package results
 
 type issueResultsQuery struct {
-	At          string `query:"at"`
-	AsOf        string `query:"as_of"`
-	Results     string `query:"results" enum:"standing"`
-	Check       string `query:"check"`
-	Comparisons string `query:"comparisons" enum:"none"`
-	Exclude     string `query:"exclude" enum:"results"`
+	At           string `query:"at"`
+	AsOf         string `query:"as_of"`
+	Results      string `query:"results" enum:"standing"`
+	Check        string `query:"check"`
+	Comparisons  string `query:"comparisons" enum:"none"`
+	Exclude      string `query:"exclude" enum:"results"`
+	Verification string `query:"verification" enum:"approved"`
 }

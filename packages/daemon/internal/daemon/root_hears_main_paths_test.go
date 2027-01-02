@@ -176,6 +176,20 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
+// answerParked applies a person's answer on an ask of the parked root. The daemon keeps no copy of
+// it: Dispatch keeps it for the root's next architect, which reads it there.
+func (r *mainPathRig) answerParked(ask string) {
+	r.t.Helper()
+	r.apply("ask-answered:"+ask, intake.DispatchAskClosed{Key: r.key, Ask: ask, Kind: record.AskQuestion, State: "answered",
+		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
+	if kept := keptDecisions(r.t, r.pool, r.records, r.key); len(kept) != 0 {
+		r.t.Fatalf("kept after a person answered %s on the parked root = %#v, want no decision kept", ask, kept)
+	}
+}
+
+// rootMoved applies a move of the root to status as the issue worker does: with the move its event
+// shows, and the read of the root's event log since the last event its record took, which found no
+// verified close. A root that has begun work waits for that read.
 func (r *mainPathRig) rootMoved(id, status string) {
 	r.t.Helper()
 	seq := r.nextSeq()
@@ -363,6 +377,15 @@ func freshAdmissionPath(r *mainPathRig) string {
 	return ref
 }
 
+// readmittedMainPathTask is the first task of LEGION-451's architect once a person's todo re-admits
+// the parked root at generation 2, after the architect took generation 1's task.
+const readmittedMainPathTask = "LEGION-451 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
+	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
+	"Take it up in this turn, as your role says: claim it in Dispatch, then request approval of its primary document in Dispatch again. " +
+	"Dispatch reads that approval itself, so there is nothing to register. Decompose nothing anew. " +
+	"Its own first phase starts only once its design gate opens again. " +
+	"Read the tree's questions, answers and approvals in Dispatch before continuing."
+
 func readmissionPath(r *mainPathRig) string {
 	r.put(r.waitingRoot())
 	r.admitPass()
@@ -371,14 +394,14 @@ func readmissionPath(r *mainPathRig) string {
 	r.takeTheTask()
 	r.park()
 	r.runSuspend()
-	ref := r.decide(mainPathAsk)
+	r.answerParked(mainPathAsk)
 	r.handBack()
 	r.runStarts()
-	if pending := r.machine().Claim().Pending; pending == nil || !strings.Contains(pending.Task, ref) {
-		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task naming %s", pending, ref)
+	if pending := r.machine().Claim().Pending; pending == nil || pending.Task != readmittedMainPathTask {
+		r.t.Fatalf("the resumed architect's pending task = %#v, want the re-admission's task %q", pending, readmittedMainPathTask)
 	}
 	r.bringUp()
-	return ref
+	return readmittedMainPathTask
 }
 
 func answeredResumePath(r *mainPathRig) string {
@@ -499,11 +522,16 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 
 		rig.handBack()
 		rig.runStarts()
+		const freshTask = "LEGION-451 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
+			"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks " +
+			"or necessary independent children, then request approval of its primary document in Dispatch. " +
+			"Dispatch reads that approval itself, so there is nothing to register. Nothing else starts this tree, and no message is coming. " +
+			"Read the tree's questions, answers and approvals in Dispatch before continuing."
 		prompts := rig.prompts()
 		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
-			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
-				prompts, pending.ID)
+			!strings.Contains(prompts[0].Message, freshTask) || strings.Contains(prompts[0].Message, ref) {
+			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task %q alone, not the held task %s",
+				prompts, freshTask, pending.ID)
 		}
 		if now := rig.machine().Claim().Pending; now == nil || now.ID != prompts[0].DeliveryID || now.Generation != 2 {
 			t.Fatalf("after the re-admission the architect holds %#v, want generation 2's task %s in the held task's place",

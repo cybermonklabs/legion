@@ -1157,7 +1157,7 @@ Under tmux the launcher in the agent's pane makes that key at each start and kee
 
 `acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
 Such a controller reads the state and acts on agents with the `legion controller` commands.
-The daemon records its session itself and sends it the start message through Envoy, again and again until the session takes it.
+The daemon records its session itself and sends it no start message: it works from its three automatic feeds and from the messages people and agents send it.
 
 ## The full run of `main`
 
@@ -2179,8 +2179,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
-  a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
-  waits, and one Error line says so and names, as `oldSession`, the session a fresh one replaced.
+  a turn, the controller's first or a fresh one, is not replaced: its next launch resumes it,
+  whether the failure-budget hold, the keeper or an ordinary relaunch starts it, and one Error line
+  says so and names, as `oldSession`, the session a fresh one replaced.
 
 ### What the tmux server's own environment holds
 

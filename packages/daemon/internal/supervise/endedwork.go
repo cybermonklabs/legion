@@ -110,6 +110,10 @@ func stopsFirst(cause string) bool {
 
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
 
+func endHeld(why string) string {
+	return "a failure budget of its claim ran out, so its next launch is held: " + strconv.Quote(why)
+}
+
 func endNeverReady(never string) string { return "its agent " + never + ", so the daemon retired it" }
 
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {

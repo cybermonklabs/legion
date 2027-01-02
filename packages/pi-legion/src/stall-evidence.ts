@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
-import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionActivityRequestBody, LegionOwed } from "@legion/contracts/legion-api";
 import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -121,6 +121,7 @@ function openedCall(event: ToolCallEvent, startedAt: number | undefined): StallC
 interface StallNoticeObserverDeps {
   readonly now: () => number;
   readonly limits: StallCallLimits;
+  readonly nativeDeadlineOnly?: boolean;
   readonly isIdle: () => boolean;
   readonly tree: () => StallProcessTree | Promise<StallProcessTree>;
   readonly teller: StallTeller;
@@ -172,6 +173,7 @@ export function createStallNoticeObserver(deps: StallNoticeObserverDeps): StallN
         const now = deps.now();
         for (const [toolCallId, call] of [...calls]) {
           if (call.startedAt === undefined || observed.has(call)) continue;
+          if (deps.nativeDeadlineOnly && call.deadlineMs === undefined) continue;
           const rule: StallRule =
             call.deadlineMs === undefined
               ? { kind: "bound", boundMs: deps.limits.callBoundMs }
@@ -195,7 +197,7 @@ export function createStallNoticeObserver(deps: StallNoticeObserverDeps): StallN
               stillOpen
             );
           } catch (error) {
-            deps.log.warn("legion: the stall watch could not tell the owner of an overdue call", {
+            deps.log.warn("legion: the stall watch could not report an overdue call", {
               toolCallId,
               error: messageFor(error),
             });
@@ -599,6 +601,10 @@ export interface StallTellerDeps {
   readonly project: string | undefined;
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   readonly publisher: () => Promise<EnvoyPublish | undefined>;
+  readonly reportStallRecovery?: (
+    claim: ClaimCapability,
+    report: NonNullable<LegionActivityRequestBody["stallRecovery"]>
+  ) => Promise<void>;
   readonly appendEntry: (customType: string, data: unknown) => void;
   readonly log: StallNoticeLog;
   readonly owedBoundMs?: number;
@@ -846,10 +852,9 @@ export function createStallTeller(deps: StallTellerDeps): StallTeller {
         deps.log.debug("legion: this stuck call's owner has already been told", { toolCallId });
         return already;
       }
-      const record = stallEvidenceRecord(evidence, deps.now(), {
-        session: deps.session(),
-        claim: deps.claim(),
-      });
+      const session = deps.session();
+      const claim = deps.claim();
+      const record = stallEvidenceRecord(evidence, deps.now(), { session, claim });
       const evidenceWritten = write(record);
       deps.log.warn("legion: a tool call of this session has not returned", {
         toolCallId,
@@ -859,6 +864,26 @@ export function createStallTeller(deps: StallTellerDeps): StallTeller {
         arguments: record.arguments,
         tree: record.tree.read ? record.tree.processes.length : record.tree.reason,
       });
+      if (
+        session.kind === "root-architect" &&
+        claim !== undefined &&
+        record.tool === "bash" &&
+        record.rule.kind === "deadline" &&
+        deps.reportStallRecovery !== undefined &&
+        stillOpen()
+      ) {
+        await deps.reportStallRecovery(claim, {
+          generation: claim.generation,
+          toolCallId,
+          tool: record.tool,
+          deadlineMs: Math.floor(record.rule.deadlineMs),
+          graceMs: record.rule.graceMs,
+          openMs: record.openMs,
+        });
+        const answer = { evidenceWritten, ownerTold: false };
+        told.set(toolCallId, answer);
+        return answer;
+      }
       const sent = await publishNotice(
         await noticeFor(),
         {

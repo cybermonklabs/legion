@@ -350,8 +350,17 @@ func TestScopedOwnerAcceptanceEndsWithoutAnArchitectStart(t *testing.T) {
 	}
 }
 
+// This is the join copy of INFRA-3570's test. On the join a root architect that fails for a session name it does
+// not hold is started again in a fresh session wherever its root stands (INFRA-9487), so "no architect is coming"
+// holds only where the root's task is stopped: no_start stops the task while the architect fails and lifts the stop
+// for the acceptance, and workflow_start_queued waits for the start the failure queued instead of queueing another.
 func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) {
 	t.Parallel()
+	// queuedStart is what a queued start row of the architect says.
+	type queuedStart struct {
+		Op, Role, Tree string
+		FreshSession   bool
+	}
 	for _, tc := range []struct {
 		name    string
 		restart bool
@@ -363,7 +372,7 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			t.Parallel()
 			ctx := t.Context()
 			clock := &hourClock{}
-			waiting := &waitingScopedOwner{repo: scopedTaskRepository, failureClock: clock}
+			waiting := &waitingScopedOwner{repo: scopedTaskRepository, failureClock: clock, freshStart: tc.restart}
 			r := newScopedCodexTaskRig(t, claim.RoleArchitect, phase.Reviewing, waiting)
 			owner := r.claims[r.selected]
 			topic := notify.RoleTopicPrefix + string(owner.Token)
@@ -376,6 +385,9 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 			}
 			before := machine.Claim()
 			launches := len(launchesSince(r.rt, owner.Token, 0))
+			if !tc.restart {
+				r.holdTaskStopped(t, owner, true)
+			}
 			const refused = "session name not its own"
 			_ = machine.Handle(ctx, supervise.SessionConflict{Claim: owner.Token, Reason: refused})
 			testwait.Returns(t, "the root architect's failure to settle", machine.Wait)
@@ -399,10 +411,41 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 					found, err, stillFailed.State, stillFailed.Generation, failed.Generation)
 			}
 			pool := r.daemon.storePool()
+			queuedStarts := func() []queuedStart {
+				var starts []queuedStart
+				issue := readIssue(t, pool, owner.Issue)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					run, err := record.NewStore().RoleRun(ctx, tx, owner.Token, *issue, claim.RoleArchitect)
+					if err != nil {
+						return err
+					}
+					for _, row := range run.Queued {
+						if row.Request.Op == "start" {
+							starts = append(starts, queuedStart{Op: string(row.Request.Op), Role: string(row.Request.Role),
+								Tree: string(row.Request.Tree), FreshSession: row.Request.FreshSession})
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return starts
+			}
+			// The session-conflict failure queues exactly one start of the architect in a fresh session, unless the
+			// root's task is stopped.
+			wantStarts := []queuedStart{{Op: "start", Role: string(claim.RoleArchitect), Tree: string(owner.Tree), FreshSession: true}}
+			if !tc.restart {
+				wantStarts = nil
+			}
+			if got := queuedStarts(); !slices.Equal(got, wantStarts) {
+				t.Fatalf("after the session-conflict failure the architect's queued starts are %+v, want %+v", got, wantStarts)
+			}
+			if !tc.restart {
+				r.holdTaskStopped(t, owner, false)
+			}
 			var startID int64
-			if tc.restart {
-				r.queueOwnerStart(t, owner)
-			} else if _, err := pool.Exec(ctx, `
+			if !tc.restart {
+				if _, err := pool.Exec(ctx, `
 				create table ended_owner_notice (issue text primary key, id bigint, first_publish jsonb, refusals int);
 				create function record_ended_owner_notice() returns trigger language plpgsql as $$
 				begin
@@ -412,7 +455,8 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 				create trigger ended_owner_notice after delete on outbox for each row
 					when (old.kind = 'notice' and old.payload->>'kind' = 'owner-step')
 					execute function record_ended_owner_notice()`); err != nil {
-				t.Fatal(err)
+					t.Fatal(err)
+				}
 			}
 			r.approveOwnerAcceptance(t, owner)
 			issue := readIssue(t, pool, owner.Issue)
@@ -427,6 +471,11 @@ func TestFailedScopedRootOwnerNoticeEndsOrWaitsForItsPendingStart(t *testing.T) 
 				if tc.restart {
 					for _, row := range run.Queued {
 						if row.Request.Op == "start" {
+							got := queuedStart{Op: string(row.Request.Op), Role: string(row.Request.Role), Tree: string(row.Request.Tree),
+								FreshSession: row.Request.FreshSession}
+							if got != wantStarts[0] {
+								return fmt.Errorf("the acceptance owner's queued start is %+v, want %+v", got, wantStarts[0])
+							}
 							startID = row.ID
 							break
 						}
@@ -531,6 +580,31 @@ func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
 		t.Fatal("the rig's daemon handed over no workflow records")
 	}
 	return r.records
+}
+
+// holdTaskStopped seeds the scoped rig's issue held with its task stopped from reviewing, as the owner's stop leaves
+// it, or back at reviewing with its task running when stopped is false.
+func (r *scopedCodexTaskRig) holdTaskStopped(t *testing.T, c supervise.Claim, stopped bool) {
+	t.Helper()
+	pool := r.daemon.storePool()
+	pool.UseProject(c.Project)
+	records := r.daemonRecords(t)
+	engine := workflow.New(records, engineConfig(r.daemon.cfg, "", nil), quietLogger(), workflowtest.Core)
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), pool, "hold the scoped root's task", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s to hold its task: %v", c.Issue, err)
+		}
+		at, hold := phase.Reviewing, (*record.Hold)(nil)
+		if stopped {
+			at, hold = phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}
+		}
+		issue.Phase, issue.Hold = at, hold
+		_, err = seedIssueAt(ctx, tx, records, *issue, at)
+		return err
+	}); err != nil {
+		t.Fatalf("hold %s's task stopped=%t: %v", c.Issue, stopped, err)
+	}
 }
 
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
@@ -867,6 +941,7 @@ type waitingScopedOwner struct {
 	refuseFirst                     bool
 	correctAfterQueue, withoutClaim bool
 	failureClock                    *hourClock
+	freshStart                      bool
 	repo, destination               string
 	registered, retryBeforeRegister atomic.Bool
 	allowedStart                    atomic.Int64
@@ -1091,7 +1166,12 @@ func (r *scopedCodexTaskRig) registerOwner(t *testing.T, c supervise.Claim, repo
 	})
 	loc := scopedOwnerPodLocator(c, uid, c.Generation+1)
 	if queuedStartID != 0 {
-		if c.State == supervise.StateFailed {
+		if c.State == supervise.StateFailed && waiting != nil && waiting.freshStart {
+			// A start in a fresh session launches the architect in a new session; script both launch kinds so the
+			// rig does not depend on which one the runtime is asked for.
+			r.rt.ScriptSpawn(fake.SpawnResult{Locator: loc})
+			r.rt.ScriptResume(fake.SpawnResult{Locator: loc})
+		} else if c.State == supervise.StateFailed {
 			r.rt.ScriptResume(fake.SpawnResult{Locator: loc})
 		} else {
 			loc = scopedOwnerPodLocator(c, uid, 1)

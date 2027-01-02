@@ -178,6 +178,44 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 			t.Fatalf("publishes = %+v, want one under %q", published, want)
 		}
 	})
+	t.Run("an update round's ask whose publication an earlier attempt saved", func(t *testing.T) {
+		ctx := t.Context()
+		const issue, role = "LEGION-208", claim.RoleImplementer
+		publisher := &updateAskKeyObserver{}
+		runner, _ := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
+		token := mustClaimToken(t, issue, role)
+		row := leasedOutboxRow(t, runner.pool, runner.records,
+			mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
+		generated := record.UpdateAskKey(token, row.ID, row.CreatedAt)
+		want := fmt.Sprintf("legion-update-ask:%s:%d", token, row.ID)
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
+				Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: want,
+			}, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, want); err != nil || kept {
+			t.Fatalf("the key %q was already kept before the executor ran: %t, %v", want, kept, err)
+		}
+		publisher.atPublish = func(ctx context.Context, key string) {
+			t.Helper()
+			kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, key)
+			if key != want || !kept || err != nil {
+				t.Errorf("when publishing %q the ledger answered %t, %v; want %q already kept", key, kept, err, want)
+			}
+		}
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("execute the update ask: %v", err)
+		}
+		if published := publisher.publishes(); len(published) != 1 || published[0].key != want {
+			t.Fatalf("publishes = %+v, want one under %q", published, want)
+		}
+		if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
+			t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
+		}
+	})
 	for _, route := range []struct {
 		name  string
 		queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)

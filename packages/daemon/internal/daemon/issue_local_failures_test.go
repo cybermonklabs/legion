@@ -93,8 +93,8 @@ func failingArchitect(t *testing.T, issue string, failures int) supervise.Claim 
 // LEGION-2's architect a remedy. The root's own architect ends before it decides and keeps failing its new
 // starts past the former limit of three, then a restarted daemon sees it recover. Each obligation reaches the
 // current architect of its issue directly, the root's architect reads its own failure facts, and none of the
-// four goes to the controller or to anyone outside the two architects. The controller has its own one notice
-// that the root's architect cannot start.
+// four goes to the controller or to anyone outside the two architects. That the root's architect cannot start
+// goes to the daemon's log alone, so it queues no fifth row.
 func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchitectAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -125,12 +125,8 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	for _, failures := range []int{3, 6} {
 		queueFailure("LEGION-1", failures)
 	}
-	if got, told := outboxRows(t, pool), controllerNoticeRows(t, pool); got != 5 || told != 1 {
-		t.Fatalf("the issue failures queued %d notices, %d of them for the controller, want four separate issue notices and one for the controller", got, told)
-	}
-	// The controller's one notice goes, so that the rest follows the architects' four alone.
-	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1`, string(record.OutboxKindControllerNotice)); err != nil {
-		t.Fatal(err)
+	if got, told := outboxRows(t, pool), controllerNoticeRows(t, pool); got != 4 || told != 0 {
+		t.Fatalf("the issue failures queued %d rows, %d of them for the controller, want four separate issue notices and none for the controller", got, told)
 	}
 
 	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}

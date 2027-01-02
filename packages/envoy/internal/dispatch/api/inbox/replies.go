@@ -940,14 +940,20 @@ func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID,
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
-	moved, err := tx.Exec(ctx, `
+	var publicThreadID string
+	err := tx.QueryRow(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves+` and project_key = $4`, login, threadID, readThrough, project)
-	if err != nil || moved.RowsAffected() == 0 {
+		where `+threadReadMoves+` and project_key = $4
+		returning case when assignee_enrollment_private then '' else thread_id::text end`,
+		login, threadID, readThrough, project).Scan(&publicThreadID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	event := model.UserThreadStateUpdated.New(
-		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
+		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: publicThreadID},
 	)
 	return &event, nil
 }
