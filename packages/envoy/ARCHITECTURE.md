@@ -4312,6 +4312,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each copy that a mover writes names the number of its move, by the header `native.RoleMoveHeader` in the listeners' log and in `rolelease.CopyRecord` in a mailbox.
   Whoever stores a message for a caller drops that sign, since a message that carries it can be left out when its group goes back.
 
+- The listener ends a kept message of a role with two writes: the mark of the end on the record of its lane, and then the notice to the sender or to Dispatch (`cmd/listener/role_ends.go`).
+  Nothing takes the mark back, because a mover that finds it before its own cutoff leaves the message where it is and sends the notice itself.
+  The mark has a condition of its own and a write carries only one, so the notice carries the one on the last cutoff that the listener read before the mark.
+  Behind a newer cutoff the log refuses the notice: the message moves like each other one, and its sender must not hear that it has ended.
+  A later walk sends a notice that is missing under the same id.
+  It waits with that in a stop, and it sends none for a message that is done by the place.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
