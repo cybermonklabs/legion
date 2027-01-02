@@ -532,6 +532,24 @@ func TestAnAnswerShowsATimeAsTheLinkItEndsAsAndTakesNoWordBack(t *testing.T) {
 	}
 }
 
+func TestAnAnswerThatLeavesOutWhoHoldsTheIssueAddsAParagraphAndTakesNoWordBack(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) is in progress. It follows the winter timetable.", "Ana holds it: it is with ana@example.com.")
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"status":"in_progress"`, `"status":"in_progress","assignee":"ana@example.com"`, 1)
+	run.pieces = 5
+	outcome := ask(t, run, "what is the state of FERRY-7")
+	want := "[FERRY-7](dispatch://FERRY-7) is in progress. It follows the winter timetable.\n\nAna holds it: it is with ana@example.com."
+	if outcome.Answer != want {
+		t.Fatalf("the answer is\n%s\nwant\n%s", outcome.Answer, want)
+	}
+	if taken := run.takenBack(); len(taken) > 0 || run.streamed() != want {
+		t.Fatalf("the stream took back %q and shows %q, want the answer and then its added paragraph", taken, run.streamed())
+	}
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "which the person already reads, is:\n\n[FERRY-7](1) is in progress. It follows the winter timetable.") ||
+		!strings.Contains(run.inputs[1], "It leaves out that FERRY-7 is with ana@example.com.") {
+		t.Fatalf("the writer was asked %d times; the last input does not give the shown answer and what it leaves out:\n%s", len(run.inputs), run.inputs[len(run.inputs)-1])
+	}
+}
+
 func TestATitleWrittenBesideTheChipThatShowsItIsLeftOut(t *testing.T) {
 	titles := map[string]string{"dispatch://DEMO-7": "Board: drag to reorder columns"}
 	for written, want := range map[string]string{
