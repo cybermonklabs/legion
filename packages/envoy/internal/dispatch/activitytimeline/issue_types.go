@@ -67,9 +67,11 @@ type AgentHours struct {
 }
 
 // RoleSessions is the answer of GET /api/v2/issues/{key}/activity/sessions?role=…: one page of the
-// sessions that worked on the issue in one role inside the window, by their first recorded event,
-// then by host reference and session ID; Total over every such session; and the bucket the window is divided
-// into. A role with no session of the issue in the window is refused, not answered empty.
+// agents that worked on the issue inside the window, in the role the request names or in every role
+// when it names none, by their first recorded event, then by host reference and session ID; Total
+// over every such agent; and the bucket the window is divided into. A subagent is not an item: it
+// counts in its agent's activity. A named role with no agent of the issue in the window is refused,
+// not answered empty.
 type RoleSessions struct {
 	ObservedAt   time.Time           `json:"observed_at"`
 	Items        []RoleSession       `json:"items" nullable:"false"`
@@ -92,6 +94,11 @@ type RoleSession struct {
 	HostRef                string                    `json:"host_ref"`
 	SessionID              string                    `json:"session_id"`
 	Title                  *string                   `json:"title"`
+	Role                   string                    `json:"role"`
+	LastEventAt            *time.Time                `json:"last_event_at"`
+	LastEventAtUnknown     *activity.Unknown         `json:"last_event_at_unknown"`
+	Now                    *SessionNow               `json:"now"`
+	NowUnknown             *activity.Unknown         `json:"now_unknown"`
 	StartedAt              time.Time                 `json:"started_at"`
 	EndedAt                time.Time                 `json:"ended_at"`
 	Evidence               []string                  `json:"evidence" nullable:"false"`
