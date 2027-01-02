@@ -939,6 +939,21 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a reviewer overlay keeps the built-in role", func(t *testing.T) {
+		file := files[claim.RoleReviewer]
+		files[claim.RoleReviewer] = prompts.RepositoryRole{Mode: prompts.Overlay, Text: file.Text}
+		defer func() { files[claim.RoleReviewer] = file }()
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		want := []string{composer.Part("composed/reviewer+pod+common.md")}
+		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != file.Text {
+			t.Fatalf("the reviewer overlay lost its built-in role: role text %q and repository role %q; want %q followed by the reviewer's file",
+				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
+		}
+		composed(t, spec, strings.TrimSpace(file.Text))
+	})
 	t.Run("a replaced controller keeps only its common and headless parts", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
