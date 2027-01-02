@@ -61,6 +61,15 @@ dispatch-exit 0 statement update dispatch://requirement/01234567-0000-4000-8000-
 cmp stdout dry.txt
 fake-idle dispatch
 
+# leaf: statement update dry-run,stderr
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 statement update dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --text 'Keep each row.' --revision 41 --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+env DISPATCH_HOST=
+fake-idle dispatch
+
 # leaf: statement update stderr
 fake-mark dispatch
 dispatch-exit 2 statement update dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --revision 41

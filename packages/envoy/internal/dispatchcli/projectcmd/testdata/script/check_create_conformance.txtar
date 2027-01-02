@@ -61,6 +61,15 @@ dispatch-exit 0 check create --issue DSP-1 --serves dispatch://requirement/01234
 cmp stdout dry.txt
 fake-idle dispatch
 
+# leaf: check create dry-run,stderr
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 check create --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Count the rows.' --negative-control 'Drop one.' --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+env DISPATCH_HOST=
+fake-idle dispatch
+
 # leaf: check create stderr
 fake-mark dispatch
 dispatch-exit 2 check create --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Count the rows.' --negative-control 'Drop one.'
