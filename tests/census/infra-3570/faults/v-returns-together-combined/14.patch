@@ -1,5 +1,5 @@
-Fault: Dispatch checks a return request's holder only on the identity the request states, so the source daemon's substitute request, which names no team issue and no architect session, returns the failed source task that the outside team holds.
-Expect: (?s)status=200 body=\{"task":.*"attempt":.*, want 409 RUN_REPORT_CONFLICT
+Fault: The source daemon returns a failed source task that an outside team holds: it sends a substitute return request that names no team issue and no architect session, and Dispatch checks a return request's holder only on the identity the request states, so it grants that request.
+Expect: (?s)status=200 body=\{"task":.*"attempt":.*, want 409 RUN_REPORT_CONFLICT|the source daemon sent [1-9][0-9]* return requests for A
 diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
 index 0ee637148862..a64ed18934aa 100644
 --- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
@@ -28,3 +28,44 @@ index 99706ff345ef..5e5fb64b5130 100644
  		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt's holder changed", ErrTaskStale)
  	}
  	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..72d4ce67d997 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4228,7 +4228,10 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 	for _, slot := range taskSlots {
+ 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+ 		if found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+-			continue
++			if attempt.Report == nil {
++				continue
++			}
++			slot.TeamRun = team
+ 		}
+ 		task := definitions[slot.ID]
+ 		bound := slot.Child != nil || task.ChildIssue != ""
+@@ -4291,9 +4294,13 @@ func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispa
+ 	slot dispatch.WorkflowTaskSlot, action taskgraph.Action,
+ ) error {
+ 	attempt, found := taskAttemptOf(snapshot, action.Attempt)
+-	if !found || attempt.Report == nil || attempt.TeamProject != w.dispatchProject {
++	if !found || attempt.Report == nil {
+ 		return store.ErrTaskCustodyChanged
+ 	}
++	substitute := attempt.TeamProject != w.dispatchProject
++	if substitute {
++		attempt.TeamIssue, attempt.TeamRun = "", ""
++	}
+ 	teamIssue := cmp.Or(attempt.TeamIssue, snapshot.Issue)
+ 	if allowed, err := w.taskLaunchAllowed(ctx, teamIssue); !allowed || err != nil {
+ 		return err
+@@ -4320,6 +4327,9 @@ func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispa
+ 	if err != nil {
+ 		return err
+ 	}
++	if substitute {
++		architect = ""
++	}
+ 	if teamIssue != snapshot.Issue && architect == "" {
+ 		return fmt.Errorf("the architect of %s has no proven session for returning task %s", teamIssue, slot.ID)
+ 	}
