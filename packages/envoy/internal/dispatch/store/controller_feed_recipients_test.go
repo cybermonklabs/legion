@@ -2,12 +2,39 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func TestAnEventThatWaitsWithNoRecordedRecipientsStopsTheUpdateUntilItIsDelivered(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	before := migrationBefore(t, 20270102030817)
+	database := openMigratedTestStore(t, before)
+	var event int64
+	if err := database.Pool.QueryRow(ctx, appendDeliveryEvent, 1).Scan(&event); err != nil {
+		t.Fatalf("append an event as a server that records no recipients does: %v", err)
+	}
+
+	err := database.Migrate(ctx)
+	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), fmt.Sprintf("event %d waits", event)) ||
+		!strings.Contains(err.Error(), "run legion-envoy-v102.7.0") {
+		t.Fatalf("migrate answered %v, want SQLSTATE 55000, the event %d and the release to run first", err, event)
+	}
+	if version := schemaVersion(t, database); version != before {
+		t.Fatalf("the refused migration left schema version %d, want %d", version, before)
+	}
+	execFixture(t, ctx, database, "deliver the event", `update event_delivery_state set published_at = now() where id = $1`, event)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate once the event is delivered: %v", err)
+	}
+}
 
 func TestAControllerFeedRecordsItsControllersRoleAlsoWhereItsCauseHasNoMark(t *testing.T) {
 	t.Parallel()

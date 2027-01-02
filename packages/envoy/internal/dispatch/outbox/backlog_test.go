@@ -268,48 +268,32 @@ func TestTheBacklogCountsEventsPastTheWindow(t *testing.T) {
 
 // What an event owes can change with no event of its owner, which leaves its record as current as
 // before by last_seq: the read takes the dependents there are now. The session is the one the
-// event's write recorded, and the one there is now for an event that has no recipients recorded.
+// event's write recorded.
 func TestTheBacklogReadsNoStaleRecord(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		marked  bool
-		session string
-	}{
-		{"an event whose write recorded its recipients", true, "s1"},
-		{"an event an older build wrote", false, "s2"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", new("session:s1"))
-			seedSecondIssue(t, database, "T-9")
-			broker := events.NewBroker()
-			if !tc.marked {
-				broker.LeaveRecipients()
-			}
-			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
-			})
-			deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
-			holding(t, deps).scan(t.Context(), unfenced{})
-			requireUnsent(t, deps, "after the record", map[string]int64{sendOwnerTopic: 1, sendSession: 1})
-			recorded, _, _ := deliveryRecord(t, database, event.ID)
-			if _, err := database.Pool.Exec(t.Context(), `update issues set parent_key = 'T-9', route = 'session:s2' where key = 'T-1'`); err != nil {
-				t.Fatalf("move T-1's parent and route: %v", err)
-			}
-			if owed, _, _ := deliveryRecord(t, database, event.ID); !slices.Equal(owed, recorded) {
-				t.Fatalf("control: the record moved from %v to %v with the issue", recorded, owed)
-			}
-			requireUnsent(t, deps, "after the issue's parent and route moved", map[string]int64{sendOwnerTopic: 1, sendTaskDependency: 1, sendSession: 1})
-			oldest, err := OldestOwed(t.Context(), deps)
-			if err != nil {
-				t.Fatalf("read the oldest owed: %v", err)
-			}
-			if want := (OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject(tc.session)}); !slices.Contains(oldest.Destinations, want) {
-				t.Fatalf("the event owes %+v, want %+v among them", oldest.Destinations, want)
-			}
-		})
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", new("session:s1"))
+	seedSecondIssue(t, database, "T-9")
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
+	})
+	deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
+	holding(t, deps).scan(t.Context(), unfenced{})
+	requireUnsent(t, deps, "after the record", map[string]int64{sendOwnerTopic: 1, sendSession: 1})
+	recorded, _, _ := deliveryRecord(t, database, event.ID)
+	if _, err := database.Pool.Exec(t.Context(), `update issues set parent_key = 'T-9', route = 'session:s2' where key = 'T-1'`); err != nil {
+		t.Fatalf("move T-1's parent and route: %v", err)
+	}
+	if owed, _, _ := deliveryRecord(t, database, event.ID); !slices.Equal(owed, recorded) {
+		t.Fatalf("control: the record moved from %v to %v with the issue", recorded, owed)
+	}
+	requireUnsent(t, deps, "after the issue's parent and route moved", map[string]int64{sendOwnerTopic: 1, sendTaskDependency: 1, sendSession: 1})
+	oldest, err := OldestOwed(t.Context(), deps)
+	if err != nil {
+		t.Fatalf("read the oldest owed: %v", err)
+	}
+	if want := (OwedDestination{Kind: sendSession, Key: contracts.LegacyAgentSubject("s1")}); !slices.Contains(oldest.Destinations, want) {
+		t.Fatalf("the event owes %+v, want %+v among them", oldest.Destinations, want)
 	}
 }
 
@@ -327,18 +311,15 @@ func requireBacklogSample(t *testing.T, registry *metrics.Registry, state string
 }
 
 // A read that cannot name what every event owes serves nothing at all and counts one failure: a
-// canceled read, one whose recipient read Postgres refused, one past its budget, and one that
-// cannot tell whether a role's holder wrote the event. The next whole read serves every kind again.
+// canceled read, one past its budget, and one that cannot tell whether a role's holder wrote the
+// event. The next whole read serves every kind again.
 func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	writer := model.Actor{Kind: "session", ID: "session-spec"}
 	seedIssue(t, database, "T-1", nil)
-	spec := seedSpec(t, database, "T-1", writer, []model.Actor{writer})
 	comment := seedThreadComment(t, database, "T-1", "", backlogAlice, nil)
-	// A marked event reads no credits, so an unmarked one is what a broken credits read can stop.
-	unmark(t, database, appendCommentEvent(t, database, broker, "comment.created", backlogAlice, model.Comment{ID: comment}).ID)
+	appendCommentEvent(t, database, broker, "comment.created", backlogAlice, model.Comment{ID: comment})
 	seedSecondIssue(t, database, "T-2")
 	if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:reviewer' where key = 'T-2'`); err != nil {
 		t.Fatalf("route T-2 to its role: %v", err)
@@ -372,12 +353,6 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	requireBacklogSample(t, registry, "a canceled read", false, 1)
 	whole("the read after it", 1)
 
-	breakDocumentCredits(t, database, spec)
-	read.readAt(t.Context(), deps, fake.Now())
-	requireBacklogSample(t, registry, "a refused recipient read", false, 2)
-	repairDocumentCredits(t, database, spec)
-	whole("the read after the repair", 2)
-
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the lock: %v", err)
@@ -388,21 +363,21 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	}
 	read.budget = 100 * time.Millisecond
 	read.readAt(t.Context(), deps, fake.Now())
-	requireBacklogSample(t, registry, "a read past its budget", false, 3)
+	requireBacklogSample(t, registry, "a read past its budget", false, 2)
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatalf("release the issues: %v", err)
 	}
 	read.budget = ampleBudget
-	whole("the read after the lock", 3)
+	whole("the read after the lock", 2)
 
 	unreadable := deps
 	unreadable.RoleClaims = unreadableRoleClaims{}
 	read.readAt(t.Context(), unreadable, fake.Now())
-	requireBacklogSample(t, registry, "a role read that decides an event", false, 4)
-	whole("the read after it answered", 4)
+	requireBacklogSample(t, registry, "a role read that decides an event", false, 3)
+	whole("the read after it answered", 3)
 
 	fake.Advance(oldestUnsentStale + time.Second)
-	requireBacklogSample(t, registry, "a sample older than 30 s", false, 4)
+	requireBacklogSample(t, registry, "a sample older than 30 s", false, 3)
 }
 
 func servedBacklog(budget time.Duration) (*backlog, *metrics.Registry) {
@@ -681,19 +656,12 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 }
 
 // BenchmarkTheBacklogReadOf100000Events times whole reads of 100,000 unsent events on 100 issues,
-// each owed to its owner's topic and a session, and one read of the oldest, and logs the plan of
-// the count's query: once with every event's recipients recorded by its write, and once with none
-// recorded. It is the least such a read costs, with the database beside it and no other lookup.
+// each owed to its owner's topic and the session its write recorded, and one read of the oldest, and
+// logs the plan of the count's query. It is the least such a read costs, with the database beside it.
 func BenchmarkTheBacklogReadOf100000Events(b *testing.B) {
-	for _, marked := range []bool{true, false} {
-		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) { benchmarkBacklogRead(b, marked) })
-	}
-}
-
-func benchmarkBacklogRead(b *testing.B, marked bool) {
 	const issues, each = 100, 1000
 	database := storetest.Open(b)
-	statements := []string{
+	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		fmt.Sprintf(`insert into issues (key, project_key, number, title, route, created_by, rank, last_seq)
 			select 'TT-' || n, 'TT', n, 'Load', 'session:reader-' || n, '{"kind":"user","id":"alice"}', 'U', %d
@@ -702,15 +670,12 @@ func benchmarkBacklogRead(b *testing.B, marked bool) {
 			select 'TT-' || n, seq, 'message.created', '{"kind":"user","id":"alice"}',
 			       jsonb_build_object('id', gen_random_uuid(), 'issue_key', 'TT-' || n, 'body', 'owed'), true
 			from generate_series(1, %d) seq, generate_series(1, %d) n`, each, issues),
-	}
-	if marked {
-		statements = append(statements,
-			`insert into event_recipients_written (event_id) select id from events`,
-			`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		`insert into event_recipients_written (event_id) select id from events`,
+		`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select e.id, 'session', substring(i.route from 9), 'route', 1, true, true, e.created_at
-			from events e join issues i on i.key = e.issue_key`)
-	}
-	for _, statement := range append(statements, `analyze issues, events, event_delivery_state, event_delivery_queue, event_recipients, event_recipients_written`) {
+			from events e join issues i on i.key = e.issue_key`,
+		`analyze issues, events, event_delivery_state, event_delivery_queue, event_recipients, event_recipients_written`,
+	} {
 		if _, err := database.Pool.Exec(b.Context(), statement); err != nil {
 			b.Fatalf("seed the backlog: %v", err)
 		}
