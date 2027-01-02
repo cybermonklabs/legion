@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readFile, rm } from "node:fs/promises";
-import { createConnection, createServer, type Socket } from "node:net";
 import * as path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -31,7 +30,6 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "../../pi-shared/test/omp-harness";
-import { DELIVER_SUBJECT_PREFIX } from "../src/consumer-delivery";
 import { hasErrnoCode } from "../src/errors";
 import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 
@@ -1063,79 +1061,6 @@ export function framesOf(capture: FrameCapture, session: string, post: string): 
       frame.session === session &&
       (frame.event?.payload["id"] === post || frame.delivery?.["comment_id"] === post)
   );
-}
-
-export interface RelayFrameHold {
-  readonly url: string;
-  stop(): Promise<void>;
-}
-
-export async function startRelayFrameHold(
-  upstream: string,
-  held: ReadonlySet<string>
-): Promise<RelayFrameHold> {
-  const separator = upstream.lastIndexOf(":");
-  const host = upstream.slice(0, separator);
-  const port = Number(upstream.slice(separator + 1));
-  const sockets = new Set<Socket>();
-  const track = (socket: Socket): Socket => {
-    sockets.add(socket);
-    socket.on("error", () => undefined);
-    socket.on("close", () => sockets.delete(socket));
-    return socket;
-  };
-  const server = createServer((client) => {
-    track(client);
-    const target = track(createConnection({ host, port }));
-    client.on("data", (chunk: Buffer) => target.write(chunk));
-    client.on("close", () => target.destroy());
-    target.on("close", () => client.destroy());
-    let unread: Buffer = Buffer.alloc(0);
-    target.on("data", (chunk: Buffer) => {
-      unread = unread.length === 0 ? chunk : Buffer.concat([unread, chunk]);
-      let at = 0;
-      for (;;) {
-        const lineEnd = unread.indexOf("\r\n", at);
-        if (lineEnd === -1) break;
-        const line = unread.toString("latin1", at, lineEnd);
-        const [op, subject = ""] = line.split(" ", 2);
-        let next = lineEnd + 2;
-        if (op === "MSG" || op === "HMSG") {
-          next += Number(line.slice(line.lastIndexOf(" ") + 1)) + 2;
-          if (next > unread.length) break;
-          const message = unread.subarray(at, next);
-          if (
-            subject.startsWith(DELIVER_SUBJECT_PREFIX) &&
-            [...held].some((text) => message.includes(text))
-          ) {
-            at = next;
-            continue;
-          }
-        }
-        client.write(unread.subarray(at, next));
-        at = next;
-      }
-      unread = unread.subarray(at);
-    });
-  });
-  const listening = Promise.withResolvers<void>();
-  server.once("error", listening.reject);
-  server.listen(0, "127.0.0.1", () => listening.resolve());
-  await listening.promise;
-  const address = server.address();
-  if (address === null || typeof address === "string") {
-    server.close();
-    throw new Error("the relay frame hold has no TCP address");
-  }
-  return {
-    url: `nats://127.0.0.1:${address.port}`,
-    stop: async () => {
-      for (const socket of sockets) socket.destroy();
-      const closed = Promise.withResolvers<void>();
-      server.close(() => closed.resolve());
-      await closed.promise;
-    },
-  };
 }
 
 export async function publishForgedPost(

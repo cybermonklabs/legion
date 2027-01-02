@@ -64,8 +64,6 @@ var (
 		"internal/dispatch/outbox/owed.go",
 		"internal/dispatch/outbox/publisher.go",
 		"internal/dispatch/outbox/role_expiry.go",
-		"internal/dispatch/releaseonepin/base_senders.go",
-		"internal/dispatch/releaseonepin/guard_skips.go",
 		"internal/dispatch/sessionanswers/answer_sources.go",
 		"internal/dispatch/sessionanswers/changes.go",
 		"internal/dispatch/store/kept_delivery_expiries.go",

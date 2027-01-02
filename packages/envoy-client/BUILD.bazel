@@ -790,8 +790,6 @@ envoy_bun_test(
     tmpdir_left_empty = True,
 )
 
-_RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
-
 _RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
 
 _RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
@@ -878,9 +876,7 @@ bun_output(
 _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     "scripts/release-one-stack-run.sh",
     "bin/dispatch.ts",
-    _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
-    "//packages/envoy/scripts:dispatch-build-pins.txt",
     ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
@@ -888,7 +884,6 @@ _RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
 ]
 
 _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
-    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE": "$(rlocationpath %s)" % _RELEASE_ONE_BASE,
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
 }
@@ -897,7 +892,6 @@ _RELEASE_ONE_CLAUDE_LANES = [
     "src/__tests__/release-one-stack/" + lane + ".live.test.ts"
     for lane in [
         "answer-not-stored-claude",
-        "base-first",
         "claude",
         "direct",
     ]

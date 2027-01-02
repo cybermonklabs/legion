@@ -12,13 +12,14 @@ import (
 	"testing"
 )
 
-func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
+func requireArchivedBaseCopies(t *testing.T, checkout string) {
 	t.Helper()
+	const commit = PayloadReaderCommit
 	const archiveName = "legion_release_one_base_d32d78ca"
 	const helper = "packages/envoy-client/test/base-release-reader.ts"
 	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
-	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {
-		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, pin)
+	if len(helperCommit) != 2 || string(helperCommit[1]) != commit {
+		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, commit)
 	}
 	declarations := readRepositoryFile(t, "bazel/archives.MODULE.bazel")
 	var archive []byte
@@ -28,13 +29,13 @@ func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 			break
 		}
 	}
-	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+pin+`"`)) ||
-		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+pin+`.tar.gz"`)) {
-		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch %s at %s", archiveName, pinName, pin)
+	if !bytes.Contains(archive, []byte(`strip_prefix = "legion-`+commit+`"`)) ||
+		!bytes.Contains(archive, []byte(`"https://github.com/cybermonklabs/legion/archive/`+commit+`.tar.gz"`)) {
+		t.Fatalf("%s in bazel/archives.MODULE.bazel must fetch commit %s", archiveName, commit)
 	}
 	rootRunfile := os.Getenv("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON")
 	if rootRunfile == "" {
-		t.Fatal("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON is unset: run releaseonepin_test through Bazel with its pinned archive data")
+		t.Fatal("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON is unset: run releaseonepin_test through Bazel with its archive data")
 	}
 	runfiles := os.Getenv("RUNFILES_DIR")
 	if runfiles == "" {
@@ -51,21 +52,21 @@ func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 	for _, pkg := range []string{"contracts", "envoy-client", "pi-shared", "cipher-client"} {
 		paths = append(paths, "packages/"+pkg+"/package.json", "packages/"+pkg+"/src")
 	}
-	cmd := gitCommand(filepath.Join(checkout, repositoryRoot), append([]string{"archive", "--format=tar", pin}, paths...)...)
+	cmd := gitCommand(filepath.Join(checkout, repositoryRoot), append([]string{"archive", "--format=tar", commit}, paths...)...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatalf("open the pinned reader's archive: %v", err)
+		t.Fatalf("open the reader's archive: %v", err)
 	}
 	if err := cmd.Start(); err != nil {
 		stdout.Close()
-		t.Fatalf("start the pinned reader's archive: %v", err)
+		t.Fatalf("start the reader's archive: %v", err)
 	}
 	defer func() {
 		stdout.Close()
 		if err := cmd.Wait(); err != nil {
-			t.Errorf("git archive of %s: %v: %s", pin, err, stderr.String())
+			t.Errorf("git archive of %s: %v: %s", commit, err, stderr.String())
 		}
 	}()
 	stream := tar.NewReader(stdout)
@@ -77,14 +78,14 @@ func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 			break
 		}
 		if err != nil {
-			t.Fatalf("read the pinned reader's archive: %v", err)
+			t.Fatalf("read the reader's archive: %v", err)
 		}
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
 		want := sha256.New()
 		if _, err := io.CopyBuffer(want, stream, buffer[:]); err != nil {
-			t.Fatalf("digest %s at %s: %v", header.Name, pin, err)
+			t.Fatalf("digest %s at %s: %v", header.Name, commit, err)
 		}
 		copied, err := os.Open(filepath.Join(root, filepath.FromSlash(header.Name)))
 		if err != nil {
@@ -97,12 +98,12 @@ func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 			t.Fatalf("digest the archived copy of %s: read %v; close %v", header.Name, readErr, closeErr)
 		}
 		if !bytes.Equal(got.Sum(nil), want.Sum(nil)) {
-			t.Errorf("the archived %s (sha256 %x) is not its file at %s (sha256 %x)", header.Name, got.Sum(nil), pin, want.Sum(nil))
+			t.Errorf("the archived %s (sha256 %x) is not its file at %s (sha256 %x)", header.Name, got.Sum(nil), commit, want.Sum(nil))
 		}
 		files++
 	}
 	if files == 0 {
-		t.Fatal("the pinned reader's archive held no source files")
+		t.Fatal("the reader's archive held no source files")
 	}
-	t.Logf("checked %d archived reader source files and manifests at %s", files, pin)
+	t.Logf("checked %d archived reader source files and manifests at %s", files, commit)
 }
