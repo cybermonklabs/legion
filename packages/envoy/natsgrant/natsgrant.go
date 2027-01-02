@@ -1220,6 +1220,25 @@ func Topology() Permissions {
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
+// BucketsInbox is the reply prefix of envoy-infra buckets, which its grant alone subscribes.
+const BucketsInbox = "_INBOX_envoy_buckets"
+
+// Buckets is the grant of envoy-infra buckets, which makes an absent operator-managed bucket
+// (bus.CopiedBuckets) and restores one after its check: the account's JetStream info, the info of the
+// notification stream, and for each such bucket its stream's info, create and restore and the restore's
+// chunks. It updates and deletes no stream and reaches no message.
+func Buckets() Permissions {
+	publish := []string{jsAPI + "INFO", jsAPI + "STREAM.INFO." + bus.Stream}
+	for _, bucket := range bus.CopiedBuckets() {
+		stream := "KV_" + bucket
+		for _, verb := range []string{"INFO", "CREATE", "RESTORE"} {
+			publish = append(publish, jsAPI+"STREAM."+verb+"."+stream)
+		}
+		publish = append(publish, "$JS.SNAPSHOT.RESTORE."+stream+".*")
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{BucketsInbox + ".>"}})
+}
+
 func declaredConsumerCalls(store topology.Store) []string {
 	var calls []string
 	for _, consumer := range store.Consumers {

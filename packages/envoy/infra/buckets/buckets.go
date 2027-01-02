@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -56,19 +57,13 @@ func operatorEnvironment(env func(string) (string, bool)) func(string) (string, 
 	}
 }
 
-const InboxPrefix = "_INBOX_envoy_buckets"
+const InboxPrefix = natsgrant.BucketsInbox
 
 const connectionName = "envoy-infra-buckets"
 
 func Grant() (publish, subscribe []string) {
-	publish = []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}
-	for _, bucket := range bus.CopiedBuckets() {
-		for _, verb := range []string{"INFO", "CREATE", "RESTORE"} {
-			publish = append(publish, "$JS.API.STREAM."+verb+".KV_"+bucket)
-		}
-		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
-	}
-	return publish, []string{InboxPrefix + ".>"}
+	grant := natsgrant.Buckets()
+	return grant.Publish, grant.Subscribe
 }
 
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,

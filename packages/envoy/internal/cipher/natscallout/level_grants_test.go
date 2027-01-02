@@ -40,6 +40,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
 		config.NATSSessionWatch:   "SessionWatch",
 		config.NATSWakeAdvisories: "WakeAdvisories",
+		config.NATSClickHouse:     "ClickHouse",
+		config.NATSBuckets:        "Buckets",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession", "Program",

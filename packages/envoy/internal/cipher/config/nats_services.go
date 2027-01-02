@@ -55,6 +55,8 @@ const (
 	NATSFanout            NATSServiceKind = natsgrant.KindFanout
 	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
 	NATSSessionWatch      NATSServiceKind = natsgrant.KindSessionWatch
+	NATSClickHouse        NATSServiceKind = natsgrant.KindClickHouse
+	NATSBuckets           NATSServiceKind = natsgrant.KindBuckets
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -66,7 +68,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
-	NATSBrokerWake: false, NATSSessionWatch: false,
+	NATSBrokerWake: false, NATSSessionWatch: false, NATSClickHouse: false, NATSBuckets: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -126,6 +128,8 @@ func (s NATSService) User() string {
 		return natscred.FanoutAnswerUser
 	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut:
 		return string(s.Kind)
+	case NATSClickHouse:
+		return natscred.ClickHouseUser
 	case NATSRoleService:
 		return natscred.RoleServiceUser
 	case NATSRoleStorage:
@@ -322,6 +326,10 @@ func parseNATSService(text string, identities boot.Settings, parseAccount natsAc
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge, NATSConsumerDrill:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s job to its exchange projects, which its grant cannot be held to: it reads the notification stream, which serves every project, so write *", NATSServicesVariable, text, entry.Kind)
+		case NATSClickHouse:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the event store's reader to its exchange projects, which its grant cannot be held to: its durables read every project's notifications, so write *", NATSServicesVariable, text)
+		case NATSBuckets:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the buckets Job to its exchange projects, which its grant cannot be held to: it creates and restores the operator-managed buckets, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSWakeAdvisories:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the wake-advisories subscriber to its exchange projects, which its grant cannot be held to: it reads the wakes of every project from the notification stream and watches the readers that %s enrolls, so write *", NATSServicesVariable, text, NATSWakeReadersVariable)
 		case NATSCaptureRead:
