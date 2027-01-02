@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -246,7 +247,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	response.Query.Operators = engine.Operators()
 	trace := searchkit.SearchTraceOf(ctx)
-	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
+	if trace != nil && trace.Shape == model.SearchShapeIssueKey {
 		response.Query.Operators = []string{}
 	}
 	response.SearchID = trace.RecordID()

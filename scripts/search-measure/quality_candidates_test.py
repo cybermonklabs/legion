@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
@@ -15,6 +15,8 @@ from quality_judge_test import stand_in_environment
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
 from stand_in_dispatch import QuietHandler, directory_routes, records_page, refusal, serve, serving
+
+SEARCH_RECORDS = "/api/internal/search-records"
 
 DAY = "2026-11-30"
 DOC_UUID = "11111111-1111-4111-8111-111111111111"
@@ -50,7 +52,6 @@ def _record(record_id, searched_at, *, caller_kind="user", source="/api/v1/searc
 class CandidatesTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.search_queries = []
         self.search_pages = []
         self.invalid_requests = []
         self.answered = lambda page: page
@@ -127,14 +128,13 @@ class CandidatesTest(unittest.TestCase):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 parts = urlsplit(self.path)
-                if parts.path == "/api/v2/search-records" and (refused := refusal(self.path)):
+                if parts.path == SEARCH_RECORDS and (refused := refusal(self.path)):
                     self.respond(*refused)
-                elif parts.path == "/api/v2/search-records":
-                    params = parse_qs(parts.query, keep_blank_values=True)
-                    fixture.search_queries.append(params)
-                    page = records_page(fixture.records, {name: values[0] for name, values in params.items()}, most=3)
-                    fixture.search_pages.append(page["items"])
-                    self.respond(200, fixture.answered(page))
+                elif parts.path == SEARCH_RECORDS:
+                    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+                    page = fixture.answered(records_page(fixture.records, query, most=3))
+                    fixture.search_pages.append((self.path, page))
+                    self.respond(200, page)
                 else:
                     status, body, _ = serve(directory_routes(fixture.directory, ISSUE), self.path)
                     self.respond(status, body)
@@ -156,22 +156,15 @@ class CandidatesTest(unittest.TestCase):
     def test_filters_shapes_and_uploads_candidates(self):
         completed = self.command("--from", DAY, "--issue", ISSUE, expected=0)
         ordered = sorted(self.records, key=lambda record: (record["searched_at"], record["id"]))
-        self.assertGreater(len(self.search_queries), 1)
-        self.assertEqual(self.search_pages[-1], [])
-        seen = 0
-        for index, (query, page) in enumerate(zip(self.search_queries, self.search_pages, strict=True)):
-            self.assertEqual(query["from"], [f"{DAY}T00:00:00Z"])
-            self.assertEqual(query["to"], ["2026-12-01T00:00:00Z"])
-            self.assertEqual(query["caller_kind"], ["user"])
-            self.assertEqual(query["limit"], ["500"])
-            self.assertNotIn("offset", query)
-            if index == 0:
-                self.assertNotIn("after", query)
-            else:
-                before = ordered[seen - 1]
-                self.assertEqual(query.get("after"), [f"{before['searched_at']},{before['id']}"])
-            seen += len(page)
-        self.assertEqual(seen, len(ordered))
+        (first, _), *later = self.search_pages
+        self.assertEqual(urlsplit(first).path, "/api/internal/search-records")
+        self.assertEqual(parse_qs(urlsplit(first).query),
+                         {"from": [f"{DAY}T00:00:00Z"], "to": ["2026-12-01T00:00:00Z"], "caller_kind": ["user"],
+                          "limit": ["200"]})
+        pages = [page for _, page in self.search_pages]
+        self.assertEqual([len(page["items"]) for page in pages], [3, 3, 1])
+        self.assertEqual([target for target, _ in later], [page["next"] for page in pages[:-1]])
+        self.assertEqual([row["id"] for page in pages for row in page["items"]], [record["id"] for record in ordered])
         self.assertIn("3 rows kept", completed.stdout)
         self.assertIn(
             f"{DAY}: 5 people's route searches read, 3 rows kept, 1 left out with opened hits naming no item",
@@ -224,9 +217,12 @@ class CandidatesTest(unittest.TestCase):
 
     def test_a_day_whose_records_are_not_all_read_uploads_nothing(self):
         for answered, why in (
-            (lambda page: page | {"items": page["items"] if len(self.search_pages) == 1 else []},
+            (lambda page: page | {"next": None}, f"{DAY} counts 7 records, and its pages held 3"),
+            (lambda page: page | {"items": [] if self.search_pages else page["items"]},
              f"{DAY} counts 7 records, and its pages held 3"),
             (lambda page: page | {"items": None}, "answered 200 without a list of items"),
+            (lambda page: {"items": page["items"], "total": page["total"]}, "without the address of its next page"),
+            (lambda page: page | {"next": "@other.example.invalid/"}, "without the address of its next page"),
         ):
             with self.subTest(why=why):
                 self.search_pages.clear()

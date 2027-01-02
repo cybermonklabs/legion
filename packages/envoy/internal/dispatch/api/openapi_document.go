@@ -24,11 +24,11 @@ type openAPIEmit struct {
 	emitter *openAPIEmitter
 }
 
-func openAPIDocuments() ([]openAPIEmit, error) {
+func openAPIDocuments(composed []core.Route) ([]openAPIEmit, error) {
 	documents := []openAPIEmit{
-		{emit: emitVersion(core.ApiV1), version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
-		{emit: emitVersion(core.ApiV2), version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
-		{emit: emitInternalCalls, root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
+		{emit: emitVersion(core.ApiV1, composed), version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
+		{emit: emitVersion(core.ApiV2, composed), version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
+		{emit: emitInternalCalls(composed), root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
 	}
 	var failures []string
 	for index := range documents {
@@ -75,14 +75,16 @@ func joinOpenAPIFailures(failures []string) string {
 	return strings.Join(slices.Compact(failures), "\n\t")
 }
 
-func emitVersion(version core.ApiVersion) func() (*openAPIEmitter, *openapi31.Spec, error) {
+func emitVersion(version core.ApiVersion, composed []core.Route) func() (*openAPIEmitter, *openapi31.Spec, error) {
 	return func() (*openAPIEmitter, *openapi31.Spec, error) {
-		return openAPIDocumentFor(version, openAPIRoutes(version))
+		return openAPIDocumentFor(version, openAPIRoutes(version, composed))
 	}
 }
 
-func emitInternalCalls() (*openAPIEmitter, *openapi31.Spec, error) {
-	return internalOpenAPIDocument(requestkit.ServedInternally(openAPITable()))
+func emitInternalCalls(composed []core.Route) func() (*openAPIEmitter, *openapi31.Spec, error) {
+	return func() (*openAPIEmitter, *openapi31.Spec, error) {
+		return internalOpenAPIDocument(requestkit.ServedInternally(openAPITable(composed)))
+	}
 }
 
 func renderV2OpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
@@ -114,23 +116,9 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 	for _, route := range routes {
 		codes = append(codes, codesOf(route, operationCodes)...)
 	}
-	for _, mount := range internalMounts() {
-		codes = append(codes, mount.Refusals...)
-	}
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, internalOpenAPIInfo(), codes)
 	if err != nil {
 		return nil, nil, err
-	}
-	for _, mount := range internalMounts() {
-		operation, err := mount.operation(emitter)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
-		}
-		item := spec.PathsEns().MapOfPathItemValues[mount.Pattern]
-		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
-			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
-		}
-		spec.PathsEns().WithMapOfPathItemValuesItem(mount.Pattern, item)
 	}
 	spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
 	return emitter, spec, nil
@@ -145,7 +133,7 @@ func internalOpenAPIInfo() openapi31.Info {
 			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
 			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
 			"Generated from the rows of Dispatch's route declarations that state an internal address, and from " +
-			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
+			"the modules' operations, by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
 			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
 	return info
 }
@@ -262,8 +250,15 @@ func emitOpenAPIDocument(
 	return emitter, spec, nil
 }
 
-func openAPIRoutes(version core.ApiVersion) []core.ApiRoute {
-	return requestkit.ServedAt(version, openAPITable())
+func openAPIRoutes(version core.ApiVersion, composed []core.Route) []core.ApiRoute {
+	return requestkit.ServedAt(version, openAPITable(composed))
 }
 
-func openAPITable() []core.ApiRoute { return (&server{Server: &core.Server{}}).routes() }
+func openAPITable(composed []core.Route) []core.ApiRoute {
+	return tableRowsAmong(core.Deps{Routes: composed})
+}
+
+func tableRowsAmong(deps core.Deps) []core.ApiRoute {
+	routes := (&server{Server: &core.Server{Deps: deps}}).routes()
+	return slices.DeleteFunc(routes, func(route core.ApiRoute) bool { return route.Ref.NamesOperation() })
+}

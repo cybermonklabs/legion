@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -186,7 +187,7 @@ func readDocument(t *testing.T, mux http.Handler, path string) map[string]map[st
 func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := app.MountForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	const document = core.InternalPrefix + "/openapi"
 	programs := map[string][]string{}
 	for path, operations := range readDocument(t, mux, document) {
@@ -203,7 +204,7 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	for _, call := range internal {
 		if named, entry := programs[call]; !entry || len(named) == 0 {
 			t.Errorf("%s is served, and its entry in GET %s (there: %t) names the programs %q, want an entry with one at least: "+
-				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
+				"its operation states them in Programs", call, document, entry, named)
 		}
 	}
 	for _, route := range api.ServerRoutesForTest(served) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -288,7 +289,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 		t.Fatal("the owner's report counts nothing, so it is no measure for the request's")
 	}
 	exec(t, f.Pool, `revoke execute on function search_upkeep_kept_triggers_stand() from dispatch_app`)
-	declared := store.WithOwnerRules(reader, "GET /api/v2/search-coverage", []store.OwnerRule{store.OwnerReadsSearchCoverage})
+	declared := store.WithOwnerRules(reader, "GET /api/v2/search-coverage", []store.OwnerRule{ownerrule.ReadsSearchCoverage})
 	answered, err := embedqueue.Coverage(declared, requests, "")
 	if err != nil {
 		t.Fatalf("the report to a request: %v", err)
@@ -311,7 +312,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	t.Run("control: a route that does not declare the rule", func(t *testing.T) {
 		undeclared := store.WithOwnerRules(reader, "GET /api/v2/search-results", nil)
 		if _, err := embedqueue.Coverage(undeclared, requests, ""); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-			t.Errorf("the report under a route without %q answers %v, want %v", store.OwnerReadsSearchCoverage, err, store.ErrOwnerRuleNotDeclared)
+			t.Errorf("the report under a route without %q answers %v, want %v", ownerrule.ReadsSearchCoverage, err, store.ErrOwnerRuleNotDeclared)
 		}
 	})
 }

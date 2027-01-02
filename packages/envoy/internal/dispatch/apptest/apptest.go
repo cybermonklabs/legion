@@ -49,6 +49,7 @@ type settings struct {
 	noTestHooks bool
 	database    *store.Store
 	tokens      *ciphertoken.Verifier
+	router      func(*routes.AppContextOptions)
 }
 
 // WithModule adds module to New's copy of the module list.
@@ -77,27 +78,50 @@ func WithBrokerTokens(tokens *ciphertoken.Verifier) Option {
 	return func(set *settings) { set.tokens = tokens }
 }
 
+// WithRouter changes the options of New's router.
+func WithRouter(change func(*routes.AppContextOptions)) Option {
+	return func(set *settings) { set.router = change }
+}
+
 // New composes the API once over the module list as each option changes it, for the router's own
 // dependencies, failing the test on a fault of the composition, then mounts the router on a
 // recording mux and waits for the API's background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
+	set := settingsOf(options)
+	var composition app.Composition
+	mux := &routing.RecordingMux{}
+	background := routes.MountOn(appContext(t, set), mux, set.mount(t, &composition), roles.All)
+	testcleanup.Add(t, background.Wait)
+	return Server{Mux: mux, Composed: composition.Routes}
+}
+
+// NewHandler is the whole handler of the router that New composes, with the layers in front of its mux,
+// such as the check of a cookie's origin.
+func NewHandler(t testing.TB, options ...Option) http.Handler {
+	t.Helper()
+	set := settingsOf(options)
+	handler, background := routes.New(appContext(t, set), set.mount(t, new(app.Composition)), roles.All)
+	testcleanup.Add(t, background.Wait)
+	return handler
+}
+
+func settingsOf(options []Option) settings {
 	set := settings{modules: app.Modules(), sets: humadoc.Sets()}
 	for _, option := range options {
 		option(&set)
 	}
-	var composition app.Composition
-	mount := func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		composition = app.BuildSets(set.modules, set.sets, deps)
+	return set
+}
+
+func (set settings) mount(t testing.TB, composition *app.Composition) routes.APIMount {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		*composition = app.BuildSets(set.modules, set.sets, deps)
 		if len(composition.Faults) > 0 {
 			t.Fatalf("the composition refused the module list: %s", strings.Join(composition.Faults, "; "))
 		}
 		return composition.Mount(mux, lifetime)
 	}
-	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, set), mux, mount, roles.All)
-	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Composed: composition.Routes}
 }
 
 // StartRefusal is what a server composed over modules with deps refuses to start with, and "" where
@@ -113,7 +137,7 @@ func StartRefusal(t testing.TB, modules []app.Module, deps core.Deps) (refusal s
 			refusal = words
 		}
 	}()
-	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
+	background := app.Build(modules, deps).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	return ""
 }
@@ -132,7 +156,7 @@ func appContext(t testing.TB, set settings) *routes.AppContext {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
+	options := routes.AppContextOptions{
 		SigningKey:   signingKey,
 		People:       people,
 		Identity:     who,
@@ -141,7 +165,11 @@ func appContext(t testing.TB, set settings) *routes.AppContext {
 		Docs:         documents,
 		Lifetime:     t.Context(),
 		TestHooks:    core.TestHooks{Enabled: !set.noTestHooks},
-	})
+	}
+	if set.router != nil {
+		set.router(&options)
+	}
+	ctx, err := routes.BuildAppContext(options)
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)
 	}

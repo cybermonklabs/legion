@@ -1,5 +1,4 @@
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
-
+import { serverProcesses } from "../web/src/__tests__/server-processes";
 import { createIssue, createProject, seedQueued } from "./api";
 import { untilTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
@@ -9,16 +8,11 @@ export function updateBanner(page: Page): Locator {
   return page.getByRole("status", { name: "A new version is available" });
 }
 
+export const PROCESSES_ROUTE = "**/api/internal/server-processes?*";
+
 export async function serveNextBuild(page: Page): Promise<void> {
-  await page.route("**/api/v2/dashboard-builds", (route) =>
-    route.fulfill({
-      json: {
-        items: [{ entry: "/assets/index-next.js", serving: true }],
-        limit: 50,
-        offset: 0,
-        total: 1,
-      } satisfies PageOfDashboardBuildV2,
-    })
+  await page.route(PROCESSES_ROUTE, (route) =>
+    route.fulfill({ json: serverProcesses("/assets/index-next.js") })
   );
 }
 

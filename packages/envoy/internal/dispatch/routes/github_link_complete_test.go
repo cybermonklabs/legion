@@ -237,6 +237,13 @@ func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, f
 	return response
 }
 
+type meanwhile func()
+
+func (happens meanwhile) Read([]byte) (int, error) {
+	happens()
+	return 0, io.EOF
+}
+
 func linkCompleteRequest(origin string, cookies []*http.Cookie, form io.Reader) *http.Request {
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")

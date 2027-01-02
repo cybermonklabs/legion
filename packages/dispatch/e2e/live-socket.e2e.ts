@@ -25,9 +25,9 @@ import {
   disconnectLiveSockets,
   e2eAgentToken,
   editArtifact,
-  getDashboardBuilds,
   getIssue,
   getIssueEvents,
+  getServerProcesses,
   patchIssue,
   publishAgentStreamFrame,
   rotateLiveSockets,
@@ -730,8 +730,8 @@ test.describe("page names its build", () => {
     expect(bearerResponse.status, "a bearer caller with no build is served").toBe(200);
 
     const currentEntry = entryChunkOf(webDistOf("a"));
-    const builds = await getDashboardBuilds();
-    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
+    const processes = await getServerProcesses();
+    expect(processes.items.map((process) => process.dashboard_entry)).toContain(currentEntry);
 
     const alice = await asUser(browser, "alice");
     try {
@@ -805,8 +805,8 @@ test.describe("page names its build", () => {
     ).toBe(101);
 
     const currentEntry = entryChunkOf(webDistOf("a"));
-    const builds = await getDashboardBuilds();
-    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
+    const processes = await getServerProcesses();
+    expect(processes.items.map((process) => process.dashboard_entry)).toContain(currentEntry);
 
     const alice = await asUser(browser, "alice");
     try {

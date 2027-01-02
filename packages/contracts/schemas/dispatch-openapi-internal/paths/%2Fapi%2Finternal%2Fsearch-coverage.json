@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Meaning search's coverage: the configured embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null with none configured; then, in total and for each kind (issue, document_block, comment_block, message_block, ask_part), the searchable items, how many carry a current vector from that identity, how many lack one, how many failed for good, and how many seconds the oldest lacking item has waited (null when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, session, document_version, result and handoff - items being how many of it the database holds. Every number reads one database snapshot under a 10 s statement_timeout. Once the search upkeep is active, the report combines applied counts with committed marks the upkeep worker has not applied. Before the database first switches to it, the report combines the base counts the older count triggers keep with the deltas not yet folded into them. A statement that exceeds the timeout does not finish, so its counts are unknown, and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 SEARCH_COVERAGE_NOT_FILLED only while the search upkeep is not active and the older count triggers no longer work. More than 100,000 relevant unapplied marks or unfolded deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. The report counts the items of every project, so it is answered only to a caller that may read every project and is no limited member; any other caller, a limited member who sees every project too, is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
+    "description": "How much of meaning search's index is filled: the embedder that the server is configured with, its identity, its place (bedrock, azure, or dev for a local harness) and its model, each null where it has none. Then, in total and for each kind (issue, document_block, comment_block, message_block, ask_part), how many items search can find, how many have a current vector of that embedder, how many lack one, how many failed for good, and how many seconds the oldest item that lacks one has waited, null where none does. not_indexed names each kind of node that neither leg of search holds a row of, with how many the database holds. Every number is of one snapshot of the database. A refusal is no count of zero: ask again later. 503 SEARCH_COVERAGE_TIMEOUT is a count that took longer than its 10 seconds. 503 SEARCH_COVERAGE_NOT_FILLED is a server whose search upkeep is not active yet and whose older counts no longer work. 503 SEARCH_COVERAGE_FOLD_BEHIND is more than 100,000 changes that are not counted yet. The report counts the items of every project, so only a caller who may read every project, and is no limited member, gets it. Any other is answered 404 NOT_FOUND.",
     "operationId": "getApiInternalSearchCoverage",
     "parameters": [
       {
@@ -92,10 +92,11 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
       "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_QUERY": 400,
+      "INVALID_INPUT": 400,
       "INVALID_UTF8": 400,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,

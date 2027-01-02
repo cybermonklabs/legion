@@ -11,20 +11,25 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 type AnswerSet struct {
-	Status             int
-	Response           any
-	Headers            map[string]string
-	Nullable           bool
-	Advice             any
-	OtherAdvice        []any
-	Also, Refusals     []StatusBody
-	Opaque             string
-	OpaqueContentTypes []string
-	NoETag, TaggedAtV1 string
+	Status   int
+	Response any
+	AnswerForm
+}
+
+// PassOn states in answers, the response objects of a document by their status, the ranges of statuses
+// that set passes on.
+func (set AnswerSet) PassOn(answers map[string]map[string]any) {
+	if len(set.PassedOn) > 0 {
+		delete(answers, strconv.Itoa(set.Status))
+	}
+	for statuses, description := range set.PassedOn {
+		answers[statuses] = map[string]any{"description": description, "headers": answerHeaders(nil)}
+	}
 }
 
 type ResponseEntry struct {

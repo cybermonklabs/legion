@@ -235,7 +235,7 @@ func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
 	return hold
 }
 
-const upkeepCoveragePath = "/api/v2/search-coverage"
+const upkeepCoveragePath = "/api/internal/search-coverage"
 
 func upkeepCoverageSource(t *testing.T) string {
 	t.Helper()
@@ -640,13 +640,24 @@ func upkeepWaitNudging(t *testing.T, db *store.Store, what string, nudge func(co
 
 func readUpkeepCoverage(t *testing.T, p *dispatchProcess) model.SearchCoverage {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, upkeepCoveragePath, "", upkeepAgent())
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s: %s", upkeepCoveragePath, answer)
-	}
+	answer, err := p.tryUpkeepCoverage()
+	upkeepRequire(t, err)
 	var report model.SearchCoverage
 	upkeepRequire(t, json.Unmarshal(answer.body, &report))
 	return report
+}
+
+func (p *dispatchProcess) tryUpkeepCoverage() (httpAnswer, error) {
+	path := upkeepCoveragePath
+	answer, err := p.trySend(http.MethodGet, path, "", upkeepAgent())
+	if err == nil && p.earlierBuild && answer.status == http.StatusNotFound {
+		path = "/api/v2/search-coverage"
+		answer, err = p.trySend(http.MethodGet, path, "", upkeepAgent())
+	}
+	if err == nil && answer.status != http.StatusOK {
+		err = fmt.Errorf("GET %s = %s, want 200", path, answer)
+	}
+	return answer, err
 }
 
 func upkeepAgent() http.Header {

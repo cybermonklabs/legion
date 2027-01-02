@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -104,7 +103,7 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 	for index, search := range searches {
 		seeded[index] = apitest.SeededSearchRecord{CallerKind: search.kind, CallerID: search.caller, Filters: search.filters, ActingSession: search.acting}
 		if search.words != "" {
-			seeded[index].Words, seeded[index].Shape = search.words, searchkit.SearchShapeIssueKey
+			seeded[index].Words, seeded[index].Shape = search.words, model.SearchShapeIssueKey
 		}
 	}
 	ids := apitest.SeedSearchRecords(t, database, seeded...)

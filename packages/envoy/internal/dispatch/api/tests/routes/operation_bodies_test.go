@@ -6,17 +6,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type paintNote struct {
@@ -71,7 +76,6 @@ type writtenInput[B any] struct {
 func writing[B any](noun string) routing.Binding {
 	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[writtenInput[B], testserver.PaintOutput]) {
 		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, routing.OnlyV2
-		operation.Policy.Refusals = append(slices.Clip(operation.Policy.Refusals), core.ValueInvalidRefusal)
 	}), testserver.Paints, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
 }
 
@@ -103,6 +107,57 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		server.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+sent.noun, json.RawMessage(sent.body)))
 		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.holds) {
 			t.Errorf("%s, %s: answered %d %s, want %d holding %q", sent.why, sent.body, response.Code, response.Body.String(), sent.status, sent.holds)
+		}
+	}
+}
+
+// TestAnOperationListsTheCodesOfARequestThatItsReaderRefuses: the server's decoder refuses a body that is
+// no JSON as INVALID_JSON and a query that does not decode as INVALID_QUERY, and Huma refuses both as
+// INVALID_INPUT. The document of an operation lists the codes of its own reader, and not the other's,
+// though the operation states none of them.
+func TestAnOperationListsTheCodesOfARequestThatItsReaderRefuses(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	mux := http.NewServeMux()
+	composed := app.Build(append(app.Modules(), apptest.Serving("scratch", writing[namedPaint]("named").AtServedAddress(), writing[newlyNamedPaint]("new-named"))), rig.Deps())
+	server := composed.MountForTest(mux, t.Context())
+	testcleanup.Add(t, api.ServerBackgroundForTest(server).Wait)
+	invalidInput, invalidJSON, invalidQuery := apicode.InvalidInput.Name(), apicode.InvalidJSON.Name(), apicode.InvalidQuery.Name()
+	for noun, codes := range map[string]struct {
+		body, query string
+		unlisted    []string
+	}{
+		"named":     {invalidJSON, invalidQuery, []string{invalidInput}},
+		"new-named": {invalidInput, invalidInput, []string{invalidJSON, invalidQuery}},
+	} {
+		routes := api.ServerRoutesForTest(server)
+		at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+			return route.Method == http.MethodPost && route.Pattern == "/api/v2/projects/{key}/"+noun
+		})
+		if at < 0 {
+			t.Fatalf("the server holds no write of %s", noun)
+		}
+		listed := api.RefusalCodes(api.MountedPolicyForTest(routes[at]), api.RouteFactsOfForTest(routes[at]))
+		for _, unreadable := range []struct{ what, query, body, answered string }{
+			{"a body cut short", "", `{"colour":`, codes.body},
+			{"a query that does not decode", "?colour=%zz", `{"colour":"red"}`, codes.query},
+		} {
+			request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+noun+unreadable.query, nil)
+			request.Body = io.NopCloser(strings.NewReader(unreadable.body))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if code, said := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != unreadable.answered {
+				t.Errorf("%s at %s answered %d %s %q, want 400 %s", unreadable.what, noun, response.Code, code, said, unreadable.answered)
+			}
+			if listed[unreadable.answered] != http.StatusBadRequest {
+				t.Errorf("%s lists %v for %s, want 400", noun, listed[unreadable.answered], unreadable.answered)
+			}
+		}
+		for _, code := range codes.unlisted {
+			if status, named := listed[code]; named {
+				t.Errorf("%s lists %s at %v, which its reader never answers", noun, code, status)
+			}
 		}
 	}
 }

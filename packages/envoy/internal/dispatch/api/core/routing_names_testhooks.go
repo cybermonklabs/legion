@@ -40,6 +40,7 @@ const (
 	CallerBoxSessionForTest              = routing.CallerBoxSession
 	CallerBrowserForTest                 = routing.CallerBrowser
 	CallerBrowserSignInForTest           = routing.CallerBrowserSignIn
+	CallerPageSignInForTest              = routing.CallerPageSignIn
 	CallerExclusionRosterReaderForTest   = routing.CallerExclusionRosterReader
 	CallerFenceRaiserForTest             = routing.CallerFenceRaiser
 	CallerFollowerForTest                = routing.CallerFollower

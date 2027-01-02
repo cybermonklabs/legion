@@ -238,7 +238,7 @@ func init() {
 				"Each request's log line names the deployment that it asked for, as model \"<name>\".\n" +
 				"\n" +
 				"Query delays: the file of -query-delays holds the embed_us of production's searches in the window\n" +
-				"that you replay. Read every page of GET /api/v2/search-records (at most 500 records a page) and\n" +
+				"that you replay. Read every page of GET /api/internal/search-records (at most 200 records a page) and\n" +
 				"leave out each null, as jq -r '.items[].embed_us // empty' does. Blank lines do not count.\n" +
 				"Only a query call that gets vectors waits, until its time has passed or its caller gives up. Its\n" +
 				"log line ends in the time drawn: query role first (or second), query delay <n>us. A batch, and a\n" +

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -235,6 +236,7 @@ type TestServerOptions struct {
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
+	RUMIntake              url.URL
 	Relay                  bool
 	Metrics                *metrics.Registry
 	Serve                  func(*api.ServerForTest) http.Handler
@@ -425,6 +427,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Files:                  options.Files,
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
+		RUMIntake:              options.RUMIntake,
 		RewriteDefine:          options.RewriteDefine,
 		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,

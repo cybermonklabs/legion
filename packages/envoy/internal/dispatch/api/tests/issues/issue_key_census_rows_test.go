@@ -23,17 +23,18 @@ import (
 func fromStep(name string, project func(request testserver.TourRequest) string) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
 	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 		t.Helper()
-		method, pattern := route.Method, strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v2"), "/api/v1")
+		method := route.Method
+		pattern, internal := strings.CutPrefix(strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v2"), "/api/v1"), core.InternalPrefix)
 		if route.Version == core.ApiV1ForTest && route.Successor.Pattern != "" {
 			method, pattern = route.Successor.Method, route.Successor.Pattern
 		}
 		for _, step := range testserver.TourSteps() {
-			if step.Method == method && step.Pattern == pattern && step.Name == name {
+			if step.Method == method && step.Pattern == pattern && step.Name == name && step.Internal == internal {
 				request := step.Setup(t, tour)
 				return project(request), request
 			}
 		}
-		t.Fatalf("the route tour has no step %s %s %q", method, pattern, name)
+		t.Fatalf("the route tour has no step %s %s %q (internal %t)", method, pattern, name, internal)
 		return "", testserver.TourRequest{}
 	}
 }

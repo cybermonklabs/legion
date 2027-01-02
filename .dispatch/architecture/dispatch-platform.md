@@ -39,6 +39,7 @@ depends_on:
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/httpanswer
+  - packages/envoy/dispatchops/deployment
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup

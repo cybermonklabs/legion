@@ -4,6 +4,7 @@ import { http } from "msw";
 import { issueStatuses } from "../lib/issue-status";
 import { issueSummary } from "./issue-picks";
 import { answerRequests } from "./network";
+import { serverProcesses } from "./server-processes";
 
 const HOUR_MS = 3_600_000;
 const NEWEST_CLOSE = Date.parse("2026-12-01T12:00:00Z");
@@ -143,14 +144,9 @@ export function answerDoneReads(
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
-    http.get("/api/v2/dashboard-builds", () => {
-      return Response.json({
-        items: server.builds.map((entry, index) => ({ entry, serving: index === 0 })),
-        limit: 50,
-        offset: 0,
-        total: server.builds.length,
-      });
-    }),
+    http.get("/api/internal/server-processes", () =>
+      Response.json(serverProcesses(...server.builds))
+    ),
     http.get("/api/v1/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       server.wholes.push(params);

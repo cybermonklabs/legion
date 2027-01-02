@@ -15,9 +15,9 @@ import {
   IDEMPOTENCY_KEY_MAX,
   IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts/dispatch-api-limits";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
+import { serverProcesses } from "../../web/src/__tests__/server-processes";
 import { ANSWER_RULES_PATH, AnswerRules, ruleOf } from "./answer-rules";
 import {
   contractReader,
@@ -735,15 +735,9 @@ export function startFake(options: FakeOptions): Fake {
         if (request.method === "GET" && url.pathname === "/auth/_dev/signin") {
           return devSignIn(request, url, origin, serving.requestIP(request)?.address);
         }
-        if (method === "GET" && path === "/api/v2/dashboard-builds") {
+        if (method === "GET" && path === "/api/internal/server-processes") {
           const entry = request.headers.get(DISPATCH_WEB_BUILD_HEADER) ?? "";
-          const builds: PageOfDashboardBuildV2 = {
-            items: [{ entry, serving: true }],
-            limit: 50,
-            offset: 0,
-            total: 1,
-          };
-          return send(request, path, { body: builds, status: 200 });
+          return send(request, path, { body: serverProcesses(entry), status: 200 });
         }
         const ask: Ask = {
           body,

@@ -436,7 +436,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	api.ServerStoreSearchRecordForTest(served, t.Context(), trace)
 	api.ServerDetachedForTest(served).Wait()
 	record := searchRecordThroughAPI(t, handler, searchkit.SearchTraceIdForTest(trace))
-	at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
+	at := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
 	if at < 0 || record.Steps[at].Dropped == nil {
 		t.Fatalf("the record contains no cold-budget drops: %+v", record.Steps)
 	}

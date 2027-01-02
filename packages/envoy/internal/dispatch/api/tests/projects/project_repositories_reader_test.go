@@ -169,6 +169,12 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
+				if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+					if why := apitest.NotTheRefusalOfAnUnreadToken(response); why != "" {
+						t.Errorf("%s at %s %s, want 401 %s, since the route reads no token", name, target, why, apicode.NoIdentity)
+					}
+					continue
+				}
 				if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
 				}

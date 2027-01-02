@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
@@ -138,6 +140,11 @@ async function bothBundles(
     await headPage.setViewportSize(viewport);
     await mainPage.setViewportSize(viewport);
     await answerTheBuildPoll(mainPage);
+    await mainPage.route("**/api/v2/dashboard-builds", (route) =>
+      route.fulfill({
+        json: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+      })
+    );
     await beforeLoad?.(headPage);
     return {
       close: async () => {

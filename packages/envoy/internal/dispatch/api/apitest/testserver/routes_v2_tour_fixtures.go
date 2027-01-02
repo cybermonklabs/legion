@@ -260,6 +260,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
 		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
+		RUMIntake:                NewRUMIntake(t),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{

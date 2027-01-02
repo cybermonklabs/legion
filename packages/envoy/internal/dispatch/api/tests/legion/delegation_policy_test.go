@@ -190,6 +190,12 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				}
 				requireRefusal := func(what string, response *httptest.ResponseRecorder) {
 					t.Helper()
+					if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+						if why := apitest.NotTheRefusalOfAnUnreadToken(response); why != "" {
+							t.Fatalf("%s %s, want the 401 %s of no sign-in, since the route reads no token", what, why, apicode.NoIdentity)
+						}
+						return
+					}
 					if callerRefusal.IsZero() {
 						requireDelegationRefusal(t, what, response)
 						return

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/deployment"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -112,5 +115,88 @@ func TestServerProcessesWithNothingLiveRequiresACredential(t *testing.T) {
 		Items json.RawMessage `json:"items"`
 	}](t, response).Items; string(items) != "[]" {
 		t.Fatalf("GET %s: items %s, want []", target, items)
+	}
+}
+
+// The program's list answers each live process once over the pages that next names, the earliest started
+// first and equal times by id, with the entry of the dashboard build that the process serves. Two builds
+// are both there while both run, and a process leaves with its heartbeat.
+func TestTheInternalListOfServerProcessesNamesTheBuildOfEachLiveProcess(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.PublishBuild(t, database, "build-a", "/assets/index-a.js")
+	apitest.PublishBuild(t, database, "build-b", "/assets/index-b.js")
+	apitest.PublishBuild(t, database, "build-old", "/assets/index-old.js")
+	apitest.PublishBuild(t, database, "build-no-entry", "")
+	entries := map[string]string{"build-a": "/assets/index-a.js", "build-b": "/assets/index-b.js", "build-no-entry": "", "build-never-published": "", "": ""}
+	want := map[string]string{}
+	register := func(build string) string {
+		id := apitest.RegisterProcess(t, database, build, 0)
+		want[id] = entries[build]
+		return id
+	}
+	later := register("build-b")
+	for _, build := range []string{"build-a", "build-a", "build-no-entry", "build-never-published", ""} {
+		register(build)
+	}
+	apitest.RegisterProcess(t, database, "build-old", processes.LiveWindow.Seconds()+60)
+	if _, err := database.Pool.Exec(t.Context(), `
+		update server_processes set started_at = date_trunc('hour', now()) + case when instance = $1::uuid then interval '1 second' else interval '0' end`, later); err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(t *testing.T, limit string) []deployment.RunningProcess {
+		t.Helper()
+		target, got := "/api/internal/server-processes", []deployment.RunningProcess{}
+		if limit != "" {
+			target += "?limit=" + limit
+		}
+		for pages := 0; target != ""; {
+			if pages++; pages > len(want)+1 {
+				t.Fatalf("limit %q: %d pages and a next, want the end: %v", limit, pages, got)
+			}
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("limit %q: GET %s answered %d %s", limit, target, response.Code, response.Body)
+			}
+			page := apitest.DecodeBody[dispatchwire.List[deployment.RunningProcess]](t, response)
+			if page.Total != len(want) {
+				t.Errorf("limit %q, page %d: total %d, want the %d live processes", limit, pages, page.Total, len(want))
+			}
+			got, target = append(got, page.Items...), ""
+			if page.Next != nil {
+				target = *page.Next
+			}
+		}
+		return got
+	}
+	for _, limit := range []string{"", "1", "2", "5", "200"} {
+		got := read(t, limit)
+		ids := make([]string, len(got))
+		for index, process := range got {
+			ids[index] = process.ID
+			if entry, live := want[process.ID]; !live || entry != process.DashboardEntry {
+				t.Errorf("limit %q: %+v, want a live process with the entry %q", limit, process, entry)
+			}
+		}
+		if len(ids) != len(want) || ids[len(ids)-1] != later || !slices.IsSorted(ids[:len(ids)-1]) {
+			t.Errorf("limit %q: the processes %v, want each of %d once, the equal times by id and %s last", limit, ids, len(want), later)
+		}
+	}
+
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/server-processes?limit=201", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.InvalidInput.Name() {
+		t.Errorf("limit=201 answered %d %s, want 400 %s", response.Code, response.Body, apicode.InvalidInput.Name())
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `
+		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`, later, processes.LiveWindow.Seconds()+1); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, later)
+	for _, process := range read(t, "") {
+		if process.ID == later || process.DashboardEntry == "/assets/index-b.js" {
+			t.Errorf("%+v is still on the list, and its heartbeat is over", process)
+		}
 	}
 }

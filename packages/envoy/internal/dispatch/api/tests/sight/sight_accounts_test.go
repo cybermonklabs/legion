@@ -70,7 +70,11 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 	unlisted := w.tour.ServiceTokens.MintMethod(w.t, apitest.ServiceTokenAudience)
 	asked, response := ask(unlisted, sightListedRoute{})
 	w.judge.answer(route, "unlisted-account", asked, response)
-	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid bearer token") {
+	refusal := "invalid bearer token"
+	if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+		refusal = `"detail":"unauthorized"`
+	}
+	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), refusal) {
 		w.t.Errorf("%s answers a service account that is on no list %d %.300s, want the 401 of every row", name, response.Code, response.Body.String())
 	}
 	listed, opened := sightListedRoutes[name]

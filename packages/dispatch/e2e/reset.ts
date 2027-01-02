@@ -423,7 +423,7 @@ const kept: Readonly<Record<string, Kept>> = {
   server_processes: {
     class: "server",
     reason:
-      "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v2/dashboard-builds reads the builds the live ones serve from it",
+      "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/internal/server-processes reads the live ones and the build each serves from it",
   },
   server_process_excerpts_owed_by_document: {
     class: "server",

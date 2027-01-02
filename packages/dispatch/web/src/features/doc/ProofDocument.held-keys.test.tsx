@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
 import type { Ask } from "@legion/contracts";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdModal } from "@legion/design/ui";
 import type { CursorReturn } from "@legion/proof-editor";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
@@ -19,6 +18,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { runningPage } from "../../__tests__/running-page";
+import { serverProcesses } from "../../__tests__/server-processes";
 import { test } from "../../__tests__/unmounting-test";
 import { anchoredAsk } from "../margin/margin-fixture";
 import { UNSAVED_HOLD_WORDS } from "../shell/save-before-reload";
@@ -32,14 +32,9 @@ beforeEach(() => {
   liveBuild = "/assets/index-current.js";
   questions = [];
   answerRequests(
-    http.get("/api/v2/dashboard-builds", () => {
+    http.get("/api/internal/server-processes", () => {
       asked += 1;
-      return Response.json({
-        items: [{ entry: liveBuild, serving: true }],
-        limit: 50,
-        offset: 0,
-        total: 1,
-      } satisfies PageOfDashboardBuildV2);
+      return Response.json(serverProcesses(liveBuild));
     }),
     ...documentSurfaceHandlers({
       asks: () => questions.map((ask) => ({ ...ask, last_reply: null })),

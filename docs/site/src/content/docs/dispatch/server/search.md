@@ -373,7 +373,7 @@ Index scans remain enabled because oldest-wait probes need the first matching in
 One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
 A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, and to a limited member, so a prober with an ordinary credential is refused once one project is private.
 The worker reads as the owner of the tables, so its report counts the items of every project.
-The route reads as the owner too, under `OwnerReadsSearchCoverage`, which it declares, because no request may read `search_upkeep_counts` or `search_upkeep_issues`.
+The route reads as the owner too, under `ownerrule.ReadsSearchCoverage`, which it declares, because no request may read `search_upkeep_counts` or `search_upkeep_issues`.
 Its counts therefore also hold items that a limited member may not read, even one who sees every project, so such a member is refused as well.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
@@ -916,8 +916,10 @@ A keyword search holds the page too, and the count where it sent one; a keyword 
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `SearchRecordStoreTimeout` before the read, because records are inserted after answers.
-Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
+Keep `RecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
+`PATCH /api/internal/search-records/{id}` stores one hit once: a later report of the same rank, kind and item, also under a new key, is answered with the hit as it was first stored.
+Keep the lock that it takes on the search's record, because no index holds the rule: `POST /api/v2/search-records/{id}/opened-hits` stores a repeated hit again.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
 The hit's read also takes a search with no project filter, neither `project` nor `number_project`, when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that read an issue key directly still has to name only projects the caller sees, and a search that named a project its maker may no longer see still gets the `404`.
 The row policy of search records gives such a search to a restricted member, and to their agent for its own search and for one that it made for them, as the hit's read does, so their hit is still recorded once the policies hold requests; it does not give a service account its own such search while a project is hidden from it, so that service's hit then gets the `404`.

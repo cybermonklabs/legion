@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/dispatchops/deployment"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -15,7 +15,7 @@ import (
 
 // personPosts are the posts that read only a person's sign-in, so a bearer token beside the cookie does
 // not excuse them from the origin rule.
-var personPosts = []string{rumForwardPath, api.RUMForward.Pattern, githubLinkStartPath, githubLinkCompletePath}
+var personPosts = []string{rumForwardPath, deployment.ForwardRUM.Facts().Ref.Path, githubLinkStartPath, githubLinkCompletePath}
 
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

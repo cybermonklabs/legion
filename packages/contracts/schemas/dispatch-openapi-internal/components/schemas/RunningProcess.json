@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "description": "The commit that its binary was stamped with, and empty for an unstamped build.",
+      "type": "string"
+    },
+    "dashboard_entry": {
+      "description": "The entry chunk (/assets/index-*.js) of the dashboard build that it serves, and empty where it serves none.",
+      "type": "string"
+    },
+    "id": {
+      "description": "The process's own id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "commit",
+    "dashboard_entry"
+  ],
+  "type": "object"
+}

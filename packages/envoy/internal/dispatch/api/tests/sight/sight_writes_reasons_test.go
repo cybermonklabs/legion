@@ -158,6 +158,7 @@ var sightWriteReasons = map[string]string{
 	"PUT /api/v2/results/{id}/state":                                         "the result that the call wrote, or would write",
 	"PUT /api/v2/results/{id}/supersession":                                  "every caller is refused here: it takes a reviewer who recorded neither result",
 	"POST /api/v2/search-records/{id}/opened-hits":                           "the hit of the caller's own search that the call names",
+	"PATCH /api/internal/search-records/{id}":                                "the hit of the caller's own search that the call names",
 	"POST /api/v2/session-moves":                                             "the move or the report of the caller's own session",
 	"DELETE /api/v2/settings/new-issue":                                      "the setting that the call wrote; the session in it is the one that the call names",
 	"PUT /api/v2/settings/new-issue":                                         "the setting that the call wrote; the session in it is the one that the call names",
@@ -392,12 +393,14 @@ var sightWriteParts = map[string]int{
 	"PUT /api/v2/results/{id}/state":                                         3,
 	"PUT /api/v2/results/{id}/supersession":                                  3,
 	"POST /api/v2/search-records/{id}/opened-hits":                           12,
+	"PATCH /api/internal/search-records/{id}":                                12,
 	"POST /api/v2/session-moves":                                             12,
 	"DELETE /api/v2/settings/new-issue":                                      3,
 	"PUT /api/v2/settings/new-issue":                                         3,
 }
 
 var sightUnsentWrites = map[string]string{
+	"POST /api/internal/rum/forward":                                                                                    "the measurements of the caller's own page, handed on to the intake as they come: no row of a project is read or written",
 	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
 	"POST /api/internal/access/logins":                                                                                  "the service accounts that read the access answers alone; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

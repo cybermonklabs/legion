@@ -85,6 +85,8 @@ import (
 //     deployment with the rule's own code.
 //   - callerBrowserSignIn admits the cookie, a header sign-in at a browser, and refuses the shared
 //     token and the person's tokens with its code.
+//   - callerPageSignIn admits the cookie, and answers the shared token and the person's tokens as no
+//     caller at all.
 //   - callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone,
 //     callerExclusionRosterReader, callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore
 //     and callerNoticeDaemon refuse the cookie, the shared token and the person's tokens with their
@@ -421,6 +423,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
+				}
+			case core.CallerPageSignInForTest:
+				expectAdmitted(t, route, cookie)
+				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusUnauthorized, apicode.NoIdentity)
 				}
 			case core.CallerProvenSessionForTest, core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerServiceAloneForTest, core.CallerExclusionRosterReaderForTest,
 				core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest, core.CallerPrivacyStoreForTest, core.CallerWorkflowWaitSessionForTest, core.CallerNoticeDaemonForTest:

@@ -12,4 +12,5 @@ var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]str
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/me/push-subscriptions": {postCall: noObject},
+	"POST /api/internal/rum/forward":     {postCall: noObject},
 })

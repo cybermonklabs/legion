@@ -267,7 +267,7 @@ func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	record := oneSearchRecord(t, database, "words = $1", "lighthouse keeper")
-	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+	if !slices.ContainsFunc(record.Steps, func(step model.SearchStep) bool {
 		return step.Name == searchkit.SearchStepBM25ReadForTest && step.Outcome == core.SearchOutcomeTimedOut && step.Path == searchkit.SearchBuiltinPathForTest
 	}) {
 		t.Errorf("the record's steps %+v hold no %s step that timed out on the path %s", record.Steps, searchkit.SearchStepBM25ReadForTest, searchkit.SearchBuiltinPathForTest)

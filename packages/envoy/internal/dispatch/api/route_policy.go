@@ -35,6 +35,9 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if p.Sight == routing.SightUntilPrivate || p.Sight == routing.SightOpenOnly {
 		codes = append(codes, apicode.RestrictedMember)
 	}
+	if facts.HumaReads {
+		codes = append(codes, apicode.InvalidInput)
+	}
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}

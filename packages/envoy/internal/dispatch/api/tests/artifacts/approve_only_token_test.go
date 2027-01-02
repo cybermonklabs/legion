@@ -102,7 +102,8 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
 // the registered table, its test hooks in: each caller-introspection route answers 200; each other
 // row the approve list does not name, GET /ws/live and GET /ws/doc/{room}, answers 403
-// APPROVE_ONLY_TOKEN; and each row the list names whole answers anything but that refusal.
+// APPROVE_ONLY_TOKEN, or, where it reads the browser's sign-in alone, the 401 NO_IDENTITY of no
+// sign-in; and each row the list names whole answers anything but that refusal.
 // TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks rows the list names by state. A walk
 // that walked nothing fails.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
@@ -120,6 +121,10 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		case route.CallerIntrospection:
 			if response.Code != http.StatusOK {
 				t.Errorf("%s is caller introspection and answered the approve-only token %d %s; want 200", name, response.Code, response.Body.String())
+			}
+		case core.CallerKindFactsOf(route.Caller.Kind).SignInAlone:
+			if why := apitest.NotTheRefusalOfAnUnreadToken(response); why != "" {
+				t.Errorf("%s reads the browser's sign-in alone and %s for the approve-only token; want 401 %s", name, why, apicode.NoIdentity)
 			}
 		case route.ApproveStates != nil:
 		case route.ApproveOnly && refused:

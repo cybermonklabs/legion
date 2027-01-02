@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -32,6 +33,17 @@ func (c *BrokerCaller) presentingProbe(t *testing.T, table []core.ApiRouteForTes
 	row := sha256.Sum256([]byte(method + " " + pattern + " " + route.Method + " " + route.Pattern))
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey+"-"+hex.EncodeToString(row[:8]))
 	return request
+}
+
+func (token LimitedToken) requireRefused(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
+	t.Helper()
+	why, want := apitest.NotTheGatesRefusal(response, token.Refusal, ""), "403 "+token.Refusal
+	if core.CallerKindFactsOf(route.Caller.Kind).SignInAlone {
+		why, want = apitest.NotTheRefusalOfAnUnreadToken(response), "401 "+apicode.NoIdentity.Name()+", since the route reads no token"
+	}
+	if why != "" {
+		t.Errorf("%s %s %s for %s, want %s", route.Method, route.Pattern, why, token.Kind, want)
+	}
 }
 
 func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
@@ -75,9 +87,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 			if ran != 0 {
 				t.Errorf("%s ran its handler %d times for %s, want none", name, ran, token.Kind)
 			}
-			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
-				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
-			}
+			token.requireRefused(t, route, response)
 			refused++
 			if route.Version == core.ApiV2ForTest {
 				refusedV2++
@@ -117,8 +127,8 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	if len(listed) != len(token.ListAnswers) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", len(listed), token.Kind, len(token.ListAnswers), token.ListAnswers)
 	}
-	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2), every refusal %s",
-		walked, core.LiveSocketPatternForTest, token.Kind, len(listed), refused+1, refusedV2, token.Refusal)
+	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2)",
+		walked, core.LiveSocketPatternForTest, token.Kind, len(listed), refused+1, refusedV2)
 }
 
 func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
@@ -136,9 +146,7 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 		name := route.Method + " " + route.Pattern
 		response := rig.Serve(caller.presentingProbe(t, table, route, presented))
 		if !token.Listed(route) {
-			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
-				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
-			}
+			token.requireRefused(t, route, response)
 		} else if want, known := token.ListAnswers[name]; !known {
 			t.Errorf("%s is on the list of %s and the walk says nothing of what it answers", name, token.Kind)
 		} else if response.Code != want.Status || (want.Code != "" && apitest.GateRefusalOf(response).Code != want.Code) {

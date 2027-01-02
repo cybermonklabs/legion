@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { ListOfRunningProcess } from "@legion/contracts/dispatch-api-internal";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
@@ -1574,6 +1575,8 @@ test("Done lists a done issue from either Dispatch build while both serve", asyn
   }
 });
 
+const PROCESSES_PATH = "/api/internal/server-processes";
+
 function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
   if (path === "/api/v1/dashboard/builds") return { live, serving };
   return {
@@ -1582,6 +1585,11 @@ function buildsAnswer(path: string, serving: string, live: readonly string[]): u
     offset: 0,
     total: live.length,
   } satisfies PageOfDashboardBuildV2;
+}
+
+function buildsTold({ items, next }: ListOfRunningProcess): unknown {
+  const entries = new Set(items.map((process) => process.dashboard_entry));
+  return { live: [...entries].filter((entry) => entry !== "").sort(), next };
 }
 
 async function focusedTab(
@@ -1594,7 +1602,7 @@ async function focusedTab(
   await signIn(context, "alice");
   const page = await context.newPage();
   const answered = page.waitForResponse((response) =>
-    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+    [PROCESSES_PATH, "/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
       new URL(response.url()).pathname
     )
   );
@@ -1605,9 +1613,11 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  expect(await response.json(), "the builds that the page itself was told of").toEqual(
-    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
-  );
+  const path = new URL(response.url()).pathname;
+  const answer = await response.json();
+  const told = "the builds that the page itself was told of";
+  if (path === PROCESSES_PATH) expect(buildsTold(answer), told).toEqual({ live, next: null });
+  else expect(answer, told).toEqual(buildsAnswer(path, given.dists[process].entry, live));
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {

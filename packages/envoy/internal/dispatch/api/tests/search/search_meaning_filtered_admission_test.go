@@ -245,7 +245,7 @@ func requireFilteredRefused(t *testing.T, w *filteredWorld, passEnds *atomic.Int
 		if want := w.walkAnswer(of.kind, of.project, of.filter); !slices.Equal(got.named, want) {
 			t.Errorf("%s beside the holder answered\n  %v\nwant its first-search walks'\n  %v", got.what, got.named, want)
 		}
-		passed := slices.ContainsFunc(got.record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepFilteredPassForTest })
+		passed := slices.ContainsFunc(got.record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepFilteredPassForTest })
 		if got.answer.Degraded != contracts.SearchDegradedMeaningPartial || core.Deref(got.record.Degraded) != contracts.SearchDegradedMeaningPartial ||
 			core.Deref(got.record.DegradedCause) != searchkit.SearchCauseFilterBudget || passed {
 			t.Errorf("%s beside the holder answered degraded %q, its record %q with cause %q and a filtered_pass step %t; want meaning_partial, filter_budget and none",

@@ -35,6 +35,7 @@ type CallerKindFacts struct {
 	Path               string                                                                  `json:"-" dispatch:"private"`
 	Record             bool                                                                    `json:"-" dispatch:"private"`
 	Services           ServiceList                                                             `json:"-" dispatch:"private"`
+	SignInAlone        bool                                                                    `json:"-" dispatch:"private"`
 
 	RefusesUnlisted     bool `json:"-" dispatch:"private"`
 	LateRefusesUnlisted bool `json:"-" dispatch:"private"`
@@ -168,6 +169,8 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerBrowserSignIn", Auth: "browser", code: apicode.BrowserSignInRequired,
 			Message:      "sign in to Dispatch in a browser to use this route",
 			ScopeRefuses: func(_ *Server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
+	case routing.CallerPageSignIn:
+		return CallerKindFacts{Name: "callerPageSignIn", Auth: "browser", SignInAlone: true}
 	case routing.CallerSignInPerson:
 		return CallerKindFacts{Name: "callerSignInPerson", Auth: "sign-in", Scopes: V2PersonScope, code: apicode.OAuthScopeRequired,
 			Message: "sign in yourself to review or undo a command run", LateGate: (*Server).gateSignedRunGrant}

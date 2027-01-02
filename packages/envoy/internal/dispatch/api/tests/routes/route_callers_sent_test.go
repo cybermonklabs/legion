@@ -50,6 +50,7 @@ var callerKindMounts = map[string]string{
 	"callerNoticeDaemon":            "POST /api/v2/issues/{key}/notice-comments",
 	"callerOwnSession":              "POST /api/v2/agents/{session_id}/artifacts",
 	"callerPageOrBrokerToken":       "GET /ws/doc/{room}",
+	"callerPageSignIn":              "POST /api/internal/rum/forward",
 	"callerPerson":                  "PATCH /api/v2/me/marks",
 	"callerPersonApprove":           "PUT /api/v2/projects/{key}/access",
 	"callerPersonalCredential":      "POST /api/v2/going-runs",

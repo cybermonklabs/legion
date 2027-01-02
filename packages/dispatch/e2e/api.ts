@@ -8,6 +8,7 @@ import {
   type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
+import type { ListOfRunningProcess } from "@legion/contracts/dispatch-api-internal";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
@@ -396,8 +397,13 @@ function postHook<P extends HookPathsOf<"post">>(
   return send(pattern, "POST", args, options);
 }
 
-export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v2/dashboard-builds", {}, options);
+export function getServerProcesses(options: ApiOptions = {}) {
+  return send<ListOfRunningProcess>(
+    "/api/internal/server-processes",
+    "GET",
+    { query: { limit: 200 } },
+    options
+  );
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {

@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/searches"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,31 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-type searchOpenedHitInput struct {
-	Kind string `json:"kind" required:"true"`
-	ID   string `json:"id" required:"true"`
-	Rank int    `json:"rank" required:"true"`
-}
-
-type searchOpenedHit struct {
-	SearchID string    `json:"search_id"`
-	Rank     int       `json:"rank"`
-	Kind     string    `json:"kind"`
-	ID       string    `json:"id"`
-	OpenedAt time.Time `json:"opened_at"`
-}
-
 func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	search := r.PathValue("id")
-	if _, err := uuid.Parse(search); err != nil {
-		core.WriteError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
-		return
-	}
-	hit, err := s.storeSearchOpenedHit(core.WithRequestViewer(r.Context(), caller), caller, search, core.V2Body[searchOpenedHitInput](r))
+	hit, err := s.noteOpenedHit(r.Context(), caller, r.PathValue("id"), core.V2Body[searches.SearchOpenedHitInput](r), storeSearchOpenedHit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -50,33 +31,59 @@ func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusCreated, hit)
 }
 
-func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
+func (s *Server) noteOpenedHit(
+	ctx context.Context, caller model.Actor, search string, input searches.SearchOpenedHitInput,
+	store func(context.Context, pgx.Tx, searches.SearchOpenedHit) (searches.SearchOpenedHit, error),
+) (searches.SearchOpenedHit, error) {
+	if _, err := uuid.Parse(search); err != nil {
+		return searches.SearchOpenedHit{}, core.Errorf(apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
+	}
+	ctx = core.WithRequestViewer(ctx, caller)
 	if err := s.requireOpenedHitAtRank(ctx, caller, search, input); err != nil {
-		return searchOpenedHit{}, err
+		return searches.SearchOpenedHit{}, err
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return searchOpenedHit{}, err
+		return searches.SearchOpenedHit{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	hit := searchOpenedHit{SearchID: search, Rank: input.Rank, Kind: input.Kind, ID: input.ID}
-	err = tx.QueryRow(ctx, `
-		insert into search_opened_hits (search_id, rank, kind, item_id)
-		select id, $2::bigint, $3::text, $4::text from search_records where id = $1::uuid for key share
-		returning opened_at`, search, input.Rank, input.Kind, input.ID).Scan(&hit.OpenedAt)
+	hit, err := store(ctx, tx, searches.SearchOpenedHit{SearchID: search, Rank: input.Rank, Kind: input.Kind, ID: input.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return searchOpenedHit{}, searchRecordMissing(search)
+		return searches.SearchOpenedHit{}, searchRecordMissing(search)
 	}
 	if err != nil {
-		return searchOpenedHit{}, fmt.Errorf("store an opened hit of search record %s: %w", search, err)
+		return searches.SearchOpenedHit{}, fmt.Errorf("store an opened hit of search record %s: %w", search, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return searchOpenedHit{}, fmt.Errorf("commit an opened hit of search record %s: %w", search, err)
+		return searches.SearchOpenedHit{}, fmt.Errorf("commit an opened hit of search record %s: %w", search, err)
 	}
 	return hit, nil
 }
 
-func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) error {
+func storeSearchOpenedHit(ctx context.Context, tx pgx.Tx, hit searches.SearchOpenedHit) (searches.SearchOpenedHit, error) {
+	err := tx.QueryRow(ctx, `
+		insert into search_opened_hits (search_id, rank, kind, item_id)
+		select id, $2::bigint, $3::text, $4::text from search_records where id = $1::uuid for key share
+		returning opened_at`, hit.SearchID, hit.Rank, hit.Kind, hit.ID).Scan(&hit.OpenedAt)
+	return hit, err
+}
+
+func storeHitOnce(ctx context.Context, tx pgx.Tx, hit searches.SearchOpenedHit) (searches.SearchOpenedHit, error) {
+	var locked bool
+	if err := tx.QueryRow(ctx, `select true from search_records where id = $1::uuid for update`, hit.SearchID).Scan(&locked); err != nil {
+		return hit, err
+	}
+	err := tx.QueryRow(ctx, `
+		select opened_at from search_opened_hits
+		where search_id = $1::uuid and rank = $2::bigint and kind = $3::text and item_id = $4::text
+		order by opened_at, id limit 1`, hit.SearchID, hit.Rank, hit.Kind, hit.ID).Scan(&hit.OpenedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeSearchOpenedHit(ctx, tx, hit)
+	}
+	return hit, err
+}
+
+func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor, search string, input searches.SearchOpenedHitInput) error {
 	callerKind, callerID := searchorigin.Caller(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -117,9 +124,9 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	if place < 0 || place >= len(kinds) {
 		return notAtRank
 	}
-	stored := searchRecordShown{Kind: kinds[place], ID: ids[place]}
+	stored := searches.SearchRecordShown{Kind: kinds[place], ID: ids[place]}
 	stop := core.AuthTimeOf(readCtx).Span()
-	reading, err := s.readSearchRecordTargets(readCtx, tx, caller, viewer, []searchRecordShown{stored})
+	reading, err := s.readSearchRecordTargets(readCtx, tx, caller, viewer, []searches.SearchRecordShown{stored})
 	stop()
 	if err != nil {
 		return err

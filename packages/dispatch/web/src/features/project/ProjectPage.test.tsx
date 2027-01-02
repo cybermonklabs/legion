@@ -25,6 +25,7 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { serverProcesses } from "../../__tests__/server-processes";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
   membersQuery,
@@ -91,13 +92,8 @@ function renderPage(
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(
     http.get("/api/v1/issues", () => Response.json([])),
-    http.get("/api/v2/dashboard-builds", () =>
-      Response.json({
-        items: [{ entry: "/assets/index-current.js", serving: true }],
-        limit: 50,
-        offset: 0,
-        total: 1,
-      })
+    http.get("/api/internal/server-processes", () =>
+      Response.json(serverProcesses("/assets/index-current.js"))
     ),
     http.get("/api/v2/issues", () => Response.json({ items: [], limit: 1, offset: 0, total: 0 }))
   );

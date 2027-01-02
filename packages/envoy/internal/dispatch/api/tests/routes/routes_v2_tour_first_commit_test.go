@@ -87,6 +87,7 @@ const (
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
 	recordsAUse    = "It records a session's use in the transaction that every request has for its own, outside the route's attempts."
+	storesNoBatch  = "It hands the batch on to the intake and stores nothing."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
@@ -104,6 +105,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
 	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
 	"POST /api/v2/delivery-rank":                             storesNoRank,
+	"POST /api/internal/rum/forward":                         storesNoBatch,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
 	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
 	"POST /api/v1/agents/{session_id}/interrupts":            stopsAnAgent,

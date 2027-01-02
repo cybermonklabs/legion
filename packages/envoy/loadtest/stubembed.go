@@ -412,7 +412,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
-	queryDelays := fs.String("query-delays", "", "file of production's query embedding times, one embed_us of /api/v2/search-records a line; each query call is answered after a draw of them (default: at once)")
+	queryDelays := fs.String("query-delays", "", "file of production's query embedding times, one embed_us of /api/internal/search-records a line; each query call is answered after a draw of them (default: at once)")
 	queryDelayDraw := fs.String("query-delay-draw", stubEmbedDrawEachCall, "how -query-delays draws a query call's time:\n"+
 		stubEmbedDrawEachCall+": each call draws at random, apart from every other\n"+
 		stubEmbedDrawByText+": the call's text fixes the time, the same in every run with the same file\n"+

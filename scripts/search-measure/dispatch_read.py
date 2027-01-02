@@ -16,7 +16,9 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include, an exclude or a page.
+  include, an exclude or a page. It takes no path under /api/internal, which `dispatch api` does
+  not send, and `dispatch proxy` starts only in a session with a broker token, so such a read
+  needs one of the other two routes.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -212,6 +214,9 @@ class ReadOnlyDispatch:
         the one that code names, and None where the map does not name it. No token is read, named
         or printed here: the command holds the session's credential.
         """
+        if path.startswith("/api/internal/"):
+            raise DispatchRefused(None, "a path under /api/internal does not go through the dispatch command; "
+                                        "name a token for this read")
         query = urllib.parse.urlsplit(path).query
         if not {name for name, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)} <= _CLI_QUERY_KEYS:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
@@ -558,6 +563,15 @@ def page_of(answer, route):
     if not isinstance(items, list) or type(total) is not int:
         raise AnswerMalformed(f"GET {route} answered 200 without a list of items and their total")
     return items, total
+
+
+def next_page(answer, route):
+    """The target of the page after a list's 200 answer, which the answer's next names: None on the last page.
+    A refusal names route, which holds no query."""
+    target = answer.get("next", "")
+    if target is not None and not (isinstance(target, str) and target.startswith("/")):
+        raise AnswerMalformed(f"GET {route} answered 200 without the address of its next page")
+    return target
 
 
 def read_items(client, path):

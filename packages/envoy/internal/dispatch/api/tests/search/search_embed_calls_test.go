@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -88,8 +89,8 @@ type recordedEmbedCalls struct {
 	Items []struct {
 		ID    string `json:"id"`
 		Steps []struct {
-			Name  string                             `json:"name"`
-			Calls []searchkit.SearchEmbedCallForTest `json:"calls"`
+			Name  string                  `json:"name"`
+			Calls []model.SearchEmbedCall `json:"calls"`
 		} `json:"steps"`
 	} `json:"items"`
 }
@@ -141,7 +142,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 			}
 
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedForTest })
+			at := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedForTest })
 			if at < 0 {
 				t.Fatalf("the record lists the steps %v, with no embed step", searchStepNames(record.Steps))
 			}
@@ -171,7 +172,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 	}
 }
 
-func requireEmbedCalls(t *testing.T, what string, calls []searchkit.SearchEmbedCallForTest, deployments []string) {
+func requireEmbedCalls(t *testing.T, what string, calls []model.SearchEmbedCall, deployments []string) {
 	t.Helper()
 	if len(calls) != 2 {
 		t.Fatalf("%s lists %d calls in the embed step, want 2: %+v", what, len(calls), calls)
@@ -181,8 +182,8 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchkit.SearchEmbedC
 	if !slices.Equal(listed, deployments) {
 		t.Errorf("%s lists calls to %v, want %v", what, listed, deployments)
 	}
-	took := slices.IndexFunc(calls, func(call searchkit.SearchEmbedCallForTest) bool { return call.Taken })
-	if took < 0 || slices.ContainsFunc(calls[took+1:], func(call searchkit.SearchEmbedCallForTest) bool { return call.Taken }) {
+	took := slices.IndexFunc(calls, func(call model.SearchEmbedCall) bool { return call.Taken })
+	if took < 0 || slices.ContainsFunc(calls[took+1:], func(call model.SearchEmbedCall) bool { return call.Taken }) {
 		t.Fatalf("%s marks %+v taken, want exactly one", what, calls)
 	}
 	taken, ended := calls[took], calls[1-took]
@@ -196,7 +197,7 @@ func requireEmbedCalls(t *testing.T, what string, calls []searchkit.SearchEmbedC
 	if ended.Outcome != core.SearchOutcomeCanceled || ended.Headers != nil || ended.OtherHeaders != nil {
 		t.Errorf("%s lists the call not taken %+v, want it canceled with no headers", what, ended)
 	}
-	idle := func(call searchkit.SearchEmbedCallForTest) string {
+	idle := func(call model.SearchEmbedCall) string {
 		if call.IdleUS == nil {
 			return "null"
 		}

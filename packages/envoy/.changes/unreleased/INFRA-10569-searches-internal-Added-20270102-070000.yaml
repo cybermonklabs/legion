@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Two calls of Dispatch's own programs are new under `/api/internal`. `GET /api/internal/search-records` lists the
+  searches of a window of at most 24 hours, the oldest first: it needs `from` and `to`, answers at most 200 records a page,
+  and names the next page in `next`. `GET /api/internal/server-processes` lists the server processes that run, each with the
+  commit and the dashboard build that it serves, and the dashboard reads it to decide whether to offer Reload for a new
+  version. While a deploy runs and an older server answers, the page offers nothing and asks again later.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-10569

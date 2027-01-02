@@ -71,7 +71,6 @@ type AppContext struct {
 	conversationFrame              string
 	conversationTreeOff            bool
 	rumScript                      []byte
-	rumIntakeURL                   url.URL
 	endedV2, goingV2               endedRoutes
 }
 
@@ -196,6 +195,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	var rumIntake url.URL
+	if opts.RUM != nil {
+		rumIntake = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: platform.RUMIntakePath}
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Requests:                 opts.Requests,
@@ -234,6 +237,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
+		RUMIntake:                rumIntake,
 		BuildCommit:              opts.BuildCommit,
 		DashboardAssets:          dashboardAssets,
 		Telemetry:                opts.Telemetry,
@@ -261,7 +265,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
 	var rumScript []byte
-	var rumIntakeURL url.URL
 	if opts.RUM != nil {
 		data, err := json.Marshal(struct {
 			RUMConfig
@@ -272,7 +275,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		}
 		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
 		rumScript = append(rumScript, "</script>\n"...)
-		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
 		SigningKey:          opts.SigningKey,
@@ -300,7 +302,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		conversationFrame:   conversationFrame,
 		conversationTreeOff: opts.ConversationTreeOff,
 		rumScript:           rumScript,
-		rumIntakeURL:        rumIntakeURL,
 		endedV2:             newEndedRoutes(EndedV2Routes),
 		goingV2:             newEndedRoutes(goingV2Routes),
 	}, nil

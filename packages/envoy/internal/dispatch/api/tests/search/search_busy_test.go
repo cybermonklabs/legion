@@ -171,7 +171,7 @@ func requireKeywordBusyRecord(t *testing.T, srv *api.ServerForTest, database *st
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
 			what, record.Shape, record.Status, core.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, searchkit.SearchShapeKeywordBusyForTest, wantStatus)
 	}
-	var waited *searchkit.SearchStep
+	var waited *model.SearchStep
 	for i := range record.Steps {
 		if record.Steps[i].Name == searchkit.SearchStepMeaningSlotForTest {
 			waited = &record.Steps[i]

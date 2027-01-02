@@ -4,11 +4,13 @@ package callerfixture
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 )
 
 var _ = callerWriteRows.Add("callerWriteRows",
@@ -24,6 +26,14 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerHook("DELETE /api/v1/writes/_test/conflicts/{id}", func(_ *testing.T, _ *testserver.RouteTour, pattern string) CallerSend {
 		return CallerSend{Target: strings.ReplaceAll(pattern, "{id}", "no-such-conflict")}
 	}),
+	map[string]CallerWrite{
+		"POST /api/internal/rum/forward": func(*testing.T, *testserver.RouteTour) CallerSend {
+			return CallerSend{
+				Target: "/api/internal/rum/forward?ddforward=" + url.QueryEscape(platform.RUMIntakePath+"?ddsource=browser"),
+				Raw:    []byte("a batch of the browser's RUM library"), ContentType: "text/plain;charset=UTF-8",
+			}
+		},
+	},
 )
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerRequest) CallerRequest{

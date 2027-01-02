@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `PATCH /api/internal/search-records/{id}` notes an opened hit once: the same hit sent again, also under another
+  `Idempotency-Key`, is answered as it was first noted. It refuses a body that it cannot read with `INVALID_INPUT` in
+  place of `INVALID_JSON`, refuses a member that is given twice, and passes over a member whose name is in another case.
+  That call and `GET /api/internal/search-coverage` refuse a query that does not decode with `INVALID_INPUT` in place of
+  `INVALID_QUERY`. `POST /api/internal/rum/forward` can refuse a batch that is too large before it gives another refusal.
+  The addresses under `/api/v2` answer as before.
+time: 2027-01-02T07:01:00Z
+custom:
+  Issue: INFRA-10569

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -108,7 +109,7 @@ func TestASearchForOnlyAKeyListsTheIssueThenWhatReferencesItWithoutTheModel(t *t
 					t.Errorf("the answer's query is %v, want no text operator", answer.Query)
 				}
 				record := answer.record(t, database, served)
-				if steps := searchStepNames(record.Steps); record.Shape != searchkit.SearchShapeReferences ||
+				if steps := searchStepNames(record.Steps); record.Shape != model.SearchShapeReferences ||
 					!slices.Equal(steps, []string{searchkit.SearchStepKeysForTest, searchkit.SearchStepReferencesForTest, searchkit.SearchStepPostMarksForTest, searchkit.SearchStepDisplayForTest}) {
 					t.Errorf("the record's shape is %s with the steps %v, want a read of the key and of its references alone", record.Shape, steps)
 				}
@@ -209,7 +210,7 @@ func TestASearchForOnlyAKeyShowsNothingItsReaderMayNotRead(t *testing.T) {
 		answer := search("bob", text)
 		answer.require(t, []string{}, 0, false)
 		record := answer.record(t, database, served)
-		if steps := searchStepNames(record.Steps); record.Shape != searchkit.SearchShapeReferences || !slices.Equal(steps, []string{searchkit.SearchStepKeysForTest}) {
+		if steps := searchStepNames(record.Steps); record.Shape != model.SearchShapeReferences || !slices.Equal(steps, []string{searchkit.SearchStepKeysForTest}) {
 			t.Errorf("%s: the record's shape is %s with the steps %v, want the read of the key alone", text, record.Shape, steps)
 		}
 	}
@@ -232,8 +233,8 @@ func TestAKeyOfAProjectItsReaderMayNotReadSearchesAsOneOfNoProject(t *testing.T)
 
 	owner, ownerRecord := search("alice", hidden)
 	owner.require(t, []string{"issue " + hidden, "comment " + comment}, 2, false)
-	if ownerRecord.Shape != searchkit.SearchShapeReferences {
-		t.Errorf("the shape of the owner's search is %s, want %s", ownerRecord.Shape, searchkit.SearchShapeReferences)
+	if ownerRecord.Shape != model.SearchShapeReferences {
+		t.Errorf("the shape of the owner's search is %s, want %s", ownerRecord.Shape, model.SearchShapeReferences)
 	}
 	got, gotRecord := search("bob", hidden)
 	want, wantRecord := search("bob", absent)
@@ -348,7 +349,7 @@ func TestASearchThatIsNotOnlyAKeyStaysASearchOfTexts(t *testing.T) {
 		t.Run(query.Encode(), func(t *testing.T) {
 			answer := searchForKey(t, w.handler, "alice", "/api/v1/search/results", query)
 			record := answer.record(t, w.database, w.served)
-			if steps := searchStepNames(record.Steps); record.Shape == searchkit.SearchShapeReferences || !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
+			if steps := searchStepNames(record.Steps); record.Shape == model.SearchShapeReferences || !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
 				t.Errorf("the record's shape is %s with the steps %v, want a search of texts", record.Shape, steps)
 			}
 			if text := query.Get("q"); text == "KEYS 1" || text == "KEYS1" {
@@ -357,7 +358,7 @@ func TestASearchThatIsNotOnlyAKeyStaysASearchOfTexts(t *testing.T) {
 		})
 	}
 	answer := searchForKey(t, w.handler, "alice", "/api/v1/search/results", url.Values{"q": {w.issue}, "kind": {"issue"}})
-	if record := answer.record(t, w.database, w.served); record.Shape == searchkit.SearchShapeReferences {
+	if record := answer.record(t, w.database, w.served); record.Shape == model.SearchShapeReferences {
 		t.Errorf("a search of issues alone runs %s %v, want no read of references", record.Shape, searchStepNames(record.Steps))
 	}
 }

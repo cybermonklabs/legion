@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,21 +70,21 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		shape              string
 		count              int
 	}{
-		{"gus's search for SECRET-1", gus, "SECRET-1", nil, searchkit.SearchShapeIssueKey, 1},
-		{"gus's search for SECRET999", gus, "SECRET999", nil, searchkit.SearchShapeIssueKey, 3},
+		{"gus's search for SECRET-1", gus, "SECRET-1", nil, model.SearchShapeIssueKey, 1},
+		{"gus's search for SECRET999", gus, "SECRET999", nil, model.SearchShapeIssueKey, 3},
 		{"gus's search for NOPE-1", gus, "NOPE-1", nil, "", 0},
-		{"gus's search for SECRET-1 in OPEN", gus, "SECRET-1", []string{"OPEN"}, searchkit.SearchShapeIssueKey, 2},
-		{"gus's search for SECRET-1 in eleven projects", gus, "SECRET-1", append(slices.Clone(rosters), "OPEN"), searchkit.SearchShapeIssueKey, 12},
-		{"frank's search for SECRET-1", frank, "SECRET-1", nil, searchkit.SearchShapeIssueKey, 1},
+		{"gus's search for SECRET-1 in OPEN", gus, "SECRET-1", []string{"OPEN"}, model.SearchShapeIssueKey, 2},
+		{"gus's search for SECRET-1 in eleven projects", gus, "SECRET-1", append(slices.Clone(rosters), "OPEN"), model.SearchShapeIssueKey, 12},
+		{"frank's search for SECRET-1", frank, "SECRET-1", nil, model.SearchShapeIssueKey, 1},
 		{"erin's search for SECRET-1", erin, "SECRET-1", nil, "", 0},
-		{"gus's search for SECRET-1 in every kind", gus, "SECRET-1", nil, searchkit.SearchShapeReferences, 1},
+		{"gus's search for SECRET-1 in every kind", gus, "SECRET-1", nil, model.SearchShapeReferences, 1},
 	}
 	ids := make([]string, len(searches))
 	names := map[string]string{}
 	var found []displaymodel.SearchResult
 	for index, search := range searches {
 		query := url.Values{"q": {search.words}, "project": search.projects}
-		if search.shape != searchkit.SearchShapeReferences {
+		if search.shape != model.SearchShapeReferences {
 			query.Set("kind", "issue")
 		}
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+query.Encode(), search.login, ""))
@@ -100,7 +100,7 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", ids[index])
-		ofKey := record.Shape == searchkit.SearchShapeIssueKey || record.Shape == searchkit.SearchShapeReferences
+		ofKey := record.Shape == model.SearchShapeIssueKey || record.Shape == model.SearchShapeReferences
 		if ofKey != (search.shape != "") || ofKey && record.Shape != search.shape || record.Filters.ProjectCount != search.count {
 			t.Fatalf("%s is recorded with the shape %s and %d projects, want the shape of a read by its key %q and %d", search.name, record.Shape, record.Filters.ProjectCount, search.shape, search.count)
 		}
@@ -120,7 +120,14 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		return kept
 	}
 	byServer := func(login string) []string {
-		return ours(searchRecordIDs(readSearchRecords(t, handler, window, login)))
+		t.Helper()
+		listed := readSearchRecords(t, handler, window, login)
+		internal := readSearchRecords(t, handler, strings.Replace(window, "/api/v2/search-records", internalSearchRecords, 1), login)
+		read := ours(searchRecordIDs(listed))
+		if got := ours(searchRecordIDs(internal)); !slices.Equal(got, read) || searchRecordsTotal(internal) != searchRecordsTotal(listed) {
+			t.Errorf("%s lists %q of %s to %s, and /api/v2 %q of %s", internalSearchRecords, got, searchRecordsTotal(internal), login, read, searchRecordsTotal(listed))
+		}
+		return read
 	}
 	requests := storetest.Request(t, database)
 	byPolicy := func(login, table, column string) []string {

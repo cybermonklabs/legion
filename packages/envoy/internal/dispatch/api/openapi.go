@@ -78,8 +78,10 @@ type OpenAPIFile struct {
 // bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
-func RenderOpenAPI() ([]OpenAPIFile, error) {
-	documents, err := openAPIDocuments()
+// It states the rows alone, and reads from composed, everything that the server serves, what the
+// modules' operations decide for a row (StampRoutes).
+func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments(composed)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
-	return withOpenAPIHooks(files)
+	return withOpenAPIHooks(files, composed)
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
@@ -144,7 +146,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
-		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptProp(emitter.textedProp),
 		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == core.ApiV2 {
@@ -366,6 +368,16 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 	return t
 }
 
+func (e *openAPIEmitter) textedProp(p jsonschema.InterceptPropParams) error {
+	if err := e.interceptProp(p); err != nil {
+		return err
+	}
+	if text := p.Field.Tag.Get("doc"); text != "" && p.Processed && p.PropertySchema != nil {
+		p.PropertySchema.WithDescription(text)
+	}
+	return nil
+}
+
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if p.Field.Tag.Get("jsonschema") == "-" {
 		return jsonschema.ErrSkipProperty
@@ -410,6 +422,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 		openAPIAllowNullEnum(p.PropertySchema)
+		openAPIAllowNullArms(p.PropertySchema)
 		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -422,6 +435,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			}
 			openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 			openAPIAllowNullEnum(p.PropertySchema)
+			openAPIAllowNullArms(p.PropertySchema)
 		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -586,6 +600,17 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 		return
 	}
 	schema.Enum = append(schema.Enum, nil)
+}
+
+func openAPIAllowNullArms(schema *jsonschema.Schema) {
+	if schema == nil || len(schema.AnyOf) == 0 || schema.Type == nil || schema.Type.SimpleTypes == nil || *schema.Type.SimpleTypes != jsonschema.Null {
+		return
+	}
+	stated := jsonschema.Schema{Description: schema.Description, AnyOf: schema.AnyOf}
+	null := jsonschema.Schema{}
+	null.AddType(jsonschema.Null)
+	schema.Type, schema.Description, schema.AnyOf = nil, nil, nil
+	schema.WithAnyOf(stated.ToSchemaOrBool(), null.ToSchemaOrBool())
 }
 
 func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
@@ -827,6 +852,7 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
+	HumaReads         bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
 	Offset            bool
@@ -841,6 +867,13 @@ type RouteFacts struct {
 	AmbiguousID       bool
 	DeletedDocument   bool
 	Problem           bool
+}
+
+func (facts RouteFacts) unreadableCode(ofTheDecoder apicode.Code) apicode.Code {
+	if facts.HumaReads {
+		return apicode.InvalidInput
+	}
+	return ofTheDecoder
 }
 
 func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
@@ -911,12 +944,19 @@ type authorityExtension struct {
 }
 
 func CallerCodes() []apicode.Code {
+	return append(presentedTokenCodes(), apicode.TransactionTimeout, apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError)
+}
+
+func tokenCodes() []apicode.Code {
+	return append(presentedTokenCodes(), apicode.ApproveOnlyToken, apicode.ResultsOnlyToken, apicode.ReadOnlyToken,
+		apicode.DelegationOnlyToken, apicode.DeploysOnlyToken, apicode.SignInRequired)
+}
+
+func presentedTokenCodes() []apicode.Code {
 	return []apicode.Code{
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
-		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,
-		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable, apicode.ProofStoreUnavailable,
 	}
 }
 
@@ -935,7 +975,7 @@ func codeStatuses(codes []apicode.Code) map[string]any {
 func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}, routeOwnRefusalCodes(p, facts)...)
 	if facts.Decoded {
-		codes = append(codes, apicode.QueryKeyUnknown, apicode.InvalidQuery)
+		codes = append(codes, apicode.QueryKeyUnknown, facts.unreadableCode(apicode.InvalidQuery))
 	} else {
 		codes = append(codes, apicode.AsOfNotServed)
 	}
@@ -1029,7 +1069,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	}
 	switch facts.Body {
 	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
+		codes = append(codes, facts.unreadableCode(apicode.InvalidJSON), apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	case routing.BodyUpload:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
@@ -1059,6 +1099,10 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
 	}
+	if core.CallerKindFactsOf(p.Caller.Kind).SignInAlone {
+		ofAToken := tokenCodes()
+		codes = slices.DeleteFunc(codes, func(code apicode.Code) bool { return slices.Contains(ofAToken, code) })
+	}
 	return codes
 }
 
@@ -1070,7 +1114,7 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), HumaReads: route.HumaReads,
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
@@ -1318,12 +1362,12 @@ func itemUnionTypes() []reflect.Type {
 }
 
 func answerSetOf(shape core.RouteShape) routing.AnswerSet {
-	return routing.AnswerSet{
-		Status: shape.Status, Response: shape.Response, Headers: shape.Headers, Nullable: shape.Nullable,
+	return routing.AnswerSet{Status: shape.Status, Response: shape.Response, AnswerForm: routing.AnswerForm{
+		Headers: shape.Headers, Nullable: shape.Nullable,
 		Advice: shape.Advice, OtherAdvice: shape.OtherAdvice, Also: shape.Also, Refusals: shape.Refusals,
 		Opaque: shape.Opaque, OpaqueContentTypes: shape.OpaqueContentTypes,
 		NoETag: shape.NoETag, TaggedAtV1: shape.TaggedAtV1,
-	}
+	}}
 }
 
 func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntry {
@@ -1430,21 +1474,6 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 		}
 	}
 	return responses, nil
-}
-
-func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
-	header := (&openapi31.Header{}).WithDescription(routing.CallerHeaderDescription).WithSchema(map[string]any{"type": "string"})
-	return map[string]openapi31.HeaderOrReference{routing.CallerHeader: {Header: header}}
-}
-
-const problemRefusalDescription = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
-	"not give a richer body writes (writeError)."
-
-func refusalResponse(mediaType string, refusal map[string]any, description string) openapi31.ResponseOrReference {
-	return openapi31.ResponseOrReference{Response: (&openapi31.Response{
-		Headers: openAPIAnswerHeaders(),
-		Content: map[string]openapi31.MediaType{mediaType: {Schema: refusal}},
-	}).WithDescription(description)}
 }
 
 func (e *openAPIEmitter) bodies(entry routing.ResponseEntry) ([]map[string]any, error) {

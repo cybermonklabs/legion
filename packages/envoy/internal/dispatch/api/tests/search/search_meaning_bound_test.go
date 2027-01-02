@@ -649,21 +649,21 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 			t.Errorf("the search of %s records %s and the HTTP status %d, want %s and %d", words, record.Status, written, status, httpStatus)
 		}
 		fallbackParts := []string{"bm25_read", searchkit.SearchStepCountForTest, searchkit.SearchStepPageForTest}
-		var last []searchkit.SearchStep
+		var last []model.SearchStep
 		for _, step := range slices.Backward(record.Steps) {
 			if len(last) == 1 && slices.Contains(fallbackParts, step.Name) {
 				continue
 			}
-			if last = append(last, searchkit.SearchStep{Name: step.Name, Outcome: step.Outcome}); len(last) == 2 {
+			if last = append(last, model.SearchStep{Name: step.Name, Outcome: step.Outcome}); len(last) == 2 {
 				break
 			}
 		}
 		slices.Reverse(last)
-		want := []searchkit.SearchStep{
+		want := []model.SearchStep{
 			{Name: searchkit.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
 			{Name: searchkit.SearchStepKeywordFallbackForTest, Outcome: status},
 		}
-		if !slices.EqualFunc(last, want, func(a, b searchkit.SearchStep) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
+		if !slices.EqualFunc(last, want, func(a, b model.SearchStep) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
 			t.Errorf("the search of %s ends with the steps %+v beside the fallback's parts, want %+v; all steps: %+v", words, last, want, record.Steps)
 		}
 	}

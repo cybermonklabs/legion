@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,8 +95,8 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
 //
-// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
-// the server's own rows; nil serves the rows' alone.
+// JoinOpenAPI is the served document of root, /api/v2 or /api/internal, with the modules' operations
+// in it, given the one of the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -128,7 +130,7 @@ type Deps struct {
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
 	Reads               func(name string) routing.Read
-	JoinOpenAPI         func(rendered []byte) ([]byte, error)
+	JoinOpenAPI         func(root string, rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -271,6 +273,7 @@ type Deps struct {
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
+	RUMIntake      url.URL
 	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
 	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
 	// is hashed into every list validator (listETag), so two builds never answer one ETag for
@@ -1517,10 +1520,7 @@ func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), n
 
 func (MaxBytesDiscarder) WriteHeader(int) {}
 
-// actorInput is the body of every route whose only input is who acts.
-type ActorInput struct {
-	Actor *model.Actor `json:"actor"`
-}
+type ActorInput = resource.ActorInput
 
 func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)

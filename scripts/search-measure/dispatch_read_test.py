@@ -26,6 +26,7 @@ DISPATCH_URL = "https://dispatch.example.invalid"
 ISSUE_PATH = "/api/v2/issues/ACME-1"
 ISSUE = {"key": "ACME-1", "status": "todo"}
 ISSUE_BODY = json.dumps(ISSUE).encode()
+SEARCH_RECORDS = "/api/internal/search-records"
 
 
 class StandIn(QuietHandler):
@@ -340,10 +341,12 @@ def beside(name):
 
 class StandInTest(unittest.TestCase):
     def test_every_route_of_the_stand_in_is_a_read_the_server_declares(self):
-        paths = beside("packages/contracts/schemas/dispatch-openapi-v2/paths")
+        schemas = beside("packages/contracts/schemas")
         for route in _ROUTES:
             with self.subTest(route=route.path):
-                read = json.loads((paths / f"{quote(route.path, safe='')}.json").read_text())["get"]
+                document = "internal" if route.path.startswith("/api/internal/") else "v2"
+                path = schemas / f"dispatch-openapi-{document}" / "paths" / f"{quote(route.path, safe='')}.json"
+                read = json.loads(path.read_text())["get"]
                 declared = {parameter["name"]: parameter for parameter in read["parameters"]
                             if parameter.get("in") == "query"}
                 self.assertLessEqual(route.keys, declared.keys())
@@ -352,7 +355,7 @@ class StandInTest(unittest.TestCase):
                 if route.exclude:
                     self.assertLessEqual(route.exclude.keys(), set(declared["exclude"]["schema"]["items"]["enum"]))
                 if "limit" in route.keys:
-                    self.assertEqual(route.most, read["x-list"]["max_limit"])
+                    self.assertEqual(route.most, declared["limit"]["schema"]["maximum"])
                 if route.missing != "NO_ROUTE":
                     self.assertEqual(read["x-refusal-codes"][route.missing], 404)
 
@@ -388,6 +391,26 @@ class StandInTest(unittest.TestCase):
                 self.assertEqual(client.get(f"{ISSUE_PATH}?{query}"), ISSUE)
         self.assertEqual(client.get("/api/v2/artifacts/a?include=text&include=blocks"), document)
 
+    def test_the_search_records_are_read_a_page_at_a_time_by_next_alone(self):
+        records = [{"id": f"r-{number}", "searched_at": f"2026-12-01T00:00:0{number}Z", "client": "dispatch"}
+                   for number in range(5)]
+        client = V2Reads({SEARCH_RECORDS: records})
+        window = f"{SEARCH_RECORDS}?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z"
+        target, pages = f"{window}&limit=2", []
+        while target is not None:
+            page = client.get(target)
+            self.assertEqual((page.keys(), page["total"]), ({"items", "total", "next"}, 5))
+            pages.append([row["id"] for row in page["items"]])
+            target = page["next"]
+        self.assertEqual(pages, [["r-0", "r-1"], ["r-2", "r-3"], ["r-4"]])
+        self.assertEqual(client.get(f"{window}&limit=0"), {"items": [], "total": 5, "next": None})
+        for key, code in (("after=2026-12-01T00:00:00Z,r-0", "QUERY_KEY_UNKNOWN"),
+                          ("before=2026-12-01T00:00:04Z,r-4", "QUERY_KEY_UNKNOWN"), ("offset=2", "QUERY_KEY_UNKNOWN"),
+                          ("limit=201", "INVALID_INPUT"), ("limit=-1", "INVALID_INPUT")):
+            with self.subTest(key=key), self.assertRaises(DispatchRefused) as refused:
+                client.get(f"{window}&{key}")
+            self.assertEqual((refused.exception.status, refused.exception.code), (400, code))
+
 
 class TheLocalCommandRoute(unittest.TestCase):
     """`dispatch api` carries a GET where the session holds neither a bearer nor a broker token."""
@@ -404,6 +427,18 @@ class TheLocalCommandRoute(unittest.TestCase):
                 run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY, stderr=b"")
                 self.assertEqual(client.get(ISSUE_PATH), ISSUE)
             self.assertEqual(run.call_args.args[0], ["dispatch", "api", "--path", ISSUE_PATH])
+
+    def test_a_path_under_api_internal_is_refused_before_any_command_runs(self):
+        """`dispatch api` sends no such path, and `dispatch proxy` starts only in a session with a broker
+        token, which this route never serves."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                for path in ("/api/internal/search-coverage", f"{SEARCH_RECORDS}?limit=200"):
+                    with self.subTest(path=path), self.assertRaisesRegex(
+                            DispatchRefused, "under /api/internal .*name a token for this read"):
+                        client.get(path)
+            run.assert_not_called()
 
     def test_a_refusal_carries_the_status_the_command_names(self):
         with self.environment():
@@ -478,8 +513,8 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(refused.exception.status, 404)
 
     def test_a_coverage_failure_is_tried_again_and_then_answers(self):
-        """harvest.py reads /api/v2/search-coverage, whose three waiting codes are 503s: a
-        read that meets one and then succeeds must come back with the answer, not a refusal."""
+        """The search coverage's three waiting codes are 503s: a read that meets one and then succeeds
+        must come back with the answer, not a refusal."""
         for code in (b"SEARCH_COVERAGE_TIMEOUT", b"SEARCH_COVERAGE_NOT_FILLED",
                      b"SEARCH_COVERAGE_FOLD_BEHIND"):
             with self.subTest(code=code), self.environment():

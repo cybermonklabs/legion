@@ -1,4 +1,4 @@
-"""A stand-in for the `/api/v2` reads of Dispatch, shared by the tests.
+"""A stand-in for the `/api/v2` and `/api/internal` reads of Dispatch, shared by the tests.
 
 A test gives it a table: each path beside the rows of its list, the members of its item, or the
 bytes of its file version. The table for the issue list names its project, as
@@ -15,7 +15,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from dispatch_read import DispatchRefused
 
@@ -33,6 +33,7 @@ class _Route:
         return re.fullmatch(re.sub(r"\{\w+\}", "[^/]+", self.path), path)
 
 
+_SEARCH_RECORDS = "/api/internal/search-records"
 _LIST = frozenset({"limit", "offset"})
 _ROUTES = (
     _Route("/api/v2/projects", keys=_LIST),
@@ -51,9 +52,9 @@ _ROUTES = (
     _Route("/api/v2/artifacts/{id}/asks", "ARTIFACT_NOT_FOUND", _LIST),
     _Route("/api/v2/comments/{id}", "COMMENT_NOT_FOUND"),
     _Route("/api/v2/asks/{id}", "ASK_NOT_FOUND"),
-    _Route("/api/v2/search-coverage"),
     _Route("/api/v2/search-results", keys=_LIST | {"q", "project", "author", "from", "keywords_only"}, most=50),
-    _Route("/api/v2/search-records", keys=_LIST | {"from", "to", "caller_kind", "client_prefix", "after"}, most=500),
+    _Route("/api/internal/search-coverage"),
+    _Route(_SEARCH_RECORDS, keys=frozenset({"from", "to", "caller_kind", "client_prefix", "limit", "page_token"})),
 )
 
 
@@ -87,6 +88,8 @@ def refusal(target):
     if any(not _members(target, key) <= declared.keys()
            for key, declared in (("include", route.include), ("exclude", route.exclude))):
         return 400, problem(400, "INVALID_QUERY")
+    if path == _SEARCH_RECORDS and not 0 <= int(query.get("limit", 50)) <= route.most:
+        return 400, problem(400, "INVALID_INPUT")
     return None
 
 
@@ -99,6 +102,8 @@ def serve(table, target):
     held = table.get(f"{path}?project={query['project']}" if "project" in query else path)
     if held is None:
         return 404, problem(404, route.missing), None
+    if path == _SEARCH_RECORDS:
+        return 200, records_page(held, query), None
     if isinstance(held, list):
         return _page(route, path, held, query)
     if isinstance(held, bytes):
@@ -123,20 +128,24 @@ def _page(route, path, rows, query):
     return 200, {"items": page, "total": len(rows), "limit": limit, "offset": start}, following
 
 
-def records_page(records, query, *, most=500):
-    """The page of records that `/api/v2/search-records` answers to query, a name and its value each:
-    the records searched in its window whose client starts with its client_prefix, ordered by the
-    time and the id, after its cursor, at most most of them. The total counts the window without the
-    cursor, as the server does. A query without both bounds of the window fails, as the server refuses it."""
+def records_page(records, query, *, most=200):
+    """The page of records that `/api/internal/search-records` answers to query, a name and its value each:
+    the records searched in its window whose client starts with its client_prefix, ordered by the time and
+    the id, behind the place its page_token holds, at most most of them. The total counts the whole window,
+    and next is the address of the page after this one, as the server answers them. A query without both
+    bounds of the window fails, as the server refuses it."""
     start, end = (datetime.fromisoformat(query[bound]) for bound in ("from", "to"))
     rows = sorted((row for row in records
                    if start <= datetime.fromisoformat(row["searched_at"]) < end
                    and row["client"].startswith(query.get("client_prefix", ""))),
                   key=lambda row: (row["searched_at"], row["id"]))
-    at, _, last = query.get("after", "").partition(",")
-    following = [row for row in rows if "after" not in query or (row["searched_at"], row["id"]) > (at, last)]
-    limit = min(int(query["limit"]), most)
-    return {"items": following[:limit], "total": len(rows), "limit": limit, "offset": 0}
+    at, _, last = query.get("page_token", "").partition(",")
+    behind = [row for row in rows if (row["searched_at"], row["id"]) > (at, last)]
+    page, following = behind[:min(int(query.get("limit", 50)), most)], None
+    if page and len(page) < len(behind):
+        token = f"{page[-1]['searched_at']},{page[-1]['id']}"
+        following = f"{_SEARCH_RECORDS}?{urlencode(query | {'page_token': token})}"
+    return {"items": page, "total": len(rows), "next": following}
 
 
 class V2Reads:

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchops/searches"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -124,7 +125,7 @@ var SearchItemsWorkerForTest = searchItemsWorker
 
 const SearchMaxLimitForTest = searchMaxLimit
 
-type SearchOpenedHitForTest = searchOpenedHit
+type SearchOpenedHitForTest = searches.SearchOpenedHit
 
 type SearchPipelineInputsForTest = searchPipelineInputs
 
@@ -134,7 +135,7 @@ const SearchDegradedMetricForTest = searchDegradedMetric
 
 var VersionWordsLoopForTest = versionWordsLoop
 
-type SearchRecordReadForTest = searchRecordRead
+type SearchRecordReadForTest = searches.SearchRecordRead
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

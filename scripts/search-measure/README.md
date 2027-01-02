@@ -35,6 +35,7 @@ Dispatch gives that age in whole seconds rounded down, so the run counts it from
 The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
 A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
 Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
+Both builds must serve `GET /api/internal/search-coverage` and `GET /api/internal/search-records`, which a run with `--commit` reads: it is refused when its server does not.
 Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
 Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
 Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project and is no restricted member's; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
@@ -294,7 +295,7 @@ Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=
 Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py` and `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`, `run` and `paired-times` with `--url "$DISPATCH_URL"` and no `--bearer-file`, and `production` with no `DISPATCH_TOKEN_FILE`.
 The proxy sends no `/healthz`, which Dispatch answers without a credential, so `run` and `paired-times` read it straight from `DISPATCH_URL`.
 `analyze.py` and `score_set.py paired-times-summary` read no Dispatch and need none.
-Once any project is private, `quality_candidates.py` gets from `GET /api/v2/search-records` only the records of searches that name projects its credential sees, and the credential's own searches, unless that credential sees every project: a session's own are those that session made, and a personal token has none.
+Once any project is private, `quality_candidates.py` gets from `GET /api/internal/search-records` only the records of searches that name projects its credential sees, and the credential's own searches, unless that credential sees every project: a session's own are those that session made, and a personal token has none.
 
 ```bash
 export DISPATCH_TOKEN_FILE=/path/to/dispatch-token

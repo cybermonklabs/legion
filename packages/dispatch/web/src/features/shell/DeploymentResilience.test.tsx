@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
@@ -13,6 +12,7 @@ import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
+import { SERVER_PROCESSES_READ, serverProcesses } from "../../__tests__/server-processes";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { KeptPanel } from "../../components/KeptPanel";
@@ -463,21 +463,16 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
-function buildsServed(serving: string, ...others: string[]): PageOfDashboardBuildV2 {
-  const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
-  return { items, limit: 50, offset: 0, total: items.length };
-}
-
 function serverAnswering(
-  builds: { status: number; body: unknown } | "network failure",
+  processes: { status: number; body: unknown } | "network failure",
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v2/dashboard-builds") {
-      if (builds === "network failure") {
+    if (input === SERVER_PROCESSES_READ) {
+      if (processes === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
-      return Promise.resolve(Response.json(builds.body, { status: builds.status }));
+      return Promise.resolve(Response.json(processes.body, { status: processes.status }));
     }
     if (input === "/healthz") {
       return Promise.resolve(new Response("{}", { status: 200 }));
@@ -500,7 +495,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: buildsServed("/assets/index-new.js"),
+      body: serverProcesses("/assets/index-new.js"),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -513,7 +508,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
+    expect(fetch).toHaveBeenCalledWith(SERVER_PROCESSES_READ, {
       cache: "no-store",
       headers: backgroundReadOf("/assets/index-current.js"),
       signal: expect.any(AbortSignal),
@@ -523,6 +518,27 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(reload).toHaveBeenCalledTimes(1);
   } finally {
     reload.mockRestore();
+    fetch.mockRestore();
+    currentScript.remove();
+    view.unmount();
+  }
+});
+
+test("two processes of one build count as one build, and a process with no build as none", async () => {
+  const currentScript = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({
+      status: 200,
+      body: serverProcesses("/assets/index-new.js", "", "/assets/index-new.js"),
+    })
+  );
+  const view = render(<DeploymentResilience />);
+
+  try {
+    fireEvent.focus(window);
+
+    expect(await screen.findByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
     fetch.mockRestore();
     currentScript.remove();
     view.unmount();
@@ -1443,14 +1459,14 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
+      body: serverProcesses("/assets/index-new.js", "/assets/index-current.js"),
     },
   ],
   [
     "two builds are live, the other one first in the list",
     {
       status: 200,
-      body: buildsServed("/assets/index-another.js", "/assets/index-current.js"),
+      body: serverProcesses("/assets/index-another.js", "/assets/index-current.js"),
     },
   ],
   [
@@ -1458,37 +1474,45 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     { status: 200, body: { live: ["/assets/index-new.js"], serving: "/assets/index-new.js" } },
   ],
   [
-    "no build is live",
+    "the answer has a next page",
     {
       status: 200,
-      body: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+      body: {
+        ...serverProcesses("/assets/index-new.js"),
+        next: `${SERVER_PROCESSES_READ}&page_token=one`,
+      },
     },
   ],
-  [
-    "the one live build has no name",
-    { status: 200, body: { items: [{ entry: null }], limit: 50, offset: 0, total: 1 } },
-  ],
+  ["no process is live", { status: 200, body: serverProcesses() }],
+  ["the one live process serves no build", { status: 200, body: serverProcesses("") }],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: buildsServed("/assets/index-current.js"),
+      body: serverProcesses("/assets/index-current.js"),
+    },
+  ],
+  [
+    "two live processes serve the tab's own build",
+    {
+      status: 200,
+      body: serverProcesses("/assets/index-current.js", "/assets/index-current.js"),
     },
   ],
   [
     "a process older than the route answers 404",
-    { status: 404, body: { code: "NOT_FOUND", error: "no route" } },
+    { status: 404, body: { code: "NO_ROUTE", error: "no route" } },
   ],
   ["the caller is signed out (401)", { status: 401, body: { error: "unauthorized" } }],
   ["the server fails (500)", { status: 500, body: { error: "internal" } }],
   ["the request fails on the network", "network failure"],
 ];
 
-for (const [when, builds] of noNotice) {
+for (const [when, processes] of noNotice) {
   test(`shows no update notice when ${when}, from one request`, async () => {
     jest.useFakeTimers();
     const currentScript = runningPage("/assets/index-current.js");
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(serverAnswering(builds));
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(serverAnswering(processes));
     const view = render(<DeploymentResilience />);
 
     try {
@@ -1501,7 +1525,7 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
+      expect(fetch).toHaveBeenCalledWith(SERVER_PROCESSES_READ, {
         cache: "no-store",
         headers: backgroundReadOf("/assets/index-current.js"),
         signal: expect.any(AbortSignal),
@@ -1523,7 +1547,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: buildsServed("/assets/index-new.js"),
+      body: serverProcesses("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1537,7 +1561,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
+    expect(fetch).toHaveBeenCalledWith(SERVER_PROCESSES_READ, {
       cache: "no-store",
       headers: backgroundReadOf("dev-build"),
       signal: expect.any(AbortSignal),
@@ -1556,7 +1580,7 @@ test("the check of a page with no build names its browser, its tab and its purpo
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: buildsServed("/assets/index-new.js"),
+      body: serverProcesses("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1567,7 +1591,7 @@ test("the check of a page with no build names its browser, its tab and its purpo
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     await settleCheck();
 
-    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
+    expect(fetch).toHaveBeenCalledWith(SERVER_PROCESSES_READ, {
       cache: "no-store",
       headers: backgroundReadOf(),
       signal: expect.any(AbortSignal),
@@ -1587,7 +1611,7 @@ test("waits one minute before checking for another deployment on focus", async (
     serverAnswering(
       {
         status: 200,
-        body: buildsServed("/assets/index-current.js"),
+        body: serverProcesses("/assets/index-current.js"),
       },
       "/assets/index-current.js"
     )
@@ -1623,20 +1647,14 @@ function pageRefusedWith(
 ) {
   let checks = 0;
   const respond = (input: RequestInfo | URL): Promise<Response> => {
-    if (input !== "/api/v2/dashboard-builds") {
+    if (input !== SERVER_PROCESSES_READ) {
       return Promise.resolve(Response.json(refusal.body, { status: refusal.status }));
     }
     const answered = live[Math.min(checks, live.length - 1)];
     checks += 1;
     if (answered === "fails") return Promise.reject(new TypeError("Failed to fetch"));
     if (answered === 503) return Promise.resolve(new Response(null, { status: 503 }));
-    return Promise.resolve(answered).then(([serving, ...others]) =>
-      Response.json(
-        serving === undefined
-          ? ({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
-          : buildsServed(serving, ...others)
-      )
-    );
+    return Promise.resolve(answered).then((entries) => Response.json(serverProcesses(...entries)));
   };
   respond.preconnect = () => {};
   const page = runningPage("/assets/index-current.js");

@@ -220,6 +220,9 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerBrowserSignIn: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.human, false)
 	},
+	routing.CallerPageSignIn: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
+		return callerExpect(call.human, false)
+	},
 	routing.CallerPrivacyStore: func(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		if call.actor.Service == nil || call.actor.Owner != nil || !credential.ServiceAccount {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -441,20 +442,20 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 
 // Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
 // With an empty identity no item counts as current. It reads as the tables' owner, so a route that calls it declares
-// store.OwnerReadsSearchCoverage.
+// ownerrule.ReadsSearchCoverage.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
 
 func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
 	tx, err := database.Pool.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-		store.StatementTimeoutSetting(coverageStatementTimeout), store.OwnerReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
+		store.StatementTimeoutSetting(coverageStatementTimeout), ownerrule.ReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	defer store.RollbackDetached(ctx, tx)
 	var report model.SearchCoverage
-	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, ownerrule.ReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error
 		report, err = readCoverageAsOwner(ctx, tx, identity, checkKept)
 		return err
