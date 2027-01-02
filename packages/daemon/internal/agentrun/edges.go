@@ -257,7 +257,10 @@ type Dispatch interface {
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
-// is there. Size says how many blocks of such a row a message is.
+// is there. Size says how many blocks of such a row a message is. Joins says that the program makes one text of all
+// the texts of a request, with an empty line between two and no white space at its ends, and puts the pictures behind
+// it. It also says that the program sends a message again under another ID, with the one under which the runner sent it
+// in the _meta of the update (legionacp.KeyMessageID).
 //
 // Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
 // cannot. Shows and Place can come at any time, also several at once.
@@ -272,6 +275,7 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Asks() bool
 	Keeps() bool
+	Joins() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Call(update acpclient.Update) ToolCall
@@ -291,6 +295,15 @@ type Settler interface {
 	Settle(ctx context.Context) error
 }
 
+// Renamer is a Program that sends a message again under another ID than the one under which the runner sent it, and
+// that can leave the runner's ID out of the update. SentAt reads the conversation, as the program keeps it on the disk,
+// and gives the runner's IDs of the messages that stand there, each under the cursor that the program names behind the
+// message (legionacp.UpdateCursor). The runner asks no more than once while the program sends a conversation again, and
+// only when such a cursor comes behind a message without the runner's ID.
+type Renamer interface {
+	SentAt(conversation string) (map[string]string, error)
+}
+
 // Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
@@ -300,8 +313,10 @@ type Compacter interface {
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
 // change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
 // answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
-// offers no side question.
+// offers no side question, and neither does one whose Forks is false for what it said at its start of
+// session/fork, or for nil.
 type Forker interface {
+	Forks(offered *acp.SessionForkCapabilities) bool
 	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
@@ -380,7 +395,7 @@ const (
 )
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
-// Message the one that the program gives it when it sends the conversation again. A program can write several
+// Message the one by which the runner knows it when the program sends the conversation again. A program can write several
 // messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
 // blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
 // that the model answered a request that had it. The answer to a request that was sent before is none, and neither are

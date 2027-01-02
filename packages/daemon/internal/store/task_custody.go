@@ -785,7 +785,8 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 // FollowTaskSession moves a launch that has no recorded process to the generation and process its
 // claim now holds the launch's session at, and returns the launch as stored. An import leaves a
 // launch at generation 0 where the previous daemon recorded no process for it, and the process that
-// resumes its session has a generation of its own.
+// resumes its session has a generation of its own. A launch at generation 0 stays there while its claim has no
+// process: bound to a generation without a process, it would wait for an end that nothing can prove.
 func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
 	var followed SavedTaskLaunch
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -794,6 +795,7 @@ func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (S
 			) update task_agent_launches l set process_generation = c.generation, process_locator = c.locator, prepared_pod = null
 			from worker c where c.token = l.claim_token and c.issue = l.issue and c.session = l.session and l.session <> ''
 			and l.process_generation < c.generation and l.process_locator is null and l.ended_at is null
+			and (l.process_generation > 0 or c.locator is not null)
 			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim); err != nil {
 			return err

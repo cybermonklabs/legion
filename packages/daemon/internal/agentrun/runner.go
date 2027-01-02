@@ -139,8 +139,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
+		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
@@ -251,12 +253,16 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
+	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun
@@ -477,6 +483,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.playUnnamed("")
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)

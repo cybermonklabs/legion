@@ -907,6 +907,13 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
+	if launcher, ok := sup.deps.Runtime.(taskWaitsLauncher); ok {
+		notices.launcher = func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error {
+			ctx, cancel := context.WithTimeout(ctx, taskNoticePace)
+			defer cancel()
+			return launcher.AgentTaskWaits(ctx, token, run.PodUID, run.Generation, session, launch)
+		}
+	}
 	unsaved := w.unsavedConversations(st)
 	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
