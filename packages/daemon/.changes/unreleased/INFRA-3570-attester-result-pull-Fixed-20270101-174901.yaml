@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a task with an implementation role checks an input and is assigned merge duty, its report instructions show how to name the task's own pull request. The report still names the exact commit assigned for the check.
+time: 2027-01-01T17:49:01Z
+custom:
+  Issue: INFRA-3570

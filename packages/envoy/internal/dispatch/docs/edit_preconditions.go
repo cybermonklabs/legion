@@ -366,7 +366,7 @@ func checkedDocument(tree *pmdoc.Node, precondition model.EditPrecondition) (pmd
 	if err := validateEditPrecondition(precondition); err != nil {
 		return pmdoc.ValidDocument{}, err
 	}
-	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	valid, err := pmdoc.ValidateDocument(tree, "the edit's precondition")
 	if err != nil || precondition.Document == "" {
 		return valid, err
 	}

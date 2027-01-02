@@ -39,6 +39,41 @@ func TestTheReportsWithoutAnAnswerAreCounted(t *testing.T) {
 	})
 }
 
+// A saved answer is a final answer only with an HTTP status and the clock of the answer: an answer file that holds
+// {}, null, the status 0 or no clock is none, so its report stays unsent, as the sender sends it again. Control: the
+// answer with its status and its clock is final, and its report is not unsent.
+func TestAnAnswerWithNoStatusOrNoClockIsNoFinalAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		// Dispatch does not answer, so no send writes an answer beside the test's.
+		r.daemon.dispatchAway(true)
+		for body, final := range map[string]bool{
+			`{}`:   false,
+			`null`: false,
+			`{"status":0,"body":"{}","at":"2026-12-31T06:00:01Z"}`:   false,
+			`{"status":600,"body":"{}","at":"2026-12-31T06:00:01Z"}`: false,
+			`{"status":200,"body":"{}"}`:                             false,
+			`{"status":200,"body":"{}","at":"2026-12-31T06:00:01Z"}`: true,
+		} {
+			if _, err := agentrun.DecodeSavedAnswer([]byte(body)); (err == nil) != final {
+				t.Errorf("DecodeSavedAnswer(%s) = %v, want a final answer %t", body, err, final)
+			}
+			key := r.save(report())
+			if err := os.WriteFile(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			unsent, err := agentrun.UnsentReports(r.settings.Saved, r.settings.LoginMade)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held := slices.ContainsFunc(unsent, func(report launcherwire.SavedReport) bool { return report.Key == key }); held == final {
+				t.Errorf("the report whose answer is %s is unsent: %t, want %t", body, held, !final)
+			}
+		}
+	})
+}
+
 func (r *rig) unsent() (count int, err error) {
 	keys, err := agentrun.UnsentReports(r.settings.Saved, r.settings.LoginMade)
 	return len(keys), err
@@ -228,7 +263,7 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 			t.Fatal(err)
 		}
 		err = errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: r.settings.Directory}))
-		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", 0, false)
+		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", 0, false, true)
 		if err := errors.Join(err, begun, kept.Close(), os.MkdirAll(r.settings.Saved, 0o700)); err != nil {
 			t.Fatal(err)
 		}
@@ -250,26 +285,38 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 
 func TestAReportOfAnEarlierRunIsNotSentAndStaysForTheNextStart(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := agentWithAReport(t)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		tries := r.daemon.sent()
-		r.launch()
-		r.daemon.dispatchAway(false)
-		pass(time.Hour)
-		if again := r.daemon.sent() - tries; again != 0 {
-			t.Errorf("the next run sent the report of the run before %d times: it has another login, and the report counts only for the launch that made it", again)
-		}
-		if unsent, err := r.unsent(); unsent != 0 || err != nil || len(r.daemon.ends()) != 1 {
-			t.Errorf("%d reports hold the pod (%v), and the daemon heard of %d ends of a turn; want none and one", unsent, err, len(r.daemon.ends()))
-		}
-		files := r.savedFiles()
-		if len(files) != 1 {
-			t.Errorf("the disk has %q, want the one report without an answer: the next start of the task names it", files)
-		}
-	})
+	for _, name := range []string{"no answer", "not yet"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := agentWithAReport(t)
+				if name == "not yet" {
+					r.daemon.set(func(d *daemon) { d.away = fmt.Errorf("%w: 503", agentrun.ErrNotYet) })
+					pass(time.Hour)
+					if ends := len(r.daemon.ends()); ends != 1 {
+						t.Fatalf("after Dispatch answered not yet, the daemon got %d ends, want one before the next run", ends)
+					}
+				}
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				tries := r.daemon.sent()
+				r.launch()
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
+				if again := r.daemon.sent() - tries; again != 0 {
+					t.Errorf("the next run sent the report of the run before %d times: it has another login, and the report counts only for the launch that made it", again)
+				}
+				if unsent, err := r.unsent(); unsent != 0 || err != nil || len(r.daemon.ends()) != 1 {
+					t.Errorf("%d reports hold the pod (%v), and the daemon heard of %d ends of a turn; want none and one", unsent, err, len(r.daemon.ends()))
+				}
+				files := r.savedFiles()
+				if len(files) != 1 {
+					t.Errorf("the disk has %q, want the one report without an answer: the next start of the task names it", files)
+				}
+			})
+		})
+	}
 }
 
 func TestWhatHoldsTheEndOfATurnAndTheNextRunBack(t *testing.T) {

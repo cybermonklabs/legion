@@ -146,7 +146,7 @@ func told(t *testing.T, params json.RawMessage) string {
 			Message string          `json:"messageId"`
 			Stop    string          `json:"stopReason"`
 			Reason  string          `json:"reason"`
-			State   string          `json:"state"`
+			State   json.RawMessage `json:"state"`
 			Status  string          `json:"status"`
 			Since   string          `json:"since"`
 			Content json.RawMessage `json:"content"`
@@ -182,7 +182,7 @@ func told(t *testing.T, params json.RawMessage) string {
 	case legionacp.UpdateSessionEnded:
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
-		return "the program: " + update.State + " since " + update.Since
+		return "the program: " + strings.Trim(string(update.State), `"`) + " since " + update.Since
 	case "compaction_update":
 		return "compaction " + update.Status
 	case "usage_update", legionacp.UpdateMessageState:

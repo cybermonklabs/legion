@@ -102,7 +102,7 @@ type ask struct {
 // Process is one start of a program that owns slices: its id is never used again.
 type Process struct {
 	id                     string
-	liveness               bus.KeyValue
+	liveness               Liveness
 	owners                 Owners
 	work                   Work
 	beat, look, idle, hold time.Duration
@@ -126,7 +126,7 @@ type Process struct {
 
 // Open draws a process id and reads the liveness bucket's age at its leader. It writes nothing. The
 // age must hold three beats, so that one unanswered beat ends no claim.
-func Open(ctx context.Context, liveness bus.KeyValue, owners Owners, work Work, cfg Config) (*Process, error) {
+func Open(ctx context.Context, liveness Liveness, owners Owners, work Work, cfg Config) (*Process, error) {
 	if cfg.Beat == 0 {
 		cfg.Beat = DefaultBeat
 	}
@@ -171,6 +171,13 @@ func (p *Process) Run(ctx context.Context) {
 		}
 	})
 	p.running.Wait()
+}
+
+// IsProven reports whether this process's liveness key stands for the others. Without it the process can own no slice.
+func (p *Process) IsProven() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Now().Before(p.provenUntil)
 }
 
 // Claim is the present claim on the slice. A writer asks for it before each write: it answers false

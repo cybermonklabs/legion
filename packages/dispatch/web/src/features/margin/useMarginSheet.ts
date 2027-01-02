@@ -1,11 +1,10 @@
+import type { Ask, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
-
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, IssueDetails } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
@@ -414,7 +413,7 @@ export function useMarginSheet(
       if (!thread.anchor?.orphaned) {
         const markId = threadMarkId(thread);
         if (markId !== undefined) {
-          documentBridge?.focusMark(markId);
+          requestAnimationFrame(() => documentBridge?.focusMark(markId));
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {

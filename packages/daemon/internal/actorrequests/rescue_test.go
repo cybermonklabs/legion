@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -101,8 +103,20 @@ func TestTheClaimClientSendsTheDaemonsTokenAndTheActorsRecord(t *testing.T) {
 	}
 }
 
-// A rescue copies /work from the claim, mounted read-only in a rescue pod of actor-rescue, less PID
-// 1's state directory, and deletes the pod.
+// productionPlacement is production's rescue placement, as agent-infra's workernodes gives it: the
+// shared microVM compute class, and its two taints.
+var productionPlacement = Placement{
+	NodeSelector: map[string]string{"cloud.google.com/compute-class": "shared-microvm"},
+	Tolerations: []corev1.Toleration{
+		{Key: "cloud.google.com/compute-class", Operator: corev1.TolerationOpEqual, Value: "shared-microvm", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule},
+	},
+}
+
+// A rescue copies /work from the claim, mounted read-only in the rescue pod of actor-rescue that the
+// caller names, less PID 1's state directory, and deletes the pod. The pod carries exactly the node
+// selector and the tolerations of its placement, which the share's admission requires, and no other
+// key. A placement the admission cannot admit is refused before any pod.
 func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	t.Parallel()
 	kube := fake.NewClientset()
@@ -111,7 +125,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	deleted := false
 	kube.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-		pod.Name, pod.UID = pod.GenerateName+"x1", types.UID("9a9a9a9a-0000-4000-8000-000000000001")
+		pod.UID = types.UID("9a9a9a9a-0000-4000-8000-000000000001")
 		mu.Lock()
 		created = pod.DeepCopy()
 		mu.Unlock()
@@ -141,7 +155,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return err
 	}
 	var out bytes.Buffer
-	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), rescueImage, "stg-mvm-8g", &out); err != nil {
+	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, &out); err != nil {
 		t.Fatalf("CopyClaim = %v", err)
 	}
 	if out.String() != "tar bytes" || !deleted {
@@ -152,17 +166,106 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	}
 	spec := created.Spec
 	volume := spec.Volumes[0].PersistentVolumeClaim
-	if created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
-		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken || spec.NodeSelector["cloud.google.com/gke-nodepool"] != "stg-mvm-8g" {
-		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only on the worker pool", created)
+	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
+		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken {
+		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only", created)
 	}
-	for name, args := range map[string][2]string{
-		"an image by tag":          {"us-docker.pkg.dev/theorem/copy:latest", "stg-mvm-8g"},
-		"a pool the share refuses": {rescueImage, "default-pool"},
+	if !maps.Equal(spec.NodeSelector, productionPlacement.NodeSelector) || !slices.Equal(spec.Tolerations, productionPlacement.Tolerations) {
+		t.Errorf("the rescue pod has the node selector %v and the tolerations %+v, want exactly %v and %+v",
+			spec.NodeSelector, spec.Tolerations, productionPlacement.NodeSelector, productionPlacement.Tolerations)
+	}
+	withToleration := func(t corev1.Toleration) Placement {
+		return Placement{NodeSelector: productionPlacement.NodeSelector, Tolerations: []corev1.Toleration{t}}
+	}
+	for name, c := range map[string]struct {
+		image     string
+		placement Placement
+		want      string
+	}{
+		"an image by tag":               {"us-docker.pkg.dev/theorem/copy:latest", productionPlacement, "digest-pinned copy image"},
+		"no node selector":              {rescueImage, Placement{Tolerations: productionPlacement.Tolerations}, "needs a node selector"},
+		"a node selector with no value": {rescueImage, Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": ""}}, "is not a label and a value"},
+		"a toleration by Exists": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpExists,
+			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
+		"a toleration with no operator written": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Value: "microvm",
+			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
+		"a toleration with no effect": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual,
+			Value: "microvm"}), "no taint effect"},
 	} {
-		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), args[0], args[1], io.Discard); err == nil ||
-			!strings.Contains(err.Error(), "digest-pinned copy image and a worker pool") {
-			t.Errorf("CopyClaim with %s = %v, want a refusal before any pod", name, err)
+		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", c.image, c.placement, io.Discard); err == nil ||
+			!strings.Contains(err.Error(), c.want) {
+			t.Errorf("CopyClaim with %s = %v, want a refusal naming %q before any pod", name, err, c.want)
 		}
+	}
+}
+
+// A worker pool takes the placement of its class: the class of its own name, or the longest class
+// whose name and a `-` begin it. A pool of no configured class, and no pool, are refused.
+func TestAWorkerPoolTakesThePlacementOfItsClass(t *testing.T) {
+	t.Parallel()
+	staging := func(class string) Placement {
+		return Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": class},
+			Tolerations: []corev1.Toleration{{Key: "ate.dev/sandboxClass", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule}}}
+	}
+	placements := Placements{"mvm-4g": staging("mvm-4g"), "mvm-8g": staging("mvm-8g"), "mvm-16g": staging("mvm-16g"), "mvm-16g-big": staging("mvm-16g")}
+	for pool, want := range map[string]string{"mvm-8g": "mvm-8g", "mvm-8g-default": "mvm-8g", "mvm-16g-a.b": "mvm-16g", "mvm-16g-big-1": "mvm-16g-big"} {
+		class, placement, err := placements.For(pool)
+		if err != nil || class != want || !maps.Equal(placement.NodeSelector, placements[want].NodeSelector) {
+			t.Errorf("For(%q) = %q, %+v, %v; want the class %s and its placement", pool, class, placement, err, want)
+		}
+	}
+	for _, pool := range []string{"", "mvm-8gx", "default-pool", "stg-mvm-8g"} {
+		if class, _, err := placements.For(pool); err == nil {
+			t.Errorf("For(%q) = %q, want a refusal: the pool is of no configured class", pool, class)
+		}
+	}
+}
+
+// A rescue pod is gone only once the cluster answers NotFound for its name: RemovePod deletes a pod
+// that is there and answers false while it terminates, since its containers may still mount the
+// claim; an error of the read is no answer.
+//
+// Control: a RemovePod that takes a delete that succeeded for the pod's removal answers true for the
+// pod that still terminates.
+func TestARescuePodIsGoneOnlyOnceItsNameIsNotFound(t *testing.T) {
+	t.Parallel()
+	kube := fake.NewClientset()
+	var mu sync.Mutex
+	present, deletes, readErr := true, 0, error(nil)
+	kube.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		deletes++
+		if !present {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, action.(k8stesting.DeleteAction).GetName())
+		}
+		return true, nil, nil
+	})
+	kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if readErr != nil {
+			return true, nil, readErr
+		}
+		if !present {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, action.(k8stesting.GetAction).GetName())
+		}
+		return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: RescueNamespace, Name: "rescue-x1"}}, nil
+	})
+	pods := kube.CoreV1().Pods(RescueNamespace)
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err != nil || gone || deletes != 1 {
+		t.Fatalf("RemovePod of a pod that terminates = %t, %v (deletes %d), want false after one delete", gone, err, deletes)
+	}
+	mu.Lock()
+	readErr = apierrors.NewServiceUnavailable("the cluster does not answer")
+	mu.Unlock()
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err == nil || gone {
+		t.Fatalf("RemovePod whose read fails = %t, %v, want an error and not gone", gone, err)
+	}
+	mu.Lock()
+	present, readErr = false, nil
+	mu.Unlock()
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err != nil || !gone {
+		t.Fatalf("RemovePod of a pod whose name is not found = %t, %v, want gone", gone, err)
 	}
 }

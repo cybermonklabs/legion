@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/service/login.go
++++ b/packages/envoy/internal/fanout/service/login.go
+@@ -132,7 +132,7 @@
+ 	if answer.Data.Expires <= 0 {
+ 		return span{}, fmt.Errorf("%w: the server names none", ErrNoEnd)
+ 	}
+-	return spanOf(began, min(answer.Data.Expires, natsgrant.MailLoginLife), conn.token, share)
++	return spanOf(began, answer.Data.Expires, conn.token, share)
+ }
+ 
+ type span struct{ until, renew time.Time }

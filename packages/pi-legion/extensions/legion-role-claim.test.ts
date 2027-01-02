@@ -161,7 +161,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const handlers = new Map<string, Handler[]>();
   const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
-  const heartbeatOutage = Promise.withResolvers<string>();
+  const retryScheduled = Promise.withResolvers<void>();
+  const heartbeatWarnings: string[] = [];
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
   const roleClaimed = Promise.withResolvers<void>();
@@ -260,10 +261,13 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       getEntries: () => [],
     },
     setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
-    setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
+    setTimeout: (callback, delayMs) => {
+      retries.push({ callback, delayMs });
+      if (registrations.length >= 3) retryScheduled.resolve();
+    },
     ui: {
       notify: (message) => {
-        if (message.includes("registry heartbeat failed")) heartbeatOutage.resolve(message);
+        if (message.includes("registry heartbeat failed")) heartbeatWarnings.push(message);
       },
       onTerminalInput: () => () => undefined,
       getEditorText: () => "",
@@ -303,9 +307,8 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     session_id: sessionID,
     topics: [legacyAgentSubject(sessionID)],
   });
-  expect(await settled("the failed heartbeat's warning", heartbeatOutage.promise)).toContain(
-    "retrying once in"
-  );
+  await settled("the failed heartbeat's retry", retryScheduled.promise);
+  expect(heartbeatWarnings).toEqual([]);
   const heartbeatRetries = retries.slice(bootTimers);
   expect(heartbeatRetries).toHaveLength(1);
   expect(heartbeatRetries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);

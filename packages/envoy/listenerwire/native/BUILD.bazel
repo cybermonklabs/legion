@@ -29,6 +29,7 @@ go_library(
         "json.go",
         "lane_message_id.go",
         "leaseread.go",
+        "move_end.go",
         "per_session_form.go",
         "presence.go",
         "protected_projects.go",
@@ -51,6 +52,7 @@ go_library(
         "session_mail_size.go",
         "session_read.go",
         "session_read_generated.go",
+        "session_read_page.go",
         "session_words.go",
         "sizes.go",
         "stored_copy.go",
@@ -85,6 +87,7 @@ go_test(
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "member_test.go",
+        "move_end_test.go",
         "presence_fit_test.go",
         "presence_vectors_test.go",
         "publisher_source_vectors_test.go",
@@ -98,6 +101,7 @@ go_test(
         "session_list_vectors_test.go",
         "session_mail_size_test.go",
         "session_mail_vectors_test.go",
+        "session_read_page_test.go",
         "session_read_vectors_test.go",
         "sizes_test.go",
         "stored_copy_test.go",
@@ -137,6 +141,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
     embed = [":native"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

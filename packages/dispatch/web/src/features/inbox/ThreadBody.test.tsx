@@ -1,4 +1,18 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import type {
+  Agent,
+  Ask,
+  Comment,
+  CommentRead,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -22,20 +36,6 @@ import {
   issueQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  Ask,
-  Comment,
-  CommentRead,
-  InboxRow,
-  IssueDetails,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  ReferenceQuestions,
-} from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -1275,7 +1275,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   const { ask, read } = askWithReply();
   spy("getAsk", read);
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await replyHead(
@@ -1293,7 +1293,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
@@ -1315,7 +1315,7 @@ for (const state of ["open", "answered"] as const) {
       state === "open" ? openAsk({ issue_key: "CORE-1" }) : answeredAsk({ issue_key: "CORE-1" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const card = await waitFor(() => {
@@ -1335,7 +1335,7 @@ for (const state of ["open", "answered"] as const) {
 }
 
 for (const state of ["open", "answered"] as const) {
-  test(`an ${state} ask's thread card keeps the ask's ${state === "open" ? "urgency" : "state"} and its session in its one head`, async () => {
+  test(`an ${state} ask's thread card keeps ${state === "open" ? "the ask's urgency" : "no end word, since its band shows the answer,"} and its session in its one head`, async () => {
     const author = { id: "planner", kind: "session" } as const;
     const ask =
       state === "open"
@@ -1343,13 +1343,16 @@ for (const state of ["open", "answered"] as const) {
         : answeredAsk({ author, issue_key: "CORE-1" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const head = await waitFor(() => {
       const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
       if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
         throw new Error("the card drew no ask");
+      }
+      if (state === "answered" && card.querySelector("[data-ask-result-headline]") === null) {
+        throw new Error("the card drew no answer yet");
       }
       const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
       if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
@@ -1358,8 +1361,8 @@ for (const state of ["open", "answered"] as const) {
     expect(
       state === "open"
         ? head.querySelector("[data-ask-head-urgency]")?.textContent
-        : head.querySelector("[data-ask-state]")?.textContent
-    ).toBe(state === "open" ? "High" : "Answered");
+        : (head.querySelector("[data-ask-state]")?.textContent ?? null)
+    ).toBe(state === "open" ? "High" : null);
     expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
   });
 }
@@ -1373,7 +1376,7 @@ for (const [state, chevron] of [
     const ask = state === "open" ? openAsk({ issue_key: "CORE-1" }) : settledAsk(state, "high");
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const priority = await waitFor(() => {
@@ -1382,8 +1385,12 @@ for (const [state, chevron] of [
         throw new Error("the card drew no ask");
       }
       const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
-      if (state !== "open" && head?.querySelector("[data-ask-state]") == null) {
-        throw new Error("the head drew no settled state yet");
+      if (
+        state !== "open" &&
+        card.querySelector("[data-ask-result-headline], [data-ask-card-head] [data-ask-state]") ===
+          null
+      ) {
+        throw new Error("the card drew no settled record yet");
       }
       const control = head?.querySelector<HTMLElement>("[data-ask-head-priority]");
       if (control == null) throw new Error("the head drew no priority");
@@ -1416,7 +1423,7 @@ test("an ask's thread card names its head's More for the ask's question, as the 
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => {
@@ -1454,7 +1461,7 @@ for (const { assigns, listed, person, snoozes, state } of [
     const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const client = renderCard(
       commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
     );
@@ -1474,7 +1481,7 @@ for (const outcome of ["holds the ask", "fails"] as const) {
     const ask = openAsk({ issue_key: "CORE-1", waiting_on: "human", waiting_on_person: "alice" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const list = Promise.withResolvers<MyInboxRead>();
     const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(list.promise);
     restores.push(getMyInbox);
@@ -1542,7 +1549,7 @@ test("the thread card of an open approval request offers its Reviews, as the rea
   });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => threadCardHead(ask.id));
@@ -1573,7 +1580,7 @@ test("an answered ask's Done card, which draws its thread as the ask card, draws
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
@@ -1604,7 +1611,7 @@ test("a Done card whose later read fails keeps the ask it drew", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...askRead(ask), replies: [] });
   restores.push(getAsk);
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
@@ -1656,7 +1663,7 @@ for (const state of SETTLED) {
         const ask = settledAsk(state, urgency);
         spy("getAsk", { ...askRead(ask), replies: [] });
         spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-        spy("getIssueSubscribers", []);
+        spy("getIssueSubscribers", { rows: [] });
         if (surface === "thread card") {
           renderCard(
             commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
@@ -1683,8 +1690,12 @@ for (const state of SETTLED) {
           if (drawn?.querySelector(`[data-ask-record="${ask.id}"]`) == null) {
             throw new Error(`the ${surface} drew no record`);
           }
-          if (drawn.querySelector("[data-ask-card-head] [data-ask-state]") === null) {
-            throw new Error(`the ${surface} drew no state in its head`);
+          if (
+            drawn.querySelector(
+              "[data-ask-result-headline], [data-ask-card-head] [data-ask-state]"
+            ) === null
+          ) {
+            throw new Error(`the ${surface} drew no settled record yet`);
           }
           return drawn;
         });
@@ -2105,7 +2116,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
-    const box = await view.findByRole("textbox", { name: "Comment" });
+    const box = await view.findByRole("textbox", { name: "Reply" });
     await user.click(box);
     await user.paste("Another thought");
     const send = view.getByRole("button", { name: "Send" });
@@ -2356,7 +2367,7 @@ test.each([
   "an Inbox $kind thread whose row has a write that the page does not is marked read only once a read has brought the write ($write)",
   async ({ id, kind, queryKey, read, write }) => {
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const reads = spyOn(api, read as "getComment");
     const answer = (late: boolean) =>
       reads.mockResolvedValue(LATE_WRITE_READS[write](late) as unknown as CommentRead);

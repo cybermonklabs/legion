@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -81,6 +83,24 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		batch := &pgx.Batch{}
 		if err := QueueReadAsOwner(background, tx, batch, probeRule, func(b *pgx.Batch) { b.Queue(probeRows) }); err != nil || batch.Len() != 1 {
 			t.Fatalf("queued %d statements (%v), want the read alone", batch.Len(), err)
+		}
+	})
+	t.Run("a connection that breaks after a refused operation", func(t *testing.T) {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		refused := errors.New("operation refused")
+		err = AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			var ended bool
+			if err := system.Pool.QueryRow(background, `select pg_terminate_backend($1, 10000)`, int32(BackendPID(tx))).Scan(&ended); err != nil || !ended {
+				t.Fatalf("the transaction's connection did not end: %v", err)
+			}
+			return refused
+		})
+		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") || !strings.Contains(err.Error(), refused.Error()) {
+			t.Errorf("AsOwner answered %v, want the lost role, with the operation's refusal as text alone", err)
 		}
 	})
 	t.Run("a read of the pool under a rule that is not declared", func(t *testing.T) {

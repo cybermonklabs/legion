@@ -30,7 +30,7 @@ func connectRooms(t *testing.T, url, name string) *envoybus.Rooms {
 	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false }, natscred.Credential{}, roomKeys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, rooms.Close()) })
-	testwait.Eventually(t, name+"'s connection to the bus", rooms.Connected)
+	testwait.Eventually(t, name+"'s connection to the bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 	return rooms
 }
 
@@ -115,11 +115,13 @@ func (r receiver) AwarenessHeard(_ context.Context, room string, body []byte) {
 	}
 }
 
-func (r receiver) Queried(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
+func (r receiver) Queried(ctx context.Context, query roombus.Query, answer func(roombus.Answer)) {
 	if r.queried == nil {
-		return roombus.Answer{}, false
+		return
 	}
-	return r.queried(ctx, query)
+	if queried, answers := r.queried(ctx, query); answers {
+		answer(queried)
+	}
 }
 
 func (r receiver) QueryRefused(query roombus.Query) {

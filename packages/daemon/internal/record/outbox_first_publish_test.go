@@ -3,9 +3,12 @@ package record
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -266,5 +269,192 @@ func TestACountUnderALeaseThatNoLongerHoldsTheRowCountsNothing(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, holding.LeaseToken, false)) })
 	if row := read(); row.Refusals != 1 || row.FirstPublish != nil {
 		t.Fatalf("after a count under the holding lease the row counts %d refusals and keeps %+v; want 1 and none", row.Refusals, row.FirstPublish)
+	}
+}
+
+func TestVerificationNoticeRetirementForgetsOnlyADefinitelyUnsentMark(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	const issue, source = "LEGION-301", "production-verification-ended/LEGION-301/acme/widgets/42/merge"
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name       string
+		wantMark   bool
+		wantReplay bool
+	}{
+		{name: "never attempted"},
+		{name: "confirmed refusal"},
+		{name: "publication undecided", wantMark: true, wantReplay: true},
+		{name: "large publication undecided", wantMark: true, wantReplay: true},
+		{name: "publication recorded", wantMark: true},
+		{name: "confirmed refusal after an undecided publication", wantMark: true, wantReplay: true},
+		{name: "new undecided publication after a refusal", wantMark: true, wantReplay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must(t, store.Transact(pg.InClass(t.Context(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				mark, older := tc.name+"/current", tc.name+"/older"
+				fresh, err := records.MarkProcessed(ctx, tx, source, older)
+				must(t, err)
+				if !fresh {
+					t.Fatal("the preceding mark was already present")
+				}
+				reason := "check needs a pass"
+				if tc.name == "large publication undecided" {
+					for range 256 {
+						reason += " check-" + uuid.NewString()
+					}
+				}
+				row, err := NewOutboxRow(issue, Notice{Kind: ProductionVerificationEndedNotice, Role: "architect", Reason: reason}, now)
+				must(t, err)
+				id, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				run, ok, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
+				must(t, err)
+				if !ok {
+					t.Fatalf("verification notice %d was not claimable", id)
+				}
+				first := FirstPublish{Message: "check needs a pass", Payload: string(row.Payload), DedupeKey: OutboxKey(id),
+					Topic: "notifications.role.legion-legion-legion-301-architect"}
+				if tc.name != "never attempted" {
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, first, nil)
+					must(t, err)
+				}
+				wantPublication := first
+				switch tc.name {
+				case "confirmed refusal", "confirmed refusal after an undecided publication":
+					must(t, records.NoteOutboxRefusal(ctx, tx, id, run.LeaseToken, tc.wantMark))
+				case "new undecided publication after a refusal":
+					must(t, records.NoteOutboxRefusal(ctx, tx, id, run.LeaseToken, true))
+					wantPublication.DedupeKey += ":r1"
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, wantPublication, nil)
+					must(t, err)
+				case "publication recorded":
+					recorded, err := AcceptRoleNotice(ctx, tx, run)
+					must(t, err)
+					if !recorded {
+						t.Fatal("the receipt was not recorded")
+					}
+				}
+				must(t, records.FinishOutbox(ctx, tx, id, "wrong-lease"))
+				kept, err := records.Processed(ctx, tx, source, mark)
+				must(t, err)
+				if !kept {
+					t.Fatal("the wrong lease removed the mark")
+				}
+				must(t, records.FinishLeasedOutbox(ctx, tx, id, run.LeaseToken))
+				kept, err = records.Processed(ctx, tx, source, mark)
+				must(t, err)
+				keptOlder, err := records.Processed(ctx, tx, source, older)
+				must(t, err)
+				if kept != tc.wantMark || !keptOlder {
+					t.Fatalf("after finishing row %d the current and older marks stand %t and %t, want %t and true", id, kept, keptOlder, tc.wantMark)
+				}
+				var linked bool
+				must(t, tx.QueryRow(ctx, `select exists(select from processed_events where source = $1 || $2::bigint::text)`,
+					verificationNoticeQueueMarkPrefix, id).Scan(&linked))
+				if linked {
+					t.Fatalf("outbox row %d finished with its link still recorded", id)
+				}
+				resumed, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				if tc.wantMark && !tc.wantReplay {
+					if resumed != 0 {
+						t.Fatalf("a recorded publication queued another row %d", resumed)
+					}
+					return nil
+				}
+				if resumed == 0 || resumed == id {
+					t.Fatalf("the restored list queued row %d, want a new row after %d", resumed, id)
+				}
+				again, ok, err := records.ClaimRow(ctx, tx, resumed, now, time.Minute)
+				must(t, err)
+				if !ok {
+					t.Fatalf("the restored notice %d was not claimable", resumed)
+				}
+				if tc.wantReplay && (again.FirstPublish == nil || *again.FirstPublish != wantPublication) {
+					t.Fatalf("the restored notice kept %+v, want the undecided publication %+v", again.FirstPublish, wantPublication)
+				}
+				if !tc.wantReplay && again.FirstPublish != nil {
+					t.Fatalf("the definitely unsent notice already holds a publication: %+v", again.FirstPublish)
+				}
+				duplicate, err := EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+				must(t, err)
+				if duplicate != 0 {
+					t.Fatalf("the restored list queued again as row %d", duplicate)
+				}
+				return nil
+			}))
+		})
+	}
+}
+
+// TestAMarkOfANoticeThatFailsForItselfWaitsForNoOtherTransaction marks a notice row, under a lock
+// timeout of a tenth of a second, while another transaction holds the row as the claim of an
+// attempt does and holds the mark of a row that is gone. The mark waits for neither: it replaces
+// the row's mark of an earlier state and leaves the gone row's locked mark. The next mark, once that
+// transaction has ended, finds the row's mark in place and removes the gone row's mark.
+func TestAMarkOfANoticeThatFailsForItselfWaitsForNoOtherTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
+	row, err := NewOutboxRow("LEGION-208", Notice{Kind: MessageRefusedNotice, Role: "architect", Reason: "a notice refused for its length"}, time.Now())
+	must(t, err)
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		id, err = records.EnqueueID(ctx, tx, row)
+		must(t, err)
+	})
+	current := strconv.FormatInt(id, 10) + ":refusals:0"
+	earlier, gone := strconv.FormatInt(id, 10)+":refusals:7", strconv.FormatInt(id+1000, 10)+":refusals:0"
+	if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2), ($1, $3)`,
+		noticeFailsForItselfSource, earlier, gone); err != nil {
+		t.Fatal(err)
+	}
+	held, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `update outbox set lease_token = 'held' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `select 1 from processed_events where source = $1 and event_id = $2 for update`, noticeFailsForItselfSource, gone); err != nil {
+		t.Fatal(err)
+	}
+	mark := func(stage string) bool {
+		t.Helper()
+		var marked bool
+		inTx(t, st, func(tx pgx.Tx) {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if marked, err = records.MarkNoticeFailsForItself(ctx, tx, id); err != nil {
+				t.Fatalf("%s the mark of notice row %d waited or failed: %v", stage, id, err)
+			}
+		})
+		return marked
+	}
+	marks := func() []string {
+		t.Helper()
+		rows, err := st.Pool().Query(ctx, `select event_id from processed_events where source = $1 order by event_id`, noticeFailsForItselfSource)
+		must(t, err)
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		must(t, err)
+		return got
+	}
+	if !mark("while another transaction holds the row and the gone row's mark") {
+		t.Fatalf("the mark of notice row %d is not new, want the mark of its current state %s written", id, current)
+	}
+	if got, want := marks(), slices.Sorted(slices.Values([]string{current, gone})); !slices.Equal(got, want) {
+		t.Fatalf("while another transaction holds the gone row's mark the marks are %q, want %q: the row's earlier mark replaced, the locked one left", got, want)
+	}
+	must(t, held.Rollback(ctx))
+	if mark("once the other transaction ended") {
+		t.Fatalf("the second mark of notice row %d in the same state is new, want the mark %s found in place", id, current)
+	}
+	if got := marks(); !slices.Equal(got, []string{current}) {
+		t.Fatalf("once the other transaction ended the marks are %q, want only %q: the gone row's mark goes with the next mark", got, current)
 	}
 }

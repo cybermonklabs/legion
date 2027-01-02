@@ -35,6 +35,7 @@ type SightFixture struct {
 	WalkReadAs                map[string]TourCaller
 	RunReport                 SightRunReport
 	Planted                   []SightPlanted
+	Shown                     []string
 	PlantedIDs                map[string][]string
 	DriveValues               map[string]string
 	WalkCalls                 map[string][]apitest.SightCall
@@ -47,21 +48,41 @@ type SightFixture struct {
 	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
 	kinds                     map[string][]string
+	t                         *testing.T
+	listing                   sync.Once
+	table                     []core.ApiRouteForTest
+}
+
+// At is a request of a walk over core.RoutesAndEntries for target, an address of route, as a client
+// sends it to the fixture's server.
+func (f *SightFixture) At(route core.ApiRouteForTest, target string, body any) Asked {
+	f.listing.Do(func() { f.table = ServedRoutes(f.Rig.Served) })
+	return AtPublicAddress(f.t, f.table, route, target, body)
 }
 
 type SightPlanted struct{ Word, What, Where string }
 
 const (
-	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
-	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
-	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
-	SightSeenAgentSession   = "session-of-control-in-SEEN"
+	SightHiddenSessionTitle   = "An agent at work planted05sessiontitle"
+	SightHiddenSessionFolder  = "/w/planted05sessionfolder"
+	SightHiddenSessionMachine = "planted05sessionmachine"
+	SightHiddenAgentSession   = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle     = "An agent of the member planted90sessiontitle"
+	SightHiddenAgentFolder    = "/w/planted90sessionfolder"
+	SightHiddenAgentMachine   = "planted90sessionmachine"
+	SightSeenAgentSession     = "session-of-control-in-SEEN"
 )
 
 func (f *SightFixture) Plant(word, what, where string) string {
 	f.Planted = append(f.Planted, SightPlanted{Word: word, What: what, Where: where})
 	f.WalkMarkers = append(f.WalkMarkers, word)
 	return " Hidden words " + word
+}
+
+func (f *SightFixture) show(word, _, _ string) string {
+	word = "shown" + strings.TrimPrefix(word, "planted")
+	f.Shown = append(f.Shown, word)
+	return " Visible words " + word
 }
 
 func (f *SightFixture) PlantOf(kind, word, what, where string) string {
@@ -122,18 +143,32 @@ func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
 	t.Helper()
-	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
+	return sightFixtureOn(t, rig, seed, true)
+}
+
+// SightFixtureWhilePublicOn holds the world of SightFixtureOn but for one thing: HIDDEN never turns
+// private. It keeps its list, which names the member, so no project is private, and of the
+// people only a limited member who is not on that list may not see it.
+func SightFixtureWhilePublicOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
+	t.Helper()
+	return sightFixtureOn(t, rig, seed, false)
+}
+
+func sightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture), private bool) *SightFixture {
+	t.Helper()
+	fixture := &SightFixture{t: t, Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
+	show := plant
 	file := "HIDDEN.png"
 	if seed != nil {
-		plant = fixture.Plant
+		plant, show = fixture.Plant, fixture.show
 		file = "HIDDEN planted04file.png"
 		fixture.Plant("planted04file", "the name of a file of the hidden agent's conversation", "artifacts, session "+apitest.SightHiddenSession)
 		SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
 		SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", "")
 	}
-	fixture.Seen = SeedProject(t, rig, apitest.SightSeen, "Seen")
+	fixture.Seen = seedProjectWith(t, rig, apitest.SightSeen, "Seen", show)
 	fixture.Hidden = seedCheckResultWith(t, rig, seedProjectWith(t, rig, apitest.SightHidden, "Hidden", plant), plant)
 	fixture.HiddenChild = apitest.CreatedIssue(t, "file HIDDEN's child of SEEN's issue", rig.AsPerson(t, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": apitest.SightHidden, "title": "A HIDDEN child" + plant("planted11child", "the title of a hidden child of a visible issue", "a HIDDEN issue under SEEN's first issue"), "parent": fixture.Seen.Issue, "force": true})).Key
@@ -159,13 +194,15 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
-	apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+	if private {
+		apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
 			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
-		return err
-	})
+		})
+	}
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightRestricted, "restricted", apitest.SightSeen)

@@ -385,7 +385,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 			if row.key != "" {
 				sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
 			}
-			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})))
 			refused := httptest.NewRecorder()
 			handler.ServeHTTP(refused, sending)
 			if refused.Code != http.StatusServiceUnavailable {
@@ -611,7 +611,7 @@ func requireNoLargeBody(t *testing.T, bodies *core.LargeBodies) {
 	if kept := bodies.Kept(); kept != 0 {
 		t.Errorf("%d bytes are kept after every answer, want none", kept)
 	}
-	bodies.Wait = time.Millisecond
+	bodies.Wait = 0
 	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
 	if err != nil {
 		t.Fatalf("a body still has room after every answer: %v", err)

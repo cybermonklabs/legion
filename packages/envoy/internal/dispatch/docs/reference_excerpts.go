@@ -359,7 +359,7 @@ func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer 
 	found := pmdoc.BlockPointers(tree)
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
-		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}
+		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: graphstore.SchemaLink(pointer.Attribute), Target: pointer.Target, Targets: pointer.Targets}
 	}
 	return pointers
 }
@@ -818,11 +818,11 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

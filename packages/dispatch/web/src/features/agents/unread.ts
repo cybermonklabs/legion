@@ -1,17 +1,17 @@
-import type { AgentConversationRead } from "@legion/contracts";
+import type {
+  AgentConversationRead,
+  Message,
+  MessageRead,
+  UserAgentState,
+  UserAgentStateInput,
+  UserAgentStates,
+} from "@legion/contracts";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  Message,
-  MessageRead,
-  UserAgentState,
-  UserAgentStateInput,
-  UserAgentStates,
-} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 

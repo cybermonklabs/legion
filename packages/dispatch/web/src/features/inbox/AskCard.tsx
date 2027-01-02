@@ -1,3 +1,4 @@
+import type { AskRead, InboxRow, OpenAskOwner } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   Component,
@@ -10,9 +11,7 @@ import {
   useMemo,
   useState,
 } from "react";
-
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
@@ -226,11 +225,12 @@ export const AskCard = memo(function AskCard({
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
+      <div className={completed !== null && head !== undefined ? "mt-8" : "mt-3"}>
         <ReferencedByToggle
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (

@@ -44,7 +44,7 @@ func (r *statementRecorder) WithOwnerReads(_ context.Context, _ store.OwnerRule,
 
 func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if len(queued.Arguments) > 0 && !boundsAStatement(queued.SQL) {
+		if len(queued.Arguments) > 0 && queued.SQL != store.LocalSettingSQL && !boundsAStatement(queued.SQL) {
 			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
 		}
 	}

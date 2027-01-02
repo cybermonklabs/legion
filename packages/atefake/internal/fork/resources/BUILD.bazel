@@ -13,6 +13,7 @@ go_library(
         "//packages/atefake/internal/fork/protoredact",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
         "@dev_ate_go_substrate//pkg/sandboxclass",
+        "@io_k8s_apimachinery//pkg/util/sets",
         "@io_k8s_apimachinery//pkg/util/validation/field",
         "@org_golang_google_protobuf//proto",
     ],

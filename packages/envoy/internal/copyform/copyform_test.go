@@ -97,7 +97,7 @@ func TestStoredMessages(t *testing.T) {
 			if row.Shown == nil {
 				got, err = form.Whole()
 			} else {
-				got, err = form.Cut([]byte(full.Replace(*row.Shown)))
+				got, err = form.Cut([]byte(full.Replace(*row.Shown)), nil)
 			}
 			if err != nil {
 				t.Fatalf("stored message %q: no copy: %v", row.Name, err)
@@ -184,7 +184,8 @@ func TestATextAtTheBoundFitsBesideTheLongestOfEveryOtherField(t *testing.T) {
 		require.Len(t, got.Body.MentionDedupeKeys, row.kept)
 		if row.kept == 1 {
 			unused := len(prefix) + len(native.CopyPublisherLegionDaemon) - len(native.CopyPublisherAgent) + len(strconv.FormatUint(native.JSONSequenceMax, 10)) - len(strconv.FormatUint(got.Body.FirstAt, 10)) +
-				native.CopyProtectedProjectsMax*len(`"A123456789",`) - len(",") + len(`,"login:"`)
+				native.CopyProtectedProjectsMax*len(`"A123456789",`) - len(",") + len(`,"login:"`) +
+				len(`,"source_projects":[]`) + native.CopySourceProjectsMax*len(`"A123456789",`) - len(",")
 			require.Equal(t, native.CopyBodyMaxBytes, len(got.Encoded)+unused, "the codec's bound for a whole copy is not the sum of the bounds of its fields")
 		}
 	}
@@ -210,7 +211,7 @@ func TestEachCopyNamesTheProjectsThatProtectItsMessage(t *testing.T) {
 		require.NoError(t, err)
 		whole, err := form.Whole()
 		require.NoError(t, err)
-		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)))
+		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)), nil)
 		require.NoError(t, err)
 		for _, got := range []Copy{whole, cut} {
 			require.Equal(t, row.kind, got.Kind)

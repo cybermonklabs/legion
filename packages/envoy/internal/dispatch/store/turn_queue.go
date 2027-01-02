@@ -69,8 +69,9 @@ type turnQueue struct {
 	loads  map[turnLock]*turn
 	turns  []*turn
 
-	holdsEnded map[[2]string]holdEnds
-	metrics    *turnMetrics
+	longestPause time.Duration
+	holdsEnded   map[[2]string]holdEnds
+	metrics      *turnMetrics
 }
 
 type turn struct {
@@ -96,15 +97,19 @@ type turn struct {
 
 	aged     bool
 	released map[turnLock]turnMode
+	created  turnLock
 
 	gaveBack    uint64
 	waitedRound bool
+
+	wantsPlace bool
+	pause      time.Duration
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
 	return &turnQueue{
 		limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]*turn{},
-		holdsEnded: map[[2]string]holdEnds{},
+		holdsEnded: map[[2]string]holdEnds{}, longestPause: longestPlacePause,
 	}
 }
 
@@ -166,10 +171,10 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ask := turnAsk{rank: reached + 1, listed: listed}
-	if locks[0].ofOwner() {
-		ask.rank = turnRanks[locks[0].owner.Kind]
+	if rank := locks[0].rank(); rank != 0 {
+		ask.rank = rank
 		for _, lock := range locks[1:] {
-			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+			ask.rank = min(ask.rank, lock.rank())
 		}
 	}
 	for _, lock := range locks {
@@ -198,12 +203,6 @@ func (q *turnQueue) mayTry(t *turn, inLine bool) bool {
 	return q.mayGo(t, inLine)
 }
 
-func (q *turnQueue) mayStand(t *turn) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(t.known) > 0 && !slices.ContainsFunc(t.order, t.yieldsAt) && q.mayGo(t, true)
-}
-
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -213,6 +212,7 @@ func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	t.state = turnTrying
 	if inLine {
 		t.state, t.placed = turnInLine, !t.outside
+		t.leavesPause()
 	}
 	if t.placed {
 		q.places++
@@ -240,6 +240,7 @@ func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	}
 	t.state = turnWaiting
 	clear(t.claims)
+	q.forgetNew(t)
 	if t.aged {
 		q.keepBusyAlone(t)
 	}
@@ -285,7 +286,7 @@ func (l turnLock) isOf(busy turnLock) bool {
 }
 
 func (t *turn) needsAloneWhatOthersShare(lock turnLock) bool {
-	return lock.owner == (Owner{}) && t.known[lock] == turnExclusive
+	return lock.owner == (Owner{}) && !lock.advisory.Last && t.known[lock] == turnExclusive
 }
 
 func (t *turn) yieldsAt(lock turnLock) bool { return t.aged && t.needsAloneWhatOthersShare(lock) }
@@ -326,6 +327,7 @@ func (q *turnQueue) grant(t *turn) {
 	defer q.mu.Unlock()
 	q.leavePlace(t)
 	t.state, t.granted = turnWorking, time.Now()
+	t.leavesPause()
 	q.wakeAll()
 }
 
@@ -352,6 +354,7 @@ func (q *turnQueue) end(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.ended = true
+	t.leavesPause()
 	q.leaveEnded(t)
 }
 
@@ -366,6 +369,7 @@ func (q *turnQueue) keepPlace(t *turn) bool {
 	q.leavePlace(t)
 	q.noteWork(t)
 	t.state, t.kept = turnWaiting, true
+	t.leavesPause()
 	clear(t.claims)
 	clear(t.waits)
 	clear(t.found)

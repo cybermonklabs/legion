@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -119,6 +120,7 @@ type source struct {
 	noPluginInstall func(c supervise.Claim) bool
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
+	childWaits      blockers.ChildWaits
 	stateRun        string
 	standalone      bool
 }
@@ -216,7 +218,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: paused != nil,
+		Paused: paused != nil, ChildWaits: s.childWaits,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -345,7 +347,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
-		Paused: found && !pause.Ended(),
+		Paused: found && !pause.Ended(), ChildWaits: s.childWaits,
 	}, key, func(issues []string, workers []claim.Token) (claims []supervise.Claim, err error) {
 		claims, err = s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, issues, workers)
 		entryClaims = claims
@@ -403,7 +405,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now, ChildWaits: s.childWaits,
 	})
 	if err != nil {
 		return api.State{}, err

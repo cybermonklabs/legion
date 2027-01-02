@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -61,9 +62,11 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 			select c.receipt_id, c.joined_approvals
 			from workflow_task_carried_heads c
 			join pull_request_heads h on h.repo = $2 and h.number = $3
-			join merge_window_repositories b on b.repo = c.repository and b.default_branch = $4 and b.base_sha = $5
+			left join merge_window_repositories b on b.repo = c.repository
+			left join repository_default_branches d on d.repo = c.repository
 			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
 			  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid
+			  and coalesce(b.default_branch, d.default_branch) = $4 and `+store.RecordedDefaultBranchTipOf("b", "d")+` = $5
 			  and not c.joined_withdrawn and c.joined_approvals -> -1 ->> 'tree' = $8
 			  and (c.joined_approvals -> -1 -> 'verification_basis') - 'sequence' = $9::jsonb - 'sequence'
 			  and h.issue_key = $1 and h.attribution_complete and h.state = 'open' and h.base_ref = $4 and h.head_sha = $6
@@ -132,11 +135,14 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
+	if current == nil || !current.Protected || work == nil || work.Report == nil {
 		return core.ErrReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {
 		return tx.Commit(ctx)
+	}
+	if held.OwedJoinedMergeSource(current) != work {
+		return core.ErrReportStale
 	}
 	rows, err := tx.Query(ctx, `
 		select c.base_sha, a.receipts, a.verification_basis, a.verification::text[], h.head_ref, factual.seq,

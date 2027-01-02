@@ -46,20 +46,26 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
-	holders := []string{blockHolds(alias, "artifact", "block_refs", "artifact_id")}
-	for _, item := range itemKinds {
-		tables, _ := item.tables()
-		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
-	}
-	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
+	return mentionHeld(alias, func(table, column string) string {
+		return `exists (
+		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
+		and b.` + column + `::text = ` + alias + `.from_id)`
+	})
 }
 
-// blockHolds is true of a graph_edges row alias written by an item of fromKind when one of the
-// item's blocks holds a link of any kind to its target in table, whose column keys the item.
-func blockHolds(alias, fromKind, table, column string) string {
-	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
-		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
-		and b.` + column + `::text = ` + alias + `.from_id))`
+func heldByABlockOfTheIssue(alias, param string) string {
+	return mentionHeld(alias, func(table, column string) string {
+		return alias + `.from_id in (select b.` + column + `::text from ` + table + ` b where b.to_kind = 'issue' and b.to_id = ` + param + `)`
+	})
+}
+
+func mentionHeld(alias string, holds func(table, column string) string) string {
+	holders := []string{`(` + alias + `.from_kind = 'artifact' and ` + holds("block_refs", "artifact_id") + `)`}
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		holders = append(holders, `(`+alias+`.from_kind = '`+string(item)+`' and `+holds(tables.refs, tables.item)+`)`)
+	}
+	return `(` + alias + `.kind = 'mentions' and (` + strings.Join(holders, " or ") + `))`
 }
 
 // edgeFrom is the from end of the graph_edges row alias as the from side names a node everywhere
@@ -132,9 +138,9 @@ func itemBlockIDs(kind ItemKind, param string) string {
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
-// ones. A removed block keeps its row with no position. A read of the links that an item's blocks
-// hold does not ask for it: a write that removes a block deletes the links that the block held, in
-// the same transaction.
+// ones. A removed block keeps its row with no position. A read that takes the links of an item's
+// blocks from their own table does not ask for it, since a write that removes a block deletes the
+// links that the block held, in the same transaction; the view graph_edges still asks.
 const itemBlockCurrent = `b.position is not null`
 
 // keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
@@ -142,9 +148,10 @@ const itemBlockCurrent = `b.position is not null`
 // ends at one of those blocks, at that block, narrowed by source, the read's filter of a source
 // written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
 // of graph_edges that can end at a block of that kind through its own index of targets, keyed by
-// to_kind and to_id (a reply by replies_to_block), each with the view's own rule (migration
-// 20261105014808): a block's pointer while block_ref_listed lists it, and a reply to an ask's part
-// told from one to a comment's block by its prefix. The view's arm over block_refs answers only
+// to_kind and to_id (a reply by replies_to_block). As in the view (migration 20261105014808), a
+// document block's pointer is listed while block_ref_listed lists it, and a reply to an ask's part
+// is told from one to a comment's block by its prefix; a link that an item's block holds is listed
+// without a test of that block (itemBlockCurrent). The view's arm over block_refs answers only
 // the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
 // (keyedTupleArm), so this reads both, each by the row's target, as the view answers them; and the
 // view answers the store's own relations into the block from the tuples alone, a lens invoked on
@@ -261,9 +268,38 @@ var storeArmPlacements = []string{graphstore.TuplePartOf}
 
 var storeSourcedKinds = store.QuoteLiterals(slices.Concat(storeArmPlacements, []string{graphstore.TupleAuthoredBy}))
 
+var storeSources = store.QuoteLiterals([]string{graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})
+
 func storeSourced(alias string) string {
-	sources := store.QuoteLiterals([]string{graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})
-	return `(` + alias + `.from_kind in (` + sources + `) or ` + alias + `.from_kind = '` + BlockNodeKind + `' and ` + graphstore.FindingIDSQL(alias+`.from_id`) + `)`
+	return `(` + alias + `.from_kind in (` + storeSources + `) or ` + alias + `.from_kind = '` + BlockNodeKind + `' and ` + graphstore.FindingIDSQL(alias+`.from_id`) + `)`
+}
+
+func edgeTuple(alias string) string {
+	out := func(kind string, kinds ...string) string {
+		return `(` + alias + `.from_kind = '` + kind + `' and ` + alias + `.kind in (` + store.QuoteLiterals(kinds) + `))`
+	}
+	block, finding := alias+`.from_kind = '`+BlockNodeKind+`'`, graphstore.FindingIDSQL(alias+`.from_id`)
+	return `(` + strings.Join([]string{
+		`(not (` + block + ` and ` + finding + `) and (` + alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `)
+				or ` + alias + `.kind in (` + storeSourcedKinds + `) and ` + alias + `.from_kind in (` + storeSources + `)))`,
+		`(` + block + ` and ` + finding + ` and ` + alias + `.kind in (` + storeSourcedKinds + `))`,
+		`(` + block + ` and ` + alias + `.kind <> '` + graphstore.TuplePartOf + `')`,
+		out(graphstore.KindComment, graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy),
+		out(graphstore.KindAsk, graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy),
+		out(graphstore.KindAsk, graphstore.TupleFollowedBy),
+		out(graphstore.KindAsk, graphstore.TupleShaped),
+	}, `
+				or `) + `)`
+}
+
+func edgeTupleStands(alias, param string) string {
+	return `exists (select 1 from graph_nodes live where live.kind = ` + alias + `.from_kind and live.id = ` + alias + `.from_id
+				and live.state <> '` + graphstore.StateGone + `' offset 0)
+			and case when ` + alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `, ` + storeSourcedKinds + `) then true
+				when ` + alias + `.from_kind = '` + BlockNodeKind + `' or ` + alias + `.kind = '` + graphstore.TupleShaped + `' then (` + alias + `.kind, ` + alias + `.from_kind, ` + alias + `.from_id) in (
+					select p.kind, p.node_kind, p.node_address from block_refs p
+					where p.to_kind = 'issue' and p.to_id = ` + param + ` and p.node_kind is not null and ` + blockRefListed("p", "p.to_id") + `)
+				else true end`
 }
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed

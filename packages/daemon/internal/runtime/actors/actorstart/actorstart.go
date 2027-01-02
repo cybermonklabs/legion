@@ -55,8 +55,8 @@ type Codex struct {
 // for each start; nothing in it is read from Kubernetes.
 //
 //   - Spec is the role's spawn spec. It must pass runtime.ValidateSpawnSpec, and its Env may set no
-//     variable that the start sets itself. A task pod's start (Spec.TaskPodUID) is refused: an actor
-//     runs no task pod. A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
+//     variable that the start sets itself. A task's start in a selected pod (Spec.TaskPodUID) must
+//     name the actor the role runs in (ActorUID). A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
 //     as a pod's launcher opens it.
 //   - Project is the project key, LEGION_PROJECT. A spec that names its project must name this one.
 //   - ActorUID is the UID of the actor the role runs in, the role's POD_UID.
@@ -142,6 +142,7 @@ const (
 	envoyPlugin       = "/opt/legion/pi-envoy"
 	skillInstaller    = "/opt/legion/bin/activate-role"
 	tokenCommand      = "/usr/bin/curl"
+	agentSecretsBin   = "/opt/legion/bin/agent-secrets"
 	tokenCommandBound = "10"
 	settingsOverlays  = rolestart.SettingsOverlaysVariable
 	claudeRuntimeVar  = "XDG_RUNTIME_DIR"
@@ -157,6 +158,10 @@ const (
 
 // PrivateDir is where the launcher writes each generation's files, as the role sees it.
 const PrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
+
+// PodTokenFile is where an enrolled role's shim reads the actor token for Cipher's audience, the
+// path a pod's role reads its projected token at: the actor's launcher keeps it fresh there.
+const PodTokenFile = launcher.AgentSecretsTokenDir + "/" + launcher.AgentSecretsTokenFile
 
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
@@ -226,6 +231,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+	}
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {
@@ -355,8 +363,8 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the gh executable %q is not an absolute path", in.GH)
 	case spec.Role != claim.RoleController && in.Workspace == "":
 		return spec, fmt.Errorf("the %s of %s has no workspace", spec.Role, spec.Issue)
-	case spec.TaskPodUID != "":
-		return spec, fmt.Errorf("its spec starts it in the task pod %s, and an actor runs no task pod", spec.TaskPodUID)
+	case spec.TaskPodUID != "" && spec.TaskPodUID != in.ActorUID:
+		return spec, fmt.Errorf("its spec starts it in the selected pod %s, and it runs in actor %s", spec.TaskPodUID, in.ActorUID)
 	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
 		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)
@@ -402,6 +410,10 @@ func (s *start) shimArgv() []string {
 	}
 	if s.in.ProviderEnvDir != "" {
 		shim = append(shim, "--provider-env-dir", s.in.ProviderEnvDir)
+	}
+	if s.in.AgentSecretsURL != "" {
+		shim = append(shim, "--agent-secrets-key-dir", s.in.AgentSecretsKeyDir, "--pod-token-file", PodTokenFile,
+			"--"+shimwire.AgentSecretsBinFlag, agentSecretsBin)
 	}
 	return shim
 }

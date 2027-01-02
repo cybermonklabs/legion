@@ -408,8 +408,6 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
   released agent program can confirm a request yet, so it stays even after the agent has stopped
   listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
   never comes back, you need do nothing. A project document lists its subscribers the same way.
-- **Referenced by** lists every issue, document, ask, comment, and message that links here. Its
-  button opens the list, and then shows how many there are.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
 - **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
@@ -439,11 +437,18 @@ slow link, so Dispatch's count is what keeps a slow upload going. While an uploa
 progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
 grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
 not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
-reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
-process keeps that count for the uploads it receives itself, so where more than one Dispatch
-process serves the page, a slow upload can still be given up and tried again while it is going
-up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
-bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
+reaching Dispatch while the browser still has more of the file to send is given up within 15 seconds
+of the last of it Dispatch received. Once the browser has handed over the whole file, Dispatch has
+at least 15 seconds from the first question it answers after that. Over HTTP/2 the page's question
+waits behind the file, so until that first answer the page waits twice the time that the last part
+needs, for at most its last 1 MiB. It takes the speed from the file itself, or 64 KiB a second for a
+file under 2 MiB. That wait is at least 15 seconds and at most 4 minutes. After a try that was given
+up there, the next try under the same name has a wait at least twice as long as the one before, up to
+the 4 minutes. Each Dispatch process keeps that count for the uploads it receives itself, so where
+more than one Dispatch process serves the page, a slow upload can still be given up and tried again
+while it is going up. An upload through the `dispatch` command is kept going by Dispatch's count the
+same way, on a bound of 20 seconds, and must still finish within the command's 60-second limit on
+every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
@@ -648,16 +653,27 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
 
 The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
 issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens Conversation instead. A link to a comment, an ask or a block of the spec still opens the Spec
-tab.
+opens Conversation instead. A link to a block of the spec opens the Spec tab, and so does a link to
+a comment or an ask of the spec on an issue that has no **Threads** tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
+The link of a question, a comment or a message that stands in the tree opens the Conversation at
+its row; the link of any other opens its thread in **Threads**, and so does **Open the whole
+thread** on the **Dashboard**. A second at the end of the tree marks the issue read, as the newest
+thread on screen in **Threads** does. A thread, a question or an issue behind an open dialog is not
+marked.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification tab shows the tree instead: the checks are written there, under their requirements.
+
+### What references the issue
+
+**Referenced by**, at the foot of the page, lists every issue, document, ask, comment, and message
+that links here. Its button reads and opens the list, and then shows how many there are. Every view
+has it but **Threads** and the **Artifacts** tab, which has a list of its own.
 
 ### Writing in the Conversation
 

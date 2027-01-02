@@ -1,4 +1,5 @@
 import { expect, jest, mock, test } from "bun:test";
+import type { Issue, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -11,14 +12,13 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
-import type { Issue, IssueDetails } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 

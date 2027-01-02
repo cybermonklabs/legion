@@ -1,7 +1,0 @@
--- replaces: 20261206131500_pull_request_window_approval_history.up.sql sha256:34e15b6955eacbc66ea79e0f214511ef099939d7edc9a7bd62407de5702cee7c
--- replaces: 20261206131500_pull_request_window_approval_history.up.sql sha256:1c18b4a50abdde3e5acb34bd3e7ef019e4cc62ef4f901a37b5fc803838efc5bf
--- replaces: 20261206131500_pull_request_window_approval_history.up.sql sha256:b8aa8b8d3761f71470ec5865bbf9ec794f2beceb158f0002faf719d8a297871a
--- replaces: 20261206131500_pull_request_window_approval_history.up.sql sha256:2b2c03828e90367959357a571040576cad3fbd0774524e554bce6eeaf4217702
-alter table pull_request_window_facts
-    add column approval_history jsonb,
-    add column approval_history_at timestamptz;

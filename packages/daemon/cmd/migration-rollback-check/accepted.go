@@ -36,42 +36,19 @@ type acceptedMigration struct {
 }
 
 var acceptedMigrations = []acceptedMigration{{
-	version:    20261230032324,
-	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
-	fileSHA256: "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a",
-	previous:   []string{"0a39c0d34c89ef3c44ac4750ea7d43a40da0a1d0", "30d662ce0507061b4e1e66ac2b0907293d6195b9"},
+	version:    20270101200110,
+	path:       daemon + "/internal/store/migrations/20270101200110_pause_task_starts.up.sql",
+	fileSHA256: "8221409906d23625e0ffadf5ece511db4c44ba2cc31ff10ce05cf4e811556fa9",
+	previous: []string{"8325873f9578cd724c4afdf7feb85467ca7fabe2", "003ec7da509f0bca792a205ddff78df129ed8d1b", "65532ff19fe49e5c794f238bd8c5996eea9bdd86", "d32d78ca9f3f664c7cd670bc11b1073ee9bd46f7",
+		"c484c76059722b8d65d657d8e97d7cbfb7a779c3", "8bf5efed8e1919009ca3bda2808a1964f1dc4bb7", "b9da5401e8382ad02b64c423ffa7b825fe1b7d23", "13c555a106b192fde83bfe443486014220725edc",
+		"89c1dd2d00ca04c3a3efbfb38624b4885f5df174", "aa881450abce7e482aaa936ea63b1462a85ec31d"},
 	findings: []string{
-		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
-		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
-		"CREATE TRIGGER taskway_turn_ends_tree_fence ON public.taskway_turn_ends",
-		"CREATE TRIGGER taskway_turn_ends_truncate_fence ON public.taskway_turn_ends",
-		"FOREIGN KEY public.taskway_runs REFERENCES public.claims (token)",
-		"FOREIGN KEY public.taskway_turn_ends REFERENCES public.claims (token)",
+		"CREATE TRIGGER project_pause_task_starts_tree_fence ON public.project_pause_task_starts",
+		"CREATE TRIGGER project_pause_task_starts_truncate_fence ON public.project_pause_task_starts",
 	},
-	reason: "the two foreign keys to claims (token) cascade on delete and are NO ACTION on update. " +
-		"The four triggers run legion_tree_fence, which writes no row, and legion_fence_cascades lets the fence pass a cascade from a delete of claims. " +
-		"Neither 41.29.0 (0a39c0d3) nor 41.30.0 (30d662ce) deletes from claims, truncates it or updates its token. " +
-		"INFRA-8609 no longer changes this migration's SQL; #19038 (INFRA-6759) changed only the comment on line 10. " +
-		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
-		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
-}, {
-	version:    20270101090740,
-	path:       daemon + "/internal/store/migrations/20270101090740_actor_owners.up.sql",
-	fileSHA256: "077fded30b490706a10f4dacaa684a96a046e3b1b556e8a6c15907473c5f1959",
-	previous: []string{"a4c3b9e628300a1794e1cf9e77d8766c781050b2", "0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370", "bb164fe089367e6ca7c188526caecd7e3d9907af", "73a2d3cac01f197d0b068a5dd17f817c20b49628", "fa79dfd4a4ebb066d4d73f4550288e935d950b5a",
-		"7bc5c6d528985d376b1b0535a88af174beedda98", "95f8f398165e3f6d269a1c041680f5a8faa83c88", "c17e150292ed69ec65047984001a967a535c8553",
-		"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6", "6b009096ed4b6ceae2502091229418c93ac04b50", "8651a9fd6b8ba39c8c5bde552dbc90fc5be9337a",
-		"449952897e16e199f5dc5ea06790f256d186247c", "64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4", "d140d9d61d699fd7f801128eda33e4a1bdd046e8", "37919afe5d8bc2f142ae78a543e264f6226e3494",
-		"ef966fb4f49c6481cbb8c228252e28d68a1d8bd6", "fba5237a987ba2ac8db29c7d1d4f5bd16c2907ff", "4f379cece97a052efffb896fd667cc54f8d84016", "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939",
-		"c9cbaba8667c190af0f686ff1338d479b91ae654", "712f0b70d2f5163b016e99a09138731380f24da5", "9ecc572bde9258c9fee60d950b83428654b2832a", "b19cafb0efc1408ad8b55dd855766b1476be6487",
-		"ed34e573a04cd4d054c51a5ad5283a12a921811c", "fd8c21f7ec494d3e95d784ea8d138657f97b9641", "d490047bd509af1c1ba9a036add27aef3b77eb49", "77cf3658d222a6a944a965239ebac14d02eff711",
-		"466738af8418ef7d1be0e881b60fdba6ba3a5255", "2f1a6c395d2bca0947b7140fa8536d0899f9278d"},
-	findings: []string{
-		"CREATE TRIGGER actor_owners_tree_fence ON public.actor_owners",
-		"CREATE TRIGGER actor_owners_truncate_fence ON public.actor_owners",
-	},
-	reason: "the two triggers are on actor_owners, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
-		"No earlier release knows the table: none of 43.3.0 (a4c3b9e6), 44.0.0 (0e0422dc), 45.0.0 (bb164fe0), 45.1.0 (73a2d3ca), 45.2.0 (fa79dfd4), 45.3.0 (7bc5c6d5), 45.4.0 (95f8f398), 45.5.0 (c17e1502), 46.0.0 (455f4773), 47.0.0 (2f7abf5f), 47.1.0 (6b009096), 47.2.0 (8651a9fd), 47.3.0 (44995289), 47.4.0 (64bb9e74), 47.5.0 (d140d9d6), 48.0.0 (37919afe), 48.1.0 (ef966fb4), 48.2.0 (fba5237a), 49.0.0 (4f379cec), 49.1.0 (a2ce8e9a), 49.1.1 (c9cbaba8), 49.1.2 (712f0b70), 49.1.3 (9ecc572b), 49.2.0 (b19cafb0), 50.0.0 (ed34e573), 50.0.1 (fd8c21f7), 50.0.2 (d490047b), 50.0.3 (77cf3658), 50.0.4 (466738af) and 51.0.0 (2f1a6c39) names actor_owners, so no write of theirs reaches the triggers. " +
+	reason: "the two triggers are on project_pause_task_starts, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
+		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
+		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }}
 

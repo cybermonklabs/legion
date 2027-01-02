@@ -81,6 +81,33 @@ func TestAnImageReplaysToTheWire(t *testing.T) {
 	}
 }
 
+func TestAnthropicEmptySuccessIsAnEmptyToolResult(t *testing.T) {
+	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 3, Output: 4}, anthropicText("Done.")))
+	f := newFixture(t, s, AnthropicMessages, 1)
+	f.req.History = []Message{
+		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "Make a file."}}},
+		{Role: Assistant, Blocks: []Block{{Kind: ToolCallBlock, ToolCallID: "toolu_empty", Name: toolName, Input: json.RawMessage(`{}`)}}},
+		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "toolu_empty", Name: toolName}}},
+	}
+	out, err := Run(t.Context(), f.req)
+	if err != nil || out.Fault != "" {
+		t.Fatalf("Run = %+v, %v", out, err)
+	}
+	requests := s.requests()
+	if len(requests) != 1 {
+		t.Fatalf("got %d wire requests, want 1", len(requests))
+	}
+	blocks := blocksOfKind(requests[0].decoded(t), "tool_result")
+	if len(blocks) != 1 {
+		t.Fatalf("got tool results %+v, want one", blocks)
+	}
+	if content, present := blocks[0]["content"]; present {
+		if parts, ok := content.([]any); !ok || len(parts) != 0 {
+			t.Fatalf("empty tool result = %+v, want no text block", blocks[0])
+		}
+	}
+}
+
 func TestAnAssistantTextPartsPhaseReachesTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, openaiStream(openaiUsage{Input: 5, Output: 2}, "", openaiMessage("msg_1", "It still says plum.")))

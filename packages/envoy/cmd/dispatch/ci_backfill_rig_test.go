@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,10 +53,16 @@ type fakeInstallation struct {
 	low         map[int]time.Duration
 	usedPercent int
 	usedUntil   time.Time
+
+	tokensExpireAtOnce bool
+	minted, expired    int
 }
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
+	earlierAttempts            []map[string]any
+	newestRuns                 map[int64][]map[string]any
+	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
 	refusal                    string
@@ -101,7 +108,14 @@ func (g *backfillGitHub) seen() []backfillRequest {
 	return append([]backfillRequest(nil), g.requests...)
 }
 
-var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)$`)
+// expireTokens has GitHub refuse each token that it has minted for owner so far.
+func (g *backfillGitHub) expireTokens(owner string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.installations[owner].expired = g.installations[owner].minted
+}
+
+var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)([0-9]+)$`)
 
 func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	request := backfillRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, agent: r.Header.Get("User-Agent"), at: g.clock.Now()}
@@ -114,11 +128,14 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	var inst *fakeInstallation
+	var refused bool
 	if match := tokenPattern.FindStringSubmatch(r.Header.Get("Authorization")); match != nil {
 		request.owner, inst = match[1], g.installations[match[1]]
 		if inst != nil {
 			inst.answers++
 			request.n = inst.answers
+			token, _ := strconv.Atoi(match[2])
+			refused = token <= inst.expired
 		}
 	}
 	g.requests = append(g.requests, request)
@@ -132,6 +149,8 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.rateHeaders(w.Header(), inst, request)
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {
+	case refused:
+		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		owned := g.installations[parts[1]]
 		if owned == nil {
@@ -142,8 +161,13 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[3] == "access_tokens":
 		for owner, owned := range g.installations {
 			if strconv.FormatInt(owned.id, 10) == parts[2] {
+				owned.minted++
+				life := time.Hour
+				if owned.tokensExpireAtOnce {
+					life = 0
+				}
 				w.WriteHeader(http.StatusCreated)
-				fmt.Fprintf(w, `{"token":"ghs_%s","expires_at":%q}`, owner, time.Now().Add(time.Hour).Format(time.RFC3339))
+				fmt.Fprintf(w, `{"token":"ghs_%s%d","expires_at":%q}`, owner, owned.minted, time.Now().Add(life).Format(time.RFC3339))
 				return
 			}
 		}
@@ -178,6 +202,38 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			head = &fakeHead{}
 		}
 		writeBackfillList(w, "workflow_runs", head.workflowRuns)
+	case r.Method == http.MethodGet && len(parts) == 8 && parts[0] == "repos" && parts[3] == "actions" && parts[4] == "runs" && parts[6] == "attempts":
+		for _, head := range g.heads {
+			for _, run := range head.earlierAttempts {
+				if fmt.Sprint(run["id"]) == parts[5] && fmt.Sprint(run["run_attempt"]) == parts[7] {
+					if head.attemptStatus != 0 {
+						w.WriteHeader(head.attemptStatus)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "check-suites" && parts[5] == "check-runs":
+		suite, _ := strconv.ParseInt(parts[4], 10, 64)
+		for _, head := range g.heads {
+			if runs, held := head.newestRuns[suite]; held {
+				if head.suiteStatus != 0 {
+					w.WriteHeader(head.suiteStatus)
+					return
+				}
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				first, last := (max(page, 1)-1)*100, min(max(page, 1)*100, len(runs))
+				if last < len(runs) {
+					githubtest.LinkNextPage(w, r, max(page, 1)+1)
+				}
+				writeBackfillList(w, "check_runs", runs[first:last])
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -366,19 +422,15 @@ type backfillRig struct {
 	natsLog *slog.Logger
 }
 
-func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
+func startBackfillHub(t *testing.T) (js nats.JetStreamContext, url string, epoch int64) {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
-	r.activateLongAgo()
-	r.clock.MoveAtEachArm(t)
-	_, r.natsURL = testnats.Start(t)
-	conn := testnats.Connect(t, r.natsURL)
+	_, url = testnats.Start(t)
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	r.js = js
 	stream := envoybustest.StreamConfig()
 	stream.Replicas, stream.Storage = 1, nats.MemoryStorage
 	info, err := js.AddStream(&stream)
@@ -388,7 +440,16 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI streams and consumers: %v", err)
 	}
-	epoch := envoybustest.StreamEpoch(info.Created)
+	return js, url, envoybustest.StreamEpoch(info.Created)
+}
+
+func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
+	t.Helper()
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
+	r.activateLongAgo()
+	r.clock.MoveAtEachArm(t)
+	js, url, epoch := startBackfillHub(t)
+	r.js, r.natsURL = js, url
 	r.exec(`update ci_lane_controls set stream_epoch = $1 where generation = 1`, epoch)
 	r.exec(`insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
@@ -441,6 +502,14 @@ func (r *backfillRig) exec(sql string, args ...any) {
 	}
 }
 
+func (r *backfillRig) cover(sha string) {
+	r.t.Helper()
+	r.exec(coverHead, backfillRepo, sha)
+}
+
+const coverHead = `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery)
+	select max(generation), lower($1), $2, now(), 'backfill:lane_start_cover:rig' from ci_lane_controls where op = 'activate'`
+
 func (r *backfillRig) openPR(number int, sha string) {
 	r.t.Helper()
 	r.openPRIn(backfillRepo, number, sha)
@@ -487,8 +556,12 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 	}
 }
 
+// run runs the command for an installation that has no event store.
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
+	if !slices.ContainsFunc(args, func(arg string) bool { return arg == "--needed" || arg == "--head" || arg == "--compare" }) {
+		args = append(slices.Clone(args), "--no-event-store")
+	}
 	var out bytes.Buffer
 	code := runCIBackfill(r.t.Context(), args, envGetter(r.env), &out, &out, r.clock, r.network, r.natsLog)
 	return code, out.String()

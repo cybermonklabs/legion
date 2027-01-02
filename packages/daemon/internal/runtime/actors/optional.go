@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -105,7 +106,9 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 }
 
 // FindTaskProcess is the locator of the claim's generation in its actor, when its launcher
-// reports that generation running or ended.
+// reports that generation running or ended: the one the spawn of that generation recorded, which
+// says whether it runs an outside task, or else a locator built afresh, which says it does not,
+// since the launcher does not report that.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	kind, key, err := ownerOf(r.project, token)
 	if err != nil {
@@ -121,18 +124,29 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), owner, generation), true, nil
+		loc := r.locatorFor(token, claim.Role(slot), owner, generation)
+		if recorded, ok := r.recorded(token); ok && recorded.Incarnation == loc.Incarnation {
+			return recorded, true, nil
+		}
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
 
-// TaskPodPlacement is the issue's actor: every slot runs in it, so it lacks none.
-func (r *Runtime) TaskPodPlacement(ctx context.Context, issue string, _ claim.Agent, _ claim.Role) (string, runtime.PodLack, error) {
+// TaskPodPlacement is the issue's live actor, and what it lacks: a slot its launcher neither serves
+// nor can add (actorSlots), and a role none of those slots names, as a pod lacks a role none of its
+// launchers runs.
+func (r *Runtime) TaskPodPlacement(ctx context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	if err != nil || !ok || owner.Deleting() {
 		return "", runtime.PodLack{}, err
 	}
-	return owner.UID, runtime.PodLack{}, nil
+	var served []string
+	if link := r.links.Link(owner.UID, owner.UID); link != nil && !link.Closed() {
+		served = link.Roles()
+	}
+	slots := withServed(r.actorSlots(ctx, OwnerIssue, issue, slot, role), served)
+	return owner.UID, runtime.PodLack{Slot: !slices.Contains(slots, slot), Role: !slices.Contains(slots, claim.Agent(role))}, nil
 }
 
 // NativeIssuePod is the UID of the issue's live actor, or empty for none.

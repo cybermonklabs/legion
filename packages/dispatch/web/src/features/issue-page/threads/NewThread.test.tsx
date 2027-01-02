@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { IssueCollaboratorAgent, Message } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -9,7 +9,6 @@ import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -170,6 +169,32 @@ describe("New thread (R10, R11, R15)", () => {
       expect(option(STOPPED_ROLE)).toHaveFocus();
       await user.keyboard("{Enter}");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "true");
+    } finally {
+      at.done();
+    }
+  });
+
+  test("words and arrows mark a party, Enter chooses it, and the mark goes when the focus leaves", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const marked = () =>
+        inPanel()
+          .getAllByRole("option")
+          .filter((one) => one.hasAttribute("data-active"))
+          .map((one) => one.getAttribute("data-thread-party"));
+      expect(marked(), "a party is marked before the filter is used").toEqual([]);
+      await user.type(filter, "planner");
+      expect(marked()).toEqual([PLANNER_ROLE]);
+      await user.keyboard("{ArrowDown}");
+      expect(marked()).toEqual([PLANNER_SESSION]);
+      expect(filter).toHaveAttribute("aria-activedescendant", option(PLANNER_SESSION)?.id);
+      await user.keyboard("{Enter}");
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.click(messageField());
+      expect(marked(), "the mark stays after the focus left the filter").toEqual([]);
     } finally {
       at.done();
     }

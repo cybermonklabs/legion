@@ -30,13 +30,11 @@ import (
 
 type CommentListBasis struct {
 	core.CommentListStamp `dispatch:"private"`
-	LastSeq               int64     `json:"-" dispatch:"private"`
-	CreatedAt             time.Time `json:"-" dispatch:"private"`
-	OwnerHeld             bool      `json:"-" dispatch:"private"`
-	Sight                 string    `json:"-" dispatch:"private"`
-	// generation is the comment lists' generation (CommentListCache.Forget) before the read of
-	// the basis, the read's first: a list built from a basis read before Forget is not kept.
-	generation uint64
+	Begun                 core.ListReadBegun `json:"-" dispatch:"private"`
+	LastSeq               int64              `json:"-" dispatch:"private"`
+	CreatedAt             time.Time          `json:"-" dispatch:"private"`
+	OwnerHeld             bool               `json:"-" dispatch:"private"`
+	Sight                 string             `json:"-" dispatch:"private"`
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -71,7 +69,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 	default:
 		return CommentListBasis{}, core.Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	basis := CommentListBasis{generation: s.CommentLists.GenerationNow()}
+	basis := CommentListBasis{Begun: s.Hooks.BeginListRead()}
 	var createdAt *time.Time
 	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
 		&basis.LastSeq, &createdAt, &basis.OwnerHeld); err != nil {
@@ -444,11 +442,11 @@ const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::t
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries
-	where comment_id = any($1::uuid[])
+	where comment_id = any((select $1::uuid[])::uuid[])
 	union all
 	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
 	from comment_mentions
-	where comment_id = any($1::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
+	where comment_id = any((select $1::uuid[])::uuid[]) and ` + inboxsql.CommentMentionAtCut + `
 	union all
 	select ` + commentScopeRowColumns + `, null::boolean, ids.body_scope, ids.block_scope,
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `

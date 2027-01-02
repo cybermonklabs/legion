@@ -190,7 +190,10 @@ func (w *Watcher) endsAtUnread(generation uint64, read Read, got *deliveries) bo
 	if !completes {
 		return false
 	}
-	newest, err := w.settleFor()
+	newest, err := kv.LastRevisionFromLeader(context.Background(), w.keys)
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		newest, err = nextReadable(context.Background(), kv, w.keys, got.last)
+	}
 	if err != nil || got.last < newest {
 		return false
 	}

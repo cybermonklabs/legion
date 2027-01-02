@@ -1,4 +1,14 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssuePriority,
+  IssueSummary,
+  IssueSummaryPage,
+  Project,
+  UpdateIssueInput,
+} from "@legion/contracts";
 import {
   focusManager,
   type InfiniteData,
@@ -17,7 +27,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -38,20 +47,11 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type BoardPages, boardPageQuery } from "../../api/board-reads";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { inboxQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type {
-  InboxRow,
-  Issue,
-  IssueDetails,
-  IssuePriority,
-  IssueSummary,
-  IssueSummaryPage,
-  Project,
-  UpdateIssueInput,
-} from "../../api/types";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
@@ -62,8 +62,10 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";
@@ -2902,6 +2904,44 @@ test("a pick discarded from the Pending changes list with no other live pick put
     expect(bodies(patchIssue)).toEqual([{ status: "done" }]);
   } finally {
     view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("only a pick of the priority puts a card into the board lane of its priority", async () => {
+  const patchIssue = answerIssuePatches().mockImplementation(() => new Promise<Issue>(() => {}));
+  const laneKey = (lane: 0 | 3) =>
+    boardPageQuery(issue.project, {}, { lane, status: "todo" }).queryKey;
+  const lane = (items: IssueSummary[]): BoardPages => ({
+    pageParams: [0],
+    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
+  });
+  const client = signedInHolding(
+    [laneKey(0), lane([])],
+    [laneKey(3), lane([{ ...summary, priority: 0 }])]
+  );
+  const p0Lane = () =>
+    client.getQueryData<BoardPages>(laneKey(0))?.pages[0]?.items?.map(({ key }) => key);
+  const fields = renderHook(
+    () => ({
+      assignee: useIssueFieldWrite(issue.key, "assignee", issue.assignee),
+      priority: useIssueFieldWrite(issue.key, "priority", 3),
+    }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    act(() => fields.result.current.assignee.submit("bob"));
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
+    expect(p0Lane()).toEqual([]);
+    act(() => fields.result.current.priority.submit(0));
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(2));
+    expect(p0Lane()).toEqual([issue.key]);
+  } finally {
+    fields.unmount();
     patchIssue.mockRestore();
   }
 });

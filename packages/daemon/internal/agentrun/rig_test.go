@@ -237,8 +237,13 @@ func (l *logged) String() string {
 }
 
 func (r *rig) readJournal() (*journal.Journal, error) {
-	dir := filepath.Join(r.t.TempDir(), "journal")
-	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+	const file = "state.json"
+	dir := r.t.TempDir()
+	state, err := os.ReadFile(filepath.Join(r.settings.Journal, file))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), state, 0o600); err != nil {
 		return nil, err
 	}
 	return journal.Open(dir, time.Now)

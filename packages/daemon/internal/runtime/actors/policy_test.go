@@ -85,7 +85,7 @@ func TestTheWorkloadsClustersControlPlaneGetsAnExchangedTokenOfTheActor(t *testi
 	t.Parallel()
 	cfg := testActorsConfig()
 	cfg.Workloads = testWorkloads()
-	cfg.Egress.BuildEndpoints = []config.ActorEndpoint{cfg.Workloads.APIEndpoint, {Host: "build.cluster.internal", Port: 443}}
+	cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "build.cluster.internal", Port: 443}}
 	rules, err := egressRules(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +108,29 @@ func TestTheWorkloadsClustersControlPlaneGetsAnExchangedTokenOfTheActor(t *testi
 		t.Fatalf("the rules for the workloads cluster's control plane are %+v, want only %+v", named, want)
 	}
 	if !slices.ContainsFunc(rules, func(r substrate.Rule) bool { return slices.Equal(r.Hostnames, []string{"build.cluster.internal"}) }) {
-		t.Fatal("the other build endpoint has no rule")
+		t.Fatal("the build endpoint has no rule")
+	}
+	cfg.Egress.BuildEndpoints = append(cfg.Egress.BuildEndpoints, cfg.Workloads.APIEndpoint)
+	if rules, err := egressRules(cfg); err == nil || !strings.Contains(err.Error(), "put different credentials") {
+		t.Fatalf("with the control plane also a build endpoint: %d rules, %v; want a refusal naming the different credentials", len(rules), err)
+	}
+}
+
+func TestTheEgressPolicyRefusesTwoCredentialsForOneHostAndPort(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*config.Actors){
+		"two token routes whose origins name one host and port": func(cfg *config.Actors) {
+			cfg.TokenRoutes.ModelGateway = "https://launcher-token.legion.example:443"
+		},
+		"an inspected endpoint on a token route's host and port": func(cfg *config.Actors) {
+			cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "cipher-token.legion.example", Port: 443}}
+		},
+	} {
+		cfg := testActorsConfig()
+		change(cfg)
+		rules, err := egressRules(cfg)
+		if err == nil || !strings.Contains(err.Error(), "put different credentials") {
+			t.Errorf("%s: egress rules = %d rules, %v; want a refusal naming the different credentials", name, len(rules), err)
+		}
 	}
 }

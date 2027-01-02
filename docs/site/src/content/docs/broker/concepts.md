@@ -2902,7 +2902,7 @@ allowed request on the pod, and again on that pod after the broker's policy vers
 the token it holds into every later allowed request while the grant lives; it never releases the
 token. The broker logs each such token's SHA-256 and the thumbprint of the key it is bound to
 (`broker: minted a grant's token`), one line per token it mints, never the token.
-Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+Dispatch admits that token on the approve routes in both API versions and on caller-introspection routes, currently `GET /api/v2/openapi` and, unless the person is a limited member, `GET /api/v2/me/invocations/{id}`.
 Among asks it may answer only approval requests.
 Every other route refuses it with `403 APPROVE_ONLY_TOKEN` before it runs, including the mint and change of a personal token.
 The block's `allow` list narrows what reaches Dispatch by method and path prefix alone (`POST
@@ -3770,9 +3770,18 @@ a session or the airlock's proxy reads a grant, naming the secrets released and 
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
 and the command it said the release starts, with each secret the broker can name replaced by
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
-of a stored JSON value, and every credential of a well-known shape; any other secret a session
-typed into its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log`
-answers this row to the accounts that read the grant log),
+of a stored JSON value, every token of a form `packages/envoy/internal/credentialform` names (the
+forms Dispatch's logs mask), every credential gitleaks' default rules and the rules of
+`packages/envoy/internal/redact/credentials/credentials.toml` find, also where a mark such as `,`,
+`.` or `)` follows it, the argument a curl reads as
+a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token (after `-b`,
+`--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`,
+`--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or
+`--oauth2-bearer`, or a prefix curl reads as one of them, also after a cluster of short options
+that ends in one of their letters), and the last word of an
+argument the client's 256-byte cut may have run through; any other secret a session typed into
+its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
+row to the accounts that read the grant log),
 `grant.revoked` (naming, under `withheld`,
 the secrets an operator's revoke withheld from the session, under `withheld_on`, the session's
 other enrollments it wrote them on besides the grant's own, and, on each other grant of the

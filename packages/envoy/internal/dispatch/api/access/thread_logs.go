@@ -3,8 +3,12 @@ package access
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
@@ -29,4 +33,25 @@ func SeenIssueV2(ctx context.Context, q store.Queryer, path core.PathValues) (co
 	}
 	code, message := SightNotFound(routing.ProjectPathIssue, nil)
 	return ctx, core.Errorf(code, "%s", message)
+}
+
+// QueueSeen is the test of SeenIssueV2 for a list that reads its issue or its document in the first
+// batch of its snapshot. missing refuses a row that is not there to a caller who may see every row;
+// with nil, the list of such a row is empty. seen is given what the caller may see. A read at a past
+// time takes no snapshot, so what the gate decided of the row stands for it.
+func QueueSeen(ctx context.Context, b *pgx.Batch, of core.ProjectPath, path core.PathValues, missing error, seen func(model.Viewer)) error {
+	_, past := asof.CutFrom(ctx)
+	return core.QueueSightNow(ctx, b, of, path, func(viewer model.Viewer, found, sees bool) error {
+		if !past {
+			seen(viewer)
+		}
+		switch {
+		case sees, past && found:
+			return nil
+		case past, access.SeesEveryRow(viewer):
+			return missing
+		}
+		code, message := SightNotFound(of, nil)
+		return core.Errorf(code, "%s", message)
+	})
 }

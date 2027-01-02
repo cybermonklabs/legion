@@ -47,6 +47,7 @@ import {
   readingView,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { pressChord } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
@@ -1147,11 +1148,9 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       await page.evaluate(() => (window as Window & { emptyStateGone?: number }).emptyStateGone)
     ).toBe(0);
 
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.keyboard.press("g");
-    await page.keyboard.press("i");
+    await pressChord(page, "g", "i");
     await expect(empty).toBeVisible();
     expect(failures).toEqual([]);
   } finally {

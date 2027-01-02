@@ -105,10 +105,14 @@ const (
 )
 
 // The states of a message in UpdateMessageState. MessageSaved: the conversation shows it, and it never
-// goes in again. MessageDropped: a stop ended the turn before the model read it, and nothing has it.
+// goes in again. MessageWaiting: the turn ended before the model read it, and the program keeps it and gives
+// it to the model with the next prompt, or the launcher does so after that prompt, when the program that had it is
+// gone. So nobody sends it again. MessageDropped: a stop ended the turn before
+// the model read it, and nothing has it.
 // MessageRefused: it never goes in.
 const (
 	MessageSaved   = "saved"
+	MessageWaiting = "waiting"
 	MessageDropped = "dropped"
 	MessageRefused = "refused"
 )

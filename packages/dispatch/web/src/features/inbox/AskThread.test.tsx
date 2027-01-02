@@ -1,4 +1,13 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentDelivery,
+  CreateCommentInput,
+  IssueAskRow,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -39,15 +48,6 @@ import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type {
-  Ask,
-  AskRead,
-  Comment,
-  CommentDelivery,
-  CreateCommentInput,
-  IssueAskRow,
-  MyReplyRow,
-} from "../../api/types";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -60,7 +60,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";

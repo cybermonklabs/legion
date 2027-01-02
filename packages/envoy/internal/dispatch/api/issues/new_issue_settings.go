@@ -62,7 +62,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
 		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	stop()
 	if err != nil {
@@ -116,8 +116,13 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func newIssueSessionShown(sessionExpr, viewer string) string {
+	return `((` + access.SessionClause(sessionExpr, viewer) + ` or ` + access.AddressedSessionClause(sessionExpr, viewer) + `) and ` +
+		access.SessionLoginClause(sessionExpr, viewer) + `)`
+}
+
 func keptNewIssueSession(configured, sent, viewer string) string {
-	return `case when ` + sent + ` = '' and not ` + access.SessionClause(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
+	return `case when ` + sent + ` = '' and not ` + newIssueSessionShown(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
 }
 
 func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {

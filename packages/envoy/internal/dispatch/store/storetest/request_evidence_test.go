@@ -59,7 +59,9 @@ func readEvidenceFile(t *testing.T, directory, name string) indexEvidence {
 
 func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
+	requireJudgedProcesses(t, pool)
 	directory := t.TempDir()
 
 	passed, exits, output := evidenceChild(t, "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", directory, indexCheckChildEnv+"="+lostIssueControl)
@@ -106,20 +108,24 @@ func TestAProcessWritesTheEvidenceOfItsJudgementWhereItIsAskedTo(t *testing.T) {
 
 func TestAProcessFailsWhereItCannotWriteTheEvidenceThatItIsAskedFor(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
 	file := filepath.Join(t.TempDir(), "a file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, child := range []struct {
-		test, env string
-		passes    bool
+		test, env        string
+		passes, atTheEnd bool
 	}{
-		{test: "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", env: indexCheckChildEnv + "=" + keptIssueControl, passes: true},
+		{test: "TestAProcessEndsWithOneWhereARequestLosesAnIndexChild", env: indexCheckChildEnv + "=" + keptIssueControl, passes: true, atTheEnd: true},
 		{test: "TestTheEvidenceOfAFunctionChild", env: functionEvidenceChildEnv + "=1"},
 	} {
 		t.Run(child.test, func(t *testing.T) {
 			t.Parallel()
+			if child.atTheEnd {
+				requireJudgedProcesses(t, pool)
+			}
 			passed, exits, output := evidenceChild(t, child.test, file, child.env)
 			if passed != child.passes || exits != 1 || !strings.Contains(output, "make the directory of the evidence that "+evidenceVariable+" asks for") {
 				t.Errorf("the child ended with %d, its test passed: %t, want 1 and %t for the evidence alone:\n%s", exits, passed, child.passes, output)

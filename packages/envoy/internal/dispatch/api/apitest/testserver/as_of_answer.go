@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func DeclaredAbsent(name string) []asof.AbsentField {
-	return Declared(name).AbsentFields
-}
-
 // ValidAbsent refuses pointers that fields, the list the route named route declares, does not
 // hold, and names each one with the route.
 func ValidAbsent(route string, fields []asof.AbsentField, pointers []string) error {

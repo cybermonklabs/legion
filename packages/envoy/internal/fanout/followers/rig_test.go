@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -91,8 +92,8 @@ func decodeList(body []byte) (route.ListEntry, error) {
 	}, nil
 }
 
-func (s *sliceMemory) Judge(route.Judgement) (route.Answer, []byte, error) {
-	return route.Withheld, nil, nil
+func (s *sliceMemory) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Withheld}
 }
 
 func (s *sliceMemory) apply(subject string, body []byte) error {
@@ -104,13 +105,13 @@ func (s *sliceMemory) apply(subject string, body []byte) error {
 type memory struct {
 	mu      sync.Mutex
 	slices  map[int]*sliceMemory
-	private PrivateList
+	private visible.PrivateList
 	wide    []Follower
 	onRead  func(slice int)
 }
 
 func newMemory(owned ...int) *memory {
-	m := &memory{slices: map[int]*sliceMemory{}, private: PrivateList{Readable: true, Synced: true, ReadStart: Now()}}
+	m := &memory{slices: map[int]*sliceMemory{}, private: visible.PrivateList{State: visible.ListWhole}}
 	for _, slice := range owned {
 		m.slices[slice] = newSliceMemory(slice)
 	}
@@ -151,7 +152,7 @@ func (m *memory) Read(slice int, topic string) Reading {
 	return Reading{LogID: rigLog, LogSeq: seq, Followers: append(followers, m.wide...), Unresolved: len(s.unknown) > 0}
 }
 
-func (m *memory) PrivateList() PrivateList {
+func (m *memory) PrivateList() visible.PrivateList {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.private
@@ -201,7 +202,7 @@ authorization { users = [
 		t.Fatal(err)
 	}
 	for _, m := range memories {
-		server, err := Serve(r.connect("answering"), m, Now)
+		server, err := Serve(r.connect("answering"), m)
 		if err != nil {
 			t.Fatal(err)
 		}

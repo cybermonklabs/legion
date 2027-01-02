@@ -264,7 +264,7 @@ export const issueFieldWrites = ({
           .array(z.string({ min: 1 }))
           .describe(
             `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. ` +
-              "The issue's own imported repository label is exempt from both limits when you send it back. " +
+              "The issue's own imported repository label is exempt from both limits when you send it back, but not in a row of a Going plan. " +
               "Use labels or labels_add, not both."
           )
           .optional(),

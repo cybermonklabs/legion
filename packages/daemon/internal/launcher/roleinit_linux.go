@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -65,7 +66,13 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
 	syscall.CloseOnExec(cfg.StatusFD)
+	if cfg.DSNFD != 0 {
+		syscall.CloseOnExec(cfg.DSNFD)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
+		return fmt.Errorf("role-init: %w", err)
+	}
+	if err := placeSessionLogin(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
 	if err := roleWorkspace(stop); err != nil {
@@ -133,6 +140,49 @@ func roleWorkspace(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+const sessionLoginMemory = "size=16k,mode=0700"
+
+func placeSessionLogin(cfg RoleInitConfig) error {
+	if cfg.DSNFD == 0 {
+		return nil
+	}
+	from := os.NewFile(uintptr(cfg.DSNFD), "the session store's login")
+	body, err := io.ReadAll(io.LimitReader(from, shimwire.MaxSessionDSN+1))
+	_ = from.Close()
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the session store's login from the launcher: %w", err)
+	case len(body) == 0 || len(body) > shimwire.MaxSessionDSN:
+		return fmt.Errorf("the launcher's session store login is empty or longer than %d bytes", shimwire.MaxSessionDSN)
+	}
+	dir := filepath.Dir(cfg.DSNFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("make the directory of the session store's login %s: %w", dir, err)
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("the directory of the session store's login %s is no directory: %v", dir, err)
+	}
+	if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, sessionLoginMemory); err != nil {
+		return fmt.Errorf("give the role a memory filesystem of its own at %s for the session store's login: %w", dir, err)
+	}
+	if err := writeLogin(cfg.DSNFile, body); err != nil {
+		return fmt.Errorf("write the session store's login at %s: %w", cfg.DSNFile, err)
+	}
+	return nil
+}
+
+func writeLogin(path string, body []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o400)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(body)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 const roleMemoryDir = "/dev/shm"
@@ -635,6 +685,9 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
+	if cfg.Preloads {
+		cmd.Env = shimwire.PreloadedAgentEnv(cmd.Env, nil, os.Getpid())
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}

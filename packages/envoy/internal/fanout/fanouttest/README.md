@@ -165,6 +165,11 @@ A run without a filling plays nothing where the mailboxes hold a copy already.
 
 `pace run` exits with 0 for a pass and for a control run that showed what it must, 1 for anything else that it played, 2 for wrong arguments, and 3 where it played no message. A replica that ends without a word, as one does that is killed for its memory, is a miss.
 
+### Sessions that take their mail
+
+`pace run` has no sessions: it judges what stands in the mailboxes.
+The [load driver](driver/README.md) holds thousands of sessions on servers where fan-out and the read service run already, and writes down when each of them had its mail. It does not run beside `pace run`, which starts and stops servers of its own.
+
 ## Two sets of servers
 
 `-log-members=<address>,<address>,<address>` names three more members for the log alone. `ENVOY_MAILBOXES` and fan-out's bucket then stand on the servers of `-members`. `topology.ServersOf` says which stream stands on which set, and a stream that it does not name is refused before a server starts.

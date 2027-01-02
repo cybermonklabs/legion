@@ -26,6 +26,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ApproveOnly:       true,
 		Scope:             routing.ScopeDeployment,
 		Refusals:          BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, BrokerLookupCall),
-		RefusalForm:       routing.RefusalProblem,
 	}
 })

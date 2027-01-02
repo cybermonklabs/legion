@@ -6,14 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestMergeBotScope is c-bot-scope (INFRA-7964's Verification). The bot takes only pull requests
@@ -293,15 +291,7 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 
 func recordBotGroup(t *testing.T, r *stagingRig, mode string) mergebot.Group {
 	t.Helper()
-	var now time.Time
-	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
-	r.readiness.Evaluation.Judgement = storetest.Judgement(t, r.p, now)
-	r.readiness.Evaluation.PassAt = now
-	r.readiness.Snapshot.GitHubReadinessCompleteAt = &now
-	r.recordWindowDecision(t, stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.readiness.Evaluation.Judgement)
+	r.judgeWindow(t)
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("the bot recorded no group: logs=%s", r.logs.String())

@@ -1,7 +1,6 @@
+import type { OpenAskOwner } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { OpenAskOwner } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { useWithinIssue } from "./within-issue";

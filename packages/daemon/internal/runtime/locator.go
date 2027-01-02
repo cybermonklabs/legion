@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -14,21 +15,30 @@ const (
 )
 
 type Locator struct {
-	Runtime     string          `json:"runtime"`
-	Claim       claim.Token     `json:"claim"`
-	Incarnation string          `json:"incarnation"`
-	OutsideTask bool            `json:"outsideTask,omitempty"`
-	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
-	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
-	Actor       *ActorLocator   `json:"actor,omitempty"`
+	Runtime     string              `json:"runtime"`
+	Claim       claim.Token         `json:"claim"`
+	Incarnation string              `json:"incarnation"`
+	OutsideTask bool                `json:"outsideTask,omitempty"`
+	Tmux        *TmuxLocator        `json:"tmux,omitempty"`
+	Sandbox     *SandboxLocator     `json:"sandbox,omitempty"`
+	Actor       *ActorLocator       `json:"actor,omitempty"`
+	PreparedOn  *LauncherConnection `json:"preparedOn,omitempty"`
 }
 
-// LauncherID is what the launcher of the process says hello as: its pod, or its pane's run. It is
-// empty for a pane without a launcher.
+type LauncherConnection struct {
+	LauncherID   string    `json:"launcherId"`
+	ConnectionID string    `json:"connectionId"`
+	PreparedAt   time.Time `json:"preparedAt,omitzero"`
+}
+
+// LauncherID is what the launcher of the process says hello as: its pod, its actor, or its pane's
+// run. It is empty for a pane without a launcher.
 func (l Locator) LauncherID() string {
 	switch {
 	case l.Sandbox != nil:
 		return l.Sandbox.PodUID
+	case l.Actor != nil:
+		return l.Actor.UID
 	case l.Tmux != nil && l.Tmux.Generation != 0:
 		return string(l.Claim) + "." + strconv.FormatUint(l.Tmux.Generation, 10)
 	}

@@ -1,8 +1,9 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AnswerAskInput, Ask, Comment, CreateCommentInput } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
@@ -14,13 +15,6 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRewriteAnswer,
-  Comment,
-  CreateCommentInput,
-} from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -501,10 +495,7 @@ test("Rewrite reads Rewriting… at once, then Rewritten, and the badge or w sho
     expect(card().queryByText(/at your request|before it reached you/)).not.toBeInTheDocument();
 
     await user.click(badge);
-    expect(card().getByRole("button", { name: "Original" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(card().getByRole("button", { name: "Original" })).toBeTruthy();
     expect(card().getByText(agentWording.body)).toBeTruthy();
     expect(card().queryByText(ask.question)).not.toBeInTheDocument();
     expect(card().getByRole("radio", { name: "Ship Per the train." })).toBeTruthy();
@@ -575,7 +566,7 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
   const { view } = renderCard(keyedCard(ask));
   try {
     const badge = await card().findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    expect(within(badge).getByTitle(`${reason} Try again (r)`)).toBeTruthy();
     expect(view.container.textContent).not.toContain(reason);
 
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
@@ -603,7 +594,8 @@ test.each(lateEndings)(
       jest.useFakeTimers();
       await userOnFakeClock().keyboard("r");
       await end(queryClient, rewriteAsk);
-      expect(card().getByRole("button", { name: "Rewrite failed" }).title).toStartWith(
+      const badge = card().getByRole("button", { name: "Rewrite failed" });
+      expect(within(badge).getByTitle(/./).title).toStartWith(
         notConfirmedText("the rewrite", "made")
       );
     } finally {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -71,7 +72,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/conversations/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
@@ -283,7 +284,7 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
-				rig := testserver.StoreWriterRig{Database: fixture.Database}
+				rig := locksteps.StoreWriterRig{Database: fixture.Database}
 				held := rig.LocksHeld(t, t.Context(), write.Pid())
 				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {

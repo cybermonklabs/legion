@@ -324,6 +324,8 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/status":                          removed,
 		"POST /legion/v1/agents/stop":                            stops,
 		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
+		"POST " + issuePodDeletePath:                             "refused: TestADeleteOfAPodIsRefusedWithoutPodsAndDuringAProjectsRelease",
+		"POST " + issueRetryPath:                                 "it ends the stop of an issue's pod; each start that follows meets the release's hold",
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
 		"POST /legion/v1/gates/register":                         removed,

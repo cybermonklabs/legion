@@ -53,7 +53,7 @@ func TestAMarkerOfAKindTheWindowDoesNotReadOwesNoRepair(t *testing.T) {
 // changes nothing for the window, whatever it holds: the window reads none of those objects, so it
 // takes the envelope as it took the same envelope without a body before the listener carried one,
 // with no repair and no error. A malformed source would record a gap of the repository
-// (parkWindowEvent), which owes a complete read of it from GitHub (windowColdStartOwed). The
+// (parkWindowEvents), which owes a complete read of it from GitHub (windowColdStartOwed). The
 // control is a pull request's body that does not decode, which the window reads and calls
 // malformed.
 func TestABodyOfAKindTheWindowDoesNotReadChangesNothing(t *testing.T) {

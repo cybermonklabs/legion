@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "artifact.go",
         "branch_rules.go",
+        "call_limits.go",
         "cancel_client.go",
         "check_run.go",
         "client.go",
@@ -14,7 +15,10 @@ go_library(
         "deliveries.go",
         "file.go",
         "file_at.go",
+        "graphql.go",
         "graphql_wait.go",
+        "installation_tokens.go",
+        "installations.go",
         "issue_close_events.go",
         "labels.go",
         "legacy_ci.go",
@@ -23,10 +27,12 @@ go_library(
         "pull_requests_token.go",
         "reason.go",
         "repository_authority.go",
+        "repository_tree.go",
         "request_counter.go",
         "rest.go",
         "review_comparison.go",
         "ruleset_refs.go",
+        "ttl_cache.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -42,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/memorybudget",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/nettimeout",
@@ -101,6 +108,7 @@ go_test(
         "request_counter_test.go",
         "request_endpoint_test.go",
         "sha256_commits_test.go",
+        "shared_fetch_attempt_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
         "shown_err_test.go",
@@ -139,6 +147,11 @@ go_test(
 
 # keep
 exports_files(
-    ["client.go"],
+    [
+        "client.go",
+        "graphql.go",
+        "installation_tokens.go",
+        "installations.go",
+    ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

@@ -1,25 +1,24 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads } from "../../api/event-refresh";
-import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Comment,
   CommentWithTrees,
   DispatchEvent,
   IssueAskRow,
   MessageWithTrees,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { ApiError, api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { lostConnectionReads } from "../../api/event-refresh";
+import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";
@@ -740,7 +739,7 @@ test("after the connection is lost, the pinned events draw no words read before,
     await userEvent.setup().tab();
     expect(unpin).toHaveFocus();
 
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByText("Loading pinned items…")).toBeVisible();
     expect(tab.cards()).toEqual([]);
     expect(screen.queryByText(/Pinned message/u)).toBeNull();
@@ -773,7 +772,7 @@ test("after the connection is lost, a reader who leaves the Pinned tab and comes
     await user.tab();
     expect(screen.getByRole("button", { name: "Unpin" })).toHaveFocus();
 
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.cards()).toEqual([]));
     const root = tab.root();
     if (!(root instanceof HTMLElement)) throw new Error("the Pinned tab draws no root");
@@ -826,7 +825,7 @@ test.each([
 
       tab.reads.hold();
       readAgainLater();
-      act(() => refreshQueries(tab.client, accessSensitiveReads));
+      act(() => refreshQueries(tab.client, lostConnectionReads));
       expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
       expect(tab.cards()).toEqual([""]);
       expect(unpin).toHaveFocus();
@@ -863,7 +862,7 @@ test("after the connection is lost in the tabbed layout, a pinned ask that every
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await act(() =>
       tab.client.refetchQueries({ exact: true, queryKey: issueAsksQuery("CORE-1").queryKey })
     );
@@ -891,7 +890,7 @@ test("after the connection is lost, the Pinned tab draws none of a message's wor
 
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.cards()).toEqual([""]));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
     expect(tab.cards()).toEqual([""]);
@@ -937,7 +936,7 @@ test("a refresh that is not a gap keeps the pinned words with no line that they 
 
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
     expect(tab.cards()).toEqual(["", "", ""]);
     await waitFor(() => expect(tab.reads.waiting()).toBe(3));
@@ -959,7 +958,7 @@ test("after the connection is lost, a pinned comment whose read fails draws no w
     );
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
     expect(screen.getByRole("status")).toHaveTextContent("Loading pinned items…");
 
@@ -999,7 +998,7 @@ test("after the connection is lost, a pinned message whose read fails draws no w
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
     expect(tab.cards()).toEqual(["", ""]);
 
@@ -1045,7 +1044,7 @@ test("after the connection is lost, pinned events whose batch of reads fails dra
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
 
     await act(async () => again.resolve());

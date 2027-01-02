@@ -45,6 +45,8 @@ type Worker struct {
 	LockWait    time.Duration
 	Logger      *slog.Logger
 	inventoried bool
+	// ahead is how far a test of this package puts the meaning graph vacuums' clock forward.
+	ahead time.Duration
 }
 
 // lockTimeout is the VACUUM's lock_timeout: LockWait when a test set it, else LockTimeout.
@@ -73,6 +75,8 @@ type table struct {
 	OID    uint32 `json:"-"`
 	Schema string `json:"-"`
 	Name   string `json:"-"`
+	// meaning is whether the heap is a partition of meaning_vectors, which cleanMeaningGraphs freezes.
+	meaning bool
 }
 
 const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
@@ -83,7 +87,9 @@ const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exis
 	)`
 
 const catalog = `select c.oid, n.nspname, c.relname,
-	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
+	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint,
+	exists (select 1 from pg_catalog.pg_inherits h
+		where h.inhrelid = c.oid and h.inhparent = pg_catalog.to_regclass('public.meaning_vectors'))
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	where ` + Population + ` order by n.nspname, c.relname`
@@ -91,12 +97,14 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
+	var locked bool
 	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
 	config.RuntimeParams["application_name"] = w.Pool.SessionName(ApplicationName)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
 		}
+		locked = locked || notice.Code == pgerrcode.LockNotAvailable
 	}
 	dial, cancel := context.WithTimeout(ctx, connectionTimeout)
 	conn, err := pgx.ConnectConfig(dial, config)
@@ -148,7 +156,7 @@ func (w *Worker) Pass(ctx context.Context) {
 	tables := make([]table, 0)
 	for rows.Next() {
 		var t table
-		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age); err != nil {
+		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age, &t.meaning); err != nil {
 			break
 		}
 		tables = append(tables, t)
@@ -162,8 +170,13 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary = true
+	var due []uint32
 	for _, t := range tables {
 		if t.Age <= threshold {
+			continue
+		}
+		if t.meaning {
+			due = append(due, t.OID)
 			continue
 		}
 		target, report = database+"."+t.Schema+"."+t.Name, ""
@@ -173,11 +186,7 @@ func (w *Worker) Pass(ctx context.Context) {
 			"lock_timeout", result.lockTimeout, "verbose", report}
 		if err != nil {
 			ordinary = false
-			outcome := "error"
-			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-				outcome = "lock_not_taken"
-			}
-			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", outcome, "error", err)...)
+			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", unfinished(err), "error", err)...)
 			continue
 		}
 		heap, err := parseReport(report)
@@ -202,6 +211,15 @@ func (w *Worker) Pass(ctx context.Context) {
 		w.log().Info("dispatch: HNSW freeze inventory", "threshold", threshold, "tables", string(encoded))
 		w.inventoried = true
 	}
+	if ctx.Err() != nil || conn.IsClosed() {
+		return
+	}
+	cleaned := w.cleanMeaningGraphs(ctx, conn, due, func(command string, t table) (string, bool, error) {
+		target, report, locked = database+"."+t.Schema+"."+t.Name, "", false
+		_, err := runVacuum(ctx, conn, command, t, w.lockTimeout())
+		return report, locked, err
+	})
+	ordinary = ordinary && cleaned
 }
 
 type frozen struct {
@@ -215,21 +233,29 @@ type frozen struct {
 }
 
 func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (result frozen, err error) {
+	return runVacuum(ctx, conn, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `, t, wait)
+}
+
+// runVacuum sends command for t's heap. For that statement the session has the name of a background
+// index build and, for the whole pass, the key of the work guard, so a migration run that waits for a
+// lock of the VACUUM cancels it (store.IndexBuildApplication).
+func runVacuum(ctx context.Context, conn *pgx.Conn, command string, t table, wait time.Duration) (result frozen, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	var lock, statement string
+	var application, lock, statement string
 	var transaction *string
-	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout'),
-		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
+	if err = conn.QueryRow(ctx, `select current_setting('application_name'), current_setting('lock_timeout'), current_setting('statement_timeout'),
+		current_setting('transaction_timeout', true)`).Scan(&application, &lock, &statement, &transaction); err != nil {
 		return
 	}
-	// set_config returns the value it set, so this one statement both changes the session's timeouts
+	// set_config returns the value it set, so this one statement both changes the session's settings
 	// and reports its lock_timeout: no statement runs between that change and the VACUUM.
-	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)).Scan(&result.lockTimeout, nil, nil); err != nil {
+	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), set_config('application_name', $2, false), "+pgmigrate.ClearTimeoutsSQL,
+		lockTimeoutSetting(wait), store.IndexBuildApplication).Scan(&result.lockTimeout, nil, nil, nil); err != nil {
 		return
 	}
-	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
+	_, err = conn.Exec(ctx, command+pgx.Identifier{t.Schema, t.Name}.Sanitize())
 	if ctx.Err() != nil || conn.IsClosed() {
 		if err == nil {
 			if err = ctx.Err(); err == nil {
@@ -240,10 +266,11 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 	}
 	restore, cancel := context.WithTimeout(ctx, connectionTimeout)
 	_, restored := conn.Exec(restore, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false),
-		case when $3::text is null then null else set_config('transaction_timeout', $3, false) end`, lock, statement, transaction)
+		case when $3::text is null then null else set_config('transaction_timeout', $3, false) end,
+		set_config('application_name', $4, false)`, lock, statement, transaction, application)
 	cancel()
 	if restored != nil {
-		err = errors.Join(err, fmt.Errorf("restore VACUUM timeouts: %w", restored))
+		err = errors.Join(err, fmt.Errorf("restore the settings before the VACUUM: %w", restored))
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		err = errors.Join(err, conn.Close(cleanup))
 		cancel()
@@ -254,6 +281,20 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 	}
 	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
 	return
+}
+
+// unfinished is the outcome of a VACUUM that ended with err. No timeout bounds the VACUUM itself, so
+// another session cancelled one that gave way: a migration run, or an operator. The next pass takes the
+// heap again, unless the cancel came just after the VACUUM had ended, on the statement behind it.
+func unfinished(err error) string {
+	switch state := store.ReadSQLState(err); {
+	case state.Is(pgerrcode.LockNotAvailable):
+		return "lock_not_taken"
+	case state.Is(pgerrcode.QueryCanceled):
+		return "gave_way"
+	default:
+		return "error"
+	}
 }
 
 // lockTimeoutSetting is wait as a lock_timeout value, in whole milliseconds.

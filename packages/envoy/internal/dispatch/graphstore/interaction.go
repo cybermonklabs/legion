@@ -132,7 +132,7 @@ func AgentRunSweepWriter() model.Actor {
 func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
 	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Type: TypeInteraction, ID: id,
 		Visibility: VisibilityAuthor, State: StateLive, Project: project,
 		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
@@ -162,6 +162,9 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // to take the interaction row first (LockInteraction). Retarget takes the row of the node
 // whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
+
+// TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
+const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
 
 // LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
@@ -197,7 +200,7 @@ func FrameValueSQL(sequence, name, data string) string {
 // written, which that row's created_at holds. It is stated by FrameWriter and caused by no event.
 func FrameTuple(run, value string, at time.Time) Tuple {
 	return Tuple{
-		FromKind: KindInteraction, FromID: run, Kind: AttributeFrame, ToKind: KindValue, ToID: value,
+		FromKind: KindInteraction, FromID: run, Attribute: AttributeFrame, ToKind: KindValue, ToID: value,
 		At: at, Who: FrameWriter, SourceEvent: NoEvent, Asserted: true,
 	}
 }
@@ -210,9 +213,9 @@ func FrameTuple(run, value string, at time.Time) Tuple {
 // appends nothing else for it, whatever run its write phase is made for. Any other tuple is
 // refused and nothing is queued: it goes through Write, which holds it to whatever applies.
 func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
-	if tuple.FromKind != KindInteraction || tuple.Kind != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
+	if tuple.FromKind != KindInteraction || tuple.Name() != AttributeFrame || tuple.ToKind != KindValue || tuple.Changes {
 		return fmt.Errorf("the %s tuple out of %s %s is no frame value of a run, which is all a queued append takes: append it through Write",
-			tuple.Kind, tuple.FromKind, tuple.FromID)
+			tuple.Name(), tuple.FromKind, tuple.FromID)
 	}
 	args, err := tupleParams([]Tuple{tuple})
 	if err != nil {

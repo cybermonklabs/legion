@@ -216,7 +216,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywo
 	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
 }
 
-func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.OpenFilled(t, readerCostFilled(t))
@@ -224,9 +224,9 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 
 	stages := []struct {
 		name string
-		of   func(searchkit.SearchParametersForTest) string
+		of   func(searchkit.SearchParameters) string
 	}{
-		{name: "the candidate read", of: func(p searchkit.SearchParametersForTest) string {
+		{name: "the candidate read", of: func(p searchkit.SearchParameters) string {
 			read, _ := testserver.Bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
@@ -240,9 +240,9 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 	deps.Store = apitest.ExplainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	costs := func(t *testing.T, who string, parameters searchkit.SearchParametersForTest) []readerCost {
+	costs := func(t *testing.T, who string, parameters searchkit.SearchParameters) []readerCost {
 		t.Helper()
-		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, searchkit.SearchDefaultLimitForTest, bob
+		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, searchkit.SearchDefaultLimit, bob
 		*searchkit.SearchParametersListsForTest(&parameters) = lists
 		statements := make([]string, len(stages))
 		for i := range stages {
@@ -257,7 +257,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
-			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBoundForTest)
+			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
@@ -296,7 +296,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 	} {
 		for _, ask := range []struct {
 			name       string
-			parameters searchkit.SearchParametersForTest
+			parameters searchkit.SearchParameters
 		}{
 			{"of OPEN", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Project: "OPEN"})},
 			{"of OPEN and VAULT", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Projects: both})},
@@ -311,8 +311,8 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 		}
 	}
 
-	left := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: searchkit.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
+	left := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: searchkit.SearchDefaultLimit, Who: bob, Viewer: everyProject, Lists: lists})
+	engine, err := searchkit.ReadSearchEngine(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", left.Text, err)
 	}

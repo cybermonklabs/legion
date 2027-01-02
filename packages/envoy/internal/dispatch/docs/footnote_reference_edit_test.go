@@ -592,7 +592,7 @@ func TestAnAcceptedSuggestionSpellsAReferenceLinkInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	match, err := pmdoc.FindQuote(tree, "world", nil, nil)
+	match, err := pmdoc.FindQuote(tree, "world", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

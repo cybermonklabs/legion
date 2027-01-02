@@ -77,6 +77,7 @@ type taskReportWrite struct {
 	core.TaskDecision `dispatch:"private"`
 	workflow          *workflowstore.TaskWorkflow
 	attempt           *workflowstore.TaskAttempt
+	task              workflowstore.PlanTask
 	historical        bool
 }
 
@@ -144,11 +145,19 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	result, err := legionkit.TaskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	var roleType string
+	for _, recorded := range a.Launches {
+		if recorded.Number == launch.Number && recorded.Session == launch.Session {
+			roleType = recorded.RoleType
+			break
+		}
+	}
+	task, _ := workflowstore.TaskForLaunch(a, roleType)
+	result, err := legionkit.TaskReportDecision(workflow, a, task, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
-	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && workflowstore.PlanTask(a.Definition).ReviewsWork() {
+	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && task.ReviewsWork() {
 		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit, core.ReadReviewCIEvidence)
 		if err != nil {
 			return nil, err
@@ -159,7 +168,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			result.Serial = workflow.DecidedCheckSerial(a, launch.Placement, facts.Commit)
 		}
 	}
-	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, historical: historical}, nil
+	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, task: task, historical: historical}, nil
 }
 
 // The original worker may report after its native planning grant passes to
@@ -198,8 +207,8 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	receipt.ID = id
-	if task.Decision == report.TaskWaiting && workflowstore.PlanTask(task.attempt.Definition).Testing() {
-		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, task.Tested.Head); err != nil {
+	if task.Decision == report.TaskWaiting && task.task.Testing() {
+		if err := s.noticeUndecidedHistoricalTest(write, task.attempt, receipt, task.Tested.Head, author); err != nil {
 			return report.Receipt{}, err
 		}
 	}
@@ -209,10 +218,10 @@ func (s *Server) historicalTaskReport(write *runReportWrite, launch workflowstor
 		return report.Receipt{}, err
 	}
 	write.events = append(write.events, event)
-	return receipt, core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt})
+	return receipt, write.recovery.Bind(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
-func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, head string) error {
+func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *workflowstore.TaskAttempt, receipt report.Receipt, head string, author model.Actor) error {
 	ctx := write.request.Context()
 	architect, err := core.CurrentTaskArchitect(ctx, write.tx, write.Issue)
 	if err != nil || architect == "" {
@@ -223,7 +232,7 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
 	}
 	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
-	events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, []legionkit.TaskNoticeMessage{{Session: architect, Body: body}})
+	events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: body}})
 	write.events = append(write.events, events...)
 	return err
 }

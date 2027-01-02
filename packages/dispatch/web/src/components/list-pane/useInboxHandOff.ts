@@ -11,7 +11,6 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletio
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { landAmongRows } from "../../features/inbox/send-form-landing";
-import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { closestMatching } from "../../features/shell/roving";
 import { CONTROL, controlIn } from "../control-names";
 import {
@@ -35,6 +34,7 @@ import {
   type WritePress,
 } from "../focus-place";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
+import type { InboxDismissRow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
 import type { ListRow } from "./selection-place";
@@ -330,14 +330,9 @@ export function useInboxHandOff<Row extends ListRow>({
     }
   });
 
-  const controlAt = (element: Element): Element => {
-    const inbox = inboxRef.current;
-    return (inbox === null ? null : controlBehind(inbox, element)) ?? element;
-  };
-
   const noteFocus = useFocusPlace(
     (element) => {
-      const control = controlAt(element);
+      const control = controlBehind(inboxRef.current, element);
       return paneRef.current?.contains(control) ? null : closestMatching(control, ROW_SELECTOR);
     },
     (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
@@ -350,7 +345,7 @@ export function useInboxHandOff<Row extends ListRow>({
 
   const noteItemFocus = (event: FocusEvent) => {
     const element = event.target;
-    const control = controlAt(element);
+    const control = controlBehind(inboxRef.current, element);
     if (paneSelection.paneId !== undefined && paneRef.current?.contains(control)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);

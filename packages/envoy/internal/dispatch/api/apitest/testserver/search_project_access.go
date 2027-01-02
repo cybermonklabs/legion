@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -244,8 +243,8 @@ func (f ProjectAccessFixture) Asked(t *testing.T, login string) []going.Hit {
 func (f ProjectAccessFixture) Related(t *testing.T, route, project, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	switch route {
-	case "GET v1":
-		return f.serve(t, http.MethodGet, "/api/v1/projects/"+project+"/related?"+url.Values{"title": {apitest.ProjectAccessWord}}.Encode(), login, nil)
+	case "POST v2, one project":
+		return f.serve(t, http.MethodPost, "/api/v2/projects/"+project+"/related-searches", login, map[string]any{"title": apitest.ProjectAccessWord})
 	case "POST v1":
 		return f.serve(t, http.MethodPost, "/api/v1/projects/"+project+"/related", login, map[string]any{"title": apitest.ProjectAccessWord})
 	}

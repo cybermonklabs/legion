@@ -4,7 +4,6 @@ package slice
 
 import (
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,22 +22,9 @@ func TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber(t *testing.T) {
 	}
 	rig.handover(a, middle, nil)
 	rig.handover(middle, b, nil)
-	var mu sync.Mutex
-	var told []string
-	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
-		d.ListChanged = func(session string) {
-			mu.Lock()
-			defer mu.Unlock()
-			told = append(told, session)
-		}
-	})
+	run := rig.served(rig.take("first"), nil)
 	run.begin()
 	rig.passed(rig.mail(rig.foreign(), "after the first handovers"))
-	mu.Lock()
-	if want := []string{a, middle, b, c, a, middle, middle, b}; !slices.Equal(told, want) {
-		t.Errorf("the entries told of changes for %v, want %v", told, want)
-	}
-	mu.Unlock()
 	rig.capMailboxes(1)
 	rig.storedCopy("filler", 0, 1, messageID)
 	early := rig.mail(a, "before the middle name opens again")

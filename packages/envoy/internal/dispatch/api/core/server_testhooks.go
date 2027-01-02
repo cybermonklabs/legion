@@ -51,22 +51,19 @@ type TestHooks struct {
 	ListenerRosterUncached bool
 }
 
-func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
-
 type serverTestHooks struct {
-	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`
-	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
-	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
-	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`
+	SlowWrites       sync.Map           `json:"-" dispatch:"private"`
+	SlowWritesArming sync.Mutex         `json:"-" dispatch:"private"`
+	ConflictHook     *WriteConflictHook `json:"-" dispatch:"private"`
 
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
 
-	AfterIssueLoad          func(ctx context.Context, key string) `json:"-" dispatch:"private"`
-	AfterControllerAdmitted func(ctx context.Context)             `json:"-" dispatch:"private"`
-	RepeatFoundInFlight     func()                                `json:"-" dispatch:"private"`
-	KeptSuccessWithheld     func(*http.Request)                   `json:"-" dispatch:"private"`
-	StatusChangeAfterStep   func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
+	AfterControllerAdmitted func(ctx context.Context) `json:"-" dispatch:"private"`
+	RepeatFoundInFlight     func()                    `json:"-" dispatch:"private"`
+	KeptSuccessWithheld     func(*http.Request)       `json:"-" dispatch:"private"`
+	DecodedWriteStepped     func()                    `json:"-" dispatch:"private"`
 
 	LiveChecksAwaitingUpgrade atomic.Int64 `json:"-" dispatch:"private"`
 	RoomReadsStarted          atomic.Int64 `json:"-" dispatch:"private"`
@@ -105,12 +102,6 @@ func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write D
 	}
 }
 
-func (h *serverTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {
-	if h.AfterIssueLoad != nil {
-		h.AfterIssueLoad(ctx, key)
-	}
-}
-
 func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
 	if h.AfterControllerAdmitted != nil {
 		h.AfterControllerAdmitted(ctx)
@@ -129,9 +120,9 @@ func (h *serverTestHooks) RunAfterKeptSuccessWithheld(r *http.Request) {
 	}
 }
 
-func (h *serverTestHooks) RunAfterStatusChangeStep(ctx context.Context, step int) {
-	if h.StatusChangeAfterStep != nil {
-		h.StatusChangeAfterStep(ctx, step)
+func (h *serverTestHooks) afterDecodedWriteStep() {
+	if h.DecodedWriteStepped != nil {
+		h.DecodedWriteStepped()
 	}
 }
 

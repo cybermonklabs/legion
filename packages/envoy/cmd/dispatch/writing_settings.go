@@ -38,6 +38,9 @@ var rewriteDefineModelSpec = modelGroupSpec{"DISPATCH_REWRITE_DEFINE_MODEL_", "R
 var commandBarModelSpec = modelGroupSpec{"DISPATCH_COMMAND_BAR_MODEL_", "the command bar's", "short answers", 0,
 	func([]reviewer.RuleSet) (int, error) { return going.LeastCallChars(), nil }}
 
+var askCompareModelSpec = modelGroupSpec{"DISPATCH_ASK_COMPARE_MODEL_", "the ask comparison's", "calls", reviewer.SettleReplyBound,
+	func([]reviewer.RuleSet) (int, error) { return reviewer.LeastSettleRunes(), nil }}
+
 func reviewerPrompts(purposes ...string) func([]reviewer.RuleSet) (int, error) {
 	return func(rules []reviewer.RuleSet) (int, error) {
 		return reviewer.LeastSystemPromptRunes(rules, purposes...)
@@ -78,6 +81,8 @@ var (
 	rewriteDefineReplyBound  = strconv.Itoa(rewriteDefineModelSpec.replyBound)
 	rewriteDefineLeastCharge = leastChargeText(rewriteDefineModelSpec)
 	commandBarLeastCharge    = leastChargeText(commandBarModelSpec)
+	askCompareReplyBound     = strconv.Itoa(askCompareModelSpec.replyBound)
+	askCompareLeastCharge    = leastChargeText(askCompareModelSpec)
 )
 
 const quotaServesNoCall = "each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
@@ -107,6 +112,7 @@ type writingSettings struct {
 	ReviewerRules      []reviewer.RuleSet
 	RewriteDefineModel modelGroup
 	CommandBarModel    modelGroup
+	AskCompareModel    modelGroup
 	DeploymentQuotas   map[string]int
 }
 
@@ -191,6 +197,11 @@ func resolveWritingSettings(env settingValues, problems *settingProblems) writin
 	if problems.stop() {
 		return cfg
 	}
+	spec = askCompareModelSpec
+	cfg.AskCompareModel = resolveModelGroup(env, spec.prefix, spec.whose, "", standIn, problems)
+	if problems.stop() {
+		return cfg
+	}
 	spec = commandBarModelSpec
 	asGroup := maps.Clone(env)
 	for _, field := range []string{"API_VERSION", "SCOPE"} {
@@ -266,7 +277,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	for _, set := range []struct {
 		spec  modelGroupSpec
 		group modelGroup
-	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}} {
+	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}, {askCompareModelSpec, cfg.AskCompareModel}} {
 		refuse(set.spec, set.group, set.spec.prefix+"TOKENS_PER_MINUTE", set.spec.prefix+"DEPLOYMENT")
 	}
 	cfg.refuseTestModelQuotas(refuse)
@@ -299,9 +310,10 @@ func signInHasNoReader(env settingValues, embedderPlace string, problems *settin
 }
 
 func modelGroupsReadSignIn(env settingValues, firstOnly bool) bool {
-	prefix := rewriteDefineModelSpec.prefix
-	if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {
-		return true
+	for _, spec := range []modelGroupSpec{rewriteDefineModelSpec, askCompareModelSpec} {
+		if len(settingsSet(env, spec.prefix)) > 0 && strings.TrimSpace(env.get(spec.prefix+"KIND")) != modelKindAnthropic {
+			return true
+		}
 	}
 	return testModelsReadSignIn(env, firstOnly)
 }

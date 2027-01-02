@@ -260,7 +260,7 @@ func takeOrphans(managers []*manager, guard *pidGuard) error {
 
 // reapOrphans takes orphans away at each signal that a child has died. After an error it tries again by
 // itself, because no other signal has to come.
-func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*manager, guard *pidGuard) {
+func reapOrphans(ctx context.Context, signals <-chan os.Signal, roles *roster, guard *pidGuard) {
 	var again <-chan time.Time
 	for {
 		select {
@@ -269,6 +269,7 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 		case <-signals:
 		case <-again:
 		}
+		managers := roles.all()
 		err := takeOrphans(managers, guard)
 		switch {
 		case err == nil:
@@ -313,7 +314,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
-	endRun := active.endRun
+	endRun, ends := active.endRun, active.ends
 	m.mu.Unlock()
 	if endRun == nil {
 		m.endRoleCommands(active.generation)
@@ -322,9 +323,9 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		}
 	} else {
 		// The end of the run also ends the program, its login and its commands. A slow disk can hold each
-		// of them up, so the kill below waits for none.
+		// of them up, so the kill below waits only for a program that needs the time.
 		endRun()
-		grace = 0
+		grace = min(grace, ends)
 	}
 	select {
 	case <-active.done:

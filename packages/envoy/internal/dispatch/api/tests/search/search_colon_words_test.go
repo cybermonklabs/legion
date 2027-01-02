@@ -69,7 +69,7 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	}
 	for _, c := range cases {
 		if len(c.excluded) > 0 {
-			engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}

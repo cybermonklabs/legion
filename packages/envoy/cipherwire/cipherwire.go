@@ -1,9 +1,9 @@
 // Package cipherwire publishes the secrets broker's wire facts (internal/cipher/wire) that the
 // broker's callers outside its tree hold their own code to, so each fact keeps its one definition
-// there. It holds only that package's constants and aliases of its types: internal/cipher/wire
-// stays the one place each is described and changed. It is a package of its own, outside
-// internal/, so that Dispatch's code reads these facts without importing the broker's internal
-// code.
+// there. It holds only that package's constants, aliases of its types and DecodeRefusal:
+// internal/cipher/wire stays the one place each is described and changed. It is a package of its
+// own, outside internal/, so that Dispatch's code reads these facts without importing the broker's
+// internal code.
 package cipherwire
 
 import "github.com/sjawhar/envoy/internal/cipher/wire"
@@ -34,17 +34,27 @@ type (
 	AccessLosses                = wire.AccessLosses
 	ApproverGrantResp           = wire.ApproverGrantResp
 	ApproverGrantsResponse      = wire.ApproverGrantsResponse
+	DecideRequest               = wire.DecideRequest
 	DecisionResponse            = wire.DecisionResponse
+	DismissRequest              = wire.DismissRequest
 	DismissResponse             = wire.DismissResponse
 	LauncherCredentialResp      = wire.LauncherCredentialResp
 	LauncherCredentialsResponse = wire.LauncherCredentialsResponse
 	MachineLookupRequest        = wire.MachineLookupRequest
+	PendingCountResponse        = wire.PendingCountResponse
 	PendingEntry                = wire.PendingEntry
+	PendingPageResponse         = wire.PendingPageResponse
 	PendingResponse             = wire.PendingResponse
 	PersonSignInResp            = wire.PersonSignInResp
 	PersonSignInRevokedResponse = wire.PersonSignInRevokedResponse
 	PersonSignInsResponse       = wire.PersonSignInsResponse
 	RecordResponse              = wire.RecordResponse
 	RecordSessionResp           = wire.RecordSessionResp
+	Refusal                     = wire.Refusal
+	RevokeByApproverRequest     = wire.RevokeByApproverRequest
+	RevokePersonSignInRequest   = wire.RevokePersonSignInRequest
 	StateResponse               = wire.StateResponse
 )
+
+// DecodeRefusal is internal/cipher/wire.DecodeRefusal.
+func DecodeRefusal(body []byte) (Refusal, error) { return wire.DecodeRefusal(body) }

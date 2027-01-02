@@ -12,8 +12,8 @@ const (
 	ModeConnectedOnly = "connected_only"
 )
 
-// The results of a send. SendEnded answers a repeat whose message has ended meanwhile. No outcome
-// holds SendUnavailable or SendEnded as its answer.
+// The results of a send. SendEnded answers a repeat whose message has ended meanwhile without a receipt.
+// No outcome holds SendUnavailable or SendEnded as its answer.
 const (
 	SendDelivered   = "delivered"
 	SendStored      = "stored"

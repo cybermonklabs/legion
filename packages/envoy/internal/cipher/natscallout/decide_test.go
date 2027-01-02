@@ -488,12 +488,13 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream, but the topology service's, which keeps the create and update of its
-// table's streams and nothing else: a session's and every other service kind's grant holds no
-// publish entry that reaches a stream create, update, delete or restore, by nats-server's own
-// reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
-// of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
-// caller's choosing, and a source or a republish in it reads every stream of the account. The
-// operator's answer is TestTheOperatorsAnswerKeepsItsStreamCalls'.
+// table's streams, the update of the log, the delete of the leftover one and nothing else: a
+// session's and every other service kind's grant holds no publish entry that reaches a stream
+// create, update, delete or restore, by nats-server's own reading of two subjects
+// (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
+// stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
+// and a source or a republish in it reads every stream of the account. The operator's answer is
+// TestTheOperatorsAnswerKeepsItsStreamCalls'.
 func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
@@ -548,7 +549,10 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	var kept []string
+	kept := []string{
+		"topology/" + topologyAccount + ": $JS.API.STREAM.UPDATE." + bus.Stream,
+		"topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS",
+	}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())

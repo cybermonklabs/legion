@@ -11,8 +11,9 @@ require (
 )
 
 require (
-	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
+	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
+	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	golang.org/x/net v0.65.0 // indirect
@@ -27,4 +28,4 @@ require (
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
 )
 
-replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261223191821-e25999d9378a
+replace go.ate.dev/substrate => github.com/cybermonklabs/substrate v0.0.0-20270101184421-b850fc75d8bf

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Legion replays unanswered task takes across daemon upgrades and stores grouped return evidence separately so older daemons can still read a pending take. When an older Dispatch refuses a grouped return, other tasks on the issue can continue.
+time: 2027-01-01T15:58:52Z
+custom:
+  Issue: INFRA-3570

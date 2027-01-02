@@ -54,11 +54,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRowsFrom("messages", true, nil)
+	targets, err := classes.targetRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 		t.Run(child.table, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
@@ -355,7 +355,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)

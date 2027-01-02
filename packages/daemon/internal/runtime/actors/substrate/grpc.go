@@ -7,17 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
-	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/oauth"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -32,54 +31,98 @@ func lifecycleContext(ctx context.Context) (context.Context, context.CancelFunc)
 	return context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
 }
 
-var newTokenSource = idtoken.NewTokenSource
-
 type grpcClient struct{ control ateapi.ControlClient }
 
 // New adapts a connection to Agent Substrate's Control service. The caller keeps and closes conn.
 // The client's promise that it never sends again a call that the server may have acted on holds
-// only when conn has no retry policy, from its dial options or from a service config. A retry
-// could send again a create that the server made, and answer ErrExists for the actor that the
-// first attempt made. DialControl makes a connection with no retry policy.
+// only when conn has no retry policy, from its dial options or from a service config: the owner
+// sends each call again itself, with the same request ID or UID. DialControl makes a connection
+// with no retry policy.
 func New(conn grpc.ClientConnInterface) Client {
 	return &grpcClient{control: ateapi.NewControlClient(conn)}
 }
 
-// DialControl connects to Agent Substrate's Control API at an HTTPS origin. Each call carries a
-// Google ID token for audience, from the daemon's Application Default Credentials; an empty
-// audience is the origin. Neither the token nor its source reaches an actor. The token source
-// refreshes with ctx, so ctx must outlive the connection; the caller closes the connection.
-func DialControl(ctx context.Context, origin, audience string) (Client, *grpc.ClientConn, error) {
-	target, serverName, audience, err := controlOrigin(origin, audience)
+// NewReader adapts a connection to Agent Substrate's Control service for reads: see Reader.
+func NewReader(conn grpc.ClientConnInterface) Reader {
+	return &grpcClient{control: ateapi.NewControlClient(conn)}
+}
+
+// Control is where the daemon reaches Agent Substrate's Control API, and how: Origin is its HTTPS
+// origin, whose host the API's certificate must hold, from a certificate authority of the system's
+// roots; TokenFile holds the bearer token each call carries.
+type Control struct {
+	Origin    string
+	TokenFile string
+
+	roots *x509.CertPool // the roots trusted for the API in this package's tests; the system's when nil
+}
+
+// DialControl connects to Agent Substrate's Control API over TLS. Each call carries the bearer
+// token that the token file holds then, less the white space around it, so a token rotated in
+// place is sent from the next call; a call while the file is missing or empty fails with
+// Unavailable before anything is sent. The dial refuses a token file that is missing or empty. The
+// token reaches only the API, never an actor. The caller closes the connection.
+func DialControl(c Control) (Client, *grpc.ClientConn, error) {
+	target, serverName, err := controlOrigin(c.Origin)
 	if err != nil {
 		return nil, nil, err
 	}
-	source, err := newTokenSource(ctx, audience)
-	if err != nil {
-		return nil, nil, fmt.Errorf("prepare the daemon's Agent Substrate identity: %w", err)
+	if _, err := readToken(c.TokenFile); err != nil {
+		return nil, nil, err
 	}
-	return dialControl("dns:///"+target, serverName, nil, source)
+	return dialControl("dns:///"+target, serverName, c.roots, tokenFile{path: c.TokenFile})
 }
 
-func controlOrigin(origin, audience string) (target, serverName, tokenAudience string, err error) {
+func controlOrigin(origin string) (target, serverName string, err error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", "", "", errors.New("the Agent Substrate API address must be an HTTPS origin")
-	}
-	if audience == "" {
-		audience = u.Scheme + "://" + u.Host
+		return "", "", errors.New("the Agent Substrate API address must be an HTTPS origin")
 	}
 	target = u.Host
 	if u.Port() == "" {
 		target += ":443"
 	}
-	return target, u.Hostname(), audience, nil
+	return target, u.Hostname(), nil
 }
 
-func dialControl(target, serverName string, roots *x509.CertPool, source oauth2.TokenSource) (Client, *grpc.ClientConn, error) {
+// tokenFile is the per-call credential of the Control API: the bearer token its file holds at
+// each call. It goes only over TLS. A call whose token cannot be read fails with Unavailable, as
+// nothing of it was sent: the owner sends it again, and does not take it for Agent Substrate's
+// answer (Answered). gRPC would make any other error of a credential Unauthenticated, which is an
+// answer.
+type tokenFile struct{ path string }
+
+func (f tokenFile) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	token, err := readToken(f.path)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	return map[string]string{"authorization": "Bearer " + token}, nil
+}
+
+func (tokenFile) RequireTransportSecurity() bool { return true }
+
+// readToken is the token that path holds, less the white space around it. A file that is missing,
+// empty or holds white space within the token is refused: no call goes out without a token.
+func readToken(path string) (string, error) {
+	held, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the daemon's Agent Substrate API token: %w", err)
+	}
+	token := strings.TrimSpace(string(held))
+	switch {
+	case token == "":
+		return "", fmt.Errorf("the daemon's Agent Substrate API token file %s is empty", path)
+	case strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return "", fmt.Errorf("the daemon's Agent Substrate API token file %s holds white space or a control character within its token", path)
+	}
+	return token, nil
+}
+
+func dialControl(target, serverName string, roots *x509.CertPool, creds credentials.PerRPCCredentials) (Client, *grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName, RootCAs: roots})),
-		grpc.WithPerRPCCredentials(oauth.TokenSource{TokenSource: source}),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithDisableServiceConfig(),
 		grpc.WithDisableRetry())
 	if err != nil {
@@ -99,14 +142,20 @@ func needUID(call string, ref Ref) error {
 	return nil
 }
 
-func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template string) (Actor, error) {
+func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template, requestID string) (Actor, error) {
+	if requestID == "" {
+		return Actor{}, fmt.Errorf("CreateActor %s/%s: %w", atespace, name, ErrNoRequestID)
+	}
 	ctx, cancel := lifecycleContext(ctx)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, previewHeader, "true")
-	a, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: template},
-	}})
+	a, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{
+		Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: template},
+		},
+		Options: &ateapi.CreateOptions{RequestId: requestID},
+	})
 	if err != nil {
 		if status.Code(err) == codes.AlreadyExists {
 			err = fmt.Errorf("%w: %w", ErrExists, err)
@@ -160,7 +209,7 @@ func (c *grpcClient) ListActors(ctx context.Context, atespace string) ([]Actor, 
 }
 
 func (c *grpcClient) DeleteActor(ctx context.Context, ref Ref) error {
-	_, err := c.change(ctx, "DeleteActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	_, err := c.change(ctx, "DeleteActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		_, err := c.control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: objectRef(ref), Options: &ateapi.DeleteOptions{Uid: ref.UID}})
 		return nil, err
 	})
@@ -168,7 +217,7 @@ func (c *grpcClient) DeleteActor(ctx context.Context, ref Ref) error {
 }
 
 func (c *grpcClient) SuspendActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "SuspendActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "SuspendActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: objectRef(ref),
 			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, Uid: ref.UID}})
 		return r.GetActor(), err
@@ -176,14 +225,14 @@ func (c *grpcClient) SuspendActor(ctx context.Context, ref Ref) (Actor, error) {
 }
 
 func (c *grpcClient) ResumeActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "ResumeActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "ResumeActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: objectRef(ref), Options: &ateapi.ResumeActorRequest_Options{Uid: ref.UID}})
 		return r.GetActor(), err
 	})
 }
 
 func (c *grpcClient) RevertActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "RevertActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "RevertActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: objectRef(ref), Options: &ateapi.RevertActorRequest_Options{Uid: ref.UID}})
 		return r.GetActor(), err
 	})
@@ -199,7 +248,7 @@ func (c *grpcClient) UpdateActor(ctx context.Context, ref Ref, version, template
 	if template == "" {
 		return Actor{}, errors.New("UpdateActor needs a template")
 	}
-	return c.lifecycle(ctx, "UpdateActor", ref, v, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "UpdateActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		return c.control.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name, Uid: ref.UID, Version: v},
 			ActorTemplate: &ateapi.ObjectRef{Atespace: ref.Atespace, Name: template},
@@ -207,8 +256,8 @@ func (c *grpcClient) UpdateActor(ctx context.Context, ref Ref, version, template
 	})
 }
 
-func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, version int64, call func(context.Context) (*ateapi.Actor, error)) (Actor, error) {
-	a, err := c.change(ctx, name, ref, version, call)
+func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, call func(context.Context) (*ateapi.Actor, error)) (Actor, error) {
+	a, err := c.change(ctx, name, ref, call)
 	if err != nil {
 		return Actor{}, err
 	}
@@ -218,7 +267,7 @@ func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, versio
 	return named(ref, a)
 }
 
-func (c *grpcClient) change(ctx context.Context, name string, ref Ref, version int64, call func(context.Context) (*ateapi.Actor, error)) (*ateapi.Actor, error) {
+func (c *grpcClient) change(ctx context.Context, name string, ref Ref, call func(context.Context) (*ateapi.Actor, error)) (*ateapi.Actor, error) {
 	if err := needUID(name, ref); err != nil {
 		return nil, err
 	}
@@ -226,36 +275,27 @@ func (c *grpcClient) change(ctx context.Context, name string, ref Ref, version i
 	defer cancel()
 	a, err := call(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s/%s: %w", name, ref.Atespace, ref.Name, c.answer(ctx, ref, version, err))
+		return nil, fmt.Errorf("%s %s/%s: %w", name, ref.Atespace, ref.Name, answer(err))
 	}
 	return a, nil
 }
 
-func (c *grpcClient) answer(ctx context.Context, ref Ref, version int64, err error) error {
-	switch status.Code(err) {
-	case codes.NotFound, codes.Aborted:
-		a, readErr := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: objectRef(ref)})
-		switch {
-		case status.Code(readErr) == codes.NotFound:
-			return fmt.Errorf("%w: %w", ErrGone, err)
-		case readErr != nil:
-		case a.GetMetadata().GetUid() != ref.UID || version != 0 && a.GetMetadata().GetVersion() != version:
-			return fmt.Errorf("%w: %w", ErrChanged, err)
-		}
+// answer tells a refused call from its gRPC code alone, and reads nothing (see Client): NOT_FOUND
+// is ErrGone, and every other code stands as the server answered it.
+func answer(err error) error {
+	if status.Code(err) == codes.NotFound {
+		return fmt.Errorf("%w: %w", ErrGone, err)
 	}
 	return err
 }
 
 func (c *grpcClient) EgressPolicy(ctx context.Context, ref Ref) ([]Rule, bool, error) {
 	p, err := c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: objectRef(ref), Name: policyName})
-	if err != nil && status.Code(err) != codes.NotFound {
-		return nil, false, fmt.Errorf("GetActorEgressPolicy %s/%s: %w", ref.Atespace, ref.Name, err)
-	}
-	if _, actorErr := c.GetActor(ctx, ref); actorErr != nil {
-		return nil, false, actorErr
+	if status.Code(err) == codes.NotFound {
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, nil
+		return nil, false, fmt.Errorf("GetActorEgressPolicy %s/%s: %w", ref.Atespace, ref.Name, err)
 	}
 	rules, err := fromPolicy(p)
 	if err != nil {
@@ -264,11 +304,8 @@ func (c *grpcClient) EgressPolicy(ctx context.Context, ref Ref) ([]Rule, bool, e
 	return rules, true, nil
 }
 
-// PutEgressPolicy reads the actor before and after its write, and the write is the named actor's
-// when the actor has ref.UID at both reads. The fork's policy requests name the actor by atespace
-// and name alone, with no guard on its UID, so the caller must make sure that no other actor ever
-// takes the name, as the Client contract says. If one took it between the two reads, the write
-// could reach that actor, and PutEgressPolicy would then return ErrChanged.
+// PutEgressPolicy writes the policy of the actor that holds ref's name, and reads no actor: the
+// Client contract says why that actor is ref's.
 func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error {
 	if err := needUID("PutEgressPolicy", ref); err != nil {
 		return err
@@ -276,9 +313,6 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 	policy, err := toPolicy(ref.Atespace, rules)
 	if err != nil {
 		return fmt.Errorf("the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
-	}
-	if _, err := c.GetActor(ctx, ref); err != nil {
-		return err
 	}
 	write := ctx
 	if holdsTCP(rules) {
@@ -293,14 +327,10 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 			_, err = c.control.UpdateActorEgressPolicy(write, &ateapi.UpdateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
 		}
 	}
-	_, actorErr := c.GetActor(ctx, ref)
-	switch {
-	case errors.Is(actorErr, ErrGone) || errors.Is(actorErr, ErrChanged):
-		return actorErr
-	case err != nil:
-		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
+	if err != nil {
+		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, answer(err))
 	}
-	return actorErr
+	return nil
 }
 
 func holdsTCP(rules []Rule) bool {
@@ -333,6 +363,7 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 		Template:      t.GetName(),
 		State:         State(st.GetState()),
 		ActivationUID: st.GetWorkerAssignment().GetActorActivationUid(),
+		WorkerPool:    st.GetWorkerAssignment().GetWorkerPool(),
 	}
 	for _, v := range st.GetExternalVolumes() {
 		if name := v.GetExternalVolume().GetName(); name != "" {

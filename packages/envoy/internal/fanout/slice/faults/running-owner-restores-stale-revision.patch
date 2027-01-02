@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -516,7 +516,6 @@
+@@ -517,7 +517,6 @@
  		c.stop(fmt.Errorf("%w: slice %d, revision %d", ErrRowContradicts, c.cfg.Slice, stands.revision))
  		return
  	}

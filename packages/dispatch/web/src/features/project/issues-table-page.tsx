@@ -1,4 +1,4 @@
-import type { Table } from "@tanstack/react-table";
+import type { Column, Table } from "@tanstack/react-table";
 import {
   type ReactNode,
   type RefObject,
@@ -8,16 +8,13 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { Chip } from "../../components/Chip";
 import { ColumnsMenu } from "../../components/ColumnsMenu";
-import {
-  columnFilterChip,
-  columnFilterPicks,
-  type FilterChip,
-} from "../../components/filter-chips";
+import type { RemoveField } from "../../components/field-menu";
+import { columnFilterPicks } from "../../components/filter-chips";
 import { ControlRow } from "../../components/list/ControlRow";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
+import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
@@ -26,8 +23,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
-import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
+import { flagField, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { AllInContext } from "./issues-table-columns";
 import {
@@ -227,7 +223,7 @@ export function IssueTableStatusWaiting({
   );
 }
 
-type ToolbarPanel = "flags" | "view";
+type ToolbarPanel = "filter" | "view";
 
 export function IssueTableToolbar({
   address,
@@ -236,7 +232,7 @@ export function IssueTableToolbar({
   unclaimedUnchecked,
 }: {
   address: IssuesAddress;
-  selection?: FilterChip;
+  selection?: RemoveField;
   table: Table<Item>;
   unclaimedUnchecked: "refilling" | "unreachable" | undefined;
 }): ReactNode {
@@ -255,43 +251,54 @@ export function IssueTableToolbar({
     const next = on ? [...rest, UNCLAIMED_FACET] : rest;
     claim?.setFilterValue(next.length === 0 ? undefined : next);
   };
-  const flagged = [
-    { label: "Needs you", on: flags.needsYou, remove: () => flags.setNeedsYou(false) },
-    { label: "Unread", on: flags.unread, remove: () => flags.setUnread(false) },
-    { label: "Unclaimed", on: unclaimed, remove: () => setUnclaimed(false) },
-  ].filter(({ on }) => on);
-  const columned = table.getAllLeafColumns().flatMap((column) => {
+  const columnRow = (
+    column: Column<Item, unknown>,
+    picks: readonly string[],
+    remove = () => column.setFilterValue(undefined)
+  ): RemoveField => {
+    const header = String(column.columnDef.header);
+    const show = column.columnDef.meta?.show ?? ((value: string) => value);
+    const words = picks.map(show).join(", ");
+    return {
+      id: `column:${column.id}`,
+      kind: "remove",
+      label: header,
+      name: `Remove ${header}: ${words} filter`,
+      onRemove: remove,
+      value: words,
+    };
+  };
+  const columned = table.getAllLeafColumns().flatMap((column): RemoveField[] => {
     const picks = columnFilterPicks(column.getFilterValue());
     if (column.id === "status") {
       return picks.length === 0 || isDefaultStatus(picks)
         ? []
-        : [
-            columnFilterChip(column, picks, () =>
-              column.setFilterValue(defaultView.filters[0]?.value)
-            ),
-          ];
+        : [columnRow(column, picks, () => column.setFilterValue(defaultView.filters[0]?.value))];
     }
     if (column.id === "claim") {
       const named = picks.filter((value) => value !== UNCLAIMED_FACET);
       return named.length === 0
         ? []
         : [
-            columnFilterChip(column, named, () =>
+            columnRow(column, named, () =>
               column.setFilterValue(unclaimed ? [UNCLAIMED_FACET] : undefined)
             ),
           ];
     }
     if (column.id === "labels") {
       return picks.map((value) => ({
-        key: `label:${value}`,
-        label: `Label: ${value}`,
-        remove: () => {
+        id: `label:${value}`,
+        kind: "remove",
+        label: "Label",
+        name: `Remove Label: ${value} filter`,
+        onRemove: () => {
           const kept = picks.filter((one) => one !== value);
           column.setFilterValue(kept.length === 0 ? undefined : kept);
         },
+        value,
       }));
     }
-    return picks.length === 0 ? [] : [columnFilterChip(column, picks)];
+    return picks.length === 0 ? [] : [columnRow(column, picks)];
   });
   const ownFilters = address.view === "done" ? [] : defaultView.filters;
   const narrowed =
@@ -300,11 +307,6 @@ export function IssueTableToolbar({
     search !== "" ||
     flags.needsYou ||
     flags.unread;
-  const chips: FilterChip[] = [
-    ...(selection === undefined ? [] : [selection]),
-    ...flagged,
-    ...columned,
-  ];
   const clearFilters = () =>
     update((current) => {
       const grammar = issuesGrammar(address);
@@ -320,11 +322,11 @@ export function IssueTableToolbar({
   return (
     <>
       <ControlRow
-        chips={chips}
         clear={narrowed ? clearFilters : undefined}
         columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
+          layout: "fields",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
           open: openPanel === "view",
           sections: [
@@ -355,21 +357,20 @@ export function IssueTableToolbar({
           placeholder: "Search issues",
           value: search,
         }}
-        size="toolbar"
-        trigger={{
-          children: () => (
-            <>
-              <IssueFlagChips size="compact" />
-              <Chip onClick={() => setUnclaimed(!unclaimed)} selected={unclaimed} size="compact">
-                Unclaimed
-              </Chip>
-            </>
-          ),
-          count: flagged.length + columned.length,
-          onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
-          open: openPanel === "flags",
-          stacked: true,
+        filter={{
+          count:
+            Number(flags.needsYou) + Number(flags.unread) + Number(unclaimed) + columned.length,
+          fields: () => [
+            ...(selection === undefined ? [] : [selection]),
+            ...columned,
+            flagField("needs-you", "Needs you", flags.needsYou, flags.setNeedsYou),
+            flagField("unread", "Unread", flags.unread, flags.setUnread),
+            flagField("unclaimed", "Unclaimed", unclaimed, setUnclaimed),
+          ],
+          onOpenChange: (open) => setOpenPanel(open ? "filter" : undefined),
+          open: openPanel === "filter",
         }}
+        size="toolbar"
       />
       <UnclaimedUnchecked reason={unclaimedUnchecked} />
     </>

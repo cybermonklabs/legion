@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { ApprovalGateLine, ArtifactWithTrees, IssueDetails } from "../../api/types";
+import type { ApprovalGateLine, ArtifactWithTrees, IssueDetails } from "@legion/contracts";
 import { issue as fixture, specArtifact } from "../margin/margin-fixture";
 import { gatedStepEntries } from "./gated-steps";
 

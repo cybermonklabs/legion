@@ -58,6 +58,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
@@ -67,7 +68,7 @@ import (
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {
-	return value == "aside" || value == "btw" || value == "steer"
+	return native.IsDeliveryMode(value)
 }
 
 // DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
@@ -97,11 +98,12 @@ const (
 )
 
 // The values of SendResponse.State. SendConnected: the session's relay subscriber answered the
-// listener's probe or kept silent. SendStopped: no subscriber holds the session, or the listener
-// knows it only by its record, so the message waits for the session's own consumer. SendNoReceiver:
-// the probe passed, but the session advertises no delivery mode and the payload names none; that
-// answer names no recipient_state. SendStopped is also the state a registry read that includes
-// stopped sessions (?include=stopped) gives a session it knows only by its record.
+// listener's probe or, where the listener holds the session's entry, kept silent. SendStopped: the
+// listener knows the session only by its record and nothing answered the probe, so the message
+// waits for the session's own consumer. SendNoReceiver: the probe passed, but the session
+// advertises no delivery mode and the payload names none; that answer names no recipient_state.
+// SendStopped is also the state a registry read that includes stopped sessions (?include=stopped)
+// gives a session that it knows only by its record and that does not answer the probe.
 const (
 	SendConnected  = "connected"
 	SendStopped    = "stopped"

@@ -75,7 +75,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v1/issues/{key}/results":    answerLive,
 	"GET /api/v1/search":                  answerListed,
 	"GET /api/v1/search/results":          answerListed,
-	"GET /api/v1/projects/{key}/related":  answerListed,
 	"POST /api/v1/projects/{key}/related": answerListed,
 
 	"POST /api/v1/asks/{id}/answer":                 answer410,

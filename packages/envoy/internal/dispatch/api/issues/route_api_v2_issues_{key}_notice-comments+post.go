@@ -13,7 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: routing.Caller{Kind: routing.CallerNoticeDaemon}, Versions: routing.OnlyV2, TargetsPathIssue: true,
-		Sight: routing.SightPath,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/issues/{key}/notices"},
+		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. " +
 			"Only a credential proving legion-daemon:<PROJECT> for the issue's project may call it, with that exact actor; legion-status is not required. " +
 			"body ends with \\n\\n<!-- legion-outbox:N --> for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. " +
@@ -23,10 +24,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch adds only required party-address backslashes and the fixed bounded artifact-refusal sentence before the marker, without reapplying ordinary source bounds to that generated growth. " +
 			"A delivering party or decision in final source is 500 NOTICE_RENDER_FAILED and writes nothing; a caller that is no proven daemon is 403 NOTICE_DAEMON_REQUIRED, whatever issue the path names, but a limited token is refused before that with its own code, such as 403 READ_ONLY_TOKEN; another project's daemon, a missing issue and an issue that the caller does not see are 403 PROJECT_SCOPE; and a wrong supplied actor is 403 ACTOR_SESSION_MISMATCH. " +
 			"Returns 201 with the ordinary comment response and keyed comment recovery under the original row key. A receiver without this route leaves the sender's row pending; no ordinary-route fallback is permitted.",
-		Handler: (&Server{Server: s}).createNoticeCommentV2, Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createNoticeCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
 		NoCommand: "program-only:daemon notices",
 		Refusals: conversationkit.UnanchoredCommentRefusals(
 			apicode.Refusal{Condition: apicode.BodyTooLarge, Code: apicode.RequestTooLarge},

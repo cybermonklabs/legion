@@ -296,6 +296,40 @@ func typesInPage(t *testing.T, page *apitest.SyncedPeer, after, typed string) {
 	})
 }
 
+func (s *editServer) holdsTyping(t *testing.T, document editedDocument, page *apitest.SyncedPeer, after, typed string) {
+	t.Helper()
+	if err := s.documents.HoldRoomPersistence(document.id, time.Hour); err != nil {
+		t.Fatalf("hold the page's typing back from the store: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = s.documents.ReleaseRoomPersistenceHold(document.id) })
+	typesInPage(t, page, after, " "+typed)
+	s.awaitRoomText(t, document, typed)
+}
+
+func (s *editServer) storesTyping(t *testing.T, document editedDocument) {
+	t.Helper()
+	if err := s.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
+		t.Fatalf("let the store take the page's typing: %v", err)
+	}
+}
+
+func (s *editServer) losesTyping(t *testing.T, document editedDocument) {
+	t.Helper()
+	failed := apitest.DispatchRequest(t, s.handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+		map[string]any{"fail_next_append": document.id}, "alice")
+	if failed.Code != http.StatusNoContent {
+		t.Fatalf("let the store of the page's typing fail: status=%d body=%s", failed.Code, failed.Body.String())
+	}
+	s.storesTyping(t, document)
+	testwait.Until(t, "the failed room to close", func() (string, bool) {
+		_, open := s.documents.ResidentRoomHead(document.id)
+		return document.id, !open
+	})
+	if err := s.documents.IdleForTest(testwait.GiveUpContext(t)); err != nil {
+		t.Fatalf("await the end of the failed room's close: %v", err)
+	}
+}
+
 func (s *editServer) awaitRoomText(t *testing.T, document editedDocument, want string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the server's room to hold %q (the room's text)", want), func() (string, bool) {
@@ -510,6 +544,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		name      string
 		meanwhile func(t *testing.T, b between)
 		copies    int64
+		asks      bool
 		authors   map[string][]string
 	}{
 		{
@@ -551,9 +586,11 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				closes(t, b)
 				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
 				testcleanup.Add(t, func() { again.CloseAndWait(t) })
+				typesInPage(t, again, "The second place.", " "+typed)
+				b.rig.awaitRoomText(t, b.document, typed)
 			},
-			copies:  1,
-			authors: map[string][]string{changed: {agent}},
+			asks:    true,
+			authors: map[string][]string{changed: {agent, person}, typed: {agent, person}},
 		},
 		{
 			name:      "a rebuild",
@@ -579,8 +616,9 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
 			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
 			testcleanup.Add(t, func() { page.CloseAndWait(t) })
-			var copies atomic.Int64
+			var copies, difference atomic.Int64
 			testcleanup.Add(t, func() { rig.documents.OnForkPointPositionForTest(nil) })
+			rig.documents.OnDifferenceTakenForTest(func(_ string, bytes int) { difference.Add(int64(bytes)) })
 
 			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
 				test.meanwhile(t, between{rig: rig, document: document, page: page, signals: signals, rebuilds: rebuilds})
@@ -595,6 +633,9 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			}
 			if made := copies.Load(); made != test.copies {
 				t.Errorf("the edit copied the open document %d times under its lock, want %d", made, test.copies)
+			}
+			if asked, whole := difference.Load(), int64(len(rig.stored(t, document))); asked > 0 != test.asks || 2*asked > whole {
+				t.Errorf("the edit took %d bytes of a stored document of %d as what its copy lacked; want some: %t, and less than half", asked, whole, test.asks)
 			}
 			var texts []string
 			versions := rig.versions(t, document)
@@ -626,12 +667,6 @@ func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
 			t.Fatalf("close the page's room: %v", err)
 		}
 	}
-	storesTyping := func(t *testing.T, document editedDocument) {
-		t.Helper()
-		if err := rig.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
-			t.Fatalf("let the store take the page's typing: %v", err)
-		}
-	}
 	for _, test := range []struct {
 		name      string
 		types     bool
@@ -645,7 +680,7 @@ func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
 			name:  "typing that was stored after the copy",
 			types: true,
 			meanwhile: func(t *testing.T, document editedDocument, page *apitest.SyncedPeer) {
-				storesTyping(t, document)
+				rig.storesTyping(t, document)
 				closes(t, document, page)
 			},
 			keeps: true,
@@ -655,19 +690,7 @@ func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
 			name:  "typing that was never stored",
 			types: true,
 			meanwhile: func(t *testing.T, document editedDocument, _ *apitest.SyncedPeer) {
-				failed := apitest.DispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
-					map[string]any{"fail_next_append": document.id}, "alice")
-				if failed.Code != http.StatusNoContent {
-					t.Fatalf("let the store of the page's typing fail: status=%d body=%s", failed.Code, failed.Body.String())
-				}
-				storesTyping(t, document)
-				testwait.Until(t, "the failed room to close", func() (string, bool) {
-					_, open := rig.documents.ResidentRoomHead(document.id)
-					return document.id, !open
-				})
-				if err := rig.documents.IdleForTest(testwait.GiveUpContext(t)); err != nil {
-					t.Fatalf("await the end of the failed room's close: %v", err)
-				}
+				rig.losesTyping(t, document)
 			},
 			gone: []string{typed},
 		},
@@ -695,12 +718,7 @@ func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.types {
-				if err := rig.documents.HoldRoomPersistence(document.id, time.Hour); err != nil {
-					t.Fatalf("hold the page's typing back from the store: %v", err)
-				}
-				testcleanup.Add(t, func() { _ = rig.documents.ReleaseRoomPersistenceHold(document.id) })
-				typesInPage(t, page, "The second place.", " "+typed)
-				rig.awaitRoomText(t, document, typed)
+				rig.holdsTyping(t, document, page, "The second place.", typed)
 			}
 
 			answer := rig.answerAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {

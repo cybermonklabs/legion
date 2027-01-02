@@ -172,7 +172,7 @@ func needsNoRecord(sql string) bool {
 type disagreementsError int
 
 func (n disagreementsError) Error() string {
-	return fmt.Sprintf("store.ClassOf and libpg_query disagree on %d SQL texts", int(n))
+	return fmt.Sprintf("sqlclass and libpg_query disagree on %d SQL texts", int(n))
 }
 
 func label(texts []string, path string, stdout, stderr io.Writer) error {
@@ -183,7 +183,7 @@ func label(texts []string, path string, stdout, stderr io.Writer) error {
 		class := classOf(text)
 		if parsed, err := sqlparse.ClassOf(text, store.MigrationFunctionClass); class != parsed {
 			disagreements++
-			fmt.Fprintf(stdout, "store.ClassOf=%s libpg_query=%s (%v): %q\n", class, parsed, err, text)
+			fmt.Fprintf(stdout, "sqlclass=%s libpg_query=%s (%v): %q\n", class, parsed, err, text)
 			continue
 		}
 		if needsNoRecord(text) {

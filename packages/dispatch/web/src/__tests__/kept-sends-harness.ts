@@ -1,12 +1,12 @@
 import type { WriteMethod } from "../api/client";
 import type { KeptFiles } from "../features/writes/kept-files";
+import { plainWrite } from "../features/writes/write-kind";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptState,
   resetWriteStorage,
   WriteStorage,
 } from "../features/writes/write-storage";
-import { plainWrite } from "../features/writes/write-store";
 
 export interface MemoryFiles extends KeptFiles {
   readonly rows: Map<string, File>;

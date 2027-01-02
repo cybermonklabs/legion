@@ -77,6 +77,35 @@ func TestCodexImplementerConfigOnBothRuntimes(t *testing.T) {
 	}
 }
 
+// A Codex implementer on the actors runtime names its Responses gateway in the actors block's env,
+// which every role's start reads, as a pod names it in the pod's env; the gateway takes each actor's
+// model token, so its base URL is https. A block that names no gateway, an http gateway or a model
+// Codex cannot run is refused at load.
+func TestCodexImplementerConfigOnTheActorsRuntime(t *testing.T) {
+	t.Parallel()
+	const selected = "worker_backends: {implementer: codex}\n"
+	const route = "      LEGION_MODEL_ROUTE: gateway\n"
+	gateway := func(base, model string) string {
+		return actorsFile(t, route, route+"      LEGION_CODEX_BASE_URL: "+base+"\n      LEGION_CODEX_MODEL: "+model+"\n") + selected
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, gateway("https://models.example/v1", "codex-example")), noEnv)
+	if err != nil {
+		t.Fatalf("a Codex implementer whose actors block names an https gateway: %v", err)
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+		t.Fatalf("runtime = %s, backends = %v; want actors with a Codex implementer", cfg.Runtime.Name, cfg.WorkerBackends)
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"no gateway", actorsFile(t, "", "") + selected, runtime.CodexURLVariable},
+		{"an http gateway", gateway("http://models.example/v1", "codex-example"), "https"},
+		{"a model Codex cannot run", gateway("https://models.example/v1", "anthropic/example"), runtime.CodexModelVariable},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: load = %v, want a refusal naming %s", tc.name, err, tc.want)
+		}
+	}
+}
+
 var brokeredCodexKubernetes = strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn),
 	"envoy_token_file: /var/run/legion/ENVOY_TOKEN\n", "", 1) + exchangeAudienceBlock
 
@@ -395,17 +424,21 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		name, line, want string
 	}{
 		{"a list", "worker_backends: [implementer]",
-			"worker_backends must be a mapping of an issue role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
+			"worker_backends must be a mapping of a Legion role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
-		{"the controller", "worker_backends: {controller: omp}",
-			`worker_backends names "controller", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
+		{"the controller on claude", "worker_backends: {controller: claude}",
+			"worker_backends.controller is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"the sub-owner", "worker_backends: {sub-owner: omp}",
-			`worker_backends names "sub-owner", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`},
+			`worker_backends names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"an unknown role on claude", "worker_backends: {coder: claude}",
 			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
-				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
+				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
+				"The architect and the controller run on it where acp_roles names them"},
 		{"an unknown backend", "worker_backends: {implementer: unknown}",
 			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",

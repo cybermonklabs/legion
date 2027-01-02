@@ -31,7 +31,7 @@ func TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList(t *testing.T) {
 	t.Parallel()
 	const owner, limit = "alice", 50
 	w := newFilteredWorld(t)
-	w.served.MeaningVectorExactWindows = filteredAddedRows
+	w.served.Hooks.MeaningVectorExactWindows = filteredAddedRows
 	read := func(one bool, login, more string) (places []string) {
 		t.Helper()
 		w.served.Deps.SearchOneKeywordList = one

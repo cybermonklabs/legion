@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -23,7 +23,7 @@ const savedRequestBytes = 16 << 20
 // under stateRoot (RoleStateHomeRoot in an actor): each `<slot>/agent/saved/<key>.json`, where the
 // agent run of that slot saves its requests, that decodes as a launcherwire.SavedReport and has no
 // answer beside it. An answer is a `<key>.answer.json` that the agent run's sender can read and
-// decode as a launcherwire.SavedAnswer (agentrun's savedAnswer): the sender sends the report again
+// that agentrun.DecodeSavedAnswer takes, as the sender does: the sender sends the report again
 // while it cannot, so a report whose answer file is damaged, unreadable or no regular file is
 // named in unread, not left out. A request file that cannot be read or decoded, or that is no
 // regular file, is named in unread, as a path under stateRoot, since it may be a hold; so is a slot
@@ -108,8 +108,8 @@ func readRootDir(root *os.Root, name string) ([]fs.DirEntry, error) {
 }
 
 // readSavedAnswer reads the answer file name of root as the agent run's sender does: answered when
-// it is a regular file that decodes as a launcherwire.SavedAnswer, not answered when it does not
-// exist, and read false when it exists and the sender could not take it.
+// it is a regular file that agentrun.DecodeSavedAnswer takes, not answered when it does not exist,
+// and read false when it exists and the sender could not take it.
 func readSavedAnswer(root *os.Root, name string) (answered, read bool) {
 	info, err := root.Lstat(name)
 	switch {
@@ -130,8 +130,7 @@ func readSavedAnswer(root *os.Root, name string) (answered, read bool) {
 	if err != nil || len(data) > savedRequestBytes {
 		return false, false
 	}
-	var answer launcherwire.SavedAnswer
-	if err := json.Unmarshal(data, &answer); err != nil {
+	if _, err := agentrun.DecodeSavedAnswer(data); err != nil {
 		return false, false
 	}
 	return true, true

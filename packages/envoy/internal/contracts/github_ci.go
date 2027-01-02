@@ -237,8 +237,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject. subject has the repository's current name, since no receipt is stored
-// under a former one. A subject that is no copy's has none.
+// reference is on subject. subject has the name that the reference gives its repository, since no
+// receipt is stored under another one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {

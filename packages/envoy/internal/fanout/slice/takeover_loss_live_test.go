@@ -15,7 +15,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -142,6 +144,73 @@ func TestANewOwnerComparesEachNumberThatItsStoresName(t *testing.T) {
 				t.Errorf("the new owner read %d messages that nothing names between message %d and the place", n, below)
 			}
 		})
+	}
+}
+
+func (r *rig) recorded(seq uint64, change func(*route.ListEntry)) {
+	r.keeping.Lock()
+	defer r.keeping.Unlock()
+	for i := range r.stored {
+		if r.stored[i].Entry.Seq == seq {
+			change(&r.stored[i].Entry)
+		}
+	}
+}
+
+func TestAListGoesByItsWriteAndNotByTheTimeOfItsRecord(t *testing.T) {
+	r := newRig(t)
+	r.servedOnce(1)
+	session := r.name(1)
+	takes := func(what string) (Start, native.FanoutSign) {
+		t.Helper()
+		taken := r.takingBy(Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, r.takeover(what))
+		if note, _ := r.notedBefore(r.goesOn(taken)); note.Seq != 0 {
+			return Start{}, note
+		}
+		return testwait.Receive(t, what, taken), native.FanoutSign{}
+	}
+	serves := func(what string) {
+		t.Helper()
+		start, note := takes(what)
+		if note.Seq != 0 {
+			t.Fatalf("%s: every slice stops at the note %+v, and the log lost nothing", what, note)
+		}
+		run := r.runner(start, nil)
+		run.begin()
+		seq := r.mail(session, what)
+		r.passed(seq)
+		r.untilCopied(session, seq)
+		run.stop()
+	}
+	list := r.list(session)
+	early := r.storedAt(bus.Stream, list).Add(-5 * time.Millisecond).UnixNano()
+	r.recorded(list, func(e *route.ListEntry) { e.StoredAt = early })
+	before := r.place()
+	serves("a list that was stored while nobody owned the slice")
+	row, _ := r.row(session)
+	row.List.StoredAt = early
+	r.store(session, row)
+	r.forget(r.placeKey())
+	serves("a row with such a time where the place is lost")
+	r.putPlace(before)
+	r.standsBehind(session, native.FanoutBehind{
+		LogID: r.logID, LogSeq: list, LogAt: early, List: r.entriesNow()[1].Raw, ListLogSeq: list, ListLogID: r.logID, ListWriteID: writeID(1),
+		ListCountFrom: list, Change: 1, Reason: native.FanoutBehindCopiesInLine,
+	})
+	if _, note := takes("a mark at the list's own number with such a time"); note.Seq != 0 {
+		t.Errorf("a mark at the list's own number with such a time leaves the note %+v", note)
+	}
+	r.keeping.Lock()
+	lists := r.stored
+	r.stored = lists[:1]
+	r.keeping.Unlock()
+	if _, note := takes("a row whose list the records lack"); note.Seq != 0 {
+		t.Errorf("a row whose list the records lack leaves the note %+v", note)
+	}
+	r.stored = lists
+	r.recorded(list, func(e *route.ListEntry) { e.WriteID = writeID(9) })
+	if _, note := takes("a record whose number another message has"); note.Seq != list || note.WriteID != writeID(9) {
+		t.Errorf("a record whose number another message has leaves the note %+v, want message %d and write %s", note, list, writeID(9))
 	}
 }
 

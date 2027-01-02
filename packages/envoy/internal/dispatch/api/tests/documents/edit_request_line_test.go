@@ -348,6 +348,11 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	documents.OnForkPointPositionForTest(func(string) { requests.Advance(copied) })
 	documents.OnRowsBehindReadForTest(func(string) { requests.Advance(missingRows) })
 	documents.OnColdForkDecodedForTest(func(string) { requests.Advance(copied) })
+	documents.OnReadPointDrainForTest(func(room string) {
+		if room == "" {
+			t.Error("an edit read the position of an open document without the document's name")
+		}
+	})
 	config := database.Pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer,
 		statementStart{holds: "left join doc_updates stored", then: func() { requests.Advance(missingRows) }},
@@ -396,13 +401,13 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  noOperations,
 		},
 		{
-			name: "a row deleted with a precondition from an open document that lacks a stored update, which the copy made before the lock takes", project: "LACKS", open: true, behind: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "20"},
+			name: "a row deleted with a precondition from an open document that lacks a stored update, which it takes before the lock", project: "LACKS", open: true, behind: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "0", "edit_load_ms": "0"},
 			ops:  deleteRow(1),
 		},
 		{
 			name: "a page opens during the load before the lock, so the edit changes the open document", project: "FIRST", conditional: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "30", "edit_load_ms": "200"},
+			want: map[string]string{"edit_lock_held_ms": "0", "edit_load_ms": "200"},
 			ops:  deleteRow(1),
 		},
 		{
@@ -412,17 +417,17 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		},
 		{
 			name: "a history that is replaced between the load and the lock, so the document is loaded again under it", project: "AGAIN", replaced: true,
-			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420"},
+			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420", "edit_again_under_lock": "replaced_history"},
 			ops:  changeSecond,
 		},
 		{
 			name: "a page opens while the document is loaded again under the lock", project: "COPY", replaced: true, opensDuringLoad: true,
-			want: map[string]string{"edit_lock_held_ms": "250", "edit_load_ms": "450"},
+			want: map[string]string{"edit_lock_held_ms": "220", "edit_load_ms": "420", "edit_again_under_lock": "replaced_history"},
 			ops:  changeSecond,
 		},
 		{
-			name: "a history that no edit can own as it is stored, so it is loaded again and decoded under the lock", project: "FOLD", folds: true,
-			want: map[string]string{"edit_lock_held_ms": "230", "edit_load_ms": "430"},
+			name: "a history that no edit can own as it is stored, so it is loaded again and folded before the lock", project: "FOLD", folds: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "420"},
 			ops:  changeSecond,
 		},
 		{

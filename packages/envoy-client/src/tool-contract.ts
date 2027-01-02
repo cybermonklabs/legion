@@ -67,7 +67,7 @@ export const PUBLISHED_DELIVERY =
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
   "and `notifications.legion.<project>.input.v1.`. " +
   "It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
-  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
+  "It refuses a topic in which a part between two dots is empty or holds `*`, `>`, white space or a control character. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
@@ -85,7 +85,7 @@ const TOPIC_GUIDE =
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
   "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
-  "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
+  "- GitHub: in owner, repository, branch, tag and workflow file names, write `_` for each dot, `*`, `>`, white space and control character. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
   "The base topic carries lifecycle events, such as `opened`, `synchronize`, `closed` and `dequeued`. " +
@@ -115,8 +115,9 @@ const TOPIC_GUIDE =
   "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
-  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
-  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state.\n" +
+  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded`, `step.recorded`, and `milestone.recorded`. " +
+  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state " +
+  "and `GET /api/v2/issues/<KEY>?include=milestones` for milestones.\n" +
   "- Other topics: `slack.<team>.<channel>.message|mention`, " +
   "`slack.<team>.<channel>.thread.<ts>.message|mention`, `ghostwispr.<session>.<kind>`, " +
   "`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +

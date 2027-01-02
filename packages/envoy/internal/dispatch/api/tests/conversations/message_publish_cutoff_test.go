@@ -403,7 +403,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 			committing := make(chan uint32, 1)
 			commitOn, letFirstCommit := apitest.HeldUntilReleased(t)
 			firstSettled := relay(rig.served, model.Fence{Hold: func(_ context.Context, tx pgx.Tx) error {
-				committing <- store.BackendPID(tx)
+				committing <- store.ConnForTest(tx).PgConn().PID()
 				<-commitOn
 				return nil
 			}})

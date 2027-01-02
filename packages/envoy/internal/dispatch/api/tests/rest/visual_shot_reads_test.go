@@ -181,7 +181,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
 		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
-		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
@@ -197,7 +196,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
-		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
@@ -457,6 +455,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	for _, route := range listed.Auth {
 		read, held := authReads[route]
 		if !held {
+			t.Errorf("GET %s is listed in %s but has no reader in shotAuthReads", route, visualShotReadsFile)
 			continue
 		}
 		statements.Watch()
@@ -481,6 +480,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	for _, pattern := range listed.Reads {
 		target, held := paths[pattern]
 		if !held {
+			t.Errorf("GET %s is listed in %s but has no concrete path in shotReadPaths", pattern, visualShotReadsFile)
 			continue
 		}
 		response, ran := shotRead(t, handler, served, statements, cookie, target)

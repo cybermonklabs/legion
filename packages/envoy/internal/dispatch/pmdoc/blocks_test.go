@@ -186,7 +186,7 @@ func TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc := parseFixture(t, fixture)
-			r, err := FindQuote(doc, test.quote, nil, nil)
+			r, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +222,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			sequentialBlockIDs(t)
 			doc := parseFixture(t, test.markdown)
-			r, err := FindQuote(doc, "Parent", nil, nil)
+			r, err := FindQuote(doc, "Parent", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +243,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 func TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "- Parent\n\n  Extra paragraph.\n\n- Sibling\n")
-	r, err := FindQuote(doc, "Parent", nil, nil)
+	r, err := FindQuote(doc, "Parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 	sequentialBlockIDs(t)
 	const ask = ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n:::\n"
 	doc := parseFixture(t, ask+"\n# Context\n\nThe context ends with no drift.\n\n## Next\n")
-	anchor, err := FindQuote(doc, "no drift.", nil, nil)
+	anchor, err := FindQuote(doc, "no drift.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n\nAfter.\n")
-	inside, err := FindQuote(doc, "transport", nil, nil)
+	inside, err := FindQuote(doc, "transport", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestMoveBlockRejectsAnAnchorInsideTheMovedBlock(t *testing.T) {
 func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "- item\n\nAfter.\n")
-	anchor, err := FindQuote(doc, "After.", nil, nil)
+	anchor, err := FindQuote(doc, "After.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,11 +627,11 @@ func TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut(t *testing.T) {
 				})
 				return false
 			})
-			start, err := FindQuote(doc, test.from, nil, nil)
+			start, err := FindQuote(doc, test.from, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			end, err := FindQuote(doc, test.to, nil, nil)
+			end, err := FindQuote(doc, test.to, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -670,11 +670,11 @@ func TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback(t *te
 	left, right := doc.Children[0].Children[0].Children[0].Children[0], doc.Children[1]
 	left.Attrs.carried = carriedAttrs{"alignment": "left"}
 	right.Attrs.carried = carriedAttrs{"alignment": "right"}
-	start, err := FindQuote(doc, "H1", nil, nil)
+	start, err := FindQuote(doc, "H1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := FindQuote(doc, "End", nil, nil)
+	end, err := FindQuote(doc, "End", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,11 +713,11 @@ func TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole(t *testing.T) {
 		paragraph("Intro QQ"),
 		{Type: "blockquote", Children: []*Node{paragraph("ZZx"), table}},
 	}}
-	start, err := FindQuote(doc, "QQ", nil, nil)
+	start, err := FindQuote(doc, "QQ", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := FindQuote(doc, "ZZ", nil, nil)
+	end, err := FindQuote(doc, "ZZ", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,8 +4,7 @@
  */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
@@ -60,7 +59,7 @@ import {
   seedBulkReplyThreads,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -89,7 +88,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -354,7 +353,7 @@ test("Rebuild this document keeps keyboard focus while rebuilding", async ({ pag
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 
@@ -1288,8 +1287,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   };
   await page.route(url, refuse);
   await page.goto(`/issues/${issue.key}`);
-  await openIssueDetails(page);
-  await button(page, /^Referenced by/).press("Enter");
+  await button(issueFootReferences(page), /^Referenced by/).press("Enter");
   await expect(
     page.getByText("Referenced by unavailable."),
     "Referenced by Retry: initial read failed"

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -64,8 +65,8 @@ type Options struct {
 	Start actorstart.Input
 	// StopGrace is config worker_stop_timeout_seconds: each start's and each stop's grace.
 	StopGrace time.Duration
-	// IssueRoles are the slots of each issue actor, which its first adoption names: claim.Roles
-	// when empty. An actor's launcher serves the slots of its first adoption for its whole life.
+	// IssueRoles are the slots every issue actor serves: claim.Roles when empty. Its launcher also
+	// serves each slot a later adoption adds (actorSlots), for the actor's whole life.
 	IssueRoles []claim.Role
 	// AgentRuns records the agent runs of each start; nil for none.
 	AgentRuns launcherconn.AgentRuns
@@ -84,15 +85,41 @@ type Options struct {
 	// Nil refuses each rescue.
 	Rescue *Rescue
 	// ProvisionBound overrides provisionBound, for tests.
-	ProvisionBound time.Duration
-	Log            *slog.Logger
-	Now            func() time.Time
-	Workloads      kubernetes.Interface
+	ProvisionBound    time.Duration
+	Tokens            ProvisionTokens
+	LeakCheck         LeakCheckReader
+	GitHub            GitHubCredentials
+	RepositoryRenames ghrepo.Renames
+	PlanAgents        func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	HeldSlots         func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	TaskBranches      func(ctx context.Context, issue string) ([]string, error)
+	ClaimProcess      func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
+	RoleApps          appauth.RoleApps
+	Log               *slog.Logger
+	Now               func() time.Time
+	Workloads         kubernetes.Interface
+}
+
+// StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
+// and the repository its place was built from. The runtime reads it for a running role it started
+// nothing in, as after the daemon's restart, to refresh that role's GitHub files.
+type StoredProcess struct {
+	Locator    runtime.Locator
+	Role       claim.Role
+	Repository ghrepo.Repository
+}
+
+// ProvisionTokens mints the token an issue actor's workspace provision clones and fetches its
+// repository with: the project's scoped GitHub identity, as a pod's provisioning Secret holds it.
+// The adoption carries it to the actor's launcher; a runtime with none refuses an issue's spawn.
+type ProvisionTokens interface {
+	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
 }
 
 // Runtime runs each issue's roles, and its project's controller, in Agent Substrate actors. See the
 // package documentation.
 type Runtime struct {
+	launcherconn.Agents
 	project, projectToken, atespace string
 
 	substrate substrate.Client
@@ -111,6 +138,16 @@ type Runtime struct {
 	probeInterval  time.Duration
 	rescue         *Rescue
 	provisionBound time.Duration
+	tokens         ProvisionTokens
+	leakCheck      LeakCheckReader
+	github         GitHubCredentials
+	renames        ghrepo.Renames
+	planAgents     func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	heldSlots      func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
+	taskBranches   func(ctx context.Context, issue string) ([]string, error)
+	claimProcess   func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
+	roleApps       appauth.RoleApps
+	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
 
@@ -118,11 +155,15 @@ type Runtime struct {
 	links     *launcherconn.Links
 
 	keys sync.Map // owner key -> *sync.Mutex: one spawn, stop of an actor or cleanup at a time
+	// activations holds, by actor UID, a chan struct{} of one slot: one resume at a time sent again for the
+	// activation of an actor whose record holds none (activationFor).
+	activations sync.Map
 
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator
 	repos    map[string]ghrepo.Repository
 	sessions map[claim.Token]launchedSession
+	gitHub   map[gitHubSlot]slotGitHub
 	orphans  map[claim.Token]time.Time // when ReconcileOrphans first saw each unknown claim's generation run
 	known    map[string]Owner          // live owner records this runtime read, by key, for the reads with no context
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
@@ -168,9 +209,12 @@ func New(opts Options) (*Runtime, error) {
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
-		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
-		links: launcherconn.NewLinks(),
+		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
+		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,
+		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
+		gitHub:  map[gitHubSlot]slotGitHub{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
 	if opts.Workloads != nil {
@@ -194,6 +238,7 @@ func New(opts Options) (*Runtime, error) {
 		r.now = time.Now
 	}
 	r.launchers = launcherconn.New(opts.AgentRuns, r.podReport, r.log)
+	r.Agents = r.launchers.Agents()
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
 	return r, nil
@@ -217,15 +262,17 @@ func (r *Runtime) lock(key string) func() {
 	return mu.Unlock
 }
 
-func (r *Runtime) alert(ctx context.Context, kind, issue, key, text string) {
+func (r *Runtime) alert(ctx context.Context, kind, issue, key, text string) error {
 	a := alertline.Alert{Project: r.project, Kind: kind, Issue: issue, Key: key, Text: text}
 	alertline.Log(ctx, r.log, a)
 	if r.alerts == nil {
-		return
+		return nil
 	}
 	if err := r.alerts.Deliver(ctx, a); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
 		r.log.Error("actor runtime: an alert could not be delivered", "kind", kind, "issue", issue, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
@@ -441,6 +488,9 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	r.observer = o
 	r.mu.Unlock()
 
+	if r.github != nil {
+		go r.refreshGitHubEvery(ctx)
+	}
 	out := make(chan runtime.Observation)
 	go func() {
 		defer close(out)
@@ -500,9 +550,9 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 }
 
 // ReconcileOrphans stops each role generation a launcher runs whose claim is not known, once this
-// runtime has seen it so for grace, and at the daemon's start (grace 0) alerts on each actor of the
-// atespace with no live owner record. It deletes no actor: only cleanup, which reads the actor's
-// saved reports first, deletes one.
+// runtime has seen it so for grace, and at the daemon's start (grace 0) reads the live owner
+// records. It reads no actor's state from Agent Substrate (spec-live 216) and deletes no actor:
+// only cleanup, which reads the actor's saved reports first, deletes one.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	keep := map[claim.Token]bool{}
 	for _, k := range known {
@@ -544,40 +594,27 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.mu.Unlock()
 	if grace == 0 {
-		errs = append(errs, r.alertUnowned(ctx))
+		errs = append(errs, r.loadOwners(ctx))
 	}
 	return errors.Join(errs...)
 }
 
-// alertUnowned alerts on each actor of the atespace that no live owner record names. It runs at
-// the daemon's start alone (grace 0), not on a timer.
-func (r *Runtime) alertUnowned(ctx context.Context) error {
-	actors, err := r.substrate.ListActors(ctx, r.atespace)
-	if err != nil {
-		return fmt.Errorf("list the actors of %s: %w", r.atespace, err)
-	}
+// loadOwners reads the live owner records, the daemon's own record of its actors, at the daemon's
+// start alone (grace 0), not on a timer. The owner reads its own record and no actor's state, so it
+// lists no actor of the atespace.
+func (r *Runtime) loadOwners(ctx context.Context) error {
 	owners, err := r.owners.List(ctx)
 	if err != nil {
 		return fmt.Errorf("read the actor owner records: %w", err)
 	}
-	owned := map[string]bool{}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, o := range owners {
-		owned[o.UID] = true
 		if !o.Deleting() {
 			r.known[o.Key] = o
 		}
 	}
 	r.loaded = true
-	r.mu.Unlock()
-	for _, a := range actors {
-		if owned[a.UID] {
-			continue
-		}
-		issue, _ := IssueOfActorName(a.Name)
-		r.alert(ctx, "actor-unowned", issue, "actor-unowned/"+a.UID,
-			fmt.Sprintf("Actor %s/%s (uid %s) has no live owner record in the daemon of %s. The daemon keeps it: only a cleanup that reads its saved reports deletes an actor.", a.Atespace, a.Name, a.UID, r.project))
-	}
 	return nil
 }
 
@@ -587,15 +624,15 @@ func (r *Runtime) ProvisionBound() time.Duration { return r.provisionBound }
 
 func (r *Runtime) LaunchBound() time.Duration { return launchBound }
 
-// PodDrift reports no drift: an actor moves to another template by a suspend, an update and a
-// resume, which this runtime does not do.
-func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
-	return nil, nil
+// PodDrift refuses with runtime.ErrNoPodReplacement: an actor moves to another template by a
+// suspend, an update and a resume at its next suspend, which this runtime does not do yet.
+func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+	return nil, fmt.Errorf("actor runtime: pod drift of %s: %w", k.Claim, runtime.ErrNoPodReplacement)
 }
 
-// ReplacePod does nothing, for the same reason.
-func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
-	return nil
+// ReplacePod refuses with runtime.ErrNoPodReplacement, for the same reason, and never calls due.
+func (r *Runtime) ReplacePod(_ context.Context, k runtime.Known, _ func(context.Context) error) error {
+	return fmt.Errorf("actor runtime: replace the pod of %s: %w", k.Claim, runtime.ErrNoPodReplacement)
 }
 
 // PodRepository is the repository the claim's issue actor was adopted for by this daemon.

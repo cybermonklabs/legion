@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -80,7 +82,7 @@ func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testin
 		for _, search := range searches {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				name := search.name + ", where the lookup " + way
-				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+				engine, err := searchkit.ReadSearchEngine(ctx, tx, search.fields.Text)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -113,7 +115,7 @@ func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
 		"with filters": {Viewer: readerOf("HOME"), Text: `"aurora tidewater"`, Project: "HOME", Status: "todo", Author: "alice", Since: &since, Until: &since},
 	} {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, fields.Text)
+			engine, err := searchkit.ReadSearchEngine(ctx, tx, fields.Text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,6 +138,142 @@ func TestTheLookupOfAConditionMayTakeWorkers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAConditionOpensTheWordListOfARowNoOftenerThanItsWordsNeed reads rows whose word lists lie apart
+// from the table. The lookup's first statement reads no more pages than the condition alone: none of
+// the word lists where the index by words answers it, and each one once for the order of a phrase's
+// words.
+//
+// Negative control: with its second test on each row the statement reads each word list once more.
+func TestAConditionOpensTheWordListOfARowNoOftenerThanItsWordsNeed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const rows = 60
+	apitest.SeedExec(t, database, "rows with long word lists", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', 'long' || n, now(), 'comment', 'long' || n, 'aurora tidewater', to_tsvector('english', 'aurora tidewater ' || w.text)
+		  from generate_series(1, 60) n cross join lateral (select string_agg(md5(n || ' ' || m), ' ') as text from generate_series(1, 600) m) w`)
+	apitest.SeedExec(t, database, "every row in the index by words itself", `select gin_clean_pending_list('search_items_search')`)
+	for text, opens := range map[string]bool{
+		`"aurora" "tidewater"`:           false,
+		`aurora tidewater -sentinel`:     false,
+		`aurora OR sentinel`:             false,
+		`"aurora tidewater"`:             true,
+		`"aurora tidewater" OR sentinel`: true,
+	} {
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			settings, statement, arguments := conditionLookup(t, ctx, tx, text)
+			pages := func(statement string, arguments ...any) int {
+				t.Helper()
+				root := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, tx, statement, settings, arguments...))[0]
+				if root.Rows != rows {
+					t.Fatalf("%s: the statement finds %v rows, want %d:\n%s", text, root.Rows, rows, statement)
+				}
+				return int(root.SharedHitBlocks + root.SharedReadBlocks)
+			}
+			alone, read := pages(`select s.ctid from search_items s where s.search @@ $1::tsquery`, arguments[2]), pages(statement, arguments...)
+			if opened := alone >= 2*rows; opened != opens {
+				t.Fatalf("%s: the condition alone reads %d pages for %d rows; it opens their word lists: %t, want %t", text, alone, rows, opened, opens)
+			}
+			if read > alone+rows/2 {
+				t.Errorf("%s: the lookup reads %d pages and the condition alone %d, want no word list opened once more", text, read, alone)
+			}
+			if control := pages(strings.Replace(statement, searchkit.SearchConditionRanksEveryWordForTest("$3::tsquery"), "false", 1), arguments...); control < alone+2*rows {
+				t.Errorf("%s: with its second test on each row the lookup reads %d pages and the condition alone %d, so the pages cannot tell the two apart", text, control, alone)
+			}
+		})
+	}
+}
+
+// TestARowThatMeetsAConditionHoldsARankedWordWhereItsSecondTestIsDropped takes for each search a row
+// with every word that its condition asks for and none that it excludes. Without the words that the
+// search ranks by, the row no longer meets the condition, so no row without one of them does.
+func TestARowThatMeetsAConditionHoldsARankedWordWhereItsSecondTestIsDropped(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for text, row := range map[string]string{
+		`"aurora tidewater"`:                        "aurora tidewater",
+		`"aurora" "tidewater"`:                      "aurora tidewater",
+		`aurora tidewater -sentinel`:                "aurora tidewater",
+		`aurora -"low tide" -aurora-borealis`:       "aurora",
+		`"aurora tidewater" OR sentinel`:            "aurora tidewater sentinel",
+		`"low tide" OR aurora -sentinel`:            "low tide aurora",
+		`"state of the art"`:                        "state of the art",
+		`"the aurora"`:                              "the aurora",
+		`INFRA-7302 -draft`:                         "INFRA-7302",
+		`"exit code" --dry-run`:                     "exit code --dry-run",
+		`"exit code" status:failed`:                 "exit code status:failed",
+		`user@example.com -copy`:                    "user@example.com",
+		`https://example.com/guide/search -archive`: "https://example.com/guide/search",
+		`"release 2027.01.01" 3.14`:                 "release 2027.01.01 3.14",
+		`"köln straße"`:                             "köln straße",
+	} {
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			_, _, arguments := conditionLookup(t, ctx, tx, text)
+			var dropped, meets, without bool
+			if err := tx.QueryRow(ctx, `select `+searchkit.SearchConditionRanksEveryWordForTest("$2::tsquery")+`,
+				       w.words @@ $2::tsquery, ts_delete(w.words, tsvector_to_array(to_tsvector('english', $1))) @@ $2::tsquery
+				  from (select to_tsvector('english', $3) as words) w`, arguments[0], arguments[2], row).Scan(&dropped, &meets, &without); err != nil {
+				t.Fatal(err)
+			}
+			if !dropped || !meets || without {
+				t.Errorf("%s: its second test is dropped: %t, want true; its row meets the condition: %t, want true; without the ranked words %q: %t, want false", text, dropped, meets, arguments[0], without)
+			}
+		})
+	}
+}
+
+// TestAConditionStillNeedsARankedWordWhereTheSearchLeavesSomeOut asks for any of more words than a
+// search ranks by. A row that holds only a word that the ranking leaves out is not found, and a row
+// with a ranked word is.
+//
+// Negative control: without the second test the statement finds both rows.
+func TestAConditionStillNeedsARankedWordWhereTheSearchLeavesSomeOut(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	words := make([]string, searchkit.SearchRankedWordsMax+10)
+	for at := range words {
+		words[at] = "word" + strconv.Itoa(at)
+	}
+	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+		settings, statement, arguments := conditionLookup(t, ctx, tx, strings.Join(words, " OR "))
+		if _, err := tx.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			select 'comment', r.id, now(), 'comment', r.id, r.word, to_tsvector('english', r.word)
+			  from (select case when w.word = any(tsvector_to_array(to_tsvector('english', $1))) then 'ranked' else 'left out' end as id, min(w.word) as word
+			          from unnest($2::text[]) w(word) group by 1) r`, arguments[0], words); err != nil {
+			t.Fatal(err)
+		}
+		for _, setting := range settings {
+			if _, err := tx.Exec(ctx, setting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for second, want := range map[string][]string{"false": {"ranked"}, "true": {"left out", "ranked"}, "": {"ranked"}} {
+			read := statement
+			if second != "" {
+				read = strings.Replace(statement, searchkit.SearchConditionRanksEveryWordForTest("$3::tsquery"), second, 1)
+			}
+			rows, err := tx.Query(ctx, `select id from search_items where ctid = any(array(`+read+`)::tid[]) order by id`, arguments...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(found, want) {
+				t.Errorf("with %q in place of the test of the ranked words the lookup finds %q (%v), want %q", second, found, err, want)
+			}
+		}
+	})
+}
+
+// conditionLookup is the lookup's first statement for a search of text, in one process.
+func conditionLookup(t *testing.T, ctx context.Context, tx pgx.Tx, text string) (settings []string, statement string, arguments []any) {
+	t.Helper()
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Text: text}
+	settings, statement, arguments = searchkit.SearchConditionMetForTest(keywordListSearch{fields: fields}.parameters(t, oneList), engine, 100)
+	return append(slices.Clip(settings), "set local enable_seqscan = off", "set local max_parallel_workers_per_gather = 0"), statement, arguments
 }
 
 func conditionWorld(t *testing.T) (database *store.Store, searches []keywordListSearch) {

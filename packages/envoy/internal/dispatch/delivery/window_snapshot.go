@@ -57,7 +57,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	return heads, rows.Err()
 }
 
-// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
+// LoadWindowSnapshot maps the facts read by readWindow into the verdict engine's types
 // (WindowSnapshotInput), with the delivery rank of each issue the window ranks a pull request by
 // (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
 // issue's own board place and the effective rank it inherits through every unfinished blocked_by

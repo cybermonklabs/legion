@@ -23,9 +23,9 @@ var (
 )
 
 var (
-	BroadcastEmpty    = both("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
-	BroadcastInput    = both("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
-	BroadcastNotFound = both("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
+	BroadcastEmpty    = v2Only("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
+	BroadcastInput    = v2Only("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
+	BroadcastNotFound = v2Only("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
 )
 
 var (

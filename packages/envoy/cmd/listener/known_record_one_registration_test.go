@@ -161,7 +161,7 @@ func knownHeadTopics(t *testing.T, rig *privateRig, target string) []string {
 }
 
 func reconcileKnown(ctx context.Context, known *session.KnownSessions, sessionID string, row []string, entry session.SessionEntry, rowChanged bool) error {
-	return known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, func(context.Context) ([]string, bool, error) { return row, true, nil }, nil)
+	return known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, func(context.Context) ([]string, bool, error) { return row, true, nil }, nil, nil)
 }
 
 func publishCounts(t *testing.T, rig *privateRig, token, topic, key string) (recipients, connected int) {

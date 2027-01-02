@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/tools/curlwrapper
+
+go_test(
+    name = "curlwrapper_test",
+    size = "small",
+    srcs = ["wrapper_test.go"],
+    shards = 4,
+    tags = ["requires-userns"],
+    tools = ["curl"],  # keep
+)

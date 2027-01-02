@@ -158,6 +158,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
+		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
 	}
 	admins := map[string]*rigStatic{}
 	users := slices.Clone(programs)
@@ -253,7 +254,16 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 						if operation == "CONSUMER.MSG.NEXT" {
 							want = copiesOfAPull
 						}
-						for i, answer := range ask(subject, store.body(t, operation, consumer, filter), want) {
+						body := store.body(t, operation, consumer, filter)
+						if kept, byKey := strings.CutPrefix(subject, "$JS.API.DIRECT.GET."+name+"."); byKey {
+							storeOn(t, store.admin.Conn, instance(kept), "kept")
+							subject, body = instance(subject), nil
+							testwait.Until(t, "the program's server has "+kept, func() (error, bool) {
+								found, err := store.near.Request(subject, nil, noAnswer)
+								return err, err == nil && string(found.Data) == "kept"
+							})
+						}
+						for i, answer := range ask(subject, body, want) {
 							if got := namedStore(t, subject, answer); got != "" {
 								require.Equal(t, name, got, "%s was answered by another store", subject)
 							}
@@ -304,6 +314,30 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			require.Empty(t, conn.errs.String(), "the server refused %s", program.name)
 		})
 	}
+}
+
+func TestTheReadServiceAnswersTheMoveToolAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	tool := nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove())
+	service := nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer())
+	c := startRigCluster(t, withStatic(t, h.text(t, l), tool, service))
+	answering := service.connect(t, c.servers[0].url)
+	asking := static(t, c.servers[1].url, tool.name, tool.seed, natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
+	_, err := answering.QueueSubscribe(native.CatchupMoveEndPrefix+"*", natsgrant.CatchupQueue, func(m *natsgo.Msg) {
+		_ = answering.Publish(m.Reply, []byte(m.Subject))
+	})
+	require.NoError(t, err)
+	require.NoError(t, answering.Flush())
+	subject, err := native.CatchupMoveEndSubject("ses_a")
+	require.NoError(t, err)
+	answer := testwait.Until(t, "the read service answers the move tool", func() (*natsgo.Msg, bool) {
+		answer, err := asking.Request(subject, nil, noAnswer)
+		return answer, err == nil
+	})
+	require.Equal(t, subject, string(answer.Data))
+	require.Empty(t, asking.errs.String()+answering.errs.String(), "the server refused the call or its answer")
 }
 
 func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, subject string) {

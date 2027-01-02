@@ -1,20 +1,24 @@
-import { ListboxAction, useListbox } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
+  ListboxAction,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
+  nearestClip,
+  useListbox,
+} from "@legion/design/ui";
+import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
 } from "react";
 
-import { usersQuery } from "../api/queries";
-import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { foldPerson } from "../lib/fold-person";
-import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import { ChoiceRows, FieldClear, FieldFailure, FieldSearch, useKeptFoot } from "./field-list";
+import { ChoiceRows, FieldClear, useKeptFoot } from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
+import { PeopleReads } from "./people-read";
 
 const ROW_KEYS: readonly string[] = ["ArrowDown", "ArrowUp", "Enter"];
 
@@ -30,17 +34,25 @@ interface Listed {
   readonly retry: (() => void) | undefined;
 }
 
+function withChosen(
+  options: readonly string[],
+  chosen: readonly string[],
+  normalize: (value: string) => string
+): readonly string[] {
+  const drawn = new Set(options.map(normalize));
+  const missing = chosen.filter((value) => {
+    const key = normalize(value);
+    if (drawn.has(key)) return false;
+    drawn.add(key);
+    return true;
+  });
+  return missing.length === 0 ? options : [...options, ...missing];
+}
+
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: rows !== undefined,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
-  const { refetch } = people;
-  useEffect(() => {
-    if (rows !== undefined) void refetch({ cancelRefetch: false });
-  }, [refetch, rows]);
+  const usePeople = useContext(PeopleReads);
+  const people = usePeople(rows !== undefined);
   if (field.kind === "one") {
     return {
       error: null,
@@ -55,27 +67,37 @@ function useListed(field: PickManyField | PickOneField): Listed {
       error: field.error ?? null,
       loading: field.loadingMessage,
       normalize: fold,
-      options: field.options,
+      options: withChosen(field.options, field.selected, fold),
       retry: undefined,
     };
   }
   return {
-    error: people.isError ? "Could not load the people list." : null,
-    loading: people.isPending ? "Loading people…" : undefined,
+    error: people.failed ? "Could not load the people list." : null,
+    loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows((people.data ?? []).map(({ login }) => login)),
-    retry: () => void refetch(),
+    options: withChosen(rows(people.logins ?? []), field.selected, foldPerson),
+    retry: people.retry,
   };
+}
+
+function showRow(id: string | undefined, list: Element | null, head: HTMLElement | null): void {
+  const row = id === undefined ? null : document.getElementById(id);
+  if (row === null) return;
+  const box = list === null ? null : nearestClip(list);
+  if (box !== null) box.style.scrollPaddingTop = `${head?.offsetHeight ?? 0}px`;
+  row.scrollIntoView({ block: "nearest" });
 }
 
 export function FieldChoices({
   close,
   field,
   listId,
+  typed,
 }: {
   readonly close: () => void;
   readonly field: PickManyField | PickOneField;
   readonly listId: string;
+  readonly typed?: string;
 }): ReactNode {
   const listed = useListed(field);
   const many = field.kind === "many";
@@ -88,7 +110,11 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
+  const startQuery = searchable ? typed : undefined;
+  const input = useRef<HTMLInputElement>(null);
+  const head = useRef<HTMLLabelElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const {
     active,
     keys: walk,
@@ -99,17 +125,46 @@ export function FieldChoices({
   } = useListbox({
     labelOf,
     normalize: listed.normalize,
-    onMark: (value) =>
-      document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" }),
+    onMark: (value) => showRow(optionId(value), list.current, head.current),
     onPick: (value) => pick(value),
     options: listed.options,
-    startOn: listed.options.find(chosen),
+    startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
+    startQuery,
   });
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+  const heldRow = useRef<Element | null>(null);
+  const shown = useRef<string | undefined>(undefined);
+  shown.current = active === undefined ? undefined : optionId(active);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
+    const view = list.current === null ? null : nearestClip(list.current);
+    const room = view?.style.scrollPaddingTop ?? "";
+    const showActive = () => showRow(shown.current, list.current, head.current);
+    showActive();
+    if (view === null) return;
+    const placed = new ResizeObserver(showActive);
+    const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;
+    const acted = () => {
+      placed.disconnect();
+      for (const type of acts) document.removeEventListener(type, acted, true);
+    };
+    placed.observe(view);
+    for (const type of acts)
+      document.addEventListener(type, acted, { capture: true, passive: true });
+    return () => {
+      acted();
+      view.style.scrollPaddingTop = room;
+    };
   }, []);
+  useLayoutEffect(() => {
+    const held = heldRow.current;
+    if (held === null || held.isConnected) return;
+    heldRow.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (input.current ?? list.current)?.focus({ preventScroll: true });
+  });
+  const noteFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
+    heldRow.current = target.getAttribute("role") === "option" ? target : null;
+  };
   const pick = (value: string) => {
     setActive(value);
     if (field.kind === "one") {
@@ -147,20 +202,23 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <FieldSearch
-          inline
-          input={{
-            "aria-activedescendant": active === undefined ? undefined : optionId(active),
-            "aria-controls": `${listId}-options`,
-            "aria-describedby": listed.error === null ? undefined : errorId,
-            "aria-label": field.searchLabel ?? field.label,
-            onChange: (event) => search(event.target.value),
-            onKeyDown: keys,
-            placeholder: field.searchLabel,
-            ref: input,
-            value: query,
-          }}
-        />
+        <ListboxHead htmlFor={`${listId}-search`} inline ref={head}>
+          <ListboxSearch
+            aria-activedescendant={active === undefined ? undefined : optionId(active)}
+            aria-controls={`${listId}-options`}
+            aria-describedby={listed.error === null ? undefined : errorId}
+            aria-label={field.searchLabel ?? field.label}
+            id={`${listId}-search`}
+            onChange={(event) => {
+              search(event.target.value);
+              if (field.kind === "many") field.onQueryChange?.(event.target.value);
+            }}
+            onKeyDown={keys}
+            placeholder={field.searchLabel}
+            ref={input}
+            value={query}
+          />
+        </ListboxHead>
       ) : null}
       <ChoiceRows
         active={active}
@@ -173,6 +231,7 @@ export function FieldChoices({
           className: "outline-none",
           id: `${listId}-options`,
           multiple: many,
+          onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
           ref: list,
           tabIndex: searchable ? undefined : 0,
@@ -189,12 +248,11 @@ export function FieldChoices({
       />
       {listed.error === null ? null : (
         <>
-          <FieldFailure id={errorId} message={listed.error} />
+          <ListboxNote failed id={errorId}>
+            {listed.error}
+          </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction
-              className={`field-control w-full rounded-md px-3 text-left text-sm ${textMutedOnSurfaceMuted}`}
-              onClick={listed.retry}
-            >
+            <ListboxAction afterMark onClick={listed.retry}>
               Retry
             </ListboxAction>
           )}

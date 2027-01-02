@@ -9,8 +9,8 @@ body: >-
   the cluster's control plane through the egress gateway, which puts a Google access token of the
   actor, exchanged from its actor token, into each request. Each role is told `LEGION_WORKLOAD_SERVER`,
   `LEGION_WORKLOAD_CA_FILE`, `LEGION_WORKLOAD_NAMESPACE` and `LEGION_WORKLOAD_SERVICE_DOMAIN`, and
-  docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md gives the procedure. The daemon
-  builds against Agent Substrate release-2026-12-31.1 (e25999d9378a3ea22b66ef61b6bc9bb90c92c818).
+  docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md gives the procedure. The Agent
+  Substrate server needs its EgressTCPHostnameRules preview gate on.
 time: 2027-01-02T07:35:57Z
 custom:
     Issue: INFRA-9380

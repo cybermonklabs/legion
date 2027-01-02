@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 )
 
@@ -32,6 +33,14 @@ func (r *Rig) readClocks(ctx context.Context) (ClockReading, error) {
 		}
 	}
 	return reading, nil
+}
+
+// ReadClocks asks the members at hosts, which want to hear word, for nothing but their clocks.
+func ReadClocks(ctx context.Context, word string, hosts []string) (ClockReading, error) {
+	at := time.Now()
+	reading, err := (&Rig{hosts: hosts, word: word, client: http.DefaultClient}).readClocks(ctx)
+	reading.At = at
+	return reading, err
 }
 
 func (s *Sets) readClocks(ctx context.Context) (ClockReading, error) {
