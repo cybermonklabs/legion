@@ -410,6 +410,7 @@ type Deps struct {
 	Log                     *slog.Logger
 	Limits                  Limits
 	Timeouts                Timeouts
+	LockedOut               func(token claim.Token, generation uint64) (locked bool, endedAgo time.Duration, ended bool)
 	WorkerEvent             func(context.Context, workerevent.Event) error
 	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
@@ -638,6 +639,7 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
+	capacityRefusals      []capacityReport
 	sendAsked             func()
 	askFirst              bool
 	restoredTurn          bool
@@ -816,6 +818,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
+	m.capacityRefusals = nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -1474,11 +1477,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		m.claim.LaunchProfile = profile.profile
 		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
 		m.armBoot()
-		if err := m.persist(starting); err != nil {
-			return err
-		}
-		profile.recorded.Store(true)
-		return nil
+		return m.recordStart(starting, profile)
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
@@ -2446,6 +2445,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
 			return false, nil
 		}
+	case StreamClosed:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
 	case StreamAnswered:
 		if ev.Generation < m.sessionFrom || ev.Generation > m.claim.Generation {
 			m.dropStale("StreamAnswered", "generation", fmt.Sprint(ev.Generation),
@@ -2713,12 +2717,11 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
 			// nothing open has no task to start it, so its run of unproductive exits launches it again.
 			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
-			waited := m.launchRecordsNoProcess()
-			asked := c.Role == claim.RoleArchitect && c.Start.Generation != 0 && (waited || !c.ProcessEndedAt().IsZero())
+			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
 			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
 			}
-			if c.Start.Generation != 0 && !waited {
+			if c.Start.Generation != 0 {
 				if err := m.startHolds(ctx, c.Start); err != nil {
 					return err
 				}
@@ -3000,15 +3003,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			recorded := false
-			if m.deps.LaunchStarted != nil {
-				recorded = m.deps.LaunchStarted(m.current())
-			}
-			err := m.persist(starting)
-			if recorded || err == nil {
-				profile.recorded.Store(true)
-			}
-			return err
+			return m.recordStart(starting, profile)
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
@@ -3376,8 +3371,9 @@ func (m *Machine) wantPodRound() {
 	}
 }
 
-func (m *Machine) rowWritten(state ClaimState) {
+func (m *Machine) rowWritten(state ClaimState, outcomes []TurnOutcome) {
 	m.rowState = state
+	m.capacityStored(outcomes)
 	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
@@ -3672,6 +3668,17 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 	}
 	return spec, nil
+}
+
+// recordStart keeps when this process started. Only a container that started after that time proves that an earlier
+// process of the claim has ended.
+func (m *Machine) recordStart(ctx context.Context, profile *launchProfileAt) error {
+	recorded := m.deps.LaunchStarted != nil && m.deps.LaunchStarted(m.current())
+	err := m.persist(ctx)
+	if recorded || err == nil {
+		profile.recorded.Store(true)
+	}
+	return err
 }
 
 type launchProfileAt struct {
@@ -4489,11 +4496,15 @@ func (m *Machine) armBoot() {
 }
 
 func (m *Machine) armRegistration() {
+	m.arm(TimerRegistration, m.registrationWindow(), "")
+}
+
+func (m *Machine) registrationWindow() time.Duration {
 	grace := time.Duration(0)
 	if m.claim.State == StateLaunching {
 		grace = m.deps.Runtime.ProvisionBound()
 	}
-	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
+	return runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace)
 }
 
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
@@ -4653,7 +4664,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
-		m.rowWritten(c.State)
+		m.rowWritten(c.State, c.TurnOutcomes)
 	}
 	m.publishAnswered(err)
 	if err == nil {
@@ -4720,7 +4731,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowWritten(c.State)
+	m.rowWritten(c.State, c.TurnOutcomes)
 	return nil
 }
 

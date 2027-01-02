@@ -29,7 +29,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
 /**
- * The shell hides a page under its one Suspense fallback while a route's code loads (`app.tsx`)
+ * The shell hides a page under its Suspense fallback while a route's code loads (`app-shell.tsx`)
  * and draws the same tree again where the reader comes back to it, so the page is never mounted
  * again and the browser has dropped the focus of what it held
  * (`features/issue-page/drawing.tsx`).

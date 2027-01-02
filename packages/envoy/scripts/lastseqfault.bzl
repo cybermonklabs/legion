@@ -75,6 +75,9 @@ def _without_fix_test(name, binaries, listing, package, data, tests, trials, env
             "-tests",
             tests,
         ] + trials,
+        # Outside the two-build window, or for the census, the wrapper runs no trial and writes no
+        # report: the whole command is then the case. A trial's own Go report stays where written.
+        command_case = True,
         data = [
             ":go-test-report.sh",
             binaries,

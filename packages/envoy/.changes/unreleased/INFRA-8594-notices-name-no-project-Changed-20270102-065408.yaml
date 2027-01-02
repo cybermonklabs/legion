@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The role service's letter of a dropped message, the catch-up service's notice of a refused one and
+  the broker's wake on its lane name `notifications.agent._.<session>` as their topic, where they
+  named `notifications.agent.<session>`. They are stored where they were, and each session hears them
+  as before.
+time: 2027-01-02T06:54:08Z
+custom:
+  Issue: INFRA-8594

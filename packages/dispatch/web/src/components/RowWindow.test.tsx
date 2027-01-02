@@ -7,11 +7,12 @@ import {
   useInfiniteQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { DispatchQueryClient } from "../api/query-client";
 import { backgroundRead, readContext, readingAs } from "../api/read-purpose";
+import { WINDOW_OVERSCAN } from "./list/overscan";
 import {
   type Continuation,
   RowWindow,
@@ -129,7 +130,7 @@ function List({
   ...options
 }: Pick<
   RowWindowProps<string>,
-  "after" | "gap" | "kept" | "mounts" | "reads" | "rows" | "sharedScroll"
+  "after" | "aside" | "gap" | "kept" | "mounts" | "reads" | "rows" | "sharedScroll"
 >): ReactNode {
   return (
     <RowWindow {...options} estimate={() => ROW_PX} label="Rows" rowKey={(row) => row} rows={rows}>
@@ -786,6 +787,53 @@ test("RowWindow mounts a kept row outside its window at that row's own place", a
   }
 });
 
+test("RowWindow keeps the element of a row that it sets aside, and gives it no place in the list", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List kept={["row 3"]} rows={rowsOf(0, 10)} />);
+  try {
+    await afterFrameAndTasks();
+    const row = screen.getByText("row 3");
+    expect(row).toHaveAttribute("aria-posinset", "4");
+    const others = rowsOf(0, 10).filter((name) => name !== "row 3");
+    view.rerender(<List aside={["row 3"]} kept={["row 3"]} rows={others} />);
+    await afterFrameAndTasks();
+    expect(screen.getByText("row 3")).toBe(row);
+    expect(row).not.toHaveAttribute("aria-posinset");
+    expect(row).not.toBeVisible();
+    expect(drawnList().names).toEqual([...others, "row 3"]);
+    view.rerender(<List kept={["row 3"]} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(screen.getByText("row 3")).toBe(row);
+    expect(row).toBeVisible();
+    expect(drawnList().names).toEqual(rowsOf(0, 10));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow mounts nothing and has no height while it has no rows", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List rows={[]} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: [], padding: 0, space: [] });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow mounts no more rows than usual below a row that fills the screen", async () => {
+  layOutPage((row) => (row === "row 1" ? SCREEN_PX : ROW_PX));
+  const view = render(<List rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    expect([...rowsOnScreen().keys()]).toEqual(["row 0", "row 1"]);
+    expect(drawnList().names).toEqual(rowsOf(0, 2 + WINDOW_OVERSCAN));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("RowWindow that mounts no window keeps its kept row and its height, and requests no page", async () => {
   layOutRows(ROW_PX);
   const load: string[] = [];
@@ -955,6 +1003,58 @@ test("RowWindow in a scroll it shares holds the space of its unmounted rows in i
     expect(names.length).toBeLessThan(200);
     expect(padding).toBe(0);
     expect(space.at(-1)).toBe((200 - names.length) * ROW_PX);
+  } finally {
+    view.unmount();
+  }
+});
+
+function FirstLayoutEffect({ run }: { readonly run: () => void }): null {
+  useLayoutEffect(() => {
+    run();
+  });
+  return null;
+}
+
+test("RowWindow holds the rows on the screen while rows come, go and move above them", async () => {
+  layOutPage(() => ROW_PX);
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(((_left: number, by: number) => {
+    Reflect.set(window, "scrollY", window.scrollY + by);
+  }) as typeof window.scrollBy);
+  restores.push(() => scrollBy.mockRestore());
+  const list = rowsOf(0, 200);
+  const anchoring: string[] = [];
+  const page = (rows: readonly string[]) => (
+    <>
+      <FirstLayoutEffect
+        run={() =>
+          anchoring.push(document.documentElement.style.getPropertyValue("overflow-anchor"))
+        }
+      />
+      <List rows={rows} />
+    </>
+  );
+  const view = render(page(list));
+  const redraw = async (rows: readonly string[]) => {
+    anchoring.length = 0;
+    view.rerender(page(rows));
+    scrollPageTo(window.scrollY);
+    await afterFrameAndTasks();
+    return { anchoring: anchoring[0], top: rowsOnScreen().get("row 52") };
+  };
+  try {
+    await afterFrameAndTasks();
+    scrollPageTo(LIST_TOP_PX + 50 * ROW_PX + 5);
+    await afterFrameAndTasks();
+    const top = rowsOnScreen().get("row 52");
+    expect(rowsOnScreen().has("row 50")).toBe(true);
+    const moved = ["row 50", ...list.filter((row) => row !== "row 50")];
+    const held = { anchoring: "none", top };
+    expect(await redraw(moved), "a row on the screen moved to the top").toEqual(held);
+    await afterFrameAndTasks();
+    const more = [...rowsOf(-3, 0), ...moved];
+    expect(await redraw(more), "three rows came above").toEqual({ anchoring: "", top });
+    const fewer = more.filter((row) => row !== "row 49");
+    expect(await redraw(fewer), "the row at the top of the screen went").toEqual(held);
   } finally {
     view.unmount();
   }

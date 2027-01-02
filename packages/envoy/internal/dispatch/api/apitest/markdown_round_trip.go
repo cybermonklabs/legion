@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -35,7 +37,7 @@ type RoundTripReplaced struct {
 	Rendering   string
 }
 
-const TextRefusalsFile = "../../testdata/text-refusals.json"
+var TextRefusalsFile = testcheckout.FromRoot("packages/envoy/internal/dispatch/api/testdata/text-refusals.json")
 
 type TextRefusalRow struct {
 	Name     string            `json:"name"`

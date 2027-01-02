@@ -263,7 +263,6 @@ export function claudeToolRecord(
   row: Fields,
   planUpdate?: (toolCallId: string) => PlanUpdate | undefined,
 ): ClaudeToolRecord | undefined {
-  if (row["type"] !== "user") return undefined
   const content = fields(row["message"])?.["content"]
   const results = Array.isArray(content)
     ? content.flatMap((block) => text(fields(block)?.["tool_use_id"]) ?? [])

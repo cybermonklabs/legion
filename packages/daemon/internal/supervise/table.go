@@ -89,7 +89,10 @@ type StreamPromptResult struct {
 	Generation   uint64
 }
 
-type StreamClosed struct{ Claim claim.Token }
+type StreamClosed struct {
+	Claim      claim.Token
+	Generation uint64
+}
 
 type StreamLateRefusal struct {
 	Claim        claim.Token
@@ -885,9 +888,9 @@ func fillTable(t *builder) {
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
 
-	t.row(onNewTriesSpent, "the launcher tries no more after a model error: an error that the next message would meet too fails the claim; at the end of the new tries, or when the model refused the content, a worker ends exhausted and an architect keeps its process and its state; a claim that ends has its process stopped, and its architect hears of it once",
-		newTriesSpent, []ClaimState{StateFailed, StateExhausted}, live...)
-	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report of its last one decides it then",
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
 		StateQueued)
 	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
@@ -1708,9 +1711,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	recorded := false
 	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
-		recorded = m.recordTurnOutcome(TurnOutcome{
-			Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error,
-		})
+		o := TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error}
+		if recorded = m.recordTurnOutcome(o); recorded {
+			m.noteCapacityRefusal(o, r.HTTPStatus)
+		}
 	}
 	if r.Error != "" {
 		return m.providerErrored(ctx, r)
@@ -1901,6 +1905,21 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
+	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"

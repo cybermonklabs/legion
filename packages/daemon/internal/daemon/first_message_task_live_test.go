@@ -56,7 +56,7 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool) {
 	t.Helper()
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	roles := stepplan.BuiltinRoles()
 	tasks := make([]dispatch.WorkflowTask, 0, 3)
 	for _, role := range []string{"implementer", "tester", "reviewer"} {

@@ -417,8 +417,8 @@ func (b SearchItemsBatch) counted() int {
 // The batch takes the oldest rows that name no text file, at most ask.Rows, wherever in the queue they
 // stand. Where none waits it takes text files, the oldest first and at most ask.Files, each with every
 // queue row that names it, so it is written once. ask.FilesFirst turns that order round. A batch never
-// takes both: a file's text is up to 1 MiB (filetext.TextLimit), whose item takes a second or so to
-// write, and a person's comment does not wait for it in one statement.
+// takes both: a search reads up to 64 KiB of a file (filetext.SearchLimit), many times the text of a
+// comment, and a person's comment does not wait for a batch of them in one statement.
 //
 // It finds the rows to take once and deletes them by their ids, whatever the statistics say: the
 // queue is almost empty most of the time, and with a plan from then PostgreSQL can read a joined list

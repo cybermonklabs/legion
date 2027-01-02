@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
@@ -91,6 +92,9 @@ func consumerConfig() natsgo.ConsumerConfig {
 // point it does not take, each at INFO, once per line and project per dropLogEvery (reportEvery). A
 // message that goes back to the stream logs none of them (heldLine).
 const (
+	// otherLaneLine is a message that names another project than its lane's: a message counts for
+	// the project of its lane alone.
+	otherLaneLine = "legion intake: a state message that names another project than its lane's is dropped"
 	// droppedLine is a message for a project with no Legion setting.
 	droppedLine = "legion intake: a state message for a project with no Legion setting is dropped"
 	// noStoreLine is a message of a project whose cursor holds no store: every whole read since
@@ -440,14 +444,14 @@ func (in *Intake) startLater(project string, d time.Duration) {
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
 // project (judgeCrowded). A message whose envelope or payload does not decode, or that names no
-// project, is keyed by its subject, and deliver reports it.
+// project or another than its lane's (onLaneOf), is keyed by its subject, and deliver reports it.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
 	var head StateMessageHead
-	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
+	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" || !onLaneOf(head.Project, msg) {
 		return msg.Subject, &envelope, true
 	}
 	in.mu.Lock()
@@ -458,6 +462,12 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	in.waiting.projects[head.Project]++
 	in.waiting.keyed[msg] = head.Project
 	return head.Project, &envelope, true
+}
+
+// onLaneOf reports whether msg came on project's own lane, whose token the daemon makes of the
+// project's key as legionclaim.ProjectToken does.
+func onLaneOf(project string, msg *natsgo.Msg) bool {
+	return msg.Subject == contracts.LegionStateSubject(legionclaim.ProjectToken(project))
 }
 
 // outcome is what one attempt at a message, or at a project's starting point, came to.
@@ -507,7 +517,8 @@ const (
 // judged there and applies nothing (judgeCrowded): it is
 // acknowledged, or goes back to the stream where it holds the read it owes. A message that does
 // not decode is acknowledged and logged: the next one of its project is then a gap, which a whole
-// read covers. A message the runner could not apply before the handling ended is handed back
+// read covers. A message that names another project than its lane's is acknowledged and logged
+// (otherLaneLine), and calls for no read. A message the runner could not apply before the handling ended is handed back
 // rather than acknowledged, so the next holder applies it. A message the database refused for
 // good is logged at WARN once it is acknowledged (refusedLine), and a message the intake
 // acknowledges unapplied is logged once per reason and project per dropLogEvery (reportEvery). As
@@ -519,6 +530,11 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	if err != nil {
 		in.logger().Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", err)
 		m.Ack()
+		return
+	}
+	if !onLaneOf(message.Project, m.Msg) {
+		m.Ack()
+		in.reportEvery(otherLaneLine, message.Project, "subject", m.Msg.Subject)
 		return
 	}
 	ctx := m.Context()

@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=cb47ca15cb453cd2171f20c0dcd33358c75d2772ca19a2e6f0099eb828365083
+ARG OMP_SHA256=9e0e69543971df5a1ce97f3546d88a4aca8230f72b1c1db48d298a67032def5c
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -1295,7 +1295,6 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
     for role in architect planner implementer tester reviewer merger controller; do \
       for host in omp claude codex; do \
         dest="/opt/legion/role-files/$role/$host/skills"; \
-        set --; if [ "$host" != omp ]; then set -- --shared-skills /opt/legion/claude-envoy/skills; fi; \
         install-role-files \
           --role "$role" --host "$host" \
           --target-dir "$dest" \
@@ -1303,12 +1302,7 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --skills-source /opt/legion/pi-legion/dist/skills \
           --roles-source /nonexistent \
           --community-root "superpowers=$sp" \
-          --community-root "compound-engineering=$ce" "$@"; \
-        if [ "$host" != omp ]; then \
-          for skill in using-dispatch asking-well dispatch-writing-specs plain-words envoy agent-secrets; do \
-            test -s "$dest/$skill/SKILL.md" || { echo "role-files: $dest has no skill $skill" >&2; exit 1; }; \
-          done; \
-        fi; \
+          --community-root "compound-engineering=$ce"; \
       done; \
       cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
       test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \

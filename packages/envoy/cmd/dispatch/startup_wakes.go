@@ -17,11 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
@@ -88,10 +88,6 @@ func (state *startupState) configureWakes() {
 			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.EventsChannel)}
 		}
 	}
-	var mergeGroupCancelWake <-chan struct{}
-	if len(state.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
-		mergeGroupCancelWake = wakeFor(jobMergeGroupCancel, mergecancel.Channel)
-	}
 	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
 	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
 	if !boot.SearchFillOff {
@@ -124,6 +120,7 @@ func (state *startupState) configureWakes() {
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
+	itemClaimMarksWake := wakeFor(jobItemClaimMarks, store.ItemClaimMarksChannel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -140,7 +137,6 @@ func (state *startupState) configureWakes() {
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,
-		mergeGroupCancel:       mergeGroupCancelWake,
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
@@ -158,6 +154,7 @@ func (state *startupState) configureWakes() {
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 		upkeep:                 upkeepWake,
+		itemClaimMarks:         itemClaimMarksWake,
 	}
 }
 

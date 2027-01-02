@@ -328,6 +328,49 @@ func TestHeadEvidenceBatchWritesFittingPrefixBeforeItsDeadline(t *testing.T) {
 	})
 }
 
+func TestASettledHeadKeepsItsSettlementBesideASuiteTooLargeUnlessTheBatchChangesItsReport(t *testing.T) {
+	t.Parallel()
+	const at, later = "2026-11-22T01:00:00Z", "2026-11-22T01:05:00Z"
+	h := statusHead
+	relisted := h.suite("100", "completed", "success", at)
+	relisted.SuiteListsNoPullRequest = true
+	for _, tc := range []struct {
+		name   string
+		fits   contracts.CIObservation
+		stands bool
+	}{
+		{"a suite that the listing shows without a pull request", relisted, true},
+		{"a suite that the record does not hold", h.suite("101", "completed", "success", later), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			fake := standingFake()
+			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			before := settledRecord(t, s, h, fake)
+			changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h),
+				[]contracts.CIObservation{tc.fits, h.suite("200", "completed", strings.Repeat("x", maxRecordBytes), later)}, nil)
+			if !changed || err != nil {
+				t.Fatalf("the batch = changed %v, %v; want the fitting suite stored", changed, err)
+			}
+			st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if _, held := st.Suites["200"]; held || !st.Overflowed || st.Suites[tc.fits.SuiteID].NoPullRequest != tc.fits.SuiteListsNoPullRequest {
+				t.Fatalf("stored suites %+v with overflow=%t, want the fitting suite and the mark of the one too large", st.Suites, st.Overflowed)
+			}
+			hash, generation := "", before.Generation+1
+			if tc.stands {
+				hash, generation = before.SettledHash, before.Generation
+			}
+			if before.SettledHash == "" || st.SettledHash != hash || st.Generation != generation || st.SettledEmitted != tc.stands {
+				t.Errorf("the head settled at %q in generation %d is settled: %t at %q in generation %d; want %t at %q in generation %d",
+					before.SettledHash, before.Generation, st.SettledEmitted, st.SettledHash, st.Generation, tc.stands, hash, generation)
+			}
+		})
+	}
+}
+
 func TestWhatFitsBesideAStatusTooLargeIsReportedOnce(t *testing.T) {
 	t.Parallel()
 	const at, later = "2026-11-19T15:36:00Z", "2026-11-19T15:45:00Z"

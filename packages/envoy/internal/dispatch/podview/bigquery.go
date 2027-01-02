@@ -189,6 +189,7 @@ func (r *Reader) bigQueryCall(ctx context.Context, method, endpoint string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	// arch: sends id=dispatch-pod-bigquery in="Dispatch server" to="Other outside services" via="HTTPS BigQuery API" crosses="session spend totals and latest model-call times for the pod view" direction="two-way" when="DISPATCH_POD_VIEW_SPEND_TABLE or DISPATCH_POD_VIEW_CALLS_TABLE"
 	response, err := r.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("query BigQuery: %w", err)

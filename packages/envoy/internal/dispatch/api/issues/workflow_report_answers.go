@@ -228,6 +228,7 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
+	core.LeaveOwnStepOut(r.Context())
 	code, _ := apicode.ByName(refusalBody.Code)
 	core.WriteError(w, r, code, refusalBody.Error)
 	return true

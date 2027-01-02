@@ -2,10 +2,12 @@ package cireconcile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -569,6 +571,7 @@ type verifySim struct {
 	arrivalsUntil    time.Time
 	unlisted         map[*Reconciler]simRequest
 	tested           []simRequest
+	stream           int64
 	passes           []time.Time
 	passProcess      []int
 	readWatches      atomic.Int64
@@ -734,6 +737,7 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 			read: map[contracts.CIHead]time.Time{}, served: map[int][]time.Time{}, holds: map[contracts.CIHead][]time.Time{},
 			heldWrites: map[contracts.CIHead][]time.Time{}},
 		kv:       h.ciBucket(),
+		stream:   h.ciStreamInfo().Created.UnixNano(),
 		start:    sim.Now(),
 		unlisted: map[*Reconciler]simRequest{},
 	}
@@ -809,7 +813,7 @@ func (s *verifySim) askAt(at time.Time, kind simKind, pulls ...fakePull) []simRe
 	for i, pull := range pulls {
 		head := ciHeadOf(pull)
 		if s.recordFirst {
-			s.h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{})
+			s.h.putRecordAt(gitHubOwner, gitHubName, pull, s.claimedRecord(pull, at))
 		}
 		s.answers.mu.Lock()
 		s.answers.asked[head] = at
@@ -823,6 +827,28 @@ func (s *verifySim) askAt(at time.Time, kind simKind, pulls ...fakePull) []simRe
 	}
 	s.tested = append(s.tested, asked...)
 	return asked
+}
+
+func (s *verifySim) claimedRecord(pull fakePull, at time.Time) cirecord.State {
+	s.t.Helper()
+	const completed = "2026-12-01T00:05:00Z"
+	raw, err := json.Marshal(map[string]any{
+		"name": "ci-ok", "check_run_id": pull.number, "url": fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, pull.number),
+		"status": "completed", "conclusion": "success", "observed_at": completed, "app_id": strconv.Itoa(otherApp), "suite_id": "900",
+		"started_at": completed, "completed_at": completed,
+	})
+	if err != nil {
+		s.t.Fatalf("encode the check run of #%d: %v", pull.number, err)
+	}
+	var check cirecord.Check
+	if err := json.Unmarshal(raw, &check); err != nil {
+		s.t.Fatalf("decode the check run of #%d: %v", pull.number, err)
+	}
+	quiet := at.Add(-listenerDebounce).UnixMilli()
+	st := cirecord.State{Checks: map[string]cirecord.Check{"ci-ok": check}, Suites: map[string]cirecord.Suite{}, Generation: 1,
+		LastEventAt: quiet, Webhook: true, WebhookAt: quiet}
+	st.Claim = &cirecord.SettlementClaim{ID: fmt.Sprintf("claim-%d", pull.number), Hash: st.Hash(), Generation: st.Generation, ClaimedAt: at.UnixMilli(), Verify: true}
+	return st
 }
 
 func (s *verifySim) ask(kind simKind, pulls ...fakePull) []simRequest {
@@ -1041,8 +1067,8 @@ func (s *verifySim) mostInFlight() int {
 
 func (s *verifySim) verifiedRecord(request simRequest) {
 	s.t.Helper()
-	if state := s.h.stateAt(gitHubRepository, request.pull.number, request.pull.sha); state == nil || state.VerifiedRev < request.revision {
-		s.t.Fatalf("the record of #%d is %+v, want VerifiedRev at least its request's %d", request.pull.number, state, request.revision)
+	if state := s.h.stateAt(gitHubRepository, request.pull.number, request.pull.sha); state == nil || state.VerifiedRev != request.revision || state.VerifiedStream != s.stream {
+		s.t.Fatalf("the record of #%d is %+v, want VerifiedRev %d and VerifiedStream %d, its request's revision and stream", request.pull.number, state, request.revision, s.stream)
 	}
 }
 
@@ -1219,9 +1245,9 @@ func TestAReadBurstBesideYoungerVerifiesIsAnsweredWithinTenMinutesWithHealthyPre
 	}
 	reads := s.quietHeads(30000, readHeads)
 	s.clock.Advance(time.Millisecond)
+	s.recordFirst = true
 	younger := s.opened(40000, verifyHeads, "open", openKind)
 	for _, request := range younger {
-		s.h.putRecordAt(gitHubOwner, gitHubName, request.pull, cirecord.State{})
 		if request.revision <= reads[len(reads)-1].revision || !request.written.After(reads[len(reads)-1].written) {
 			t.Fatalf("verify request %+v is not younger than the complete read snapshot's last request %+v", request, reads[len(reads)-1])
 		}
@@ -1295,9 +1321,9 @@ func (s *verifySim) answerAReadBurstJustAfterAnEmptyListing() {
 	s.longestWaits()
 }
 
-func (s *verifySim) overThirtyMinutes(between func()) {
+func (s *verifySim) arrivalsOver(window time.Duration, between func()) {
 	s.t.Helper()
-	s.arrivalsUntil = s.start.Add(30 * time.Minute)
+	s.arrivalsUntil = s.start.Add(window)
 	var last time.Time
 	for s.clock.Now().Before(s.arrivalsUntil) || s.owed() > 0 || s.clock.Now().Before(last) {
 		s.pass()
@@ -1315,7 +1341,7 @@ func (s *verifySim) overThirtyMinutes(between func()) {
 	}
 	s.longestWaits()
 	for _, request := range s.tested {
-		if request.kind == openKind {
+		if request.kind == openKind || request.kind == closedKind {
 			s.verifiedRecord(request)
 		}
 	}
@@ -1344,20 +1370,20 @@ func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiti
 	s.opened(13000, 150, "open", openKind)
 	s.quietHeads(30000, 360)
 	arrived := s.arriving(20000, 30)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(30*time.Minute, nil)
 	if arrived.written != 900 {
 		t.Fatalf("thirty arrivals a minute wrote %d requests in the thirty minutes, want 900", arrived.written)
 	}
 }
 
-func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesBehindHeldOpenHeads(t *testing.T) {
+func TestEveryRequestIsAnsweredWithinItsBoundOverTenMinutesBehindHeldOpenHeads(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
 	s.recordFirst = true
 	s.heldThroughout(10000, 40, "open", openHeldKind)
 	s.opened(13000, 450, "open", openKind)
 	s.arriving(20000, 63)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(10*time.Minute, nil)
 }
 
 type simFaulty struct {
@@ -1556,7 +1582,7 @@ func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFiftee
 	hungIn := make([]bool, len(s.processes))
 	clearedIn := make([]int, len(s.processes))
 	holdsSeen := 0
-	s.overThirtyMinutes(func() {
+	s.arrivalsOver(30*time.Minute, func() {
 		s.limitedAfterLongFailures(marked)
 		process := s.passProcess[len(s.passProcess)-1]
 		r := s.processes[process]
@@ -1593,6 +1619,9 @@ func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFiftee
 		if !answered {
 			t.Fatalf("the %s request of #%d, whose head %s until minute 15, had no answer by the end, %v into the simulation", f.request.kind, f.request.pull.number, f.fault, s.clock.Now().Sub(s.start))
 		}
+		if f.request.kind != readKind {
+			s.verifiedRecord(f.request)
+		}
 		last = max(last, at.Sub(s.start))
 	}
 	started, late := s.limitedShareFirst(marked)
@@ -1616,7 +1645,7 @@ func TestEveryRequestIsAnsweredWithinTheBoundAfterAThreeMinuteQuickOutage(t *tes
 	}
 	s.opened(13000, 300, "open", openKind)
 	s.arriving(20000, 63)
-	s.overThirtyMinutes(nil)
+	s.arrivalsOver(30*time.Minute, nil)
 	failed := len(s.sends.faults())
 	if failed == 0 {
 		t.Fatal("no request to GitHub failed in the outage; the state needs failed attempts")

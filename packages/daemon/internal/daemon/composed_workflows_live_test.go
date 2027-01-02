@@ -170,24 +170,15 @@ func composedReaders(t *testing.T) {
 		t.Fatalf("actual writer CLI exited %d: %s %s", code, out.stdout, out.stderr)
 	}
 	composedCapture(t, "readers-writer-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
-	var listed struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
-	}
-	dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+parent.Key+"/summary", nil, &listed, asPerson)
-	artifact := ""
-	for _, document := range listed.Documents {
-		if document.Slug == "binding-md" {
-			artifact = document.ID
-		}
-	}
-	if artifact == "" {
-		t.Fatal("writer created no binding document")
+	artifact, err := documentWithSlug(parent.Key, "binding-md", func(path string, into any) error {
+		dispatchCallAs(t, r.baseURL, http.MethodGet, path, nil, into, asPerson)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("writer created no binding document: %v", err)
 	}
 
-	versionPath := "/api/v1/artifacts/" + artifact + "/versions/1?blocks=true"
+	versionPath := "/api/v2/artifacts/" + artifact + "/versions/1?include=blocks"
 	body := composedHTTP(t, r, "readers-version-blocks.json", http.MethodGet, versionPath, nil, http.StatusOK)
 	var version struct {
 		Markdown string `json:"markdown"`
@@ -398,22 +389,22 @@ func composedPreviousDispatchRefusesNewerContent(t *testing.T, current *scratchD
 	})
 	scratchProject(t, old.base, "ACME", "acme/widgets")
 	for _, title := range []string{"Service boundary", "Parser implementation"} {
-		dispatchCallAs(t, old.base, http.MethodPost, "/api/v1/issues", map[string]string{
-			"project": "ACME", "title": title, "spec": "The reader fixture.\n",
+		dispatchCallAs(t, old.base, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": "ACME", "title": title, "spec": "The reader fixture.\n", "force": true,
 		}, nil, asPerson)
 	}
 	var uploaded struct {
 		Artifact struct{ ID string }
 		Version  struct{ Number int }
 	}
-	dispatchCallAs(t, old.base, http.MethodPost, "/api/v1/issues/ACME-1/artifacts", map[string]string{
+	dispatchCallAs(t, old.base, http.MethodPost, "/api/v2/issues/ACME-1/artifacts", map[string]string{
 		"name": "binding.md", "content": compatible,
 	}, &uploaded, asPerson)
 	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
 		t.Fatalf("the previous Dispatch did not create version 1 of the compatible document: %+v", uploaded)
 	}
 	ref := dispatch.DocumentRef("ACME-1", false, "binding-md")
-	path := "/api/v1/artifacts/" + uploaded.Artifact.ID + "/versions/1?blocks=true"
+	path := "/api/v2/artifacts/" + uploaded.Artifact.ID + "/versions/1?include=blocks"
 	reader := &personHandoverRig{t: t, baseURL: old.base}
 	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-previous-refusal", base: old.base,
 		token: reader.mintPersonalToken("composed-previous-refusal", "person")}

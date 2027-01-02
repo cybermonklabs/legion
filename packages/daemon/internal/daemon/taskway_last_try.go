@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,6 +24,10 @@ func (t *taskwayRuns) decidesClaims(decide func(ctx context.Context, token claim
 	t.decideClaim = decide
 }
 
+// lastTry hands the claim's machine the end of a failed turn after which the launcher tries no more,
+// and returns once the machine has decided it: a worker ends for it, and an architect does not. It runs
+// for each copy of that end, also one the store holds already, because the launcher sends the end
+// again until its answer carries no error, and the machine takes the same end twice as it takes it once.
 func (t *taskwayRuns) lastTry(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
 	if !ended.End.LastTry {
 		return nil
@@ -35,11 +38,11 @@ func (t *taskwayRuns) lastTry(ctx context.Context, token claim.Token, ended shim
 	if decide == nil {
 		return fmt.Errorf("%w: the last try in turn %s of %s", errLastTryUnwired, ended.End.Turn, token)
 	}
-	spent := supervise.NewTriesSpent{Claim: token, Generation: ended.Generation, Turn: ended.End.Turn}
+	detail := ""
 	if failure := ended.End.Error; failure != nil {
-		spent.Detail = cmp.Or(failure.Message, failure.Code)
-		spent.CannotClear = failure.Retryable != nil && !*failure.Retryable && failure.Code != journal.CodeModelRefused
+		detail = cmp.Or(failure.Message, failure.Code)
 	}
+	spent := supervise.NewTriesSpent{Claim: token, Generation: ended.Generation, Turn: ended.End.Turn, Detail: detail}
 	if err := decide(ctx, token, spent); err != nil {
 		return fmt.Errorf("decide the last try in turn %s of %s: %w", ended.End.Turn, token, err)
 	}

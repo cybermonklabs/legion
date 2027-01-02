@@ -34,6 +34,7 @@ type row struct {
 	Message   struct {
 		Role    string `json:"role"`
 		Writer  string `json:"attribution"`
+		Call    string `json:"toolCallId"`
 		Tag     string `json:"tag"`
 		Model   string `json:"model"`
 		Reason  string `json:"stopReason"`
@@ -44,8 +45,11 @@ type row struct {
 		} `json:"stopDetails"`
 		Error   string `json:"errorMessage"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Tool  string          `json:"name"`
+			Input json.RawMessage `json:"arguments"`
 		} `json:"content"`
 		Usage struct {
 			Cost struct {
@@ -144,18 +148,6 @@ func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 		return agentrun.Shown{}, err
 	}
 	return shown, nil
-}
-
-// SentAt finds the messages by the tags of their rows, as Shows does. A cursor of Oh My Pi names the row of its message.
-func (o *OhMyPi) SentAt(id string) (map[string]string, error) {
-	sent := map[string]string{}
-	err := o.present(id, func(line row) bool {
-		if tag := cmp.Or(line.Message.Tag, line.Tag); tag != "" {
-			sent["before:"+line.ID] = tag
-		}
-		return true
-	})
-	return sent, err
 }
 
 func (o *OhMyPi) keep(id, message string) error {

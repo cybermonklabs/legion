@@ -14,18 +14,35 @@ import (
 )
 
 // Parser lets test callers choose a libpg_query backend while sharing the walk and its error handling.
-// ParseSQL returns *pgparser.Error for PostgreSQL parse errors.
 type Parser struct {
-	ParseSQL     func(string) (string, error)
-	ParsePLpgSQL func(string) (string, error)
-	Scan         func(string) (*pganalyze.ScanResult, error)
+	parseSQL     func(string) (string, error)
+	parsePLpgSQL func(string) (string, error)
+	scan         func(string) (*pganalyze.ScanResult, error)
 }
 
-var wasmParser = Parser{
-	ParseSQL:     pgparser.ParseToJSON,
-	ParsePLpgSQL: pgparser.ParsePlPgSqlToJSON,
-	Scan:         pgquery.Scan,
+// NewParser marks the backend's concrete SQL parse error for the walker's expression retry.
+func NewParser[SQLParseError error](
+	parseSQL, parsePLpgSQL func(string) (string, error),
+	scan func(string) (*pganalyze.ScanResult, error),
+) *Parser {
+	return &Parser{
+		parseSQL: func(sql string) (string, error) {
+			tree, err := parseSQL(sql)
+			if _, ok := err.(SQLParseError); ok {
+				err = &sqlParseError{err}
+			}
+			return tree, err
+		},
+		parsePLpgSQL: parsePLpgSQL,
+		scan:         scan,
+	}
 }
+
+type sqlParseError struct{ error }
+
+func (e *sqlParseError) Unwrap() error { return e.error }
+
+var wasmParser = NewParser[*pgparser.Error](pgparser.ParseToJSON, pgparser.ParsePlPgSqlToJSON, pgquery.Scan)
 
 type parsedStatement struct {
 	stmt     json.RawMessage
@@ -73,7 +90,7 @@ func parseWithRecovery(parse func(string) (string, error), input string) (tree s
 }
 
 func (p *Parser) parseStatements(sql string) ([]parsedStatement, error) {
-	tree, err := parseWithRecovery(p.ParseSQL, sql)
+	tree, err := parseWithRecovery(p.parseSQL, sql)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +447,7 @@ func (p *Parser) rowtypeDeclarationsAsRecord(body string) (string, error) {
 // readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
 // reports a record default the tree leaves out and walks the rest of the tree.
 func (w *sqlWalker) readPLpgSQL(source, body string) error {
-	tree, err := parseWithRecovery(w.parser.ParsePLpgSQL, source)
+	tree, err := parseWithRecovery(w.parser.parsePLpgSQL, source)
 	if err != nil {
 		if isFatalParserError(err) {
 			return err
@@ -644,7 +661,7 @@ func (p *Parser) scanWithRecovery(input string) (result *pganalyze.ScanResult, e
 			err = &parserPanicError{value: value}
 		}
 	}()
-	return p.Scan(input)
+	return p.scan(input)
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
@@ -794,7 +811,7 @@ func (p *Parser) splitAssignment(query string) (target, value string, found bool
 // SQL, and as the select list PL/pgSQL makes of it where it is no statement of its own.
 func (w *sqlWalker) readExpressionText(query string) error {
 	err := w.readNestedSQL(query)
-	if _, syntaxError := err.(*pgparser.Error); syntaxError {
+	if _, syntaxError := err.(*sqlParseError); syntaxError {
 		return w.readNestedSQLOrFlag("select "+query, "unreadable PL/pgSQL expression")
 	}
 	if err != nil && !terminalWalkError(err) {
@@ -968,7 +985,7 @@ func (p *Parser) formatOfSessionNames(value json.RawMessage) (string, bool, erro
 }
 
 func (p *Parser) sessionNamesOnlyOwnSettings(statement string) (bool, error) {
-	tree, err := parseWithRecovery(p.ParseSQL, statement)
+	tree, err := parseWithRecovery(p.parseSQL, statement)
 	if err != nil {
 		if isFatalParserError(err) {
 			return false, err

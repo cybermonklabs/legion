@@ -375,7 +375,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 		return got
 	}
 	stopOld()
-	if got := testwait.Receive(t, "the interrupted runtime's worker stream to close", listener.Events()); got != (stream.Closed{Claim: key.Claim}) {
+	if got := testwait.Receive(t, "the interrupted runtime's worker stream to close", listener.Events()); got != (stream.Closed{Claim: key.Claim, Generation: key.Generation}) {
 		t.Fatalf("the interrupted stream emitted %#v, want only the planner's close", got)
 	}
 	newest := readLaunch(endTotals)

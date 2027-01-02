@@ -26,7 +26,7 @@ var SpeedCountedTables = []string{
 	"workflow_task_carried_heads", "workflow_task_pull_requests", "workflow_task_slots",
 }
 
-func HoldSpeedCorpusStill(t *testing.T, database *store.Store) {
+func HoldSpeedCorpusStill(t testing.TB, database *store.Store) {
 	t.Helper()
 	for _, table := range SpeedCountedTables {
 		if _, err := database.Pool.Exec(context.Background(),
@@ -36,7 +36,7 @@ func HoldSpeedCorpusStill(t *testing.T, database *store.Store) {
 	}
 }
 
-func SettleSpeedCorpus(t *testing.T, database *store.Store) {
+func SettleSpeedCorpus(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	HoldSpeedCorpusStill(t, database)
@@ -68,7 +68,7 @@ const speedCountedRelations = `
 	left join pg_stat_all_tables s on s.relid = c.oid
 	order by counted.tablename, c.oid`
 
-func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, string) {
+func unsettledSpeedRelations(t testing.TB, database *store.Store) ([]string, string) {
 	t.Helper()
 	type relationState struct {
 		Table, Name    string
@@ -114,7 +114,7 @@ func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, str
 	return unsettled, strings.Join(readings, "; ")
 }
 
-func SpeedHeapFetches(t *testing.T, database *store.Store, relation string) (string, float64) {
+func SpeedHeapFetches(t testing.TB, database *store.Store, relation string) (string, float64) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
