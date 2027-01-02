@@ -13,7 +13,11 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
-import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import {
+  abortOnReaderAct,
+  focusedByFollowing,
+  focusForFollowing,
+} from "../../components/reader-acts";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../../lib/roving";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -1118,7 +1122,8 @@ export function landOnRow(
     landing.abort();
     if (!row.isConnected) return;
     const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
+    const moved = now !== from && !focusOnDocument() && now?.contains(row) !== true;
+    if (moved && !focusedByFollowing(acts, now)) return;
     focusForFollowing(acts, row, { preventScroll: true });
     if (acts?.aborted === true || !row.contains(document.activeElement)) return;
     landed?.();

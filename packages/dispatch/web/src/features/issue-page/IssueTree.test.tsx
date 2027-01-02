@@ -66,6 +66,7 @@ import {
   referenceTargetsQuery,
 } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { focusForFollowing } from "../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -10693,6 +10694,33 @@ test("a landing whose focus runs a handler that ends the following brings nothin
 
 test("a landing whose focus runs a handler that takes the focus away brings nothing on screen and holds nothing after it", async () => {
   await landingWhoseFocusHandler("takes the focus away");
+});
+
+test.each([
+  ["goes on where the page itself moved the focus for the same address", true],
+  ["gives way where something else moved the focus", false],
+] as const)("a landing %s before its frame", async (_name, byPage) => {
+  const frames = framesByHand();
+  const held: { current: AbortController | undefined } = { current: undefined };
+  const first = document.createElement("div");
+  const row = document.createElement("div");
+  try {
+    first.tabIndex = -1;
+    row.tabIndex = -1;
+    row.scrollIntoView = () => {};
+    document.body.append(first, row);
+    const following = new AbortController();
+    landOnRow(row, held, undefined, following.signal);
+    if (byPage) focusForFollowing(following.signal, first);
+    else first.focus();
+    await frames.run();
+    expect(document.activeElement === row).toBe(byPage);
+  } finally {
+    held.current?.abort();
+    first.remove();
+    row.remove();
+    frames.restore();
+  }
 });
 
 async function namesLineOverView(preset: "plan" | "verification", view: string): Promise<void> {

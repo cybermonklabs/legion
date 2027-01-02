@@ -81,6 +81,7 @@ export function useDelayedFocus(): (
 
 let focusingFollowing: AbortSignal | undefined;
 let followingTarget: HTMLElement | undefined;
+let lastFollowed: { readonly following: AbortSignal; readonly element: HTMLElement } | undefined;
 
 export function focusForFollowing(
   following: AbortSignal | undefined,
@@ -91,12 +92,24 @@ export function focusForFollowing(
   const previousTarget = followingTarget;
   focusingFollowing = following;
   followingTarget = element;
+  lastFollowed = following === undefined ? undefined : { element, following };
   try {
     element.focus(options);
   } finally {
     focusingFollowing = previousFollowing;
     followingTarget = previousTarget;
   }
+}
+
+export function focusedByFollowing(
+  following: AbortSignal | undefined,
+  element: Element | null
+): boolean {
+  return (
+    lastFollowed !== undefined &&
+    lastFollowed.following === following &&
+    lastFollowed.element === element
+  );
 }
 
 function isFollowingFocus(following: AbortSignal | undefined, element: Node): boolean {
