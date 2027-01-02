@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The daemon refuses a top-level `caller_records` block without `dispatch_url`, since the workflow
+  reads each caller's class from the issues it records, and a `caller_records.issuer` that ends in
+  an empty query (`?`) or an empty fragment (`#`), which an OpenID issuer may not hold.
+time: 2027-01-02T05:32:21Z
+custom:
+    Issue: INFRA-9380
