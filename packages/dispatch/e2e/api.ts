@@ -723,6 +723,7 @@ export async function listPriorityActs(id: string, options: ApiOptions = {}) {
 }
 
 export async function getInbox(options: ApiOptions = {}) {
+  await request("/api/v2/no-such-address", "GET", undefined, options).catch(() => undefined);
   const { items } = await get(
     "/api/v2/me/inbox",
     { query: { type: ["question", "decision", "approval"], waiting_on: "anyone" } },
