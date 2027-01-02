@@ -1,5 +1,5 @@
 Fault: A valid need into another issue is refused as if this build could not introduce it.
-Expect: task_plan_selection_fences_test\.go:418: select the valid qualified reference through the same writer: status=400
+Expect: select the valid qualified reference through the same writer: status=400
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
 index 24d3c5fbaa8c..9ef34963415e 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go

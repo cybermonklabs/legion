@@ -1,0 +1,20 @@
+Fault: plan selection reads the repository's role files to resolve the roles of the selected tasks, instead of leaving them unresolved until launch
+Expect: selection read role files [1-9][0-9]* times
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701a..de059f3011ae 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -26,2 +26,13 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
+ 	}
++	if s.repositoryRoles != nil {
++		names := []string{}
++		for _, task := range given.Tasks {
++			if task.Authored != nil {
++				names = append(names, task.Authored.Role)
++			}
++		}
++		if defined, _, err := s.repositoryRoles(r.Context(), issue, names); err == nil {
++			given.Roles = append(given.Roles, defined...)
++		}
++	}
+ 	tasks, refusals := s.authoredTasks(given)

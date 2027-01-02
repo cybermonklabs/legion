@@ -1,5 +1,5 @@
 Fault: An attesting task with an explicit role is selected with the default reviewer role instead.
-Expect: task_launch_role_refusal_test\.go:407: the selected prober task must both need and attest build
+Expect: the selected prober task must both need and attest build
 diff --git a/packages/daemon/internal/plan/blocks.go b/packages/daemon/internal/plan/blocks.go
 index 88c3a060a73c..4dd8e527ca2d 100644
 --- a/packages/daemon/internal/plan/blocks.go
