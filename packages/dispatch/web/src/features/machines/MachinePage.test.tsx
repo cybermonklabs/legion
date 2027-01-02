@@ -1,5 +1,6 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "@legion/contracts";
+import type { Agent, TmuxPlace, UserAgentStates } from "@legion/contracts";
+import type { SessionAskCount } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";

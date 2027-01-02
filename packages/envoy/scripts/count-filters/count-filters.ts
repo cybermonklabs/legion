@@ -482,7 +482,7 @@ async function readsOf(person: Person) {
     Y: await read(person, path(projects.Y)),
   });
   return {
-    bySession: await read(person, routeUrl("/api/v1/me/asks/by-session", {})),
+    bySession: await read(person, routeUrl("/api/v2/me/asks/by-session", {})),
     inbox: await read(person, routeUrl("/api/v1/inbox", {})),
     projectCount: await perProject((key) =>
       routeUrl("/api/v1/projects/{key}/asks/waiting-count", { key })
@@ -535,7 +535,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
 type CountAnswer = Result<"/api/v2/me/asks/waiting-count", "get">;
-type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
+type SessionsAnswer = Result<"/api/v2/me/asks/by-session", "get">;
 type RepliesAnswer = Result<"/api/v1/me/replies", "get">;
 
 interface SessionEntry {

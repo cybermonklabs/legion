@@ -1,4 +1,5 @@
-import type { InboxRow, SessionAskCount } from "@legion/contracts";
+import type { InboxRow } from "@legion/contracts";
+import type { SessionAskCount } from "@legion/contracts/dispatch-api-v2";
 
 export type NeedsYouBySession = ReadonlyMap<string, number>;
 

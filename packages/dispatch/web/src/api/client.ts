@@ -17,7 +17,6 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
-  KnownSession,
   NewIssueSettings,
   ParentStatusConflictIssue,
   RecordResponse,
@@ -79,6 +78,7 @@ import type {
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
+  KnownSession,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
