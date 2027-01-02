@@ -38,9 +38,9 @@ var (
 	pathValue = regexp.MustCompile(`\{[^}]*\}`)
 )
 
-// answerOf is the status and the code that an address answers a request with. It reads the body of a
+// endedAnswerOf is the status and the code that an address answers a request with. It reads the body of a
 // refusal alone, since a stream of an old handler has no end.
-func answerOf(t *testing.T, process *dispatchProcess, method, path string, from http.Header) string {
+func endedAnswerOf(t *testing.T, process *dispatchProcess, method, path string, from http.Header) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, process.url(path), strings.NewReader("{}"))
 	if err != nil {
@@ -90,13 +90,13 @@ func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 		path, want := filled(route), gone[route.Version]
 		for program, from := range byPrograms {
 			for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
-				if answer := answerOf(t, process, route.Method, path, from); answer != want {
+				if answer := endedAnswerOf(t, process, route.Method, path, from); answer != want {
 					t.Errorf("%s %s answers %s %q in %s, want %q", route.Method, path, program, answer, name, want)
 				}
 			}
 		}
 		for _, method := range []string{http.MethodHead, http.MethodOptions} {
-			inProduction, inTests := answerOf(t, production, method, path, byNoName), answerOf(t, hooks, method, path, byNoName)
+			inProduction, inTests := endedAnswerOf(t, production, method, path, byNoName), endedAnswerOf(t, hooks, method, path, byNoName)
 			if inProduction != inTests {
 				t.Errorf("%s %s answers a program %q in production and %q in the tests' program", method, path, inProduction, inTests)
 			}
@@ -104,16 +104,16 @@ func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 				t.Errorf("%s %s answers a program %q in production, want 410", method, path, inProduction)
 			}
 		}
-		if answer := answerOf(t, production, route.Method, path, byATest); answer != want {
+		if answer := endedAnswerOf(t, production, route.Method, path, byATest); answer != want {
 			t.Errorf("%s %s answers a test %q in production, want %q", route.Method, path, answer, want)
 		}
-		if answer := answerOf(t, hooks, route.Method, path, byATest); slices.Contains(unserved, answer) {
+		if answer := endedAnswerOf(t, hooks, route.Method, path, byATest); slices.Contains(unserved, answer) {
 			t.Errorf("%s %s answers a test %q in the tests' program, want the answer of its handler", route.Method, path, answer)
 		}
 		for _, other := range served[route.RowAddress()] {
 			others++
 			for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
-				if answer := answerOf(t, process, other.Method, filled(other), byNoName); slices.Contains(unserved, answer) {
+				if answer := endedAnswerOf(t, process, other.Method, filled(other), byNoName); slices.Contains(unserved, answer) {
 					t.Errorf("%s %s answers a program %q in %s, want the answer of its handler: %s %s alone has ended", other.Method, filled(other), answer, name, route.Method, path)
 				}
 			}
