@@ -94,7 +94,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			h.Origin.Push(t, work, carried)
 			apitest.WriteHead(t, f.Database, repo, pull, carried, "open", f.Issue.Key)
 			apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
-			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
+			h.RecordBase(base)
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient()
 			gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
@@ -256,7 +256,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
 	carried := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, carried)
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
+	h.RecordBase(base)
 	testserver.WriteTaskCarryHead(t, f, repo, carried, "")
 	decision, err := gate.ResultsAt(t.Context(), f.Issue.Key, carried, repo, base, apitest.SettlementPull)
 	if err != nil || !decision.Read || !decision.AcceptanceRequired || !decision.AcceptancePassed || len(decision.Failing) != 0 {

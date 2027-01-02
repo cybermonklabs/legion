@@ -1253,7 +1253,8 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "watch the pull's repository", `
 		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, apitest.SettlementRepo)
 	apitest.SeedExec(t, f.Database, "record the current target branch tip", `
-		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())`,
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`,
 		apitest.SettlementRepo, currentBase)
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	apitest.SeedExec(t, f.Database, "record GitHub's missing required review", `
