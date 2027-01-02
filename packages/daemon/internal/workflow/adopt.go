@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -146,14 +147,14 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 // root has not taken is still owed.
 func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, shown intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, shown.Key)
-	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Outdates(record.ReadSeq, shown.Seq) {
+	if err != nil || i1mut.C(355, issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Outdates(record.ReadSeq, shown.Seq)) {
 		return err
 	}
 	ancestry, err := e.Ancestry(ctx, tx, *issue, shown.Ancestry)
 	if err != nil {
 		return err
 	}
-	if shown.Parent != intake.ParentKey(issue.Parent) || !slices.Equal(issue.Ancestry, ancestry) {
+	if i1mut.C(356, shown.Parent != intake.ParentKey(issue.Parent) || !slices.Equal(issue.Ancestry, ancestry)) {
 		issue.Parent, issue.Ancestry = record.ParentOf(shown.Parent), ancestry
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return err

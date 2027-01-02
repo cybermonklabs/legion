@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -155,10 +156,10 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return nil, fmt.Errorf("decode the listed status history of %s: %w", issue, err)
 		}
-		if event.Seq > through {
+		if i1mut.C(291, event.Seq > through) {
 			break
 		}
-		if event.Seq <= after {
+		if i1mut.C(292, event.Seq <= after) {
 			continue
 		}
 		complete = complete && event.Seq == last+1
@@ -173,17 +174,17 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 				return nil, fmt.Errorf("decode the listed status event of %s at revision %d: %w", issue, event.Seq, err)
 			}
 			moved := statusChanged(event.Type, payload.Changed)
-			if moved {
+			if i1mut.C(293, moved) {
 				moves++
 				movedAfterRemoval = movedAfterRemoval || removedLabel
 			}
 			removesLabel := payload.LegionLabelChange == "removed"
 			removedLabel = removedLabel || removesLabel
 			hint := taskStatusIssueHint(event, payload)
-			if moved || removesLabel || hint.ParentChanged {
+			if i1mut.C(294, moved || removesLabel || hint.ParentChanged) {
 				hints = append(hints, hint)
 			}
-			if hint.Lifecycle && !workerDecides {
+			if i1mut.C(295, hint.Lifecycle && !workerDecides) {
 				change, fact, err := decodeTaskIssueLifecycle(event)
 				if err != nil {
 					return nil, err
@@ -194,16 +195,16 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 			}
 		}
 	}
-	if moves < 2 && !movedAfterRemoval {
+	if i1mut.C(296, moves < 2 && !movedAfterRemoval) {
 		return nil, nil
 	}
 	for _, hint := range hints {
-		if hint.Issue != issue || hint.Event <= 0 || hint.Revision <= after {
+		if i1mut.C(297, hint.Issue != issue || hint.Event <= 0 || hint.Revision <= after) {
 			return nil, fmt.Errorf("the listed status history of %s does not name a stored event at revision %d", issue, hint.Revision)
 		}
 		after = hint.Revision
 	}
-	if !workerDecides || !complete || last != through {
+	if i1mut.C(298, !workerDecides || !complete || last != through) {
 		return nil, nil
 	}
 	return hints, nil
@@ -220,13 +221,13 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return false, err
 		}
-		if event.Seq <= after {
+		if i1mut.C(299, event.Seq <= after) {
 			continue
 		}
-		if event.Seq > through {
+		if i1mut.C(300, event.Seq > through) {
 			break
 		}
-		if event.ID <= 0 || event.IssueKey != issue || event.Seq != next {
+		if i1mut.C(301, event.ID <= 0 || event.IssueKey != issue || event.Seq != next) {
 			return false, nil
 		}
 		next++
@@ -236,7 +237,7 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			if err != nil {
 				return false, fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
 			}
-			if event.Seq >= todo || notice.(StopReached).By != parent || !reopened || stopped {
+			if i1mut.C(302, event.Seq >= todo || notice.(StopReached).By != parent || !reopened || stopped) {
 				return false, nil
 			}
 			stopped = true
@@ -247,27 +248,27 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			if err != nil {
 				return false, err
 			}
-			if payload.LegionLabelChange != "" || slices.Contains(payload.Changed, "parent") || payload.explicitStop() {
+			if i1mut.C(303, payload.LegionLabelChange != "" || slices.Contains(payload.Changed, "parent") || payload.explicitStop()) {
 				return false, nil
 			}
-			if !statusChanged(event.Type, payload.Changed) {
+			if i1mut.C(304, !statusChanged(event.Type, payload.Changed)) {
 				continue
 			}
-			if event.Seq == todo && payload.Status == "todo" && personOf(event.Actor.Actor) != "" {
+			if i1mut.C(305, event.Seq == todo && payload.Status == "todo" && personOf(event.Actor.Actor) != "") {
 				foundTodo = true
 				continue
 			}
-			if event.Seq >= todo {
+			if i1mut.C(306, event.Seq >= todo) {
 				return false, nil
 			}
 			switch payload.Status {
 			case "todo":
-				if reopened || personOf(event.Actor.Actor) == "" || !slices.Contains(payload.Changed, "closed_at") {
+				if i1mut.C(307, reopened || personOf(event.Actor.Actor) == "" || !slices.Contains(payload.Changed, "closed_at")) {
 					return false, nil
 				}
 				reopened = true
 			case "in_progress":
-				if !reopened {
+				if i1mut.C(308, !reopened) {
 					return false, nil
 				}
 				progressed = true
@@ -276,7 +277,7 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			}
 		case "comment.created":
 		default:
-			if event.Seq > todo {
+			if i1mut.C(309, event.Seq > todo) {
 				return false, nil
 			}
 		}
@@ -287,13 +288,13 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 // ChildSessionTodo reports a child's own move to todo by a session other than the daemon.
 // A binding in the current workflow or a parent in the event identifies the child.
 func (i DispatchIssue) ChildSessionTodo(bound bool) bool {
-	return (bound || i.Parent != "") && i.ActorSession != "" && i.StatusChanged && i.Status == "todo"
+	return i1mut.C(310, (bound || i.Parent != "") && i.ActorSession != "" && i.StatusChanged && i.Status == "todo")
 }
 
 func taskStatusIssueHint(event dispatchEvent, payload taskLifecyclePayload) IssueHint {
 	hint := IssueHint{Issue: event.IssueKey, Event: event.ID, Revision: event.Seq, Kind: event.Type,
 		ParentChanged: slices.Contains(payload.Changed, "parent")}
-	if event.Type == "issue.updated" {
+	if i1mut.C(311, event.Type == "issue.updated") {
 		hint.Labelled = payload.labelsTriageIssue()
 		hint.Lifecycle = payload.canChangeWork()
 		hint.Priority = payload.changesPriority()
@@ -438,7 +439,7 @@ func ReadTaskChildClose(ctx context.Context, read taskIssueEventReader, snapshot
 // ReadVerifiedTaskChildClosure verifies the event that established the current child status.
 func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot) (TaskCloseObservation, error) {
 	observed, err := ReadTaskChildClosure(ctx, read, snapshot)
-	if err != nil || observed.Event == 0 || observed.Fact.(DispatchIssue).VerifiedCloseAt == nil {
+	if err != nil || i1mut.C(312, observed.Event == 0 || observed.Fact.(DispatchIssue).VerifiedCloseAt == nil) {
 		return TaskCloseObservation{}, err
 	}
 	return observed, nil
@@ -480,7 +481,7 @@ func ReadTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapsh
 		return TaskCloseObservation{}, err
 	}
 	closed, ok := fact.(DispatchIssue)
-	if !ok || closed.Parent != parent.Issue {
+	if i1mut.C(313, !ok || closed.Parent != parent.Issue) {
 		return TaskCloseObservation{}, nil
 	}
 	return TaskCloseObservation{Event: event.ID, Fact: closed}, nil
@@ -1129,7 +1130,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 				return err
 			}
 			parentChanged = parentChanged || change.ParentChanged && parentNotice.ParentChanged && parentNotice.namesEvent(event)
-			if change.Resumed || change.OwnTodo || change.SessionResume || change.Parked || change.RemovedLabel {
+			if i1mut.C(314, change.Resumed || change.OwnTodo || change.SessionResume || change.Parked || change.RemovedLabel) {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
@@ -1195,10 +1196,10 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 	if err != nil {
 		return TaskReopenRecovery{}, err
 	}
-	if recovered.Reopen.Event == 0 && recovered.Ended.Event == 0 {
+	if i1mut.C(315, recovered.Reopen.Event == 0 && recovered.Ended.Event == 0) {
 		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d has no authorized reopen", issue, through)
 	}
-	if recovered.Hint.Event == 0 && recovered.Ended.Event == 0 {
+	if i1mut.C(316, recovered.Hint.Event == 0 && recovered.Ended.Event == 0) {
 		return recovered, fmt.Errorf("Dispatch history of %s through revision %d %w", issue, through, ErrTaskReopenNotAdmitted)
 	}
 	return recovered, nil
@@ -1264,16 +1265,16 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				}
 				recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
 				later := fact.(DispatchIssue)
-				if later.VerifiedCloseAt == nil && recovered.Ended.Event == 0 {
+				if i1mut.C(317, later.VerifiedCloseAt == nil && recovered.Ended.Event == 0) {
 					recovered.Ended = TaskCloseObservation{Event: event.ID, Fact: later}
 				}
-				if later.VerifiedCloseAt != nil {
+				if i1mut.C(318, later.VerifiedCloseAt != nil) {
 					movedForward = false
 					earlier := recovered
 					recovered = TaskReopenRecovery{Earlier: &earlier, Close: TaskCloseObservation{Event: event.ID, Fact: later},
 						CloseRevision: event.Seq, ClosedAt: *later.VerifiedCloseAt}
 				}
-			case recovered.Ended.Event != 0:
+			case i1mut.C(319, recovered.Ended.Event != 0):
 			case event.Type == "issue.updated":
 				change, fact, err := decodeTaskIssueLifecycle(event)
 				if err != nil {
@@ -1293,13 +1294,13 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					if !slices.Contains(payload.Changed, "closed_at") {
+					if i1mut.C(320, !slices.Contains(payload.Changed, "closed_at")) {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not clear its verified close", event.Seq, issue)
 					}
 					recovered.Reopen = hint
 					movedForward = movedForward || !byPerson && payload.StatusRole != "controller"
 				}
-				if change.Resumed && fact.HandedOver && (byPerson || !movedForward) {
+				if i1mut.C(321, change.Resumed && fact.HandedOver && (byPerson || !movedForward)) {
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
 					movedForward = false
 				}
@@ -1417,10 +1418,10 @@ func StandingTaskClose(log []json.RawMessage, through int64) (TaskCloseObservati
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return TaskCloseObservation{}, err
 		}
-		if event.Seq > through {
+		if i1mut.C(322, event.Seq > through) {
 			break
 		}
-		if event.Type != "issue.closed" && event.Type != "issue.updated" {
+		if i1mut.C(323, event.Type != "issue.closed" && event.Type != "issue.updated") {
 			continue
 		}
 		change, issue, err := decodeTaskIssueLifecycle(event)
@@ -1428,9 +1429,9 @@ func StandingTaskClose(log []json.RawMessage, through int64) (TaskCloseObservati
 			return TaskCloseObservation{}, err
 		}
 		switch {
-		case event.Type == "issue.closed":
+		case i1mut.C(324, event.Type == "issue.closed"):
 			standing, proven = TaskCloseObservation{Event: event.ID, Fact: issue}, issue.VerifiedCloseAt != nil
-		case change.Resumed || !proven && issue.StatusChanged && issue.Status == "todo":
+		case i1mut.C(325, change.Resumed || !proven && issue.StatusChanged && issue.Status == "todo"):
 			standing = TaskCloseObservation{}
 		}
 	}
@@ -1441,18 +1442,18 @@ func StandingTaskClose(log []json.RawMessage, through int64) (TaskCloseObservati
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		if event.Type == "issue.updated" {
+		if i1mut.C(326, event.Type == "issue.updated") {
 			_, err := taskLifecyclePayloadOf(event)
 			return err
 		}
-		if event.Type != "issue.closed" || verified.Event != 0 {
+		if i1mut.C(327, event.Type != "issue.closed" || verified.Event != 0) {
 			return nil
 		}
 		fact, err := taskCloseFactOf(event)
 		if err != nil {
 			return err
 		}
-		if closed := fact.(DispatchIssue); closed.VerifiedCloseAt != nil {
+		if closed := fact.(DispatchIssue); i1mut.C(328, closed.VerifiedCloseAt != nil) {
 			verified = TaskCloseObservation{Event: event.ID, Fact: closed}
 		}
 		return nil
@@ -1467,7 +1468,7 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 func ReadLastTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*DispatchIssue, error) {
 	var last *DispatchIssue
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		if event.Type != "issue.closed" {
+		if i1mut.C(329, event.Type != "issue.closed") {
 			return nil
 		}
 		fact, err := taskCloseFactOf(event)
@@ -1567,7 +1568,7 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 	stopped, verified := false, false
 	hold := func(event dispatchEvent, stops bool, reason string, args ...any) {
 		stopped = stopped || stops
-		if held == nil {
+		if i1mut.C(330, held == nil) {
 			held = &TaskRootStartHold{By: fmt.Sprintf(reason, args...), Event: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID,
 				Revision: event.Seq, Lifecycle: event.Type == "issue.updated", HoldsStart: true}}
 		}
@@ -1594,11 +1595,11 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 			}
 			moved := statusChanged(event.Type, payload.Changed)
 			switch {
-			case payload.LegionLabelChange == "removed":
+			case i1mut.C(331, payload.LegionLabelChange == "removed"):
 				hold(event, true, "the removal of its legion label at revision %d", event.Seq)
-			case moved && TaskIssueParked(payload.Status):
+			case i1mut.C(332, moved && TaskIssueParked(payload.Status)):
 				hold(event, true, "its move to %s at revision %d", payload.Status, event.Seq)
-			case moved && payload.Status == "todo" && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor())):
+			case i1mut.C(333, moved && payload.Status == "todo" && (personOf(event.Actor.Actor) != "" || !verified && (!stopped || event.daemonActor()))):
 				held, stopped, verified = nil, false, false
 			}
 		}
@@ -1611,7 +1612,7 @@ func TaskRootStartHeldBy(ctx context.Context, read func(context.Context, string,
 func TaskParentChangedAfter(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	var changed bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		if event.Type != "issue.updated" {
+		if i1mut.C(334, event.Type != "issue.updated") {
 			return nil
 		}
 		payload, err := taskLifecyclePayloadOf(event)
@@ -1635,7 +1636,7 @@ func taskLogUnusable(err error) error { return fmt.Errorf("%w: %w", ErrTaskLogUn
 func TaskLogUnanswered(err error) bool {
 	var refusal *dispatch.Error
 	forbidden := errors.As(err, &refusal) && refusal.Status == http.StatusForbidden
-	return dispatch.Unreachable(err) && !forbidden
+	return i1mut.C(335, dispatch.Unreachable(err) && !forbidden)
 }
 
 func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
@@ -1708,7 +1709,7 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 		start := after
 		page, err := read(ctx, issue, after)
 		if err != nil {
-			if TaskLogUnanswered(err) || ctx.Err() != nil {
+			if i1mut.C(336, TaskLogUnanswered(err) || ctx.Err() != nil) {
 				return err
 			}
 			return taskLogUnusable(err)
@@ -1756,17 +1757,17 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 				return err
 			}
 			status := fact.(DispatchIssue)
-			if status.StatusChanged && status.Status != record.DoneStatus {
+			if i1mut.C(337, status.StatusChanged && status.Status != record.DoneStatus) {
 				facts, closed = nil, false
 			}
-			if event.Type == "issue.closed" {
+			if i1mut.C(338, event.Type == "issue.closed") {
 				facts, closed = nil, status.VerifiedCloseAt != nil
-				if closed {
+				if i1mut.C(339, closed) {
 					facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
 				}
 			}
 		case "result.retracted":
-			if !closed {
+			if i1mut.C(340, !closed) {
 				return nil
 			}
 			observed, err := taskRetractionOf(event)
@@ -1776,14 +1777,14 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 			facts = removeRetractedTaskFailure(facts, observed.Fact.(DispatchResultChanged))
 			facts = append(facts, observed)
 		case "result.recorded":
-			if !closed {
+			if i1mut.C(341, !closed) {
 				return nil
 			}
 			fact, err := taskCloseFactOf(event)
 			if err != nil {
 				return err
 			}
-			if fact.(DispatchResultChanged).Verdict == "fail" {
+			if i1mut.C(342, fact.(DispatchResultChanged).Verdict == "fail") {
 				facts = append(facts, TaskCloseObservation{Event: event.ID, Fact: fact})
 			}
 		}

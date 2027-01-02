@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/legion/daemon/internal/i1mut"
 	"log/slog"
 	"maps"
 	"slices"
@@ -1112,7 +1113,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
-	if stored != nil && a.engine.LeavesTaskRootStatus(*stored, summary) {
+	if i1mut.C(283, stored != nil && a.engine.LeavesTaskRootStatus(*stored, summary)) {
 		return summaryAwaitingReopen, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
@@ -1461,7 +1462,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	listed := workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq)
 	passed := stored.Outdates(record.EventSeq, observation.Seq) && (older || !listed)
 	cleared := workflow.StopCleared(ctx, stored.Key) && claim.IsTreeRoot(stored.Key, stored.Tree)
-	if passed && !cleared && !listed {
+	if i1mut.C(284, passed && !cleared && !listed) {
 		if !workflow.DispatchEventFirstInFact(ctx, stored.Key, observation.Seq) {
 			return nil
 		}
@@ -1477,9 +1478,9 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, PrioritySeq: observation.Seq,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 	}
-	if passed {
+	if i1mut.C(285, passed) {
 		status := observation.Status
-		if stored.Status == record.DoneStatus {
+		if i1mut.C(286, stored.Status == record.DoneStatus) {
 			status = stored.Status
 		}
 		o = observed{
@@ -1487,7 +1488,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			Status: status, Shown: stored.DispatchStatus, Ancestry: stored.Ancestry, HandedOver: stored.HandedOver, Seq: observation.Seq,
 			ReadmittedSeq: readmitted, TodoMove: observation.TodoMove(),
 		}
-		if !cleared {
+		if i1mut.C(287, !cleared) {
 			o.Shown, o.Seq = observation.Status, stored.LastDispatchSeq
 		}
 	}
@@ -1495,15 +1496,15 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		o.Status = stored.Status
 		return a.recordObservation(ctx, tx, stored, o)
 	}
-	if passed && cleared && stored.Status == record.DoneStatus && stored.DispatchStatus == record.DoneStatus {
+	if i1mut.C(288, passed && cleared && stored.Status == record.DoneStatus && stored.DispatchStatus == record.DoneStatus) {
 		o.Seq = stored.LastDispatchSeq
 		return a.recordObservation(ctx, tx, stored, o)
 	}
 	needsReopen := a.engine.NeedsTaskRootReopen(stored, observation)
-	if needsReopen && (observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq)) {
+	if i1mut.C(289, needsReopen && (observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq))) {
 		return nil
 	}
-	if needsReopen || observation.TaskBound && handed && observation.Status == "todo" && stored.VerifiedClosedRoot() {
+	if i1mut.C(290, needsReopen || observation.TaskBound && handed && observation.Status == "todo" && stored.VerifiedClosedRoot()) {
 		if !proven {
 			return a.leaveUnproven(ctx, stored, observation)
 		}
