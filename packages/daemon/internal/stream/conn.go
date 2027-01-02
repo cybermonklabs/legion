@@ -117,6 +117,7 @@ type Conn struct {
 	seq            uint64
 	generation     uint64
 	modelTotals    bool
+	scopeStop      bool
 	taskScopeEnded bool
 	claim          claim.Token
 	nc             net.Conn
@@ -577,6 +578,9 @@ func (c *Conn) write(frame shimwire.Frame) error {
 }
 
 func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
+	if c.scopeStop && frame.FrameType() != shimwire.TypeShutdown {
+		return fmt.Errorf("worker-stream: %s cannot send %s on a task scope stop connection", c.claim, frame.FrameType())
+	}
 	if err := c.writer.WriteFrameContext(ctx, frame); err != nil {
 		return fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), err)
 	}
@@ -599,6 +603,12 @@ func (c *Conn) read(src io.Reader) {
 				c.log.Warn("worker-stream: closing a stream that sent a line over the frame limit", "claim", c.claim, "error", err)
 			}
 			return
+		}
+		if c.scopeStop {
+			if string(line) == shimwire.TaskScopeEndedJSON {
+				c.recordScopeEnd()
+			}
+			continue
 		}
 		frame, err := shimwire.Decode(line)
 		if err != nil {

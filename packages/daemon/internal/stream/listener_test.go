@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"reflect"
@@ -42,6 +43,151 @@ func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
 			}
 			if lines := h.logs.Lines(); len(lines) != 0 {
 				t.Fatalf("an accepted hello logged %q", lines)
+			}
+		})
+	}
+}
+
+func TestScopeStopWorkerAcceptsOnlyTheExactProof(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	type receipt struct {
+		claim      claim.Token
+		generation uint64
+		pid        int
+	}
+	recorded := make(chan receipt, 4)
+	stale := func(string) (claim.Token, uint64, bool, bool, error) {
+		return testClaim, testGeneration + 1, true, true, nil
+	}
+	listener, err := Listen(ctx, "unix://"+shortSocketPath(t), stale, Options{
+		RPCTimeout:        wait,
+		ScopeStopResolver: defaultResolver().resolve,
+		RecordTaskScopeEnd: func(_ context.Context, token claim.Token, generation uint64, pid int) error {
+			recorded <- receipt{token, generation, pid}
+			return nil
+		},
+		NegotiateModelTotalsOnConnect: true,
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	h := &harness{t: t, listener: listener, cancel: cancel}
+	t.Cleanup(func() { h.stop() })
+	p := h.dial()
+	p.send(shimwire.Hello2{BootToken: testToken, ModelTotals: true, TurnEnds: true})
+	ack := p.expect(shimwire.TypeHelloAck).(shimwire.HelloAck)
+	if !ack.RecordTaskScopeEnd || ack.TurnEndAcks {
+		t.Errorf("hello ack = %+v, want only task scope acknowledgement", ack)
+	}
+	conn, ok := listener.ScopeStopConn(testClaim)
+	if !ok {
+		t.Fatal("scope stop connection missing")
+	}
+	if _, ok := listener.Conn(testClaim); ok {
+		t.Error("scope stop connection was visible in Conn")
+	}
+	awaiting, stopAwaiting := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer stopAwaiting()
+	if _, err := listener.Await(awaiting, testClaim); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Await returned %v for a scope stop connection", err)
+	}
+
+	tryWork, stopTrying := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer stopTrying()
+	if _, err := conn.GetState(tryWork); err == nil {
+		t.Error("scope stop connection served an ordinary state request")
+	}
+	if err := conn.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.send(shimwire.AgentEnd{TurnEnd: 7})
+	p.send(shimwire.ModelTotalsFinal{Totals: shimwire.Totals{Read: 1}})
+	p.writeRaw("{\"type\":\"task_process_scope_ended\",\"extra\":true}\n")
+	chunkedProof := shimwire.TaskScopeEndedJSON + strings.Repeat(" ", shimwire.MaxFrameBytes-len(shimwire.TaskScopeEndedJSON))
+	p.sendChunked("scope", []byte(chunkedProof))
+	p.writeRaw(shimwire.TaskScopeEndedJSON + "\n")
+
+	for _, want := range []string{shimwire.TypeShutdown, "task_process_scope_recorded"} {
+		for {
+			frame := testwait.Receive(t, "worker stream reply", p.frames)
+			if frame.FrameType() == want {
+				break
+			}
+			t.Errorf("scope stop connection sent %s while waiting for %s", frame.FrameType(), want)
+		}
+	}
+	if got, want := testwait.Receive(t, "scope end receipt", recorded), (receipt{testClaim, testGeneration, os.Getpid()}); got != want {
+		t.Errorf("recorded proof = %+v, want %+v", got, want)
+	}
+	if err := p.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !conn.(*Conn).TaskScopeEnded(t.Context()) {
+		t.Error("scope end was not recorded on the connection")
+	}
+	if events := h.stop(); len(events) != 0 {
+		t.Errorf("scope stop connection published worker events %#v", events)
+	}
+	select {
+	case extra := <-recorded:
+		t.Errorf("recorded a second proof %+v", extra)
+	default:
+	}
+}
+
+func TestScopeStopWorkerResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, refused string
+		known, stale  bool
+		err           error
+		match, called bool
+	}{
+		{name: "unknown exact scope", match: true, called: true},
+		{name: "unknown token", refused: "unknown boot token", called: true},
+		{name: "stale token", refused: "stale worker generation", known: true, stale: true, called: true},
+		{name: "ordinary connection", known: true, match: true},
+		{name: "ordinary lookup error", err: errors.New("lookup failed"), match: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normal := func(string) (claim.Token, uint64, bool, bool, error) {
+				return testClaim, testGeneration, tc.stale, tc.known, tc.err
+			}
+			scope := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
+				return testClaim, testGeneration, false, tc.match, nil
+			}}
+			logs := &logRecorder{}
+			ctx, cancel := context.WithCancel(t.Context())
+			listener, err := Listen(ctx, "tcp://127.0.0.1:0", normal, Options{
+				RPCTimeout: wait, ScopeStopResolver: scope.resolve, Log: slog.New(logs),
+			})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			h := &harness{t: t, listener: listener, cancel: cancel}
+			t.Cleanup(func() { h.stop() })
+			p := h.dial()
+			p.hello(testToken)
+			if tc.err != nil || tc.refused != "" {
+				p.awaitClosed()
+				if _, found := listener.ScopeStopConn(testClaim); found {
+					t.Error("a refused worker was registered for scope stop")
+				}
+				if tc.refused != "" && !slices.Contains(logs.Lines(), "worker-stream: rejected hello ("+tc.refused+")") {
+					t.Errorf("hello refusal logs = %q, want %q", logs.Lines(), tc.refused)
+				}
+			} else {
+				p.expect(shimwire.TypeHelloAck)
+				if _, found := listener.ScopeStopConn(testClaim); found != tc.called {
+					t.Errorf("scope stop connection found = %t, want %t", found, tc.called)
+				}
+				if _, found := listener.Conn(testClaim); found != tc.known {
+					t.Errorf("ordinary connection found = %t, want %t", found, tc.known)
+				}
+			}
+			if got := scope.calls.Load(); got > 1 || (got == 1) != tc.called {
+				t.Errorf("scope stop resolver called %d times, want called %t", got, tc.called)
 			}
 		})
 	}

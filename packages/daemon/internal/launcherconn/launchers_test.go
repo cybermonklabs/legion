@@ -37,6 +37,171 @@ func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	}
 }
 
+type scopeStopAgentRuns struct {
+	recordingAgentRuns
+	observed chan string
+}
+
+func (r *scopeStopAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {
+	r.observed <- "agent state"
+}
+
+func (r *scopeStopAgentRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {
+	r.observed <- "late reports"
+}
+
+func (r *scopeStopAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
+	r.observed <- "turn ended"
+	return nil
+}
+
+func TestScopeStopLauncherAcceptsOnlyScopeEvidenceAndMatchingStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			pod        = "pod"
+			generation = 7
+		)
+		observed := make(chan string, 16)
+		runs := &scopeStopAgentRuns{observed: observed}
+		launchers := New(runs, func(*Session, shimwire.Frame) { observed <- "pod report" }, slog.New(slog.DiscardHandler))
+		launchers.Reported = func(claim.Token) { observed <- "launcher state" }
+		ordinary := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{
+			LauncherID: "ordinary", PodUID: "current-pod",
+		})
+		defer ordinary.Close()
+		session := launchers.AcceptScopeStop(workerToken, testTree, time.Time{}, shimwire.LauncherHello{
+			LauncherID: "launcher", PodUID: pod, AgentPrograms: []string{shimwire.AgentProgramClaudeCode},
+			SendsReports: true, DispatchTaskStart: true,
+		})
+		if sessions := launchers.Sessions(); len(sessions) != 1 || sessions[0] != ordinary || !launchers.Current(ordinary) {
+			t.Errorf("ordinary launcher directory after scope stop admission = %v", sessions)
+		}
+		server, peer := net.Pipe()
+		defer server.Close()
+		defer peer.Close()
+		go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		writer := shimwire.NewWriter(peer)
+		send := func(frame shimwire.Frame) {
+			t.Helper()
+			if err := writer.WriteFrame(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wire := make(chan shimwire.Frame, 16)
+		go func() {
+			reader := shimwire.NewReader(peer)
+			for {
+				line, err := reader.ReadLine()
+				if err != nil {
+					return
+				}
+				frame, err := shimwire.Decode(line)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				wire <- frame
+			}
+		}()
+		send(shimwire.LauncherState{
+			Child:    &shimwire.LauncherChild{Generation: generation, PID: 42, Agent: &shimwire.LauncherAgent{Session: "ses"}},
+			LastExit: &shimwire.LauncherExit{Generation: generation, ScopeEnded: true},
+			LateReports: []shimwire.LauncherLateReport{
+				{Key: "late", Issue: testTree},
+			},
+			UnsentReports: 2, UnansweredReports: 1,
+		})
+		send(shimwire.LauncherRestored{})
+		send(shimwire.LauncherTurnEnded{ID: "turn", Generation: generation, Session: "ses", End: shimwire.LauncherTurnEnd{
+			Turn: "turn-1", Number: 1, Reason: "completed", At: time.Now().UTC(),
+		}})
+		synctest.Wait()
+		state, connected := launchers.State(workerToken, pod)
+		if !connected || state.Child != nil || state.LastExit != nil || state.UnansweredReports != 0 || !state.UnsentReportsUnknown {
+			t.Errorf("scope stop state with a matching child = %+v, connected %t", state, connected)
+		}
+		if _, connected := launchers.Agents().AgentConnection(workerToken, pod, generation); connected {
+			t.Error("scope stop launcher appeared in the agent directory")
+		}
+		for len(observed) > 0 {
+			t.Errorf("scope stop launcher ran the %s callback", <-observed)
+		}
+		send(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation - 1}})
+		synctest.Wait()
+		if state, _ := launchers.State(workerToken, pod); state.LastExit != nil {
+			t.Errorf("ordinary exit was exposed as scope stop evidence: %+v", state.LastExit)
+		}
+		send(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation, Code: 42, ScopeEnded: true}})
+		synctest.Wait()
+		if state, _ := launchers.State(workerToken, pod); state.LastExit == nil || *state.LastExit != (shimwire.LauncherExit{Generation: generation, ScopeEnded: true}) {
+			t.Errorf("scope stop state did not carry exact exit proof: %+v", state.LastExit)
+		}
+		if !launchers.NativeScopeEnded(workerToken, pod, generation, false) ||
+			launchers.NativeScopeEnded(workerToken, pod, generation-1, true) {
+			t.Error("the scope end proof must apply only to the reported generation")
+		}
+
+		checkRefused := func(call func(context.Context) error) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var refused RequestNotWritten
+			if err := call(ctx); !errors.As(err, &refused) {
+				t.Errorf("outgoing work returned %v, want RequestNotWritten", err)
+			}
+		}
+		checkRefused(func(ctx context.Context) error {
+			return launchers.Start(ctx, workerToken, session, agentStartCommand())
+		})
+		checkRefused(func(ctx context.Context) error {
+			_, _, err := launchers.RequestSession(ctx, session, shimwire.LauncherRefreshGitHub{ID: "manual"}, "manual")
+			return err
+		})
+		checkRefused(func(ctx context.Context) error {
+			return launchers.Stop(ctx, workerToken, pod, shimwire.LauncherStop{ID: "ordinary", Generation: generation, GraceMs: 10})
+		})
+		if len(runs.runs) != 0 {
+			t.Errorf("scope stop launcher recorded a new agent run: %+v", runs.runs)
+		}
+		synctest.Wait()
+		for len(wire) > 0 {
+			t.Errorf("scope stop launcher sent ordinary frame %s", (<-wire).FrameType())
+		}
+
+		command := shimwire.LauncherStop{ID: "stop", Generation: generation, GraceMs: 10, ProveScope: true}
+		stopped := make(chan error, 1)
+		go func() { stopped <- launchers.Stop(t.Context(), workerToken, pod, command) }()
+		synctest.Wait()
+		select {
+		case got := <-wire:
+			if got != command {
+				t.Fatalf("stop command = %+v, want %+v", got, command)
+			}
+		default:
+			t.Fatal("scope stop command was not sent")
+		}
+		send(shimwire.LauncherStopResult{ID: "wrong", OK: true, ScopeEnded: true})
+		send(shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: generation + 1})
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			t.Fatalf("a different reply ended the Stop: %v", err)
+		default:
+		}
+		send(shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: true})
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("matching reply did not finish the scope stop")
+		}
+	})
+}
+
 func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
 	t.Parallel()
 	const generation = 3
