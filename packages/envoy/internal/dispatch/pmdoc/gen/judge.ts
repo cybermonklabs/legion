@@ -417,7 +417,7 @@ function faultBefore(
   head: Side,
   base: Side
 ): string | undefined {
-  if (before.includes(kind)) return kind;
+  if (before.includes(kind) || (kind === refusedByParse && base.parseRefusal)) return kind;
   const question = kind.replace("spacing", "text");
   const others = (answers: typeof answersOnReading) =>
     answers.find((kinds) => kinds.includes(question));

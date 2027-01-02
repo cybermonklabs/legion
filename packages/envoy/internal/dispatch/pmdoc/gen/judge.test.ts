@@ -773,6 +773,18 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["HELD refused by Parse"],
   },
   {
+    change: "newly stored, and refused by Parse in the base too",
+    base: side(read, refused),
+    head: side(read, { parsed: null, parseRefusal: "no" }),
+    found: ["HELD refused by Parse"],
+  },
+  {
+    change: "newly stored, and refused by Parse alone in the head",
+    base: side(read, { ...refused, parsed: read, parseRefusal: "" }),
+    head: side(read, { parsed: null, parseRefusal: "no" }),
+    found: ["NEW refused by Parse"],
+  },
+  {
     change: "no answer of Parse, which is no refusal",
     base: side(),
     head: side(read, { parsed: null }),
