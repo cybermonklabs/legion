@@ -111,3 +111,38 @@ func TestAPullRequestOfTheRepositoryOpeningWhereForksDecidedDuringTheRoundGetsNo
 		t.Fatalf("run at %s after a later round = %q with summary %q, want failure naming #3", head1, run.Conclusion, run.Summary)
 	}
 }
+
+// TestAnotherPullRequestOfTheIssueTakingTheHeadDuringTheRoundGetsNoSuccess closes #1 and opens #2
+// of the same issue at #1's head after the round decided #1 and before the publisher posts: as many
+// pull requests of the same issue decide there as before, but #2's decision is not in the run, so
+// #1's success is not posted, and the issue is owed, so a later round posts #2's failure.
+func TestAnotherPullRequestOfTheIssueTakingTheHeadDuringTheRoundGetsNoSuccess(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.failCheck(issue1, 2, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo); err != nil {
+			t.Error(err)
+		}
+		if _, err := lease.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ($1, 2, $2, 'feature/2', 'main', 'open', $3)`, wRepo, head1, issue1); err != nil {
+			t.Error(err)
+		}
+	}
+	r.round()
+	if got := r.conclusion(head1); got == "success" {
+		t.Fatalf("the writer posted #1's success at %s after #2 of %s took its place there", head1, issue1)
+	}
+	if n := r.marks(issue1); n == 0 {
+		t.Fatalf("no mark of %s is left after #2 took #1's place at its head during the round, want it owed", issue1)
+	}
+	r.publisher.before = nil
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#2") {
+		t.Fatalf("run at %s after a later round = %q with summary %q, want failure naming #2", head1, run.Conclusion, run.Summary)
+	}
+}
