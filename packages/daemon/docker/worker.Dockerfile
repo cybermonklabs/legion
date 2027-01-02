@@ -423,8 +423,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
         && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
     done; \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
-    sh /tmp/change-acp-adapter.sh /opt/claude-code-acp; \
     test -s /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js; \
+    for adapter in claude-code-acp codex-acp; do sh /tmp/change-acp-adapter.sh "/opt/$adapter"; done; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -964,7 +964,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp, in which Legion changed dist/v1/acp-agent.js: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
       "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md \
-      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
+      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp, in which Legion changed dist/index.js: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/codex-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/codex-acp-sdk-LICENSE; \
     for line in "https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}." "are in https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}."; do \
       grep -Fqx "$line" /out/THIRD_PARTY_NOTICES || { echo "notices: no line of /out/THIRD_PARTY_NOTICES reads: $line" >&2; exit 1; }; \
@@ -1050,6 +1050,7 @@ COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
 COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
 COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
+COPY packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/preload/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
@@ -1326,6 +1327,7 @@ COPY --chmod=0755 packages/daemon/docker/dispatch /opt/legion/bin/dispatch
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
+COPY packages/pi-legion/preload/not-dumpable.ts /opt/legion/preload/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
 ARG GH_STACK_TOOL
@@ -1356,7 +1358,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       have="$(jq -er '.version | strings' "/opt/legion/$plugin/package.json")"; \
       echo "$plugin: /opt/legion/$plugin $have, $source $want"; test "$have" = "$want"; \
     done; \
-    for dir in /opt/legion /opt/legion/bin /var/run/legion /var/run/legion/gh /var/run/legion/private \
+    for dir in /opt/legion /opt/legion/bin /opt/legion/preload /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets; do \
       owner="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $owner"; test "$owner" = "0:0 755"; \
     done; \
@@ -1371,8 +1373,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/preload \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/preload/not-dumpable.ts; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \

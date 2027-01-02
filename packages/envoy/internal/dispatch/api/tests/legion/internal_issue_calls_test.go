@@ -519,7 +519,7 @@ func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T
 	for _, order := range reportPairs {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
-			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\twith released as (\n\t\t\tdelete from request_keys"}
+			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\t\twith released as (\n\t\t\t\tdelete from request_keys"}
 			f := reportOn(t, testserver.NewTaskWorkflowRigTracing(t, readsItsKey))
 			submit, reports := f.unfoundedCorrection(t)
 			answered, release := f.serveHeld(t, "a_hold", "workflow_run_report_refusals", submit(order.first+reports))
