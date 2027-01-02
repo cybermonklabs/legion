@@ -251,7 +251,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -272,12 +272,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
-		existing := map[string]bool{}
+		existing, dropped := map[string]bool{}, droppedRelations(t, ctx, runnerConn, standing)
 		for relation := range standing {
-			existing[relation] = true
+			existing[relation] = !dropped[relation]
 		}
-		dropped := droppedRelations(standing, readRelationShapes(t, ctx, runnerConn))
-		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
+		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}

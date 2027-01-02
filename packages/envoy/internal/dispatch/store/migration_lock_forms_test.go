@@ -25,6 +25,7 @@ const longestBusyWait = 500 * time.Millisecond
 // A standingRelation is a table or view that a migration finds. root is itself, or the partitioned table that it belongs to.
 // pointsTo are the tables that its foreign keys name.
 type standingRelation struct {
+	oid         uint32
 	root        string
 	partitioned bool
 	pointsTo    []string
@@ -33,7 +34,7 @@ type standingRelation struct {
 func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[string]standingRelation {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `
-		select c.relname, coalesce(root.relname, c.relname), c.relkind = 'p',
+		select c.relname, c.oid, coalesce(root.relname, c.relname), c.relkind = 'p',
 			array(select distinct r.relname::text from pg_constraint k join pg_class r on r.oid = k.confrelid where k.conrelid = c.oid and k.contype = 'f')
 		from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v') and c.relname <> 'schema_migrations'`)
@@ -43,7 +44,7 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	standing := map[string]standingRelation{}
 	var name string
 	var relation standingRelation
-	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.root, &relation.partitioned, &relation.pointsTo}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.oid, &relation.root, &relation.partitioned, &relation.pointsTo}, func() error {
 		standing[name] = relation
 		return nil
 	}); err != nil {
@@ -53,7 +54,7 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 }
 
 // readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
-// triggers, the foreign keys that point to it and a view's definition. Rights are left out: a grant takes no lock on the relation.
+// triggers and a view's definition. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
@@ -61,7 +62,6 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(concat_ws(' ', p.polname, md5(p.polqual::text), md5(p.polwithcheck::text)), ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
 			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
-			(select string_agg(k.conname, ', ' order by k.conname) from pg_constraint k where k.confrelid = c.oid and k.contype = 'f'),
 			case when c.relkind = 'v' then pg_get_viewdef(c.oid) end)
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
@@ -78,10 +78,20 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 	return shapes
 }
 
-func droppedRelations(standing map[string]standingRelation, after map[string]string) map[string]bool {
+// droppedRelations are those of standing that are gone. One that has another name now still stands.
+func droppedRelations(t *testing.T, ctx context.Context, q Queryer, standing map[string]standingRelation) map[string]bool {
+	t.Helper()
+	rows, err := q.Query(ctx, `select oid from pg_class where relkind in ('r', 'p', 'v')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		t.Fatal(err)
+	}
 	dropped := map[string]bool{}
-	for name := range standing {
-		if _, stands := after[name]; !stands {
+	for name, relation := range standing {
+		if !slices.Contains(stand, relation.oid) {
 			dropped[name] = true
 		}
 	}
@@ -118,8 +128,8 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // column if not exists" before it looks for the column, so a migration names no table that it leaves as it was.
 //
 // The drop of a table that points to a busy one locks both. So a migration may wait for one busy table, longestBusyWait at
-// most and while it holds no other, and then drop tables that point to it, each of which it takes without a wait. A table that
-// the migration drops is not busy, whatever its name.
+// most and while it holds no other, and then drop tables that point to it, each of which it takes without a wait. A migration
+// that drops every table that it locks may also take busy ones at once.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
@@ -204,7 +214,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		trace.locks, modes = strong, held
 	}
 	after := readRelationShapes(t, p.ctx, tx)
-	trace.dropped = droppedRelations(standing, after)
+	trace.dropped = droppedRelations(t, p.ctx, tx, standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -299,10 +309,10 @@ func (p lockProbe) granted(pid int32) (map[string][]string, error) {
 	return locks, err
 }
 
-func heldRelationLockErrors(locks map[string][]string, existing, dropped, held map[string]bool) []string {
+func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {
 	var relations int
 	for relation := range locks {
-		if existing[relation] && !dropped[relation] {
+		if existing[relation] {
 			relations++
 		}
 	}
@@ -311,7 +321,7 @@ func heldRelationLockErrors(locks map[string][]string, existing, dropped, held m
 	}
 	var failures []string
 	for relation, modes := range locks {
-		if existing[relation] && !dropped[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
+		if existing[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
 			failures = append(failures, relation)
 		}
 	}
@@ -321,24 +331,21 @@ func heldRelationLockErrors(locks map[string][]string, existing, dropped, held m
 
 func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	t.Parallel()
-	existing := map[string]bool{"comments": true, "messages": true, "asks": true}
+	existing := map[string]bool{"comments": true, "messages": true}
 	held := map[string]bool{"comments": true}
 	for _, test := range []struct {
-		name    string
-		locks   map[string][]string
-		dropped map[string]bool
-		want    []string
+		name  string
+		locks map[string][]string
+		want  []string
 	}{
-		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil, nil},
-		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil, nil},
-		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, []string{"comments"}},
-		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, nil, []string{"comments"}},
-		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, nil},
-		{"held beside the table that it drops", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}}, map[string]bool{"messages": true}, nil},
-		{"held beside the table that it drops and another read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}, "asks": {"AccessShareLock"}}, map[string]bool{"messages": true}, []string{"comments"}},
+		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil},
+		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := heldRelationLockErrors(test.locks, existing, test.dropped, held); !slices.Equal(got, test.want) {
+			if got := heldRelationLockErrors(test.locks, existing, held); !slices.Equal(got, test.want) {
 				t.Fatalf("held-relation violations = %v, want %v", got, test.want)
 			}
 		})

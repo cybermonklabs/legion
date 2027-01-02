@@ -324,10 +324,6 @@ func primaryKeyReadStatements(down bool) (string, error) {
 			return "", fmt.Errorf("row security: no installed class for %s", name)
 		}
 		table := classes[name]
-		if dropped, found := droppedTables[name]; found {
-			table = dropped
-			table.onePlan, table.primaryKeyRead = true, true
-		}
 		table.OneArtifactSearch = installed.OneArtifactSearch
 		classes[name] = table
 	}
