@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -479,7 +480,7 @@ func TestAWriteOfTheBarThatActsOutsideTheDatabaseWithoutItsMarkIsRefused(t *test
 	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusInternalServerError || sent != 0 {
 		t.Fatalf("an interrupt the bar sent with no mark of its row answered %d %s and sent the agent %d stops; want 500 and none", answer.Status, answer.Body, sent)
 	}
-	marked := core.WithGoingOutsideAct(t.Context(), passes, new(atomic.Bool))
+	marked := goingkit.WithGoingOutsideAct(t.Context(), passes, new(atomic.Bool))
 	answer, _, _ = apiMoveGoing.ServeGoingWriteForTest(listener.S, marked, caller, call, nil, passes)
 	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusOK || sent != 1 {
 		t.Fatalf("control: the same interrupt with the mark of its row answered %d %s and sent the agent %d stops; want 200 and one", answer.Status, answer.Body, sent)

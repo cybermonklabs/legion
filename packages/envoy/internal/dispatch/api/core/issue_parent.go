@@ -4,22 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
-
-// would put an issue deeper is refused (RefuseParentTooDeep), so it bounds every recursive issue
-const ParentDepthCap = refs.IssueDepthCap
 
 var ParentDepthCapSQL = strconv.Itoa(ParentDepthCap)
 

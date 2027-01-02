@@ -25,21 +25,6 @@ var CarriesLegionForTest = CarriesLegion
 
 type ClaimAnswerForTest = ClaimAnswer
 
-// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
-type CloseDeploySampleForTest struct {
-	Held, Implicit bool
-	Deploys        []model.Deploy
-}
-
-func CloseDeploySampleForTestForAPI(reads CloseDeployReads, repo string) CloseDeploySampleForTest {
-	read, held := reads[repo]
-	return CloseDeploySampleForTest{Held: held, Implicit: read.Implicit, Deploys: read.Before}
-}
-
-func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
-	return CloseDeploySampleForTestForAPI(read.Comparisons.Deploys, repo)
-}
-
 // CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
 // sample that is not implicit names the program of each of its deploys.
 func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
@@ -116,8 +101,6 @@ func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
 
-type NewIssueSettingsForTest = NewIssueSettings
-
 func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
 	return &IssueWriteCall{AdviceRoute: f.AdviceRoute, Comment: f.Comment, Fields: f.Fields, Key: f.Key, Outliving: f.Outliving, Writer: f.Writer}
 }
@@ -160,12 +143,6 @@ func QueuedRouteRosterNowForTest(v *QueuedRouteRoster) time.Time { return v.now 
 func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sent }
 
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
-
-var ReadOutageItemForTest = ReadOutageItem
-
-var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
-
-const RecoveryPointReadForTest = RecoveryPointRead
 
 func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -19,18 +18,4 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	return route.Version == ApiV2 && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
 		return refusal.Code == apicode.ArtifactDeleted
 	})
-}
-
-func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument bool) []routing.StatusBody {
-	refusals = slices.Clip(refusals)
-	if decoded {
-		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.QueryKeyUnknownBody{}})
-	}
-	if ambiguousID {
-		refusals = append(refusals, routing.StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
-	}
-	if deletedDocument {
-		refusals = append(refusals, routing.StatusBody{Status: http.StatusGone, Body: ArtifactDeletedBody{}})
-	}
-	return refusals
 }

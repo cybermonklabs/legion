@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
 
@@ -21,11 +22,11 @@ type GoingDepsInput struct {
 	// says to a run that asks for one.
 	WebSearch websearch.Provider
 	// WouldDeliver is Auto-review's delivery rule; see Deps.WouldDeliver.
-	WouldDeliver core.DeliveryRule
+	WouldDeliver goingkit.DeliveryRule
 	// WouldDeliverStored is its rule over stored events; see Deps.WouldDeliverStored.
-	WouldDeliverStored core.StoredDeliveryRule
+	WouldDeliverStored goingkit.StoredDeliveryRule
 	GoingRunEvents     *core.GoingRunEventSignal
 	// GoingRunLease replaces the thirty-second lease of a run; see Deps.GoingRunLease.
 	GoingRunLease time.Duration
-	core.GoingWriterTestHooks
+	goingkit.GoingWriterTestHooks
 }

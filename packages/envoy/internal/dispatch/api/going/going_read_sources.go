@@ -6,10 +6,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var goingReadSourcesByHand = map[string]core.GoingReadRows{
+var goingReadSourcesByHand = map[string]goingkit.GoingReadRows{
 	"/api/v2/me":              {Nothing: true},
 	"/api/v2/projects":        {Open: true, Projects: true},
 	"/api/v2/ci-verification": {IssueQuery: "issue"},
@@ -30,7 +31,7 @@ var goingPathItems = map[core.ProjectPath]string{
 
 const goingSessionKey = "session_id"
 
-var goingListedRows = map[string]core.GoingReadRows{
+var goingListedRows = map[string]goingkit.GoingReadRows{
 	"artifacts": {Kind: sourceDocument},
 	"asks":      {Kind: sourceAsk, Replies: sourceComment},
 	"comments":  {Kind: sourceComment},
@@ -38,13 +39,13 @@ var goingListedRows = map[string]core.GoingReadRows{
 	"events":    {Events: true},
 }
 
-func goingReadRowsOf(route core.ApiRoute) (core.GoingReadRows, bool) {
+func goingReadRowsOf(route core.ApiRoute) (goingkit.GoingReadRows, bool) {
 	if route.Sight == core.SightDeployment {
-		return core.GoingReadRows{Nothing: true}, true
+		return goingkit.GoingReadRows{Nothing: true}, true
 	}
 	item, typed := goingPathItems[route.ProjectOf]
 	if !typed {
-		return core.GoingReadRows{}, false
+		return goingkit.GoingReadRows{}, false
 	}
 	rows := goingListedRows[route.Resource]
 	rows.Item, rows.ID = item, "id"
@@ -63,15 +64,15 @@ func goingReadRowsOf(route core.ApiRoute) (core.GoingReadRows, bool) {
 	case route.Sight == core.SightFiltered:
 		return rows, route.Kind == core.KindCollection || route.Kind == core.KindLog || route.Kind == core.KindReport
 	}
-	return core.GoingReadRows{}, false
+	return goingkit.GoingReadRows{}, false
 }
 
 // GoingReadSourcesOf says what an answer from each read the agent may make is made from. batches
 // names, for each read that answers many single reads at once, the routes it may answer ("GET
 // /api/v1/comments/{id}"), so that each member of its answer is made from what its single read
 // is made from.
-func GoingReadSourcesOf(routes []core.ApiRoute, agentReads func(pattern string) bool, batches map[string][]string) map[string]core.GoingReadRows {
-	sources := make(map[string]core.GoingReadRows)
+func GoingReadSourcesOf(routes []core.ApiRoute, agentReads func(pattern string) bool, batches map[string][]string) map[string]goingkit.GoingReadRows {
+	sources := make(map[string]goingkit.GoingReadRows)
 	for _, route := range routes {
 		if route.Method != http.MethodGet || !agentReads(route.Pattern) {
 			continue
@@ -90,7 +91,7 @@ func GoingReadSourcesOf(routes []core.ApiRoute, agentReads func(pattern string) 
 		if !listed {
 			continue
 		}
-		members := &core.GoingReadMembers{Rows: make(map[string]core.GoingReadRows)}
+		members := &goingkit.GoingReadMembers{Rows: make(map[string]goingkit.GoingReadRows)}
 		for _, name := range names {
 			route, held := byName[name]
 			if !held {

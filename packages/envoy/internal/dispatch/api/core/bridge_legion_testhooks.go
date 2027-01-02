@@ -11,8 +11,6 @@ import (
 // What the tests of legion alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AdmitsDelegationForTest = AdmitsDelegation
-
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult
@@ -28,15 +26,11 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 	return &v.ReaderEpoch
 }
 
-type GoingMutationKeyForTest = GoingMutationKey
-
 const ReportSessionRefusalForTest = reportSessionRefusal
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
 const ViewMaxWaitForTest = viewMaxWait
-
-var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 
 const RaiseOutcomeInputForTest = raiseOutcomeInput
 

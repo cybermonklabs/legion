@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -58,7 +59,7 @@ func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
-func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
+func ServerAgentReadingForTest(v *server) *goingkit.AgentReadQueue { return &v.AgentReading }
 
 var ServerCancelGoingRunForTest = func(s *server, arg0 context.Context, arg1, arg2 string) (time.Time, error) {
 	return apigoing.ServerCancelGoingRunForTest(&apigoing.Server{Server: s.Server}, arg0, arg1, arg2)

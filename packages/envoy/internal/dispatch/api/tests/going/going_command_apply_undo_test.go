@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -933,7 +933,7 @@ func TestABarWriteWhoseBodyIsReadLateStillLands(t *testing.T) {
 			const check = time.Second
 			pauses := clocktest.New(time.Now())
 			late := &lapsingStatement{at: 1, within: func(ctx context.Context) bool {
-				_, sent := core.GoingWriteCheck(ctx)
+				_, sent := goingkit.GoingWriteCheck(ctx)
 				return sent
 			}}
 			late.lapse = func() { pauses.Advance(check + time.Nanosecond) }
