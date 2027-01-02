@@ -414,18 +414,22 @@ _PARTS = {
     "merge_ordinary_close_test": _part(
         ["merge_ordinary_close"],
         check = _SKIPS_CHECK,
+        tools = ["git"],
     ),
     "merge_ordinary_roles_test": _part(
         ["merge_ordinary_roles"],
         check = _SKIPS_CHECK,
+        tools = ["git"],
     ),
     "merge_ordinary_test": _part(
         ["merge_ordinary"],
         check = _SKIPS_CHECK,
+        tools = ["git"],
     ),
     "merge_ordinary_unnamed_roles_test": _part(
         ["merge_ordinary_unnamed_roles"],
         check = _SKIPS_CHECK,
+        tools = ["git"],
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     "one_source_test": _part(
