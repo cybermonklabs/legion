@@ -5613,8 +5613,9 @@ describe("what a start gives back", () => {
     await mail.host.save(news({ takenOff: [byPerson("deploys")] }));
     const afterTheRemoval = await topicsOf(world);
     world.seed(follows("alerts", "deploys"));
-    const asked: string[] = [];
-    await registryOf(world, mail, asked).follow(["alerts", "deploys"]);
+    const handed: TopicChange[] = [];
+    await registryOf(world, mail, handed).follow(["alerts", "deploys"]);
+    const asked = handed.map(({ kind, topic }) => `${kind} ${topic}`);
     expect({ afterTheRemoval, asked, saved: await topicsOf(world) }).toEqual({
       afterTheRemoval: ["alerts"],
       asked: ["follow deploys"],
