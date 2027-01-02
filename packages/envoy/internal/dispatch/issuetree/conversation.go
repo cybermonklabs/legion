@@ -56,16 +56,34 @@ func conversationNodeShown(alias string) string {
 			and not ` + conversationWithdrawn(alias) + `)`
 }
 
+func conversationMoved(kind, id string) string {
+	return `exists (select from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
+		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+graphstore.TupleMovedTo+`'`) + `) moved where moved.asserted)`
+}
+
+func conversationLinkedNode(alias, also string) string {
+	return `exists (select from graph_nodes ln where ln.kind = ` + alias + `.to_kind and ln.id = ` + alias + `.to_id` + also + `
+		and ` + refs.VisibleRow("ln", "$5") + ` and ` + access.ProjectClause(`ln.project_key`, "$6") + `)`
+}
+
 // ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1 lists a
 // requirement or a check for the reader whose credential is bound at $2 and whose viewer at $3: a
-// node of the issue's current, asserted of_issue that the read shows (conversationNodeShown). The
-// issue read answers it as conversation_nodes.
+// node of the issue's current, asserted of_issue that the read shows (conversationNodeShown), where
+// neither it nor a node it stands under became another item by a change of its kind (a current
+// moved_to out of it). The issue read answers it as conversation_nodes.
 var ConversationHoldsNodeSQL = `exists (
 	select from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
 		and t.from_kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`')`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
-	where o.asserted and ` + conversationNodeShown("n") + `)`
+	where o.asserted and ` + conversationNodeShown("n") + ` and not exists (
+		with recursive above(kind, id) as (
+			select n.kind, n.id
+			union
+			select parent.kind, parent.id from above a
+			cross join lateral (` + ConversationParentSQL("a.kind", "a.id") + `) parent
+		)
+		select from above where ` + conversationMoved("above.kind", "above.id") + `))`
 
 func conversationNodeWithdrawn(alias string) string {
 	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
@@ -167,10 +185,11 @@ var conversationWalk = `with recursive owned as materialized (
 		when 'comment' then exists (select from comments c where c.id = r.id::uuid and c.issue_key = $1)
 		when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = r.id::uuid and a.issue_key = $1)
 		else true
-	end
+	end and not ` + conversationMoved("r.kind", "r.id") + `
 	union
 	select below.kind, below.id, w.kind, w.id, below.placed from walk w
 	cross join lateral (` + conversationChildren("w.kind", "w.id") + `) below
+	where not ` + conversationMoved("below.kind", "below.id") + `
 ), facts as (
 	select w.kind, w.id, w.parent_kind, w.parent_id, w.placed, held.made_at, ranked.rank, held.shown, held.removed
 	from walk w
@@ -266,19 +285,26 @@ var conversationBodies = `select k.position, k.kind, k.id,
 		) s where s.asserted
 	) served on true
 	left join lateral (
-		select array_agg(case when s.to_kind = '` + graphstore.KindConstraint + `' then 'dispatch://' || s.to_kind || '/' || s.to_id
+		select array_agg(case when s.to_kind in ('` + graphstore.KindConstraint + `', '` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+			then 'dispatch://' || s.to_kind || '/' || s.to_id
 			else 'dispatch://' || $7::text || '/' || s.to_kind || '/' || s.to_id end order by s.seq) as addresses from (
-			select ` + graphstore.PostKindSQL("named.to_kind") + ` as to_kind, named.to_id, min(named.seq) as seq from (
-				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+			select coalesce(moved.kind, named.to_kind) as to_kind, coalesce(moved.id, named.to_id) as to_id, min(named.seq) as seq from (
+				select ` + graphstore.PostKindSQL("held.to_kind") + ` as to_kind, held.to_id, held.seq from (
+					` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 	`k.kind = '`+graphstore.KindRequirement+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = '`+graphstore.TupleInformedBy+`'
 					and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-			) named where named.asserted group by 1, 2
+				) held where held.asserted
+			) named
+			cross join lateral public.item_moved_to(named.to_kind, named.to_id) moved
+			group by 1, 2
 		) s where case s.to_kind
 			when 'ask' then exists (select from ` + askrows.Judged(askrows.ID) + ` ia where ia.id = s.to_id::uuid)
 				and ` + refs.VisibleKind("ask", "s.to_id", "$5") + `
 			when 'comment' then exists (select from comments ic where ic.id = s.to_id::uuid and ic.deleted_at is null)
 				and ` + refs.VisibleKind("comment", "s.to_id", "$5") + `
 			when '` + graphstore.KindConstraint + `' then ` + refs.VisibleKind(graphstore.KindConstraint, "s.to_id", "$5") + `
+			when '` + graphstore.KindRequirement + `' then ` + conversationLinkedNode("s", ` and ln.state <> '`+graphstore.StateGone+`'`) + `
+			when '` + graphstore.KindCheck + `' then ` + conversationLinkedNode("s", ` and ln.state <> '`+graphstore.StateGone+`'`) + `
 			else false
 		end
 	) informed on true
@@ -299,10 +325,16 @@ var conversationBodies = `select k.position, k.kind, k.id,
 		end as author
 	) above on true
 	left join lateral (
-		select r.to_kind, r.to_id from (` + graphstore.RespondsToSQL("k.kind", "k.id") + `) r
-		where k.kind in ('` + graphstore.KindAsk + `', '` + graphstore.KindComment + `') and case r.to_kind
-			when '` + graphstore.KindAsk + `' then ` + refs.VisibleKind(graphstore.KindAsk, "r.to_id", "$5") + `
-			when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "r.to_id", "$5") + `
+		select s.to_kind, s.to_id from (
+			select coalesce(moved.kind, r.to_kind) as to_kind, coalesce(moved.id, r.to_id) as to_id
+			from (` + graphstore.RespondsToSQL("k.kind", "k.id") + `) r
+			cross join lateral public.item_moved_to(r.to_kind, r.to_id) moved
+		) s
+		where k.kind in ('` + graphstore.KindAsk + `', '` + graphstore.KindComment + `') and case s.to_kind
+			when '` + graphstore.KindAsk + `' then ` + refs.VisibleKind(graphstore.KindAsk, "s.to_id", "$5") + `
+			when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "s.to_id", "$5") + `
+			when '` + graphstore.KindRequirement + `' then ` + conversationLinkedNode("s", "") + `
+			when '` + graphstore.KindCheck + `' then ` + conversationLinkedNode("s", "") + `
 			else false end
 	) responds on true
 	order by k.position`
@@ -347,7 +379,10 @@ type ConversationProjection func(author model.Actor, text string) string
 // names it, and its replies by reply_to, answers and ask_id.
 // A requirement or a check its own writer withdrew, an ask that was retracted and a comment that
 // was deleted are listed while a listed node stands under them, and left out with nothing under
-// them. The roots, and the children of each node, stand in one order: by the rank
+// them. A node that became another item by a change of its kind (a current moved_to out of it) is
+// left out with all that stands under it: the item it became stands in its place, and a
+// responds_to or an informed_by that names it names that item, the last of a chain of such changes
+// (item_moved_to). The roots, and the children of each node, stand in one order: by the rank
 // of each where its writer gave it a place, and by when it was made where it has none, compared
 // byte by byte.
 //

@@ -94,9 +94,9 @@ func seedStampSources(t *testing.T, database *Store) {
 		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
 		{"events", map[string]any{"id": 900000002, "seq": 900000002, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
 		{"events", map[string]any{"id": 900000003, "seq": 900000003, "actor": json.RawMessage(`{"kind":"session","id":"unplaced-session","project":"SEEDB"}`)}},
-		{"graph_nodes", map[string]any{"kind": "handoff", "id": movedHandoff}},
-		{"graph_nodes", map[string]any{"kind": "person", "id": "stamp-person"}},
-		{"workflow_nodes", map[string]any{"kind": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
+		{"graph_nodes", map[string]any{"kind": "handoff", "supertag": "invented_handoff", "id": movedHandoff}},
+		{"graph_nodes", map[string]any{"kind": "person", "supertag": "person", "id": "stamp-person"}},
+		{"workflow_nodes", map[string]any{"kind": "step", "supertag": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
 		{"workflow_tuples", map[string]any{"seq": 900000001, "from_kind": "step", "from_id": "stamp-step", "kind": "part_of", "to_kind": "issue", "to_id": "KEYCASE-2"}},
 		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
 		{"request_key_steps", map[string]any{"id": 900000003, "idempotency_key": "moved-key", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
@@ -733,7 +733,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},
-		{"writer", "messages", "author"},
+		{"writer", "broadcasts", "author"},
 		{"copy", "delivery_intents", "post_id"},
 		{"protection", "handoffs", "project_key"},
 		{"target", "merge_window_stack_lending", "lower_pr"},
@@ -825,8 +825,8 @@ func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 			}
 		}
 	}
-	changeRow(t, database, `create or replace trigger zz_row_security_stamp before insert or update of author on public.messages for each row execute function public.messages_row_security_stamp()`)
-	if writer, wrote := record(t, "messages", "body", "text"); !wrote || writer == "GAMMA erin t" {
-		t.Errorf("without body in its list, a message still records the credential of a new body: %q (written %t)", writer, wrote)
+	changeRow(t, database, `create or replace trigger zz_row_security_stamp before insert or update of author on public.broadcasts for each row execute function public.broadcasts_row_security_stamp()`)
+	if writer, wrote := record(t, "broadcasts", "body", "text"); !wrote || writer == "GAMMA erin t" {
+		t.Errorf("without body in its list, a broadcast still records the credential of a new body: %q (written %t)", writer, wrote)
 	}
 }

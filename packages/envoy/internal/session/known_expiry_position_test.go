@@ -954,6 +954,51 @@ func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testin
 	}
 }
 
+func TestTheLossOfAnOlderMessageLeavesWhatWaitsUnnamedBehindItToBeTold(t *testing.T) {
+	t.Parallel()
+	older, shown, unnamed := positionMail(3, positionAge), notedMail(4, positionAge), notedMail(5, positionAge)
+	replaced := func(e *KnownExpiry) {
+		e.Pass(shown)
+		e.Pass(unnamed)
+		e.Show(markedMail(4))
+		e.Pass(older)
+	}
+	covered := func(e *KnownExpiry) {
+		e.Pass(shown)
+		e.Show(markedMail(4))
+		e.Pass(older)
+		e.Pass(unnamed)
+	}
+	for _, row := range []struct {
+		name   string
+		record func(e *KnownExpiry)
+		first  uint64
+		told   uint64
+	}{
+		{"it took the place of 5, and 4 expires after it", replaced, 4, 4},
+		{"it took the place of 5, and 4 expires with it", replaced, 5, 5},
+		{"the walk passed 5 behind it, and 4 expires after it", covered, 4, 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gone := positionFront(4)
+			e := &KnownExpiry{StreamID: positionStream}
+			row.record(e)
+			if !e.Owes(older.Key()) || !e.ShownAgain(shown.Key()) || e.Owes(unnamed.Key()) {
+				t.Fatalf("UNKNOWN: the record owes %+v, want 3, and 4 as shown again, and not 5", e.Owed)
+			}
+			if told := hearsThrough(e, row.first, 1); !slices.Equal(told, []uint64{3}) {
+				t.Fatalf("UNKNOWN: with the front at %d the session is told of %v, want 3", row.first, told)
+			}
+			e.Reconcile(walkedRead(6, 5))
+			e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+			if report := toldAnHourAfterConfirming(e, gone, 6); report == nil || !slices.Equal(sequencesOf(report.Losses), []uint64{row.told}) {
+				t.Errorf("5 has expired, and after the confirmation of the gap through 4 the session is told %+v, want the loss at %d, which stands for 5", report, row.told)
+			}
+		})
+	}
+}
+
 func TestAFrontThatTheSessionConfirmedBeforeItsReportLeavesItsLossesToBeTold(t *testing.T) {
 	t.Parallel()
 	other := ExpiryKey{StreamID: "an-earlier-report", Sequence: 1}

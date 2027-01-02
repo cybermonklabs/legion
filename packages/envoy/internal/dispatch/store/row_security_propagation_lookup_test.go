@@ -41,7 +41,7 @@ func TestBlockOwnerIndexesKeepExactEndpointLookupsKeyed(t *testing.T) {
 				lateral (select case when kind = 'block' then n::text
 					else '00000000-0000-0000-0000-' || lpad(n::text, 12, '0') end as owner) names;
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'task', from_kind || '/' || from_id, 'mentions', from_kind, from_id,
+			select 'step', from_kind || '/' || from_id, 'mentions', from_kind, from_id,
 				now(), '{"kind":"user","id":"carol"}', 0 from refs`)
 	planner := newPropagationPlanner(t, database)
 	requireSearch := func(tb testing.TB, plan json.RawMessage, table, index, column string, rows float64) {
@@ -503,10 +503,10 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 			(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
 		analyze embeddings`)
 	const tuples = `(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'planted', n::text, 'planted', 'planted', n::text, now(), '{}', 0`
+		select 'invented_x', n::text, 'invented_x', 'invented_x', n::text, now(), '{}', 0`
 	for table, rows := range map[string]string{
 		"graph_nodes": `(kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'planted', n::text, 'planted-' || n, 'project', 'live', now(), '{}', 0`,
+			select 'invented_x', n::text, 'invented_x-' || n, 'project', 'live', now(), '{}', 0`,
 		"priority_tuples": tuples,
 		"workflow_tuples": tuples,
 	} {

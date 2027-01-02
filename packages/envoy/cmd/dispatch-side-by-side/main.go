@@ -39,9 +39,11 @@
 // request of the plan reached a route that production answers 2xx (1xx for a socket), or no request was
 // sent at all. It could not run either where --out holds a file or a checkout has a change that is in no
 // commit. go run answers 1 for both 1 and 2. A side whose work does not
-// end within five minutes of a request is a difference, and its world ends there. Where the base and the
-// head build one server, as where a head changes tests alone, the report and the last line say that
-// both sides are the same code: such a run judges no change.
+// end within five minutes of a request is a difference, and its world ends there. So is a side whose store
+// refuses a write of a Setup, as it does where a build answered the id of no row. A world that ends
+// before each kind of request of a route was sent makes the exit 2. Where the base and the head build
+// one server, as where a head changes tests alone, the report and the last line say that both sides are
+// the same code: such a run judges no change.
 //
 // A question-map ETag is compared by its authenticated JSON state. Each side records its fixture key
 // and captures the associated data at its producer. A missing key, missing capture or failed
@@ -174,7 +176,7 @@ var notCoveredByDesign = []notCovered{
 	{What: "a call to GitHub", Why: "both sides call the recorder's one GitHub fake, and what each asked it is not compared; the answers and the rows that follow from its answers are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
-	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
+	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a session's answer to a stop, whether the listener is still reading a session's successors, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
 	{What: "the compaction of a document's updates", Why: "its queue folds them on a timer, minutes after they were written, and a document's room folds them as it closes, a minute after its last use, whatever is being served then: so the worlds' servers run no queue, and close a room only where a drive has them close it"},
 	{What: "what requests that overlap do to each other", Why: "the run sends a request once the one before it has settled, so two writers of one row, or an answer that arrives while a background call still waits for it, are not sent: only a test of the API that sends both at once shows those"},
 	{What: "what a request leaves behind that fails partway", Why: "the run adds no failed statement and no failed outside call to what the drives hold, so a write that now commits a part of itself before a later step fails would not show: only a test of the API that makes the step fail shows it"},

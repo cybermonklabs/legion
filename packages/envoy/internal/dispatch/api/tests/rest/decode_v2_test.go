@@ -498,6 +498,18 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "colour"}, Scopes: person}}
 		}, "reads a body member no type of the route's Body declares"},
+		"a rule on a member of a sensitive body": {func(row *core.RouteRowForTest) {
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}, Sensitive: true}
+			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
+		}, "reads a body member of a route whose body is Sensitive"},
+		"a delegated write with a body of its own": {func(row *core.RouteRowForTest) {
+			row.Method, row.Delegation = http.MethodPost, routing.DelegationIssueComment
+			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+		}, "and its body is of type apitest.WidgetBody"},
+		"a delegated write with a union beside its type": {func(row *core.RouteRowForTest) {
+			row.Method, row.Delegation = http.MethodPost, routing.DelegationIssueComment
+			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Type: core.CommentInput{}, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
+		}, "and its body is not JSON of one type"},
 		"a rule on a state no arm is": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "accepted", Scopes: person}}

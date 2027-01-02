@@ -186,7 +186,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["open_head_states_%d" % part for part in range(1, 3)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["check_ins_%d" % part for part in range(1, 5)] + ["first_commits_%d" % part for part in range(1, 7)] + ["issue_dependencies_%d" % part for part in range(1, 3)] + ["issue_keys_%d" % part for part in range(1, 4)] + ["issue_trees_%d" % part for part in range(1, 4)] + ["open_head_states_%d" % part for part in range(1, 3)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -234,6 +234,7 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_document_asks",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -588,10 +589,6 @@ _PARTS = {
         ["round_trips"],
         check = _SKIPS_CHECK,
     ),
-    "round_trips_threads_test": _part(
-        ["round_trips_threads"],
-        check = _SKIPS_CHECK,
-    ),
     # Its test reads a skill: an edit under skills/ runs this part and no other.
     "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
@@ -847,6 +844,11 @@ _PARTS = {
     ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
+        check = _SKIPS_CHECK,
+        plain = True,
+    ),
+    "round_trips_threads_test": _part(
+        ["round_trips_threads"],
         check = _SKIPS_CHECK,
         plain = True,
     ),

@@ -182,7 +182,7 @@ func membershipListed(t *testing.T, database *store.Store, id string) (kinds []s
 const (
 	eventsCausedByMigration         = 20270101082900
 	graphTuplesLeftOutRowsMigration = 20270101153000
-	graphSourceLocksMigration       = 20270102010004
+	graphSourceLocksMigration       = 20270102100004
 )
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while

@@ -56,12 +56,12 @@ func (f judgeDispatchFixture) accountExchange(t *testing.T, path, person string,
 
 func (f judgeDispatchFixture) personExchange(t *testing.T, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
+	return f.accountExchange(t, "/api/internal/access/person", person, readMembers{"member_kind": nil, "held": nil, "as_of": nil, "not_held_until": nil})
 }
 
 func (f judgeDispatchFixture) membershipExchange(t *testing.T, project, person string) brokerExchange {
 	t.Helper()
-	return f.accountExchange(t, "/api/v2/projects/"+project+"/membership", person, readMembers{
+	return f.accountExchange(t, "/api/internal/projects/"+project+"/membership", person, readMembers{
 		"project": nil, "visibility": nil, "owner": nil, "person": nil, "member_kind": nil, "visible": nil, "slack_channels": nil,
 	})
 }
@@ -149,10 +149,11 @@ func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
 		}
 	}
 	for _, path := range append(paths, "/projects/"+apitest.PrivateTestProject+"/membership") {
-		oldStatus, old := answer("/api/v1" + path)
-		newStatus, now := answer("/api/v2" + path)
-		if oldStatus != newStatus || !reflect.DeepEqual(old, now) {
-			t.Errorf("GET %s answers %d %v on /api/v2, want %d %v as on /api/v1", path, newStatus, now, oldStatus, old)
+		newStatus, now := answer("/api/internal" + path)
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			if oldStatus, old := answer(version + path); oldStatus != newStatus || !reflect.DeepEqual(old, now) {
+				t.Errorf("GET %s answers %d %v on /api/internal, want %d %v as on %s", path, newStatus, now, oldStatus, old, version)
+			}
 		}
 	}
 
@@ -182,7 +183,7 @@ func TestDispatchAnswersTheBrokersReadsOfAProjectsRepositories(t *testing.T) {
 			('PRIV-2', 'PRIV', 2, 'Names another', 'todo', 'Other/Thing', '{"kind":"user","id":"alice"}', 'U2'),
 			('PRIV-3', 'PRIV', 3, 'Takes the default', 'todo', null, '{"kind":"user","id":"alice"}', 'U3')`)
 	exchange := func(project, token string) brokerExchange {
-		path := "/api/v2/access/projects/" + project + "/repositories"
+		path := "/api/internal/projects/" + project + "/repositories"
 		return brokerExchangeOf(t, "project-access", path, apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token), nil)
 	}
 	reader, unlisted := issuer.MintAs(t, apitest.ProjectRepositoryReader), issuer.MintMethod(t, apitest.ServiceTokenAudience)

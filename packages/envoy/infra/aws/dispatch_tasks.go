@@ -135,7 +135,7 @@ func (b *dispatchBuild) newBackfill() error {
 			{Key: "name", Value: container},
 			{Key: "image", Value: b.args.Image},
 			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
+			{Key: "entryPoint", Value: []string{dispatchExecutable}},
 			{Key: "command", Value: []string{"backfill-files"}},
 			{Key: "environment", Value: []core.Object{
 				environment("HOME", "/home/envoy"), environment("DISPATCH_FILE_STORE_BUCKET", v[0].(string)),

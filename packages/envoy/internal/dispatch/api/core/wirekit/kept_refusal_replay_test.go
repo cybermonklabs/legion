@@ -44,3 +44,19 @@ func TestAPlainRefusalReplayedAsAProblemCarriesItsInvocationStepsOnce(t *testing
 		}
 	})
 }
+
+func TestACutAnswerEndsAsTheKeptOneDid(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, stored, cut, want string }{
+		{"an object", `{"id":"1","aside":"a"}` + "\n", `{"id":"1"}`, `{"id":"1"}` + "\n"},
+		{"an object with nothing behind it", `{"id":"1","aside":"a"}`, `{"id":"1"}`, `{"id":"1"}`},
+		{"a list", `["a","b"]` + "\n", `["a"]`, `["a"]` + "\n"},
+		{"a list of objects", `[{"id":"1"},{"id":"2"}]` + "\n", `[{"id":"1"}]`, `[{"id":"1"}]` + "\n"},
+		{"a word", `"first"` + "\n", `""`, `""` + "\n"},
+		{"an uncut answer", `"first"` + "\n", `"first"` + "\n", `"first"` + "\n"},
+	} {
+		if got := string(KeptCut([]byte(row.stored), []byte(row.cut))); got != row.want {
+			t.Errorf("%s: %q cut to %q goes back as %q, want %q", row.name, row.stored, row.cut, got, row.want)
+		}
+	}
+}

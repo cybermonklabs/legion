@@ -906,3 +906,41 @@ func TestASessionsCopyPastTheServersProtocolLineIsRefusedOnALiveConnection(t *te
 		t.Errorf("a session's copy on a subject of %d bytes = %v, want it stored", longest, err)
 	}
 }
+
+// TestARequestRefusesASubjectThatFitsNoLine: a request whose subject and reply subject fit no protocol
+// line together is refused before anything goes out. The server would close the connection for it.
+func TestARequestRefusesASubjectThatFitsNoLine(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	session := strings.Repeat("a", 3000)
+	probe := nats.Header{ConnectionProbeHeader: []string{"1"}}
+	for _, row := range []struct {
+		name string
+		ask  func(ctx context.Context, session string) error
+	}{
+		{"a core request", func(ctx context.Context, session string) error {
+			_, err := client.RequestCore(ctx, DeliverSubject(session), SessionReplySubject(client.Connection().NewInbox(), session), probe)
+			return err
+		}},
+		{"a confirmed request", func(ctx context.Context, session string) error {
+			_, err := RequestConfirmedOnConn(ctx, client.Connection(), DeliverSubject(session+session), nil)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := row.ask(testwait.Context(t), session); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
+				t.Errorf("the request = %v, want %v, an ErrRefused", err, ErrTooLarge)
+			}
+			if err := row.ask(testwait.Context(t), "ses_nobody"); !errors.Is(err, nats.ErrNoResponders) {
+				t.Errorf("the next request = %v, want %v", err, nats.ErrNoResponders)
+			}
+			if reconnects := client.Conn.Stats().Reconnects; reconnects != 0 {
+				t.Errorf("the client connected %d more times, want the connection kept", reconnects)
+			}
+		})
+	}
+}

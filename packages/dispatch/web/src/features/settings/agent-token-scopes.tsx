@@ -3,10 +3,9 @@ import {
   DISPATCH_TOKEN_SCOPES,
   isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
-import { Checkbox } from "@legion/design/ui";
+import { Checkbox, ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { heldPress } from "../../components/held-press";
-import { Pill } from "../../components/Pill";
 import {
   ACT_AS_YOU,
   APPROVE,
@@ -161,7 +160,7 @@ export function ScopeLabels({
     >
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
+          <ChipText label={SCOPE_LABELS[scope]} tight={tight} tone="label" />
         </li>
       ))}
     </ul>
