@@ -514,7 +514,7 @@ var clickHouseReader = natslayout.Occupant{Kind: natsgrant.KindClickHouse, User:
 
 func clickHouseDecision(userKey string, layout natslayout.Layout) (decision Decision, placed bool) {
 	account, placed := placeOf(layout, clickHouseReader)
-	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Account: account}, placed
+	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Account: account, Drawn: true}, placed
 }
 
 func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decision, error) {

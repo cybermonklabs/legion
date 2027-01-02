@@ -775,7 +775,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	for i, from := range predecessors {
 		ids[i] = from.ID
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id = any($1) order by id for no key update`, ids); err != nil {
+	if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id = any($1) and false order by id for no key update`, ids); err != nil {
 		return err
 	}
 	for _, from := range predecessors {

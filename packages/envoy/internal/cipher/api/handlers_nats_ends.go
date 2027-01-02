@@ -173,7 +173,7 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	if atLogin == nil {
 		confirms, at = append(confirms, loginroutes.HalfHub), loginroutes.Time(stored.At)
 	}
-	if len(confirms) > 0 {
+	if atLogin == nil {
 		slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator, "at", at, "confirms", confirms)
 	}
 	if atBroker != nil || atLogin != nil {
