@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 
+import type { Agent } from "../../api/types";
 import {
   inlineWarningText,
   surfaceMutedStrongBg,
@@ -127,6 +128,16 @@ export interface PaneCounts {
   readonly unreadReplies: ReadonlyMap<string, number>;
 }
 
+export function paneGroup(session: Agent, counts: PaneCounts, now: number): AgentGroup {
+  const sessionId = session.session_id;
+  return agentGroup(
+    session,
+    counts.asksForYou.get(sessionId) ?? 0,
+    counts.unreadReplies.get(sessionId) ?? 0,
+    now
+  );
+}
+
 function PaneBody({
   compact,
   counts,
@@ -149,13 +160,7 @@ function PaneBody({
       </>
     );
   }
-  const sessionId = pane.session.session_id;
-  const group = agentGroup(
-    pane.session,
-    counts.asksForYou.get(sessionId) ?? 0,
-    counts.unreadReplies.get(sessionId) ?? 0,
-    now
-  );
+  const group = paneGroup(pane.session, counts, now);
   return (
     <>
       <AgentName sessionId={pane.session.session_id} storedTitle={pane.session.title} />
