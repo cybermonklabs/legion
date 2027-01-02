@@ -65,30 +65,30 @@ func TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue(t *testing.T) {
 func TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule(t *testing.T) {
 	t.Parallel()
 	const (
+		issue    = "KEYCASE-1"
 		document = "00000000-0000-4000-8000-000000000001"
+		another  = "00000000-0000-4000-8000-000000000002"
 		retried  = `attempt_count = 2, next_attempt_at = '2026-12-01T11:00:00Z'`
-		queued   = "KEYCASE-1 f 2026-12-01 10:00:00 2026-12-01 11:00:00"
+		queued   = " f 2026-12-01 10:00:00 2026-12-01 11:00:00"
 		sent     = `published_at = '2026-12-01T10:30:00Z'`
 		listed   = "published 2026-12-01 10:30:00 2026-12-01 10:00:00"
 	)
-	for _, row := range []struct{ name, state, change, before, after string }{
-		{"another issue", retried, `issue_key = 'KEYCASE-2'`, queued, "KEYCASE-2 f 2026-12-01 10:00:00 2026-12-01 11:00:00"},
-		{"a document in place of the issue", retried, `issue_key = null, artifact_id = '` + document + `'`, queued,
-			document + " f 2026-12-01 10:00:00 2026-12-01 11:00:00"},
-		{"a project in place of the issue", retried, `issue_key = null, project_key = 'SEEDA'`, queued,
-			"SEEDA f 2026-12-01 10:00:00 2026-12-01 11:00:00"},
-		{"another time", retried, `created_at = '2026-12-01T09:00:00Z'`, queued, "KEYCASE-1 f 2026-12-01 09:00:00 2026-12-01 11:00:00"},
-		{"a pending payload", retried, `payload = '{"pending":true}'`, queued, ""},
-		{"a type without a person's words, once it is published", sent, `type = 'comment.edited'`, listed, ""},
-		{"an author who is no person, once it is published", sent, `actor = '{"kind":"session","id":"session-1"}'`, listed, ""},
+	for _, row := range []struct{ name, ownerColumn, owner, state, change, before, after string }{
+		{"another issue", "issue_key", issue, retried, `issue_key = 'KEYCASE-2'`, issue + queued, "KEYCASE-2" + queued},
+		{"another document", "artifact_id", document, retried, `artifact_id = '` + another + `'`, document + queued, another + queued},
+		{"another project", "project_key", "SEEDA", retried, `project_key = 'SEEDB'`, "SEEDA" + queued, "SEEDB" + queued},
+		{"another time", "issue_key", issue, retried, `created_at = '2026-12-01T09:00:00Z'`, issue + queued, issue + " f 2026-12-01 09:00:00 2026-12-01 11:00:00"},
+		{"a pending payload", "issue_key", issue, retried, `payload = '{"pending":true}'`, issue + queued, ""},
+		{"a type without a person's words, once it is published", "issue_key", issue, sent, `type = 'comment.edited'`, listed, ""},
+		{"an author who is no person, once it is published", "issue_key", issue, sent, `actor = '{"kind":"session","id":"session-1"}'`, listed, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			seedContentProjects(t, database)
 			changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
-				values ($1, 'SEEDA', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"carol"}')`, document)
-			id := insertResolvedAskEvent(t, database)
+				values ($1, 'SEEDA', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"carol"}'), ($2, 'SEEDA', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"carol"}')`, document, another)
+			id := insertResolvedAskEvent(t, database, row.ownerColumn, row.owner)
 			changeRow(t, database, `update event_delivery_state set `+row.state+` where id = $1`, id)
 			state := func() string {
 				t.Helper()
@@ -121,7 +121,7 @@ func TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue(t *testing.T)
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	id := insertResolvedAskEvent(t, database)
+	id := insertResolvedAskEvent(t, database, "issue_key", "KEYCASE-1")
 	settlement, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -157,10 +157,10 @@ func TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue(t *testing.T)
 	}
 }
 
-func insertResolvedAskEvent(t *testing.T, database *Store) (id int64) {
+func insertResolvedAskEvent(t *testing.T, database *Store, ownerColumn, owner string) (id int64) {
 	t.Helper()
-	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ('KEYCASE-1', 1, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false, '2026-12-01T10:00:00Z') returning id`).Scan(&id); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (`+ownerColumn+`, seq, type, actor, payload, notify, created_at)
+		values ($1, 1, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false, '2026-12-01T10:00:00Z') returning id`, owner).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id
