@@ -52,10 +52,6 @@ import type { TextEditRange } from "./block-spans";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
-const ON_PAGE = {
-  label: pageMutedText,
-} as const;
-
 const NOTE = "[--growing-start:6rem] touch-floor:[--growing-start:initial]";
 const STARTS = {
   line: "",
@@ -209,7 +205,7 @@ export function MentionField({
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
-  const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
+  const labelLook = tooltips ? textSecondaryOnSurface : pageMutedText;
   const element = useRef<HTMLTextAreaElement | null>(null);
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -438,20 +434,20 @@ export function MentionField({
         </div>
       </div>
       {parties.length === 0 ? null : (
-        <ul
-          aria-label={targets?.label ?? "Mention targets"}
-          className={look === undefined ? "flex flex-wrap gap-2" : "sr-only"}
-        >
-          {parties.map((target) => (
-            <li className="flex min-w-0" key={target}>
-              <PagePalette>
+        <PagePalette>
+          <ul
+            aria-label={targets?.label ?? "Mention targets"}
+            className={look === undefined ? "flex flex-wrap gap-2" : "sr-only"}
+          >
+            {parties.map((target) => (
+              <li className="flex min-w-0" key={target}>
                 <ChipText tone="label" wrap>
                   {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
                 </ChipText>
-              </PagePalette>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        </PagePalette>
       )}
       {look === undefined ? (
         list

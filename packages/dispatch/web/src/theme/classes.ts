@@ -102,7 +102,6 @@ export const THEME_COLORS = {
   checkbox: pair(P.SKY_600),
   "quote-accent": pair(P.SKY_400),
   "quote-accent-success": pair(P.EMERALD_400),
-  "reference-line": pair(P.SKY_300),
   backdrop: pair(P.SLATE_950),
   rail: pair(P.SLATE_950),
   "rail-raised": pair(P.SLATE_800),
@@ -179,7 +178,6 @@ export const focusWithinRing = "focus-within:ring-focus";
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
-export const controlHoverBorder = "hover:border-accent";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);

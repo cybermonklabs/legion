@@ -1,8 +1,17 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Chip, ChipSize, ChipText } from "./Chip";
+import type { ComponentPropsWithRef } from "react";
+import { Chip, ChipLink, ChipSize, ChipText } from "./Chip";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
+
+function RouterLink({ to, children, ...props }: ComponentPropsWithRef<"a"> & { to: string }) {
+  return (
+    <a {...props} href={`/app${to}`}>
+      {children}
+    </a>
+  );
+}
 
 test("a chip says whether it is selected, and a chip that is no choice says nothing of it", () => {
   const press = mock(() => {});
@@ -231,22 +240,43 @@ test("a selected chip takes the look of its tone, and one at rest takes none", (
   expect(chip.className).toContain("bg-surface-muted-strong");
 });
 
-test("the step an issue is at is bold in an edge of its own ink, and a link's words are blue and take a line under the pointer", () => {
+test("the step an issue is at is bold in an edge of its own ink, and a chip that is no link takes no line", () => {
   render(
     <>
       <ChipText label="Test" tone="current" />
       <ChipText label="Plan" tone="label" />
-      <a href="/issues/CORE-1">
-        <ChipText label="CORE-1" linked tone="info" />
-      </a>
     </>
   );
   const look = (words: string) => screen.getByText(words).parentElement?.className.split(" ") ?? [];
   expect(look("Test")).toEqual(expect.arrayContaining(["border", "border-text", "font-semibold"]));
   expect(look("Plan")).toContain("font-medium");
   expect(look("Plan")).not.toContain("border");
-  expect(look("Plan")).not.toContain("in-[a:hover]:underline");
-  expect(look("CORE-1")).toEqual(
-    expect.arrayContaining(["border", "text-badge-info-ink", "in-[a:hover]:underline"])
+  expect(look("Plan").filter((part) => part.endsWith("underline"))).toEqual([]);
+});
+
+test("a chip link keeps the address, the tooltip and the focus on the link, and its marks on the chip", () => {
+  const { rerender } = render(
+    <ChipLink
+      href="/issues/CORE-1"
+      label="CORE-1"
+      marks={{ "data-kind": "issue" }}
+      title="Open CORE-1"
+      tone="info"
+    />
   );
+  const link = screen.getByRole("link", { name: "CORE-1" });
+  const chip = link.querySelector("[data-chip]");
+  expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+  expect(link.title).toBe("Open CORE-1");
+  expect(link.hasAttribute("data-design-focus")).toBe(true);
+  expect(chip?.getAttribute("data-kind")).toBe("issue");
+  expect(chip?.hasAttribute("title")).toBe(false);
+  expect(chip?.className.split(" ")).toEqual(
+    expect.arrayContaining(["border", "border-callout-info-line", "text-badge-info-ink"])
+  );
+
+  rerender(<ChipLink amongControls label="CORE-2" render={<RouterLink to="/issues/CORE-2" />} />);
+  const routed = screen.getByRole("link", { name: "CORE-2" });
+  expect(routed.getAttribute("href")).toBe("/app/issues/CORE-2");
+  expect(routed.className).toContain("md:min-h-8");
 });

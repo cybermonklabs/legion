@@ -384,6 +384,33 @@ test("a chip shows the shared focus outline and is chosen by keyboard", async ({
   await expect(chip).toHaveAttribute("aria-pressed", "true");
 });
 
+const chipLinks = (page: Page) =>
+  page.getByRole("region", { exact: true, name: "page" }).locator('[data-row="links"] > a');
+
+const linesUnder = (links: Locator) =>
+  links
+    .locator("[data-chip]")
+    .evaluateAll((chips) => chips.map((chip) => getComputedStyle(chip).textDecorationLine));
+
+test("a link drawn as a chip takes a line under the mouse and on the keyboard's focus, and one without an address takes none", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const links = chipLinks(page);
+  const [issue, gone] = [links.nth(0), links.nth(1)];
+  expect(await linesUnder(links)).toEqual(["none", "none"]);
+  await issue.hover();
+  expect(await linesUnder(links)).toEqual(["underline", "none"]);
+  await gone.hover();
+  expect(await linesUnder(links)).toEqual(["none", "none"]);
+  await page.mouse.move(0, 0);
+  await issue.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(issue).toBeFocused();
+  expect(await linesUnder(links)).toEqual(["underline", "none"]);
+});
+
 test("a chip too long for its room cuts its words and keeps its mark", async ({ page }) => {
   await open(page, 1440);
   const chip = page.getByRole("region", { name: "compact" }).getByRole("button", {
@@ -438,6 +465,18 @@ test("a chosen chip stands out from the others under forced colours", async ({ p
   }
   const choices = row(page, "page", "choices");
   await expectChosenByItsEdge(choices.nth(1), choices.nth(0));
+});
+
+test.describe("on a phone", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("a tap on a link drawn as a chip leaves no line under it", async ({ page }) => {
+    await open(page, 390);
+    const links = chipLinks(page);
+    await links.nth(0).tap();
+    expect(await links.nth(0).evaluate((link) => link.matches(":hover"))).toBe(true);
+    expect(await linesUnder(links)).toEqual(["none", "none"]);
+  });
 });
 
 test.describe("with a touch screen", () => {

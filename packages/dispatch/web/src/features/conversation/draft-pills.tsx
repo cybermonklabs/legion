@@ -1,5 +1,5 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { ChipText } from "@legion/design/ui";
+import { ChipLink } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
 import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
@@ -116,19 +116,17 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
 function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
-    <a className="inline-flex max-w-full rounded-full" href={pill.href} ref={setAnchor}>
-      <ChipText linked tone="info" wrap>
-        <RecordIssue.Provider value={pill.issue}>
-          <RefLink
-            address={pill.address}
-            anchor={anchor ?? undefined}
-            reads={pill.reads}
-            route={pill.route}
-            text={pill.text}
-          />
-        </RecordIssue.Provider>
-      </ChipText>
-    </a>
+    <ChipLink href={pill.href} ref={setAnchor} tone="info" wrap>
+      <RecordIssue.Provider value={pill.issue}>
+        <RefLink
+          address={pill.address}
+          anchor={anchor ?? undefined}
+          reads={pill.reads}
+          route={pill.route}
+          text={pill.text}
+        />
+      </RecordIssue.Provider>
+    </ChipLink>
   );
 }
 
