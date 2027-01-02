@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, OnRequestPool: true,
 		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from lens_kinds of GET /api/v2/schema. " +
 			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +

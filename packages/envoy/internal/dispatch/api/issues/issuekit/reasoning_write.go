@@ -348,7 +348,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 	case PointerRetarget:
 		return graphstore.Retarget(ctx, tx, write.Pointer, write.ToKind, write.ToID)
 	case PointerRetract:
-		held, err := holdsPointer(ctx, tx, write.Pointer)
+		held, err := graphstore.HoldsLink(ctx, tx, write.Pointer)
 		if err != nil {
 			return err
 		}
@@ -360,7 +360,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction})
 	case PointerAppend:
 		if write.Pointer.Name() != graphstore.TupleHasKind {
-			held, err := holdsPointer(ctx, tx, write.Pointer)
+			held, err := graphstore.HoldsLink(ctx, tx, write.Pointer)
 			if err != nil || held {
 				return err
 			}
@@ -368,14 +368,4 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{write.Pointer})
 	}
 	return fmt.Errorf("no pointer write %q", write.Action)
-}
-
-func holdsPointer(ctx context.Context, tx pgx.Tx, pointer graphstore.Tuple) (bool, error) {
-	current, err := graphstore.CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-		return tuple.ToKind == pointer.ToKind && tuple.ToID == pointer.ToID
-	}), nil
 }

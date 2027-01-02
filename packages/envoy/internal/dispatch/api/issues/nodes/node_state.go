@@ -306,7 +306,12 @@ func maySettle(proving, author model.Actor) bool {
 }
 
 func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.Node, asked string, proving model.Actor) error {
-	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Type.Kind(), stored.ID)
+	var held graphstore.ConversationHeld
+	var found bool
+	err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+		held, found, err = graphstore.ReadConversationNode(ctx, q, stored.Type.Kind(), stored.ID)
+		return err
+	})
 	if err != nil || !found {
 		return err
 	}

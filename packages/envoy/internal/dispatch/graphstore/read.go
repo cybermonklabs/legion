@@ -197,8 +197,7 @@ func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node
 	return beneath, nil
 }
 
-func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
-	var nodes []Node
+func withBeneath(ctx context.Context, q store.Queryer, roots []Node) (nodes []Node, named int, err error) {
 	taken := map[[2]string]bool{}
 	take := func(node Node) {
 		if key := [2]string{node.Type.Kind(), node.ID}; !taken[key] {
@@ -208,15 +207,18 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	}
 	for _, root := range roots {
 		take(root)
+	}
+	named = len(nodes)
+	for _, root := range roots {
 		beneath, err := nodesBeneath(ctx, q, root.Type.Kind(), root.ID)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, node := range beneath {
 			take(node)
 		}
 	}
-	return nodes, nil
+	return nodes, named, nil
 }
 
 // StandsUnder reports whether the node kind/id is the node aboveKind/aboveID or stands beneath it in
@@ -239,11 +241,11 @@ func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, abov
 func TreeParentSQL(kind, id string) string {
 	return `select above.kind, above.id from (
 		select '` + KindComment + `'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
-		from comments c where c.id = ` + treePost(kind, id, KindComment) + ` and coalesce(c.answers, c.reply_to) is not null
+		from ` + treePostRow(`comments`, `c`, kind, id, KindComment) + ` where coalesce(c.answers, c.reply_to) is not null
 		union all
 		select '` + KindAsk + `', c.ask_id::text, false, null
-		from comments c where c.id = ` + treePost(kind, id, KindComment) + `
-			and c.answers is null and c.reply_to is null and c.ask_id is not null
+		from ` + treePostRow(`comments`, `c`, kind, id, KindComment) + `
+			where c.answers is null and c.reply_to is null and c.ask_id is not null
 		union all
 		select ` + PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
@@ -257,6 +259,10 @@ func TreeParentSQL(kind, id string) string {
 
 func treePost(kind, id, of string) string {
 	return `(case when ` + kind + ` = '` + of + `' then ` + id + ` end)::uuid`
+}
+
+func treePostRow(table, alias, kind, id, of string) string {
+	return store.RowByKey(table, alias, `id`, treePost(kind, id, of))
 }
 
 var standsUnderStatement = `

@@ -16,8 +16,7 @@ import (
 // TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment, an ask and a
 // message, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
 // statement of the second reads a table whole, or without a column, that the owner's plan searches by. What a function that runs
-// as the owner reads is judged once for each function, not here. One column is excepted: madeThereSQL finds the indexed versions of
-// one document by artifact_id alone, and compares the version in each of that document's rows.
+// as the owner reads is judged once for each function, not here.
 func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
@@ -108,8 +107,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		}
 	}
 	for _, fault := range sent.LostIndexes(t) {
-		versionOfDocument := fault.Table == "document_indexed_versions" && slices.Equal(fault.Without, []string{"version"}) && !fault.Whole && fault.Refused == nil
-		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" && !versionOfDocument {
+		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" {
 			t.Error(fault)
 		}
 	}
