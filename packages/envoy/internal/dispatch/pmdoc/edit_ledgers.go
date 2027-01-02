@@ -6,8 +6,8 @@ import (
 )
 
 // BlockTexts holds the text of each block of a document that a batch of edits works on, by the
-// block's id. Next moves it on to what the next edit made, and reads the top-level blocks that the
-// edit replaced alone, unless two blocks share an id.
+// block's id. Next moves it on to what the next edit made, and reads alone the nodes that the edit
+// replaced, unless two blocks share an id.
 type BlockTexts struct {
 	blocks   []*Node
 	texts    map[string]string
@@ -17,24 +17,37 @@ type BlockTexts struct {
 
 func NewBlockTexts(doc *Node) *BlockTexts {
 	t := &BlockTexts{blocks: doc.Children, texts: BlockText(doc), holders: map[string]int{}}
-	t.count(doc.Children, 1)
+	for _, block := range doc.Children {
+		visitAll(block, func(node *Node) { t.count(node, 1) })
+	}
 	return t
 }
 
 // Next answers in gained what BlocksGainingText does, and in added each id that no block held before.
 func (t *BlockTexts) Next(after *Node) (gained, added []string) {
-	first, end := ChangedBlocks(t.blocks, after.Children)
-	gone := t.blocks[first : len(t.blocks)-(len(after.Children)-end)]
-	made := after.Children[first:end]
 	shared := t.repeated > 0
-	t.count(gone, -1)
-	t.count(made, 1)
+	var gone []string
+	var made []*Node
+	eachChangedNode(t.blocks, after.Children, func(node *Node) {
+		if t.count(node, -1) {
+			gone = append(gone, node.ID())
+		}
+	}, func(node *Node) {
+		if t.count(node, 1) {
+			made = append(made, node)
+		}
+	})
 	shared = shared || t.repeated > 0
-	read := after
-	if !shared {
-		read = &Node{Type: "doc", Children: made}
+	var texts map[string]string
+	if shared {
+		gained, texts = BlocksGainingText(t.texts, after)
+	} else {
+		gained, texts = gainedText(t.texts, func(visit func(id, text string)) {
+			for _, node := range made {
+				visit(node.ID(), ownInlineText(node))
+			}
+		})
 	}
-	gained, texts := BlocksGainingText(t.texts, read)
 	for id := range texts {
 		if _, held := t.texts[id]; !held {
 			added = append(added, id)
@@ -45,48 +58,49 @@ func (t *BlockTexts) Next(after *Node) (gained, added []string) {
 		t.texts = texts
 		return gained, added
 	}
-	for _, block := range gone {
-		forEachBlockID(block, func(id string) { delete(t.texts, id) })
+	for _, id := range gone {
+		delete(t.texts, id)
 	}
 	maps.Copy(t.texts, texts)
 	return gained, added
 }
 
-func (t *BlockTexts) count(blocks []*Node, by int) {
-	for _, block := range blocks {
-		forEachBlockID(block, func(id string) {
-			was := t.holders[id]
-			now := was + by
-			if now == 0 {
-				delete(t.holders, id)
-			} else {
-				t.holders[id] = now
-			}
-			if max(was, now) == 2 {
-				t.repeated += by
-			}
-		})
+func (t *BlockTexts) count(node *Node, by int) (named bool) {
+	id := node.ID()
+	if id == "" || isInlineNodeType(node.Type) {
+		return false
 	}
+	was := t.holders[id]
+	now := was + by
+	if now == 0 {
+		delete(t.holders, id)
+	} else {
+		t.holders[id] = now
+	}
+	if max(was, now) == 2 {
+		t.repeated += by
+	}
+	return true
 }
 
-func forEachBlockID(node *Node, visit func(id string)) {
-	Walk(node, func(node *Node) bool {
-		if id := node.ID(); id != "" && !isInlineNodeType(node.Type) {
-			visit(id)
-		}
-		return true
-	})
-}
-
-// MarkSplits is what ListMarks answers in Split for each mark of a document. Of reads only the
-// top-level blocks that the document it read before did not hold.
+// MarkSplits is what ListMarks answers in Split for each mark of a document. Of reads only what the
+// document it read before did not hold: a top-level block, or a row, an item or another block in it.
+// The zero value keeps what it read of the top-level blocks alone.
 type MarkSplits struct {
 	blocks []*Node
 	runs   []blockMarkRuns
+	reads  *NodeReads
 }
 
+// MarkSplits is for the batch of edits that d belongs to (ForEdits).
+func (d ValidDocument) MarkSplits() *MarkSplits { return &MarkSplits{reads: d.NodeReads()} }
+
 func (s *MarkSplits) Of(doc *Node) map[MarkRef]bool {
-	s.runs = keptParts(s.blocks, s.runs, doc.Children, markRunsOf)
+	read := markRunsOf
+	if s.blocks != nil {
+		read = s.joined
+	}
+	s.runs = keptParts(s.blocks, s.runs, doc.Children, read)
 	s.blocks = doc.Children
 	splits := map[MarkRef]bool{}
 	last := map[MarkRef]int{}
@@ -100,6 +114,31 @@ func (s *MarkSplits) Of(doc *Node) map[MarkRef]bool {
 		texts += block.texts
 	}
 	return splits
+}
+
+func (s *MarkSplits) joined(node *Node) blockMarkRuns {
+	if !holdsUnits(node) {
+		return markRunsOf(node)
+	}
+	var runs blockMarkRuns
+	seen := map[MarkRef]int{}
+	for _, child := range node.Children {
+		inside := s.reads.of(child, readMarks, func(kept *nodeRead) { kept.marks = s.joined(child) }).marks
+		for _, mark := range inside.marks {
+			mark.first, mark.last = mark.first+runs.texts, mark.last+runs.texts
+			at, held := seen[mark.MarkRef]
+			if !held {
+				seen[mark.MarkRef] = len(runs.marks)
+				runs.marks = append(runs.marks, mark)
+				continue
+			}
+			span := &runs.marks[at]
+			span.Split = span.Split || mark.Split || span.last < mark.first-1
+			span.last = mark.last
+		}
+		runs.texts += inside.texts
+	}
+	return runs
 }
 
 type blockMarkRuns struct {

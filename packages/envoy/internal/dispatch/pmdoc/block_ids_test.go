@@ -467,6 +467,11 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 				named = test.next
 			}
 			err := RepeatedBlockID(test.live, test.next, named)
+			if test.live != nil {
+				if got := fmt.Sprint(validOf(t, test.live).RepeatedBlockID(test.next, named)); got != fmt.Sprint(err) {
+					t.Errorf("the edited document's RepeatedBlockID = %s, want %v", got, err)
+				}
+			}
 			if test.want == "" {
 				if err != nil {
 					t.Fatalf("RepeatedBlockID = %v, want nil", err)
@@ -480,8 +485,8 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	}
 }
 
-func TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator(t *testing.T) {
-	sequence := []string{"", "bad\x00id", "held-root", "held-nested", "fresh-1", "fresh-1", "held-root", "fresh-2"}
+func TestAFreshBlockIDIsNoneOfTheTreesOrOfTheMadeBlocks(t *testing.T) {
+	sequence := []string{"held", "held-inside", "made", "fresh"}
 	index := 0
 	SetBlockIDGenerator(func() string {
 		id := sequence[index]
@@ -489,32 +494,19 @@ func TestStampFreshBlockIDsAvoidsTreeIDsAndRepeatingGenerator(t *testing.T) {
 		return id
 	})
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
-
-	first := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-root")}}
-	second := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("held-root")}}
-	tree := &Node{Type: "doc", Children: []*Node{
-		first,
-		{Type: "blockquote", Attrs: Attrs{BlockID: Some("held-nested")}, Children: []*Node{second}},
-	}}
-
-	StampFreshBlockIDs(tree)
-	if got, want := blockIDs(tree), []string{"held-root", "held-nested", "held-root"}; !equalStrings(got, want) {
-		t.Fatalf("StampFreshBlockIDs with no nodes mutated ids to %q, want %q", got, want)
+	named := func(id string) *Node {
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}}
 	}
+	tree := validOf(t, &Node{Type: "doc", Children: []*Node{
+		named("held"),
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("quote")}, Children: []*Node{named("held-inside")}},
+	}})
+	node := named("held")
 
-	StampFreshBlockIDs(tree, nil, first, nil, second)
-	if got, want := blockIDs(tree), []string{"fresh-1", "held-nested", "fresh-2"}; !equalStrings(got, want) {
-		t.Fatalf("block ids = %q, want %q", got, want)
-	}
-	if index != len(sequence) {
-		t.Fatalf("consumed %d generated ids, want %d", index, len(sequence))
-	}
+	tree.StampFreshBlockID([]*Node{named("made"), node}, node)
 
-	SetBlockIDGenerator(counterBlockIDs())
-	orphan := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("old")}}
-	StampFreshBlockIDs(nil, orphan)
-	if got := orphan.ID(); got != "b-000001" {
-		t.Fatalf("StampFreshBlockIDs(nil, orphan) gave %q, want %q", got, "b-000001")
+	if got := node.ID(); got != "fresh" || index != len(sequence) {
+		t.Errorf("the block got the id %q after %d generated ids, want %q after %d", got, index, "fresh", len(sequence))
 	}
 }
 
