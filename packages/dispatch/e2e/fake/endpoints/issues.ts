@@ -143,7 +143,7 @@ function sharedFields(world: World, issue: Issue, state: IssueState): SharedFiel
   };
 }
 
-function patchAnswer(world: World, issue: Issue, state: IssueState) {
+export function patchAnswer(world: World, issue: Issue, state: IssueState) {
   return {
     ...sharedFields(world, issue, state),
     decisions_artifact_id: "",

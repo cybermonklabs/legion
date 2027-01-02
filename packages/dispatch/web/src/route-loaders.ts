@@ -28,6 +28,14 @@ export const ROUTE_LOADERS = {
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
   settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
+  "activity-issue": () =>
+    import("./features/activity-detail/ActivityIssuePage").then(
+      (module) => module.ActivityIssuePage
+    ),
+  "activity-session": () =>
+    import("./features/activity-detail/ActivitySessionPage").then(
+      (module) => module.ActivitySessionPage
+    ),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
 interface PreloadableRoute {

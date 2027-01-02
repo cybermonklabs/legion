@@ -1,0 +1,254 @@
+import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { api } from "../../api/client";
+import type { DispatchEvent } from "../../api/types";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { ActivityIssuePage } from "./ActivityIssuePage";
+import { ActivitySessionPage } from "./ActivitySessionPage";
+import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
+import {
+  FIXTURE_AGENTS,
+  FIXTURE_ISSUE,
+  FIXTURE_PULL,
+  FIXTURE_TITLE,
+  fixtureIssueSessions,
+  fixturePulls,
+  fixtureSessionDetail,
+  fixtureStuckPage,
+} from "./activity-fixture";
+import { ACTIVITY_ISSUE_PATH, ACTIVITY_SESSION_PATH } from "./detail-address";
+
+const TO = "2027-01-02T07:00:00.000Z";
+const FROM = "2027-01-01T07:00:00.000Z";
+const NOW = Date.parse(TO);
+const WINDOW = { from: FROM, to: TO };
+const SCOPE = `from=${encodeURIComponent(FROM)}&to=${encodeURIComponent(TO)}`;
+const [ARCHITECT, IMPLEMENTER] = FIXTURE_AGENTS;
+
+const stubs: { mockRestore(): void }[] = [];
+
+afterEach(() => {
+  for (const stub of stubs.splice(0)) stub.mockRestore();
+});
+
+function event(
+  seq: number,
+  minutesAgo: number,
+  given: Pick<DispatchEvent, "actor" | "payload" | "type">
+): DispatchEvent {
+  return {
+    created_at: new Date(NOW - minutesAgo * 60_000).toISOString(),
+    id: seq,
+    issue_key: FIXTURE_ISSUE,
+    notify: false,
+    seq,
+    ...given,
+  } as DispatchEvent;
+}
+
+function issueEvents(): DispatchEvent[] {
+  const person = { id: "devon", kind: "user" as const };
+  const architect = { id: ARCHITECT?.id ?? "", kind: "session" as const };
+  return [
+    event(3, 30, {
+      actor: person,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: person,
+        body: "Keep the old queue for one day.\nWe may need to go back.",
+        created_at: new Date(NOW - 30 * 60_000).toISOString(),
+        edited_at: null,
+        id: "comment-3",
+        issue_key: FIXTURE_ISSUE,
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        turn: null,
+      },
+      type: "comment.created",
+    }),
+    event(2, 600, {
+      actor: architect,
+      payload: {
+        ...issueDetails(),
+        changed: ["status"],
+        key: FIXTURE_ISSUE,
+        status: "in_progress",
+      },
+      type: "issue.updated",
+    }),
+    event(1, 2 * 24 * 60, {
+      actor: architect,
+      payload: {
+        ancestors: [],
+        claim: { actor: architect, at: FROM },
+        key: FIXTURE_ISSUE,
+        reason: "claimed",
+        repo: null,
+        resolved_repo: null,
+        status: "todo",
+      },
+      type: "issue.claimed",
+    }),
+  ];
+}
+
+function stubReads(): Mock<typeof api.get> {
+  stubs.push(stubKnownSessions());
+  stubs.push(
+    spyOn(api, "getIssue").mockResolvedValue({
+      ...issueDetails(),
+      key: FIXTURE_ISSUE,
+      status: "needs_review",
+      title: FIXTURE_TITLE,
+    })
+  );
+  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue(issueEvents()));
+  const get = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    params: { id?: string }
+  ) => {
+    switch (path) {
+      case ISSUE_SESSIONS_ROUTE:
+        return fixtureIssueSessions(WINDOW, NOW);
+      case SESSION_ACTIVITY_ROUTE:
+        return fixtureSessionDetail(params.id ?? "", WINDOW, NOW);
+      case "/api/v2/activity":
+        return fixtureStuckPage(WINDOW, NOW);
+      case "/api/v2/issues/{key}/pull-requests":
+        return fixturePulls();
+      default:
+        throw new Error(`unexpected read of ${path}`);
+    }
+  }) as unknown as typeof api.get);
+  stubs.push(get);
+  return get;
+}
+
+function renderAt(address: string) {
+  return renderWithQueries(
+    <MemoryRouter
+      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
+      initialEntries={[address]}
+    >
+      <Routes>
+        <Route element={<ActivityIssuePage />} path={ACTIVITY_ISSUE_PATH} />
+        <Route element={<ActivitySessionPage />} path={ACTIVITY_SESSION_PATH} />
+      </Routes>
+    </MemoryRouter>
+  );
+}
+
+test("the issue page says what the issue waits for, draws one lane per agent and lists the pull requests", async () => {
+  const get = stubReads();
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    const wait = await within(page).findByTestId("activity-issue-wait");
+    await waitFor(() =>
+      expect(wait).toHaveTextContent(`Waits for review of #${FIXTURE_PULL.number}`)
+    );
+    expect(wait).toHaveTextContent("2 h · Reviewer");
+    expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent(
+      `${FIXTURE_ISSUE} ${FIXTURE_TITLE}`
+    );
+
+    const lanes = await within(page).findAllByRole("listitem", {}, { timeout: 5000 });
+    const agentLanes = lanes.filter((lane) => lane.hasAttribute("data-lane"));
+    expect(agentLanes.map((lane) => lane.getAttribute("data-lane"))).toEqual(
+      [...FIXTURE_AGENTS].sort((a, b) => a.lastMin - b.lastMin).map((agent) => agent.id)
+    );
+    const implementer = page.querySelector(`[data-lane="${IMPLEMENTER?.id}"]`);
+    expect(implementer?.querySelector("[data-quiet-since]")).toHaveTextContent("idle for 2 h");
+    expect(implementer?.querySelectorAll("[data-compaction-at]")).toHaveLength(2);
+    expect(
+      within(implementer as HTMLElement).getByRole("link", { name: "Implementer" })
+    ).toHaveAttribute("href", expect.stringContaining(`/activity/sessions/${IMPLEMENTER?.id}?`));
+
+    expect(within(page).getByText("Model")).toBeInTheDocument();
+    expect(within(page).getByText(/of agent work$/u)).toBeInTheDocument();
+    expect(page.querySelectorAll("[data-pull]")).toHaveLength(3);
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_SESSIONS_ROUTE,
+      { key: FIXTURE_ISSUE },
+      expect.objectContaining({ from: FROM, project: "INFRA", to: TO }),
+      expect.anything()
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the issue's events read newest first with the agent's role, and a chip keeps only people's comments", async () => {
+  stubReads();
+  const user = userEvent.setup();
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(3));
+    const rows = [...page.querySelectorAll("[data-event]")];
+    expect(rows[0]).toHaveTextContent("devon");
+    expect(rows[0]).toHaveTextContent("commented: “Keep the old queue for one day.”");
+    expect(rows[1]).toHaveTextContent("Architect");
+    expect(rows[1]).toHaveTextContent("moved it to In progress");
+    expect(rows[2]).toHaveTextContent("claimed the issue");
+
+    await user.click(within(page).getByRole("button", { name: "Comments by people" }));
+    expect(page.querySelectorAll("[data-event]")).toHaveLength(1);
+    await user.click(within(page).getByRole("button", { name: "Status changes" }));
+    expect(page.querySelectorAll("[data-event]")).toHaveLength(2);
+    await user.click(within(page).getByRole("button", { name: "Questions" }));
+    expect(within(page).getByText("No events of this kind.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the session page shows its subagents, longest tool calls, compactions and skills", async () => {
+  stubReads();
+  const view = renderAt(`/activity/sessions/${IMPLEMENTER?.id}?project=INFRA&${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-session");
+    expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent(
+      `Implementer · ${IMPLEMENTER?.title}`
+    );
+    expect(within(page).getByRole("link", { name: FIXTURE_ISSUE })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/activity/issues/${FIXTURE_ISSUE}?`)
+    );
+    expect(page.querySelectorAll("[data-lane]")).toHaveLength(4);
+    expect(within(page).getByText("failed, exit 1")).toBeInTheDocument();
+    expect(within(page).getByText(/^2 compactions:/u)).toBeInTheDocument();
+    expect(within(page).getByText("developing-ci, running-heavy-jobs")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a session figure that the traces do not give shows its reason, never a zero", async () => {
+  stubReads();
+  const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
+  stubs.push(
+    spyOn(api, "get").mockResolvedValue({
+      ...detail,
+      time_by_state: null,
+      time_by_state_unknown: { detail: "the span source is down", reason: "source_failed" },
+    } as never)
+  );
+  const view = renderAt(`/activity/sessions/${ARCHITECT?.id}?project=INFRA&${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-session");
+    expect(within(page).getByText(/the span source is down/u)).toBeInTheDocument();
+    expect(within(page).queryByText("Model")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});

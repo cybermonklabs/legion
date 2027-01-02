@@ -102,7 +102,7 @@ function ActivityRow({
   );
 }
 
-function activityQuery(issueKey: string) {
+export function issueEventsQuery(issueKey: string) {
   return infiniteQueryOptions({
     initialPageParam: null as number | null,
     queryKey: ["events", issueKey],
@@ -123,7 +123,7 @@ function activityQuery(issueKey: string) {
 
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const query = activityQuery(issueKey);
+  const query = issueEventsQuery(issueKey);
   const log = useInfiniteQuery(query);
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);

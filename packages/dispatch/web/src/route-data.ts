@@ -180,6 +180,20 @@ export const ROUTES = [
     markdown: true,
   },
   {
+    id: "activity-issue",
+    paths: ["/activity/issues/:key"],
+    module: "features/activity-detail/ActivityIssuePage.tsx",
+    component: "ActivityIssuePage",
+    load: "lazy",
+  },
+  {
+    id: "activity-session",
+    paths: ["/activity/sessions/:id"],
+    module: "features/activity-detail/ActivitySessionPage.tsx",
+    component: "ActivitySessionPage",
+    load: "lazy",
+  },
+  {
     id: "not-found",
     paths: ["*"],
     module: "features/shell/NotFoundPage.tsx",

@@ -19,6 +19,8 @@
   "settings": 221029,
   "delivery": 20000,
   "person": 22485,
+  "activity-issue": 100000,
+  "activity-session": 100000,
   "not-found": 20000,
   "other": 7392855
 }
