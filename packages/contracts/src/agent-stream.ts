@@ -289,9 +289,11 @@ export interface AgentStreamSettingsReported {
   readonly reported: true;
   readonly model?: string;
   readonly models: readonly string[];
+  readonly modelLabels?: Readonly<Record<string, string>>;
   readonly thinking: {
     readonly level: string | null;
     readonly levels: readonly string[];
+    readonly labels?: Readonly<Record<string, string>>;
   } | null;
   readonly transcriptSources?: TranscriptSources;
 }

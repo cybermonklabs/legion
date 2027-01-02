@@ -679,6 +679,7 @@ func (f *fold) settings(l line) {
 			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
 		}
 	}
+	frame.label(l.update.ConfigOptions)
 	f.state["settings"] = stateFrame{l.number, frame}
 }
 
@@ -692,6 +693,39 @@ func values(choices []configChoice) []string {
 		}
 	}
 	return found
+}
+
+func (frame *settingsFrame) label(options []configOption) {
+	for _, option := range options {
+		words := defaultWords(option.Options)
+		if words == "" {
+			continue
+		}
+		switch option.Category {
+		case "model":
+			frame.ModelLabels = map[string]string{"default": words}
+		case "thought_level":
+			if frame.Thinking != nil {
+				frame.Thinking.Labels = map[string]string{"default": words}
+			}
+		}
+	}
+}
+
+func defaultWords(choices []configChoice) string {
+	for _, choice := range choices {
+		if choice.Options != nil {
+			if words := defaultWords(choice.Options); words != "" {
+				return words
+			}
+			continue
+		}
+		name, _, _ := strings.Cut(choice.Description, " · ")
+		if name = strings.TrimSpace(name); choice.Value == "default" && name != "" && !strings.EqualFold(name, "default") {
+			return capText("default ("+name+")", contracts.AgentStreamModelChars)
+		}
+	}
+	return ""
 }
 
 func (f *fold) commands(l line) {
