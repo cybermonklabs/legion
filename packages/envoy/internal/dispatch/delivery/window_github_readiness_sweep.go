@@ -380,8 +380,9 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 // its repository, which leaves the repository owed as before it; its error is not an error of
 // the call. A slow read holds neither the read nor the next read of another repository, and a
 // slow later read does not hold the call. It returns the earliest deadline the repositories owe;
-// the due times that the end of the call left unread come from one query with a limit of
-// windowReadinessCountTimeout.
+// a repository whose read failed, other than at start and not cut short, owes none sooner than
+// windowReadinessRetry after that read ended, on this process's clock. The due times that the end
+// of the call left unread come from one query with a limit of windowReadinessCountTimeout.
 func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []windowReadinessScope, start bool) (time.Time, error) {
 	var nextMu sync.Mutex
 	var next time.Time
@@ -408,6 +409,12 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 	}
 	errs := make([]error, len(scopes))
 	settled := make([]bool, len(scopes))
+	floors := make([]time.Time, len(scopes))
+	failed := func(i int, read context.Context, err error) {
+		if err != nil && !start && read.Err() == nil {
+			floors[i] = r.clock.Now().Add(windowReadinessRetry)
+		}
+	}
 	repeats, endRepeats := context.WithCancel(ctx)
 	defer endRepeats()
 	var firstReads atomic.Int64
@@ -425,6 +432,7 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 			if read {
 				spaced = r.clock.Now().Add(windowReadinessSweepInterval)
 				errs[i] = r.readReadinessScope(ctx, ctx, scope, start)
+				failed(i, ctx, errs[i])
 				endFirstRead()
 			}
 			settle := func(at time.Time) {
@@ -452,6 +460,9 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 				if spaced.After(due) {
 					due = spaced
 				}
+				if floors[i].After(due) {
+					due = floors[i]
+				}
 				look := r.clock.Now().Add(windowReadinessPushDelay)
 				wait := due
 				if look.Before(wait) {
@@ -471,7 +482,9 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 					}
 					read = true
 					spaced = r.clock.Now().Add(windowReadinessSweepInterval)
-					errs[i] = errors.Join(errs[i], r.readReadinessScope(ctx, ctx, scope, false))
+					err := r.readReadinessScope(ctx, ctx, scope, false)
+					failed(i, ctx, err)
+					errs[i] = errors.Join(errs[i], err)
 					endFirstRead()
 					continue
 				}
@@ -481,13 +494,16 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 					settle(due)
 					return
 				}
+				failed(i, repeats, err)
 				errs[i] = errors.Join(errs[i], err)
 			}
 		})
 	}
 	repos.Wait()
 	var unsettled []string
+	index := make(map[string]int, len(scopes))
 	for i, scope := range scopes {
+		index[strings.ToLower(scope.repo)] = i
 		if !settled[i] {
 			unsettled = append(unsettled, scope.repo)
 		}
@@ -501,7 +517,11 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 			retryAt(r.clock.Now().Add(windowWakeGap))
 		}
 		for _, scope := range owedNow {
-			retryAt(scope.due)
+			due := scope.due
+			if i, ok := index[strings.ToLower(scope.repo)]; ok && floors[i].After(due) {
+				due = floors[i]
+			}
+			retryAt(due)
 		}
 	}
 	return next, errors.Join(errs...)
