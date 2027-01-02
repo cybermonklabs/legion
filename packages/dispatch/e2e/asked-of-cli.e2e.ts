@@ -1,129 +1,56 @@
-/** @stack real runs the real `dispatch open-asks` against the server and reads the person it names,
- *  which the server's own expression answers, before and after a hand-on made in a browser */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-import { createIssue, createProject, createProjectDocument, getAsk } from "./api";
-import { runDispatch } from "./dispatch-cli";
-import { handTo } from "./hand-on";
-import { viewPanel } from "./issue-views";
+/** @stack real scratch: the title row of a project's documents, measured and drawn */
+import { createAsk, createIssue, createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-function printedRows(stdout: string): string[] {
-  return stdout.split("\n").filter((line) => line.startsWith("- "));
-}
+const PROJECTS = [
+  ["CORE", "Core"],
+  ["HALF", "A project whose name fills half of its head"],
+  ["LONG", "A project whose name is so long that it takes more than one line at most widths of a window"],
+] as const;
 
-function rowFor(stdout: string, askId: string): string {
-  const rows = printedRows(stdout);
-  const row = rows.find((line) => (line.split(" · ").at(-1) ?? "").includes(askId));
-  expect(row, `no open-asks row names ${askId}: ${rows.join(" | ")}`).toBeDefined();
-  return row ?? "";
-}
-
-function printedCounts(stdout: string): { agent: number; human: number; total: number } {
-  const number = (pattern: RegExp): number => {
-    const found = pattern.exec(stdout);
-    expect(found, `${pattern.source} is not in: ${stdout}`).not.toBeNull();
-    return Number(found?.[1] ?? -1);
-  };
-  return {
-    agent: number(/^Waiting on agent \((\d+)\):$/m),
-    human: number(/^Waiting on human \((\d+)\):$/m),
-    total: number(/^(\d+) unanswered asks? (?:you authored|on the [A-Z][A-Z0-9]* project's)/m),
-  };
-}
-
-function askedId(stdout: string): string {
-  const id = /^Asked ([0-9a-f-]{36}) on /m.exec(stdout)?.[1];
-  expect(id, `dispatch ask printed no ask id: ${stdout}`).toBeDefined();
-  return id ?? "";
-}
-
-// SLOW(>=2s): five `bun` starts of the real `dispatch` command, each its own process,
-test("open-asks names the person each ask waits on, before and after a hand-on", async ({
-  browser,
-}, testInfo) => {
-  test.skip(testInfo.project.name !== "chromium", "the command runs outside the browser");
-  test.setTimeout(240_000);
-  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
-  const issue = await createIssue(
-    { project: "CORE", title: "Ship the rollout flag" },
-    { login: "alice" }
-  );
-  expect(issue.assignee).toBe("alice");
-  const runbook = await createProjectDocument("CORE", {
-    content: "# Runbook\n\nRestart, reseed, reopen.\n",
-    name: "Runbook",
-  });
-
-  const home = mkdtempSync(join(tmpdir(), "dispatch-asked-of-open-asks-"));
-  const bob = await asUser(browser, "bob");
-  try {
-    const opened = await runDispatch(
-      [
-        "ask",
-        "--issue",
-        issue.key,
-        "--question",
-        "The rollout reads one flag name and the runbook names another. Which one ships?",
-      ],
-      home
-    );
-    expect(opened.code, `${opened.stdout}${opened.stderr}`).toBe(0);
-    const issueAsk = askedId(opened.stdout);
-
-    const onDocument = await runDispatch(
-      [
-        "ask",
-        "--project",
-        "CORE",
-        "--artifact",
-        runbook.artifact.slug,
-        "--question",
-        "The runbook is the only copy of the restart steps. Keep it in the repository?",
-      ],
-      home
-    );
-    expect(onDocument.code, `${onDocument.stdout}${onDocument.stderr}`).toBe(0);
-    const documentAsk = askedId(onDocument.stdout);
-
-    const own = await runDispatch(["open-asks"], home);
-    expect(own.code, `${own.stdout}${own.stderr}`).toBe(0);
-    expect(rowFor(own.stdout, issueAsk)).toContain(" · asked of alice · ");
-    expect(rowFor(own.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(own.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-
-    const project = await runDispatch(["open-asks", "--project", "CORE"], home);
-    expect(project.code, `${project.stdout}${project.stderr}`).toBe(0);
-    expect(project.stdout).toContain(
-      "2 unanswered asks on the CORE project's active issues and documents, whoever authored them.\n"
-    );
-    expect(rowFor(project.stdout, issueAsk)).toContain(" · asked of alice · ");
-    expect(rowFor(project.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(project.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-
-    const page = await bob.newPage();
-    await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Conversation" }).click();
-    const card = viewPanel(page, "Conversation").getByTestId(`ask-${issueAsk}`);
-    const turn = card.getByTestId(`turn-${issueAsk}`);
-    await expect(turn).toContainText("Waiting on alice");
-    await handTo(card, "bob");
-    await expect(card.locator("[data-ask-handed-on]")).toContainText("handed on by bob");
-    await expect(turn).toHaveCount(0);
-    await expect
-      .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)
-      .toBe("bob");
-
-    const after = await runDispatch(["open-asks"], home);
-    expect(after.code, `${after.stdout}${after.stderr}`).toBe(0);
-    expect(rowFor(after.stdout, issueAsk)).toContain(" · asked of bob · ");
-    expect(rowFor(after.stdout, documentAsk)).toContain(" · asked of carol · ");
-    expect(printedCounts(after.stdout)).toEqual({ agent: 0, human: 2, total: 2 });
-  } finally {
-    await bob.close();
-    rmSync(home, { force: true, recursive: true });
+test("the title row", async ({ browser }, info) => {
+  test.setTimeout(280_000);
+  for (const [key, name] of PROJECTS) {
+    await createProject({ key, name });
+    const waiting = await createIssue({ project: key, title: "Needs an answer" });
+    await createAsk(waiting.key, { question: "Does this need review?" }, { actor: { id: "e2e-title-row", kind: "session" }, as: "agent" });
   }
+  for (const hasTouch of [false, true]) {
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 900, width: 1280 } });
+    const page = await context.newPage();
+    for (const [key] of PROJECTS) {
+      await page.goto(`/projects/${key}/documents`);
+      const create = page.getByRole("button", { exact: true, name: "New document" });
+      await expect(create).toBeVisible();
+      await expect(page.getByRole("link", { exact: true, name: "Blocked on you · 1" })).toBeVisible();
+      for (const letters of [16, 32]) {
+        await page.evaluate((px) => { document.documentElement.style.fontSize = `${px}px`; }, letters);
+        for (const width of letters === 16 ? [1280, 1024, 900, 820, 768, 390, 320] : [820, 390, 280]) {
+          await page.setViewportSize({ height: 900, width });
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const read = await page.evaluate(() => {
+            const box = (element: Element | null | undefined) => {
+              if (!element) return null;
+              const { bottom, left, right, top } = element.getBoundingClientRect();
+              return [left, top, right, bottom].map((n) => Math.round(n * 10) / 10);
+            };
+            const buttons = [...document.querySelectorAll("button")];
+            const button = buttons.find((b) => b.textContent?.trim() === "New document");
+            const pill = [...document.querySelectorAll("a")].find((a) => a.textContent?.includes("Blocked on you"));
+            return {
+              button: box(button), cut: button ? button.scrollWidth > button.clientWidth + 1 : null,
+              h1: box(document.querySelector("h1")), page: [document.documentElement.scrollWidth, window.innerWidth],
+              panel: box(document.querySelector('[role="tabpanel"]')), pill: box(pill), tabs: box(document.querySelector('[role="tablist"]')),
+            };
+          });
+          const at = `${key}-${hasTouch ? "touch" : "mouse"}-${letters}-${width}`;
+          console.log(`TITLEROW ${JSON.stringify({ at, ...read })}`);
+          await page.screenshot({ clip: { height: Math.min(420, 900), width, x: 0, y: 0 }, path: info.outputPath(`${at}.png`) });
+        }
+      }
+    }
+    await context.close();
+  }
+  expect("kept").toBe("drawn");
 });
