@@ -706,14 +706,16 @@ func (m actorCallerMarks) Callers(ctx context.Context) ([]runtime.Caller, error)
 
 func (m actorCallerMarks) WatchCallers(wake func()) { m.callers.WatchCallers(wake) }
 
-// A priority that a fake Dispatch serves reaches an actor's entry of the caller record through the
-// booted daemon's own intake: the intake records the issue (the record writer in internal/record),
-// the record writer queues the issue's gateway-class row, and that row wakes the keeper. The record's
-// callers are the real actor runtime's, over the daemon's store. An issue at P2 becomes P0 in
-// Dispatch and its actor's entry turns high; a child at P2 under a P0 parent gets its actor's entry
-// high from the parent's priority; and the issue's move back to P2 turns its actor's entry normal.
-// Each entry changes after a gateway-class row of its issue queued after the Dispatch event, and
-// within markBound of that row.
+// A priority change that a fake Dispatch serves reaches an actor's entry of the caller record through
+// the booted daemon's own intake. The intake records the issue with the record writer of
+// internal/record, the writer queues the issue's gateway-class row, and that row wakes the keeper. The
+// record's callers come from the real actor runtime over the daemon's store, and each actor's owner
+// record is reserved and bound once the intake has recorded its issue. An issue at P2 becomes P0 in
+// Dispatch, and its actor's entry turns high. The parent of a P2 child becomes P0, Dispatch gives the
+// child P0 from it, and the child's actor's entry turns high. The issue goes back to P2, and its
+// actor's entry turns normal. Each entry must change within half the keeper's own period, after a
+// gateway-class row of its issue that was queued after the Dispatch event, and within markBound of
+// that row.
 func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -723,23 +725,6 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 	records, cluster := newRecordServer(t, strings.ToLower(project)+"-callers")
 	r.cfg.CallerRecords = &config.CallerRecordsConfig{Issuer: actorIssuer,
 		Kubeconfig: callerRecordsKubeconfig(t, cluster, "    token: caller-records-test-token\n")}
-
-	ctx := context.Background()
-	owners := actorOwners{st: r.st, project: project}
-	atespace, err := actors.Atespace(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{issue, child} {
-		name := strings.ToLower(key) + "-aaaaaaaa"
-		if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(),
-			Kind: actors.OwnerIssue, Key: key, Template: "legion-issue"}); err != nil {
-			t.Fatalf("reserve the actor of %s: %v", key, err)
-		}
-		if _, err := owners.Bind(ctx, atespace, name, "uid-actor-"+key); err != nil {
-			t.Fatalf("bind the actor of %s: %v", key, err)
-		}
-	}
 	actorsCfg := config.Config{Project: project, Bind: "127.0.0.1", WorkerStreamPort: 13376, WorkerStopTimeout: 45 * time.Second,
 		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}, CallerRecords: r.cfg.CallerRecords}
 	reads, err := readActors(actorsCfg)
@@ -753,6 +738,22 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 	r.o.runtime = fakeRuntime(actorCallerMarks{timedMarks: r.rt, callers: rt}, &built{}).runtime
 	r.boot()
 
+	owners := actorOwners{st: r.st, project: project}
+	atespace, err := actors.Atespace(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindActor := func(key string) {
+		t.Helper()
+		name := strings.ToLower(key) + "-aaaaaaaa"
+		if _, _, err := owners.Reserve(context.Background(), actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(),
+			Kind: actors.OwnerIssue, Key: key, Template: "legion-issue"}); err != nil {
+			t.Fatalf("reserve the actor of %s: %v", key, err)
+		}
+		if _, err := owners.Bind(context.Background(), atespace, name, "uid-actor-"+key); err != nil {
+			t.Fatalf("bind the actor of %s: %v", key, err)
+		}
+	}
 	await := func(what, key string, since time.Time, class string) {
 		t.Helper()
 		uid := "uid-actor-" + key
@@ -780,7 +781,7 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 				}
 			}
 			return false
-		})
+		}, testwait.Span(callerrecord.DefaultEvery/2))
 		queued := r.rowQueued(key, seenAt)
 		if !queued.After(since) {
 			t.Fatalf("%s: the last gateway-class row of %s before its entry turned %s was queued at %s, before the Dispatch event at %s", what, key, class, queued, since)
@@ -792,18 +793,23 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 
 	r.handOver(issue, &liveDispatchPriority{own: new(2), resolved: new(2)})
 	r.requireResolved(issue, "P2", "P2")
+	bindActor(issue)
 	since := time.Now()
 	r.event(issue, 3, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
 	r.requireResolved(issue, "P0", "P0")
 	await(issue+"'s move to P0 in Dispatch to turn its actor's entry high", issue, since, "high")
 
-	r.handOver(parent, &liveDispatchPriority{own: new(0), resolved: new(0)})
-	since = time.Now()
+	r.handOver(parent, &liveDispatchPriority{own: new(2), resolved: new(2)})
 	r.board.place(child, "todo", parent, false)
-	r.event(child, 2, &liveDispatchPriority{own: new(2), resolved: new(0), from: parent}, "status")
+	r.event(child, 2, &liveDispatchPriority{own: new(2), resolved: new(2), from: parent}, "status")
 	r.waitRecorded(child)
+	r.requireResolved(child, "P2", "P2")
+	bindActor(child)
+	since = time.Now()
+	r.event(parent, 3, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
+	r.event(child, 3, &liveDispatchPriority{own: new(2), resolved: new(0), from: parent}, "resolved_priority")
 	r.requireResolved(child, "P2", "P0")
-	await(child+", a P2 child of the P0 "+parent+", to get its actor's entry high", child, since, "high")
+	await(child+"'s P0 from its parent "+parent+" to turn its actor's entry high", child, since, "high")
 
 	since = time.Now()
 	r.event(issue, 4, &liveDispatchPriority{own: new(2), resolved: new(2)}, "priority", "resolved_priority")
