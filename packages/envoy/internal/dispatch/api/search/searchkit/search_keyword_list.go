@@ -514,7 +514,7 @@ var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string)
 	return statements
 }()
 
-func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path) (statement string, err error) {
+func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (statement string, err error) {
 	if p.lists != SearchOneKeywordList || p.listDepths != nil || engine.parts() != SearchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
 		return "", nil
 	}
@@ -524,8 +524,9 @@ func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, eng
 		read = statements[1]
 	}
 	var filled bool
-	if err := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer)).Scan(&filled); err != nil {
-		return "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
+	asked := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer))
+	if err := p.scanThenSetBound(ctx, tx, asked, until, "read whether a word of the search fills its total", &filled); err != nil {
+		return "", err
 	}
 	if !filled {
 		return "", nil
@@ -610,7 +611,7 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	read.matched = matched
 	depths := parameters.keywordListDepths()
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
-	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path)
+	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path, until)
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}

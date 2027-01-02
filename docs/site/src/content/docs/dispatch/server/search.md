@@ -4,6 +4,13 @@ title: Search
 ## Search
 
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
+`search_document_text` takes out each ask as the reader of stored documents reads it (`pmdoc.VersionSource`): from the line that opens it with three or more colons and `ask`, with or without attributes, after any quote, list or footnote markers and less than four columns of indent, to the line that closes it in the same quotes and list items, with as many colons as its opening or more.
+A fence, an opening or a quoted line of colons that the question holds does not end it, and an agent's reading inside it goes with it; an opening quoted in a sentence or standing in code is no ask.
+That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in an uploaded file's text such an opening takes nothing out.
+A test holds the function to that reader on its own cases and on the shared corpora of the block scanner and of fences, as written and as a write stores them.
+`search_document_text(markdown, true)` reads a text that a bound cut: it also takes out, to the end, each ask the cut leaves open and a last line that starts with three or more colons, which can be an opening whose attributes the cut ended.
+A search item, `issues.search`, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: the first two when their issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
+The reranker calls the function itself, so it reads the new rule at once.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
 PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.
@@ -150,9 +157,12 @@ The search asks the kept word counts for that (`search_word_counts`, `searchTota
 Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
 So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
 For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
-Where there are more than 1,000 such rows (`searchKeywordListUnsure`), or where a project's counts are being filled, no total is known and the scan reads to 1,001.
+Where there are more than 1,000 such rows (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
+While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
 `DISPATCH_SEARCH_KEYWORD_MEAN=live` changes neither scan: the index's mean length chooses the rows of the list, and the live mean only orders them.
-Both scans give the same list and the same total, and no row that the reader may not read chooses between them.
+Both scans give the same list, and no row that the reader may not read chooses between them.
+They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
+A search with exactly 1,000 results can then answer "1,000 or more".
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
 The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
@@ -345,8 +355,10 @@ The coverage report disables sort, parallel workers and JIT so that estimates do
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
 
 One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
-A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, so a prober with an ordinary credential is refused once one project is private.
+A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, and to a limited member, so a prober with an ordinary credential is refused once one project is private.
 The worker reads as the owner of the tables, so its report counts the items of every project.
+The route reads as the owner too, under `OwnerReadsSearchCoverage`, which it declares, because no request may read `search_upkeep_counts` or `search_upkeep_issues`.
+Its counts therefore also hold items that a limited member may not read, even one who sees every project, so such a member is refused as well.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
 While the older counts answer, a round does the same unless they hold the row of the kind `recounted`, which the recount of an earlier release left: without a recount the counts can be too low, and can be zero although items lack a vector.
@@ -495,7 +507,7 @@ An image rollback needs no schema change, but go back only to a release that hol
 - An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
   A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
 
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 90.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 91.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
 
 A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
 Once a server has begun to remove the older objects, the release must hold that migration too.
@@ -507,7 +519,7 @@ Remove the window repair's tables only after every process that uses them has st
 Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
 No migration does it, because the drop of a trigger or a column waits for every open write of its table.
 
-Deploy this release only after `legion-envoy-v90.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
+Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
 Every server that still runs, and every release that a rollback may go back to, must hold that migration.
 Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
 The removal does not check which builds run.
@@ -644,8 +656,8 @@ A comment's text there is the text its reader may see, as in the snippet.
 An uploaded text file's text there is its name, its slug and its file text, as for a document, so the reranker's provider gets an opening and at most one later passage of the file's text.
 In the part of a document's, a file's or an issue's text that is sent, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
 The statement converts only the first 65,536 characters of a document's, a file's, an issue's or a post's text, the bound a block's rank reads, so no passage past that bound is sent.
-In a document's, a file's or an issue's text the conversion takes out each ask that opens with `:::ask{` as the indexed text does, from its opening to the next `:::`; an ask that is itself a hit sends its own text.
-Such a text longer than that bound is cut before its first `:::ask`, with three colons or more, wherever it stands, so the cut leaves no ask open, whatever its label or attributes; the text loses every word after that point, and the reranker reads less of it.
+In a document's, a file's or an issue's text the conversion takes out each ask as the indexed text does, from its opening line to the line that closes it ([Search](#search)); an ask that is itself a hit sends its own text.
+Such a text longer than that bound is read as cut, so the conversion also takes out an ask that the cut leaves open, to the end of the cut; a line that opens no ask, such as one with a label or quoted in a sentence, keeps its words, as in the indexed text.
 The name and slug or the key and title before a text do not count toward the bound.
 The length test reads at most one character past the bound, and the snippet reads each whole text of every hit the reranker is given, where a page without the reranker reads only its own hits.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
@@ -706,16 +718,18 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+It compares no stored text of a message whose `edited_at` and whose newest stored version are both no later than that time: such a message still has the text of then.
+It asks for both, because the second of two edits to the same text can have begun before the first: that edit stores no version, and its `edited_at` is earlier than the start of the text.
 It also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
-Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the vectors of the nearest texts.
-Half precision changes a distance by less than 0.00137, so the nearest texts up to a border are compared again exactly, and a text within that margin of the border counts as beyond it.
-The border stands a quarter and 100 places beyond the number of texts that the search needs, so that a few texts that the reader may not see, or that a filter drops, do not exhaust it.
-The first comparison lists 6,000 texts of a kind, or 1,500 issues, because each text within twice that margin behind this place is compared again too; where a full list ends sooner, its last text sets the border.
-If a reader needs more texts than stand before the border, the search goes on with the comparison of every full vector.
+Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the few vectors whose exact distance can change the answer.
+Half precision changes a distance by less than 0.00137, so the search reads the exact distance of a text only where that margin can change the answer: for the nearest items, whose order it decides, for the texts near the last one that it keeps, and for the texts near the lowest similarity of a result.
+It looks at the texts in the order of their copies, at each of them once.
+It goes on past the last text that it needs by twice that margin, because a text there can be nearer by its exact distance, and then stops.
+The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the reader needs more, the search lists every text of that kind by the copies.
 A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
 So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.
 So the answer is that of the exact comparison, whatever state the copies are in, and `DISPATCH_MEANING_VECTOR_ARMS` has no part in it.
@@ -817,8 +831,13 @@ The `project_count` of such a record also counts each project the key can name t
 Keep both parts, though they cancel out in one build: a build that does not judge such a record by its key judges it by the count alone, and without the addition it lists a private project's key to every full member.
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.
 Remove them only together, and only once no build without the rule by the key can serve or be rolled back to.
-The projects of a key are read twice, by `searchKeyForms` when the record is stored and by `SearchKeyProjectsSQL` from its words when it is read, so change the form of a key in both together.
-A record stored before such a change is judged by the new form until it is deleted, 90 days after its search, so its count can be wrong until then.
+The stamp of the record's access keys (`dispatch_stamp_search_record`) takes the key's projects off the count as the rule does, and puts each of them that exists among the keys, so the row policy of search records gives such a record to the readers that the rule lists it to.
+The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges by the project of the agent's session when the record's keys were stamped (`maker_project_key`) and the rule by every project that the agent has worked in since.
+That project is the one that the agent had when it searched, or, for a record that `20270101164657` or the key fill stamps, the one that it has at that stamp.
+None of these shows anybody a record: the list of search records keeps the server's rule in its page and its count when it reads on the request role, and the policy is the second protection on top of it.
+The stamp reads the projects when it stores the record, so a project that the key can name and that is made later is not among the keys: the rule then leaves the record out for a reader who may not see that project, and the policy still gives it, though that project had no issue when the search ran.
+The projects of a key are read by `searchKeyForms` when the search counts them, and by `text.WrittenKeyProjectsSQL` from its words when the stamp stores the record's keys and when the rule reads it, so change the form of a key in both together, and the stamp in a migration of its own.
+A record stored before such a change is judged by the new form until it is deleted, 90 days after its search, so its count can be wrong until then, and it keeps the keys of the old form unless a migration stamps it again, as `20270101164657` does for the records that the stamp before `20270101164656` left to a reader of every project.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding at `searchEmbedBudget`, or to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.

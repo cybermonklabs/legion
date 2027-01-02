@@ -82,6 +82,23 @@ func (p sightPlanter) plantPriority() {
 	p.f.Typed = append(p.f.Typed, "dispatch://"+advancing.Key)
 	p.wrote("the priority's reference to a hidden issue", p.as("alice", http.MethodPatch, "/api/v1/priorities/"+id,
 		map[string]any{"description": "See dispatch://" + advancing.Key + "."}), http.StatusOK)
+	p.plantAgentsPriority()
+}
+
+func (p sightPlanter) plantAgentsPriority() {
+	p.t.Helper()
+	const session = "session-of-control-writing-a-priority"
+	caller := testserver.NewBrokerCaller(p.t)
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Person, answer.Session = apitest.SightControl, session
+	p.tour.BrokerSays(session, answer)
+	if !p.exec("the project of the agent that writes a priority", `insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
+		session, apitest.SightHidden) {
+		return
+	}
+	title := "A priority that an agent wrote." + p.f.PlantOf(sightPriorityKind, sightPriorityWord, "the title of a strategic priority that an agent at work in HIDDEN wrote", "priority_nodes")
+	p.wrote("a priority that an agent at work in HIDDEN wrote", p.f.ServeAgent(p.t, testserver.TourCaller{Token: session, Broker: caller}, http.MethodPost, "/api/v2/priorities",
+		map[string]any{"id": "a-priority-an-agent-wrote", "title": title}, uuid.NewString()), http.StatusCreated)
 }
 
 func (p sightPlanter) plantDefinitions() {

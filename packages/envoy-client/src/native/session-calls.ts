@@ -64,6 +64,10 @@ import {
   waiting,
 } from "./session-state";
 import { canGo, heldUp, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
+import { PAUSES } from "./wait";
+
+/** @internal The service works on a list for up to 9 seconds and then names a pause, so a sooner try has the same work done twice. */
+const LIST_PAUSES = { ...PAUSES, first: 10_000 };
 
 export function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
@@ -101,7 +105,7 @@ export function callList(turn: Turn): void {
   const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state, listRow: rowSent(listRow, next.call, turn.now) });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
-  waiting(turn, "list", number);
+  waiting(turn, "list", number, LIST_PAUSES);
 }
 
 function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {

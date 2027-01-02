@@ -45,7 +45,7 @@ type countedAnswer struct {
 	scans []string
 }
 
-func readCounted(t *testing.T, database *store.Store, recorder *storetest.StatementRecorder, parameters searchkit.SearchParametersForTest) countedAnswer {
+func readCounted(t *testing.T, database *store.Store, recorder *storetest.StatementRecorder, parameters searchkit.SearchParameters) countedAnswer {
 	t.Helper()
 	mark := len(recorder.Statements())
 	answer := countedAnswer{pathAnswer: readPathAnswer(t, database, parameters)}
@@ -93,7 +93,7 @@ func countedRows(words []countedWord, project string, rows int, draw *rand.Rand)
 func bestOf(t *testing.T, database *store.Store, text string, gone []string, projects ...string) (best []string, matches int) {
 	t.Helper()
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
+		engine, err := searchkit.ReadSearchEngine(ctx, tx, text)
 		if err != nil {
 			t.Fatal(err)
 		}
