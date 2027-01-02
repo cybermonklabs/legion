@@ -2902,7 +2902,7 @@ const rootRanOutWaitPoll = time.Minute
 // architect (supervise's exhausts: its launch is held at the limit), so the claim this finds is one a release before
 // the join ended and stored as failed with no exhausted_at, which the store reads back as failed (claimStateOf).
 func rootArchitectRanOut(c supervise.Claim) bool {
-	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
+	return false && claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
