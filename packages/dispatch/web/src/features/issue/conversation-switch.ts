@@ -13,6 +13,7 @@ import {
   threadsShown,
   useConversationAsked,
   useThreadsHere,
+  useThreadsOnEveryIssue,
   useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
@@ -57,6 +58,7 @@ export function useConversationPage(
   search: string
 ): ConversationPage {
   const asked = useConversationAsked(search);
+  const onEveryIssue = useThreadsOnEveryIssue();
   const shown = useQuery({
     ...conversationTreeQuery(issueKey),
     enabled: false,
@@ -83,7 +85,7 @@ export function useConversationPage(
   const failed = read.isError && read.data === undefined;
   return {
     asked,
-    threads: threadsShown(search, answered),
+    threads: threadsShown(search, answered, onEveryIssue),
     tree: answered,
     views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),
     works,
@@ -93,5 +95,5 @@ export function useConversationPage(
 
 export function useThreadsRuledOut(search: string): boolean {
   const asked = useConversationAsked(search);
-  return !threadsShown(search, asked !== "today");
+  return !threadsShown(search, asked !== "today", useThreadsOnEveryIssue());
 }

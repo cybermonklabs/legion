@@ -28,12 +28,12 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { issueRead, presetChooser, presetMenu } from "./issue-page";
-import { expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { composerField } from "./issue-page-l";
+import { issuePage, issueRead } from "./issue-page";
+import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import { commentField } from "./ref-picker";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -229,7 +229,7 @@ for (const { field, key, name } of [
       });
       await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
       await issueRead(page, `/issues/${issue.key}/conversation`);
-      await expectOpeningLanded(page);
+      await expect(issuePage(page).getByText("A row for the page's focus.")).toBeVisible();
       await focusThePage(page);
       await asked.promise;
       const address = page.url();
@@ -430,7 +430,7 @@ test("a refused script of Search leaves the page and the comment that a person t
     });
     await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
     await issueRead(page, `/issues/${issue.key}/conversation`);
-    const comment = composerField(page);
+    const comment = commentField(page);
     await comment.click();
     await page.keyboard.type("A comment that ");
     await asked.promise;
@@ -468,7 +468,7 @@ test("Search opened on an issue before its script has come lists the commands th
     const dialogs = await holdPanels(page, DIALOGS);
     await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
     await issueRead(page, `/issues/${issue.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expect(issuePage(page).getByText("A row for the page's focus.")).toBeVisible();
     await focusThePage(page);
     await dialogs.asked;
     const commands = bar(page).getByRole("group", { name: "Actions" }).getByRole("option");
@@ -584,8 +584,7 @@ for (const { open, says, where } of [
   });
 }
 
-// SLOW(>=2s): an issue is drawn in a window of one column, and its menu opened before its script.
-test("ArrowDown on the view chooser of an issue before the panels' script has come opens the menu as it comes, with the focus on the chosen view @webkit @firefox", async ({
+test("ArrowDown on the tabs' one control of an issue opens its menu before the panels' script has come, with the focus on its first tab @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await createIssue({ project: "CORE", title: "View chooser row" });
@@ -596,20 +595,18 @@ test("ArrowDown on the view chooser of an issue before the panels' script has co
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
     await issueRead(page, `/issues/${issue.key}/spec`);
-    const chooser = presetChooser(page);
+    const chooser = page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
     await expect(chooser).toBeVisible();
     await panels.asked;
     await chooser.focus();
     await page.keyboard.press("ArrowDown");
-    await expect(chooser).toHaveAttribute("aria-expanded", "true");
-    await expect(presetMenu(page)).toHaveCount(0);
-
-    panels.release();
-    await expect(presetMenu(page)).toBeVisible();
-    await expect(presetMenu(page).getByRole("radio", { checked: true })).toBeFocused();
+    const tabs = page.getByRole("menuitemradio");
+    await expect(tabs.first()).toBeFocused();
+    await expect(tabs.filter({ hasText: "Spec" })).toBeChecked();
     await page.keyboard.press("Escape");
-    await expect(presetMenu(page)).toHaveCount(0);
+    await expect(tabs).toHaveCount(0);
     await expect(chooser).toBeFocused();
+    panels.release();
   } finally {
     await context.close();
   }

@@ -16,7 +16,7 @@ import {
   OFFER_LABELS,
 } from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
-import { GoneReply, type GoneReplyWords } from "./KeptReply";
+import { GoneReply } from "./KeptReply";
 import type { SentDraft } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import type { GoneReplyDraft, KeptDrafts, OfferedDraft } from "./useKeptDrafts";
@@ -162,7 +162,6 @@ export function KeptDraftOffers({
   onTakeChanged,
   onTakeGone,
   onTakeOffered,
-  words,
 }: {
   readonly changed: SentDraft | undefined;
   readonly gone: readonly GoneReplyDraft[];
@@ -177,7 +176,6 @@ export function KeptDraftOffers({
   readonly onTakeChanged: (() => void) | undefined;
   readonly onTakeGone: (away: GoneReplyDraft) => void;
   readonly onTakeOffered: (() => void) | undefined;
-  readonly words?: { readonly changedLead: string; readonly goneReply: GoneReplyWords };
 }): ReactNode {
   return (
     <>
@@ -193,9 +191,7 @@ export function KeptDraftOffers({
               : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
           }
         >
-          {keptEdit === undefined
-            ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
-            : KEPT_EDIT_WORDS[keptEdit]}
+          {keptEdit === undefined ? CHANGED_EDIT_LEAD : KEPT_EDIT_WORDS[keptEdit]}
         </DraftOffer>
       )}
       {}
@@ -234,7 +230,6 @@ export function KeptDraftOffers({
             deleted={away.listing === "deleted"}
             parentKind={away.replyTo.parentKind}
             waits={goneTakes === "once empty"}
-            words={words?.goneReply}
           />
         </DraftOffer>
       ))}

@@ -49,7 +49,12 @@ function menu(page: Page): Locator {
 
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-const INBOX_SURFACES: readonly Surface[] = ["inbox row", "reading pane", "reply thread"];
+const INBOX_SURFACES: readonly Surface[] = [
+  "inbox row",
+  "reading pane",
+  "reply thread",
+  "thread record",
+];
 
 async function expectOneSplitButton(
   card: Locator,
@@ -133,7 +138,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
 
   if (surface === "decision block") {
     await expect(hand.frame).toContainText("High");
-  } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
+  } else if (surface === "dashboard tab") {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
   } else if (surface === "margin") {
     const high = card.getByText("High", { exact: true });
@@ -251,7 +256,7 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
   } else {
     await hand.question.click({ position: { x: 2, y: 2 } });
   }
-  if (surface === "reply thread") {
+  if (surface === "reply thread" || surface === "thread record") {
     const scroller = hand.card.locator("[data-inbox-pane-scroller]");
     await expect(scroller).toHaveCount(1);
     await expect(scroller).toBeFocused();

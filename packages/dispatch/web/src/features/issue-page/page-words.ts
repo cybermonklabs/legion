@@ -1,18 +1,18 @@
-import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, DeliveryAttemptState } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
-import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
+import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
-import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
-import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, PROPERTY_GROUP_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
+import { STEP_LINES } from "./step-lines";
 import { TIMELINE_WORDS } from "./timeline/timeline-words";
 
 export * from "./page-words-dashboard";
@@ -22,7 +22,6 @@ export * from "./page-words-m";
 export * from "./page-words-n";
 export * from "./page-words-s";
 export * from "./page-words-t";
-export * from "./page-words-threads";
 export * from "./page-words-u";
 export * from "./page-words-w";
 export * from "./page-words-x";
@@ -91,27 +90,7 @@ export type DecisionState = keyof typeof NODE_STATE_WORDS.decision;
 
 export const NODE_TYPES: readonly NodeType[] = freeze(keysOf(NODE_TYPE_NAMES));
 
-export function nodeStateWords(type: NodeType): Readonly<Record<string, string>> | undefined {
-  const byType: Partial<Record<NodeType, Readonly<Record<string, string>>>> = NODE_STATE_WORDS;
-  return byType[type];
-}
-
 export type NodeState = AskState | CheckState | DecisionState;
-
-const STATE_WORDS: Readonly<Record<NodeState, string>> = freeze({
-  ...NODE_STATE_WORDS.ask,
-  ...NODE_STATE_WORDS.check,
-  ...NODE_STATE_WORDS.decision,
-});
-
-export function nodeStateWord(state: NodeState): string {
-  return STATE_WORDS[state];
-}
-
-export function nodeTypeName(token: string): string {
-  const names: Readonly<Record<string, string>> = NODE_TYPE_NAMES;
-  return names[token] ?? token.replaceAll("_", " ");
-}
 
 export function sentenceCase(name: string): string {
   return name === "" ? name : `${name[0]?.toUpperCase() ?? ""}${name.slice(1)}`;
@@ -144,15 +123,6 @@ export const FILTER_SIGNAL_WORDS = joinWords("FILTER_SIGNAL_WORDS", {
   steps: "steps",
   to_review: "to review",
 } as const);
-
-export const CONTENTS_MARK_WORDS = joinWords("CONTENTS_MARK_WORDS", {
-  children: "child issues",
-  failing: "failing statements",
-  for_review: "decisions to review",
-  statements: "statements",
-} as const);
-
-export type ContentsMark = keyof typeof CONTENTS_MARK_WORDS;
 
 export const SPEC_WORDS = joinWords("SPEC_WORDS", {
   because: "because:",
@@ -206,10 +176,17 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   chart: "Timeline",
-  cycle: "Steps that need each other",
+  cycle: STEP_LINES.cycle,
   /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
-  no_estimate: "No estimate",
+  /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
+   *  owner's plan, which carries the plan's tasks Legion does not run on their own
+   *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
+  legion_run: "Legion's run",
+  needs: "needs",
+  /** A row that holds no estimate: a task with no size, in its track and its facts, and under
+   *  Steps. */
+  no_estimate: STEP_LINES.no_estimate,
   /** The line that marks now on the chart's axis. */
   now: "Now",
   tasks: "Tasks",
@@ -254,16 +231,11 @@ export function issueStatusWord(token: string): string {
 }
 
 export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
-  conversation: "This issue holds nothing yet.",
-  decisions: "This issue has no decisions yet.",
-  files_filtered: "No file or document matches this filter.",
-  no_match: "Nothing here holds these words.",
+  no_match: STEP_LINES.no_match,
   plan: "This issue has no plan tasks yet.",
-  spec: "This issue has no statements yet.",
   spec_no_decision_many: "No decision shaped these statements.",
   spec_no_decision_one: "No decision shaped this statement.",
   verification: "This issue has no checks yet.",
-  verification_none: "No statement stands in this state.",
 } as const);
 
 export const GAP_LINES = joinWords("GAP_LINES", {
@@ -282,10 +254,6 @@ export const GAP_WORDS = joinWords("GAP_WORDS", {
   shaped_disagreement: "Sources disagree",
 } as const) satisfies Record<GapKind, string>;
 
-export function coverageGapKind(line: string): GapKind | undefined {
-  return line.endsWith("has no check") ? "no_check" : undefined;
-}
-
 export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
   child: "child",
   children: "children",
@@ -297,28 +265,18 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
-  no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
-  names_unreadable: "Could not load the names this issue's rows cite.",
-  coverage_unreadable: "Could not load which checks serve each statement.",
-  issue_decisions_unreadable: "Could not load this issue's decisions.",
-  results_unreadable: "Could not load the checks' results.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
-  spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  steps_unreadable: "Could not load Legion's runs.",
 } as const);
 
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
-  loading_view: "Opening view…",
   copied: "Copied",
   copy_failed: "Copy failed",
-  copy_failed_hint: "Copy failed - select the text",
   loading_priorities: "Loading priorities…",
   priorities_unreadable: "Could not load the priorities.",
   priorities_not_saved: "Could not save what this issue advances.",
@@ -332,9 +290,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
-  change_not_sent: "Could not send the change.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
-  no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",
   saving_components: "Saving components…",
   saving_field: "Saving…",
@@ -345,17 +301,6 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
 } as const);
 
 export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", CHECK_WHEN_TEXT);
-
-export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
-  at_basis: "Up to date",
-  other_commit: NODE_STATE_WORDS.check.older,
-  unknown: undefined,
-} as const satisfies Record<ResultCommitStands["answer"], string | undefined>);
-
-export const RESULT_VERDICT_WORDS = joinWords("RESULT_VERDICT_WORDS", {
-  fail: "Fail",
-  pass: "Pass",
-} as const);
 
 export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
   failed: "Not delivered",
@@ -400,7 +345,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   advances_inherited: "inherited",
   agents_following: "Agents following",
   also_under: "Also under",
-  answer: "Answer",
   approval_document_criteria: "the verification",
   approval_document_decisions: "the decisions",
   approval_document_spec: "the spec",
@@ -408,7 +352,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   approval_request_changes_to: "to",
   approval_version_of: "of",
   cancel: "Cancel",
-  change_answer: "Change answer",
   change_decision: "Change",
   children: "Children",
   control_name_of: "of",
@@ -416,35 +359,23 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   count_of: "of",
   count_done: "done",
   close: "Close",
-  close_document: "Back to the conversation",
   close_issue: "Close issue",
   components_inherited_from: "inherited from",
   components_none: "None",
   components_not_attached: "Not attached",
   components_retired: "retired",
   components_set: "Set components",
-  contents: "Contents",
-  composer_comment: "Comment",
-  composer_question: "Question",
-  copy: "Copy",
   copy_command: "Copy the command",
-  copy_link: "Copy link",
   copy_reference: "Copy reference",
-  diff_vs_current: "Diff vs current",
   details: "Details",
   deeper_row: "more row below",
   deeper_rows: "more rows below",
   history: "History",
-  download_version: "Download version",
   edit: "Edit",
-  editing: "Editing:",
   edit_parent: "Edit parent issue",
   edit_priorities: "Edit priorities",
   external_link_unsafe: "unsafe external link",
-  filter: "Filter",
-  filter_files: "Filter files and documents",
   fold: "Fold",
-  folded_row: "row hidden inside",
   folded_rows: "rows hidden inside",
   focus_branch: "Focus branch",
   github_checks: "checks",
@@ -474,19 +405,13 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   let_close: "Let it close",
   pin: "Pin",
   pinned: "Pinned",
-  labels_left_one: "label",
-  labels_left_many: "labels",
   route: "Route",
-  name_version: "Name version",
-  new_document: "New document",
   none: NO_VALUE_WORD,
   not_requested: "Not requested",
   no_repository: "No repository",
   not_running: "not running",
-  other_nodes: "Files and documents",
   outline: "Outline",
   pin_issue: "Pin issue",
-  post_deleted: POST_MARK_WORDS.deleted,
   post_deleted_by: POST_MARK_WORDS.deleted_by,
   post_edited: POST_MARK_WORDS.edited,
   presets: "Filters",
@@ -504,43 +429,31 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   resolve: "Resolve",
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
-  save: "Save",
   save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",
   save_route: "Save route",
   send_change: "Send change",
   send: "Send",
-  serving_checks: "Checks serving it",
-  serving_plan_tasks: "Plan tasks serving it",
+  see_check_in: "See check-in",
   set_parent: "Set parent issue",
-  show_version: "Show version",
   show_fields: "Show fields",
   hide_fields: "Hide fields",
   handoff_data: "Handoff data",
   handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   takeable: "free for another agent from",
   takeable_now: "free for another agent to take now",
-  target_gone: "Deleted",
-  target_stale: "Not updated since this decision changed",
   tree: "Issue tree",
   unassigned: "Unassigned",
   unchecked: "running state unknown",
   unfold: "Unfold",
   unpin_issue: "Unpin issue",
   unpin: "Unpin",
-  whole_tree: "All issues under it",
-  write: "Write to the conversation",
-  write_placeholder: "Write at the top of the conversation…",
-  reply_placeholder: "Your reply, under the row it answers…",
-  edit_placeholder: "Your comment, as it should read…",
-  write_on_issue: "Write on the issue instead",
+  whole_tree: "All under it",
   unsure: "Unsure",
   unnamed_author: "An agent",
   unknown_author: "Author unknown",
   unresponsive: "unresponsive",
   unresponsive_since: "since",
-  upload: "Upload",
-  upload_file: "Upload a file",
   version: "Version",
   written_by: "Written by",
   your_change: "Your change",
@@ -548,39 +461,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 
 export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", BLOCK_ATTRIBUTE_TEXT);
 
-export function blockAttributeLabel(name: string): string {
-  const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
-  return labels[name] ?? name.replaceAll("_", " ");
-}
-
-export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
-  ci_unproved: "why no result",
-  commit: "commit",
-  compared_nothing: "why no comparison",
-  excluded: "excluded",
-  failed: "failed",
-  not_counted: "counts for nothing",
-  role: "role",
-  screenshot: "screenshot",
-  skipped: "skipped",
-  stands: "how it stands",
-  verdict: "verdict",
-} as const);
-
-export function nodeFactLabel(name: string): string {
-  const labels: Readonly<Record<string, string>> = NODE_FACT_LABELS;
-  return labels[name] ?? blockAttributeLabel(name);
-}
-
 export type AuthorKind = "agent" | "person" | "unknown";
 
 export function authorKind(actor: Actor | undefined): AuthorKind {
   if (actor === undefined) return "unknown";
   return actor.kind === "user" ? "person" : "agent";
-}
-
-export function isReader(actor: Actor | undefined, reader: string | undefined): boolean {
-  return actor !== undefined && isViewer(actor, reader) && (actor.act?.session ?? "") === "";
 }
 
 export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
@@ -721,7 +606,6 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   NODE_STATE_WORDS,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,
-  CONTENTS_MARK_WORDS,
   ISSUE_STATUS_WORDS,
   EMPTY_STATE_LINES,
   STATE_LINES,
@@ -729,15 +613,12 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   GAP_WORDS,
   PROGRESS_NOUNS,
   CHECK_WHEN_WORDS,
-  RESULT_STANDS_WORDS,
-  RESULT_VERDICT_WORDS,
   DELIVERY_STATE_WORDS,
   APPROVAL_STATE_WORDS,
   CONTROL_LABELS,
   PROPERTY_LABELS,
-  MARGIN_SECTION_NAMES,
+  PROPERTY_GROUP_NAMES,
   BLOCK_ATTRIBUTE_LABELS,
-  NODE_FACT_LABELS,
   AUTHOR_KIND_WORDS,
   FILE_WORDS,
   SPEC_WORDS,

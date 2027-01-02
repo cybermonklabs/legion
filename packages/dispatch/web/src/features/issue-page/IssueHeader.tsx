@@ -1,7 +1,9 @@
-import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
+import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { QueryError } from "../../components/QueryError";
+import { isEditableTarget } from "../../hooks/keymap";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -10,14 +12,16 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   pageInkText,
+  pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
+import { checkInThreadPath, useIssueCheckIn } from "../issue/check-in-thread";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
-import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
+import { useSaidFailure } from "./details-error";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
@@ -25,7 +29,6 @@ import { useHeaderAncestors } from "./header-ancestors";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity-block";
 import { pageChrome } from "./page-structure";
@@ -37,8 +40,9 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
+const FOLLOWING_ATTRIBUTE = "data-agents-following";
+
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
-  chipOfLostAction,
   standingDetailsControl,
   ({ lost, root }) =>
     lost.matches(CLOSE_CONTROL) ? root.querySelector<HTMLElement>(REOPEN_CONTROL) : null,
@@ -50,20 +54,16 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
 ];
 
 export function IssueHeader({
-  documentArtifact,
   isClosed,
   issue,
   onOpenField,
-  onOpenLabels,
   priorityWrite,
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   onOpenField: (field: IssueField) => void;
-  onOpenLabels: () => void;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
   writes: IssueHeaderWrites;
@@ -79,10 +79,34 @@ export function IssueHeader({
   const menuButton = useRef<HTMLElement | null>(null);
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
+  const [followingMarked, setFollowingMarked] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
+  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const followingFailure =
+    subscribers.error || unsubscribeRefusal !== null
+      ? `${subscribers.error ? subscribers.errorUpdateCount : 0}:${unsubscribeRefusal?.count ?? 0}`
+      : null;
+  const followingFailureSeen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const before = followingFailureSeen.current;
+    followingFailureSeen.current = followingFailure;
+    if (
+      !followingAsked ||
+      followingFailure === null ||
+      followingFailure === before ||
+      followingOpen
+    )
+      return;
+    if (isEditableTarget(document.activeElement)) {
+      setFollowingMarked(true);
+      return;
+    }
+    setFollowingOpen(true);
+    requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
+  }, [followingAsked, followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
-  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
+  useFocusKeeper(header, HEADER_FOCUS_FALLBACKS, `[${FOLLOWING_ATTRIBUTE}]`);
   const closing = pendingStatus === "done" && statusWrite.isPending;
   const reopening = pendingStatus === "backlog" && statusWrite.isPending;
   useIssuePalette({
@@ -94,6 +118,8 @@ export function IssueHeader({
 
   const status = pendingStatus ?? issue.status;
 
+  const checkIn = useIssueCheckIn(issue.key);
+  const toCheckIn = useRef<(() => void) | null>(null);
   const actions: IssueAction[] = [
     {
       id: "parent",
@@ -104,10 +130,12 @@ export function IssueHeader({
     },
     {
       id: "agents",
+      marked: followingMarked,
       run: () => {
         menuButton.current =
           header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
         setFollowingAsked(true);
+        setFollowingMarked(false);
         setFollowingOpen((open) => !open);
         requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
       },
@@ -115,6 +143,15 @@ export function IssueHeader({
         ? `${CONTROL_LABELS.agents_following} (${subscribers.rows.length})`
         : CONTROL_LABELS.agents_following,
     },
+    ...(checkIn === undefined
+      ? []
+      : [
+          {
+            id: "check-in",
+            run: () => toCheckIn.current?.(),
+            text: CONTROL_LABELS.see_check_in,
+          } as const,
+        ]),
     {
       id: "copy",
       run: () => copy.copy(buildDispatchReference({ key: issue.key, kind: "issue" })),
@@ -155,8 +192,8 @@ export function IssueHeader({
       ref={header}
     >
       <div
-        // biome-ignore lint/plugin/literal-style: the first line lies over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
-        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 any-pointer-coarse:max-[761px]:pt-1 min-[761px]:sticky min-[768px]:z-50 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: the first line lies over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15), and under the open navigation and every dialog (50)
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 any-pointer-coarse:max-[761px]:pt-1 min-[761px]:sticky min-[768px]:z-40 min-[761px]:pb-0 min-[761px]:top-0 min-[761px]:px-6 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -192,10 +229,12 @@ export function IssueHeader({
         </IssueIdentityRow>
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
-        {followingOpen ? (
+        {followingAsked ? (
           <div
             className="flex min-w-0 flex-col gap-2 pb-2"
             data-testid="issue-following"
+            {...{ [FOLLOWING_ATTRIBUTE]: "" }}
+            hidden={!followingOpen}
             ref={followingBox}
           >
             <SubscribersList
@@ -243,15 +282,12 @@ export function IssueHeader({
           </p>
         )}
       </div>
-      <IssuePropertiesRow
-        documentArtifact={documentArtifact}
-        isClosed={isClosed}
-        issue={issue}
-        onOpenLabels={onOpenLabels}
-        writes={writes}
+      <div
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 any-pointer-coarse:max-[761px]:not-empty:pt-3 any-pointer-coarse:max-[761px]:not-empty:pb-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+        data-testid="issue-state-actions"
       >
         {stateLine(narrow ? "pull" : "all")}
-      </IssuePropertiesRow>
+      </div>
       <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
@@ -292,8 +328,31 @@ export function IssueHeader({
           statusMove={writes.statusMove}
         />
       </div>
+      {checkIn === undefined ? null : (
+        <CheckInRoute go={toCheckIn} issueKey={issue.key} threadId={checkIn.thread_id} />
+      )}
     </header>
   );
+}
+
+function CheckInRoute({
+  go,
+  issueKey,
+  threadId,
+}: {
+  go: RefObject<(() => void) | null>;
+  issueKey: string;
+  threadId: string;
+}): null {
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    go.current = () => navigate(checkInThreadPath(issueKey, threadId, search));
+    return () => {
+      go.current = null;
+    };
+  }, [go, issueKey, navigate, search, threadId]);
+  return null;
 }
 
 function RefusalLine({

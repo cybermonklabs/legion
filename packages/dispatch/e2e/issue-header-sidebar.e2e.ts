@@ -28,7 +28,6 @@ import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
-import { expectOpeningLanded } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -51,6 +50,8 @@ import {
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
+import { settledPlace } from "./issue-views";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { readPresses } from "./press-areas";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
@@ -84,10 +85,6 @@ function phoneHead(width: number): boolean {
 
 function drawerNavigation(width: number): boolean {
   return width < 768;
-}
-
-function detailsInViewRow(width: number): boolean {
-  return width < 480;
 }
 
 async function seedHead(): Promise<HeaderSeed> {
@@ -189,6 +186,8 @@ async function openHead(page: Page, path: string, width: number): Promise<void> 
   await page.setViewportSize(viewportAt(width));
   await gotoIssue(page, path);
   await expectHeaderDrawn(page);
+  await expect(page.locator("[data-turn]").first(), `${path} draws no turn`).toBeVisible();
+  await settledPlace(page);
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
@@ -204,7 +203,7 @@ async function settleHead(page: Page, seeded: HeaderSeed): Promise<void> {
 async function openSettled(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
   await openHead(page, `/issues/${seeded.key}/conversation`, width);
   await settleHead(page, seeded);
-  await expectOpeningLanded(page);
+  await expectPageLanded(page);
 }
 
 interface Box {
@@ -320,9 +319,7 @@ async function expectFirstLineInPlace(
   }
   parts.push(["the path", headPath(page)], ["Pin", pinControl(page)]);
   parts.push(["Close issue", closeControl(page)]);
-  if (detailsInViewRow(width)) {
-    await expect(headDetails(page), `the first line draws Details ${at}`).toHaveCount(0);
-  } else parts.push(["Details", headDetails(page)]);
+  parts.push(["Details", headDetails(page)]);
   parts.push(["Issue actions", actionsControl(page)]);
   const row = await boxOf(identityRow(page), `the first line ${at}`);
   const window = page.viewportSize()?.width ?? width;
@@ -357,13 +354,15 @@ async function expectFirstLineInPlace(
     headPath(page).getByText(seeded.key, { exact: true }),
     `the path draws no key ${at}`
   ).toBeVisible();
-  await expect(copyKeyControl(page, seeded.key), `the path draws no Copy ${at}`).toBeVisible();
+  const copyKey = copyKeyControl(page, seeded.key);
   if (phone) {
+    await expect(copyKey, `the path draws a Copy ${at}`).toBeHidden();
     await expect(project, `the path draws the project ${at}`).toBeHidden();
     await expect(parentTitle, `the path draws the parent's title ${at}`).toBeHidden();
     await expect(pinControl(page), `Pin is no icon ${at}`).toHaveText("");
     await expect(closeControl(page), `Close issue is no icon ${at}`).toHaveText("");
   } else {
+    await expect(copyKey, `the path draws no Copy ${at}`).toBeVisible();
     await expect(project, `the path draws no project ${at}`).toBeVisible();
     await expect(parentTitle, `the path draws no parent's title ${at}`).toBeVisible();
     await expect(pinControl(page), `Pin has no words ${at}`).toHaveText(CONTROL_LABELS.pin);
@@ -389,6 +388,13 @@ async function expectFirstLineInPlace(
     `the first line sticks or scrolls at the wrong widths, ${at}`
   ).toBe(phone ? "static" : "sticky");
 }
+
+const LINE_PARTS = [
+  { name: "status", selector: '[data-list-part="status"]' },
+  { name: "priority", selector: '[data-list-part="priority"]' },
+  { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
+  { name: "count", selector: '[data-testid="issue-whose-turn"]' },
+];
 
 const NO_GROUND = "rgba(0, 0, 0, 0)";
 
@@ -427,19 +433,7 @@ async function expectOpenGrounds(page: Page, at: string): Promise<void> {
   );
 }
 
-function lineParts(key: string) {
-  return [
-    { name: "status", selector: '[data-list-part="status"]' },
-    { name: "priority", selector: '[data-list-part="priority"]' },
-    { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
-    { name: "count", selector: '[data-testid="issue-whose-turn"]' },
-    { name: "assignee", selector: "span[hidden]", words: assigneeControlName(key) },
-    { name: "children", selector: '[data-testid="issue-progress-children"]' },
-    { name: "labels", selector: '[data-testid="issue-header-labels"]' },
-  ];
-}
-
-async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
+async function expectUnderTheLine(page: Page, width: number): Promise<void> {
   const at = `at ${width} px`;
   const line = await boxOf(identityBand(page), `the first line ${at}`);
   const title = await boxOf(heading(page), `the title ${at}`);
@@ -461,18 +455,18 @@ async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number)
       title.top + 1
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
-      `the properties row does not begin with the pull request ${at}`
-    ).toEqual(["pull request", "assignee", "children", "labels"]);
+      await lineOrder(page, LINE_PARTS),
+      `the properties row holds more than the pull request ${at}`
+    ).toEqual(["pull request"]);
   } else {
     await expect(stateRow(page), `a state row above the title ${at}`).toHaveCount(0);
     expect(title.top, `the title is not under the first line ${at}`).toBeGreaterThanOrEqual(
       line.bottom - 2
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
+      await lineOrder(page, LINE_PARTS),
       `the properties row's parts are out of order ${at}`
-    ).toEqual(["status", "priority", "pull request", "count", "assignee", "children", "labels"]);
+    ).toEqual(["status", "priority", "pull request", "count"]);
   }
   expect(properties.top, `the properties row is not under the title ${at}`).toBeGreaterThanOrEqual(
     title.bottom - 1
@@ -492,7 +486,7 @@ test("every part of the head stands where the design puts it, and the title is w
     for (const width of [1440, 1280, 390]) {
       await openSettled(page, seeded, width);
       await expectFirstLineInPlace(page, seeded, width);
-      await expectUnderTheLine(page, seeded, width);
+      await expectUnderTheLine(page, width);
     }
 
     for (const [name, css] of [
@@ -611,7 +605,7 @@ test("the head does not move while its reads come in, at every width", async ({ 
         "/api/v1/me/replies",
         `/api/v1/issues/${seeded.key}/decisions`,
       ]);
-      const opened = page.goto(`/issues/${seeded.key}/conversation`);
+      const opened = page.goto(`/issues/${seeded.key}/spec`);
       await expect
         .poll(issueRead.asked, { message: `the page never read the issue ${at}` })
         .toBeGreaterThan(0);
@@ -688,11 +682,6 @@ test("at 390 px by touch each control of the head takes a tap and does its act",
     await expect(navigation, "a tap on Open navigation opened no navigation").toBeVisible();
     await page.keyboard.press("Escape");
     await expect(navigation).toBeHidden();
-
-    await copyKeyControl(page, seeded.key).tap();
-    await expect
-      .poll(() => clipboardText(page), { message: "a tap on Copy issue key copied nothing" })
-      .toBe(seeded.key);
 
     await pinControl(page).tap();
     await expect(pinControl(page)).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
@@ -921,6 +910,25 @@ test("s, p and e from a page scrolled up to 800 px bring the status, the priorit
       await expectInViewUnderTheLine(page, titleEditor(page), "the title's editor", at);
       await page.keyboard.press("Escape");
       await expect(titleEditor(page)).toHaveCount(0);
+    }
+  });
+});
+
+// SLOW(>=2s): a load at each of two widths, with the navigation opened and closed
+test("the open navigation lies over the head's first line, and its Close takes a press", async ({
+  browser,
+}) => {
+  await phase(browser, seedHead, async (page, seeded) => {
+    for (const width of [1440, 1024]) {
+      const at = `at ${width} px`;
+      await openSettled(page, seeded, width);
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, `no navigation opened ${at}`).toBeVisible();
+      await navigation
+        .getByRole("button", { exact: true, name: "Close navigation" })
+        .click({ timeout: 10_000 });
+      await expect(navigation, `the navigation stayed open ${at}`).toHaveCount(0);
     }
   });
 });
@@ -1171,8 +1179,8 @@ async function seedManyLabels(): Promise<HeaderSeed> {
   return seeded;
 }
 
-// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and two moves of the focus
-test("with Details open at 1440 px each field has one editor on the page, l reaches the drawer's labels editor, and the labels' +N opens Details at it", async ({
+// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and one move of the focus
+test("with Details open at 1440 px each field has one editor on the page, and l reaches the drawer's labels editor", async ({
   browser,
 }) => {
   await phase(browser, seedManyLabels, async (page, seeded) => {
@@ -1213,17 +1221,6 @@ test("with Details open at 1440 px each field has one editor on the page, l reac
       })
       .toBe(true);
     await page.keyboard.press("Escape");
-
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await closeDetails(page);
-    const more = issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
-    await expect(more, "the head draws no +N over its labels").toBeVisible();
-    await more.click();
-    await expect
-      .poll(() => labelsEditorHoldsFocus(labelsEditor), {
-        message: "the labels' +N did not move the focus to the drawer's labels editor",
-      })
-      .toBe(true);
   });
 });
 
@@ -1236,6 +1233,7 @@ async function seedLoneIssue(): Promise<{ readonly key: string }> {
     project: HEADER_PROJECT,
     title: "Close it while its title is saved",
   });
+  await createComment(issue.key, { body: "The close waits for the title." });
   return { key: issue.key };
 }
 
@@ -1293,8 +1291,8 @@ test("Close issue pressed while the title is being saved reads Closing…, and t
   });
 });
 
-// SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and four viewport reads of the header's real targets.
-test("by touch the header's pull request has a 44 px target and Edit title clears Assignee at 360, 390, 768 and 1280 px", async ({
+// SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and five viewport reads of the header's real targets.
+test("by touch the header's pull request has a 44 px target that lies over no neighbour, and Edit title clears the row under it, at 360, 390, 768, 1280 and 1440 px", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedHead();
@@ -1302,13 +1300,16 @@ test("by touch the header's pull request has a 44 px target and Edit title clear
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   try {
-    for (const width of [360, 390, 768, 1280]) {
+    for (const width of [360, 390, 768, 1280, 1440]) {
       await openSettled(page, seeded, width);
       const pull = (
         await readPresses(pullRequestLink(page), { least: { height: 44, width: 44 } })
       )[0];
       expect(pull, `the pull request target was not read at ${width} px`).toBeDefined();
       if (pull !== undefined) {
+        expect
+          .soft(pull.faults, `what the pull request's target lies over at ${width} px`)
+          .toEqual([]);
         expect
           .soft(pull.press.width, `the pull request target width at ${width} px`)
           .toBeGreaterThanOrEqual(44);
@@ -1323,24 +1324,31 @@ test("by touch the header's pull request has a 44 px target and Edit title clear
           .toBeGreaterThanOrEqual(44);
       }
       const title = await editTitleButton(page).boundingBox();
-      const assignee = await issueHeader(page)
-        .getByRole("button", { name: assigneeControlName(seeded.key), exact: false })
-        .boundingBox();
+      const under = await issueHeader(page)
+        .getByTestId("issue-state-actions")
+        .locator("a, button")
+        .filter({ visible: true })
+        .all();
+      const row = await Promise.all(under.map((control) => control.boundingBox()));
       expect(title, `Edit title was not drawn at ${width} px`).not.toBeNull();
-      expect(assignee, `Assignee was not drawn at ${width} px`).not.toBeNull();
-      if (title !== null && assignee !== null) {
+      expect(row, `no control stands under the title at ${width} px`).not.toHaveLength(0);
+      for (const control of row) {
+        expect(control, `a control under the title was not drawn at ${width} px`).not.toBeNull();
+        if (title === null || control === null) continue;
         const across =
-          Math.min(title.x + title.width, assignee.x + assignee.width) -
-          Math.max(title.x, assignee.x);
+          Math.min(title.x + title.width, control.x + control.width) - Math.max(title.x, control.x);
         const down =
-          Math.min(title.y + title.height, assignee.y + assignee.height) -
-          Math.max(title.y, assignee.y);
+          Math.min(title.y + title.height, control.y + control.height) -
+          Math.max(title.y, control.y);
         expect
-          .soft(Math.min(across, down), `Edit title overlaps Assignee at ${width} px`)
+          .soft(
+            Math.min(across, down),
+            `Edit title overlaps a control under it at ${width} px: ${JSON.stringify(control)}`
+          )
           .toBeLessThanOrEqual(0);
       }
       await testInfo.attach(`header-touch-${width}`, {
-        body: JSON.stringify({ assignee, pull, title, width }),
+        body: JSON.stringify({ pull, row, title, width }),
         contentType: "application/json",
       });
     }

@@ -4,7 +4,6 @@ import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
 import { versionPath } from "./file-kinds";
 import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
-import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -235,15 +234,15 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
     await routeFloats(page, issue.key);
     await page.setViewportSize({ height: 720, width: 1280 });
     await page.goto(`/issues/${issue.key}/conversation`);
-    const field = composerField(page);
-    const column = page.getByTestId("issue-column");
+    const field = commentBox(page);
+    const roomy = page.locator(`[${MARK_ATTRIBUTE}]`);
     await expect(field).toBeVisible();
     await expect(field).toHaveValue("");
     await expect(updateBanner(page)).toHaveCount(0);
-    await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
+    await expect(roomy).toHaveCount(0);
     if (pass !== "takes room") {
       await offerReload(page);
-      await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
+      await expect(roomy).not.toHaveCount(0);
     }
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
@@ -251,30 +250,34 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
       if (pass === "takes room") {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await settled((within) => expect(updateBanner(page)).toBeVisible(within));
-        await settled((within) => expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after", within));
+        await settled((within) => expect(roomy).not.toHaveCount(0, within));
       } else if (pass === "releases room") {
         await updateBanner(page)
           .getByRole("button", { name: "Dismiss update notice" })
           .dispatchEvent("click");
         await settled((within) => expect(updateBanner(page)).toHaveCount(0, within));
-        await settled((within) => expect(column).not.toHaveAttribute(MARK_ATTRIBUTE, within));
+        await settled((within) => expect(roomy).toHaveCount(0, within));
       } else {
-        const resize = await column.evaluateHandle((box, mark) => {
+        const resize = await page.evaluateHandle((mark) => {
           const changes: (string | null)[] = [];
           const observer = new MutationObserver((records) => {
             changes.push(...records.map((record) => record.oldValue));
           });
-          observer.observe(box, { attributeFilter: [mark], attributeOldValue: true });
+          observer.observe(document, {
+            attributeFilter: [mark],
+            attributeOldValue: true,
+            subtree: true,
+          });
           return { changes, observer };
         }, MARK_ATTRIBUTE);
         try {
           await page.setViewportSize({ height: 640, width: 1280 });
           const bothHalves = () =>
-            resize.evaluate(({ changes }) => changes.includes("after") && changes.includes(null));
+            resize.evaluate(
+              ({ changes }) => changes.includes(null) && changes.some((was) => was !== null)
+            );
           await expect.poll(bothHalves, { intervals: [16] }).toBe(true);
-          await settled((within) =>
-            expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after", within)
-          );
+          await settled((within) => expect(roomy).not.toHaveCount(0, within));
         } finally {
           await resize.evaluate(({ observer }) => observer.disconnect());
           await resize.dispose();
@@ -282,10 +285,17 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
       }
       if (pass !== "releases room") {
         const clearance = () =>
-          column.evaluate(
-            (box, property) => Number.parseFloat(box.style.getPropertyValue(property)) || 0,
-            CLEARANCE_PROPERTY
-          );
+          roomy
+            .first()
+            .evaluate(
+              (box, { mark, property }) =>
+                Number.parseFloat(
+                  box.style.getPropertyValue(
+                    box.getAttribute(mark) === "after" ? property : "padding-bottom"
+                  )
+                ) || 0,
+              { mark: MARK_ATTRIBUTE, property: CLEARANCE_PROPERTY }
+            );
         await expect.poll(clearance, { intervals: [16] }).toBeGreaterThan(0);
       }
       await settled((within) => expect(field).toBeFocused(within));

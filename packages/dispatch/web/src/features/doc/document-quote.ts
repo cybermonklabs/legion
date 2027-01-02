@@ -7,7 +7,6 @@ import {
   issueDocumentCommentKey,
   issueDocumentQuoteNavigation,
 } from "../conversation/composer-model";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { useMargin } from "../margin/margin-context";
 import { withBlock } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -29,22 +28,19 @@ export function useDocumentQuoteReply(
   liveEditor?: RefObject<EditorHandle | undefined>
 ): DocumentQuoteReply {
   const navigate = useNavigate();
-  const [choice] = useIssuePageChoice();
-  const outline = choice === "outline";
   const margin = useMargin();
   const current = useRef({
     artifact,
     liveEditor,
     margin,
     navigate,
-    outline,
     page,
     refuse,
     version,
   });
-  current.current = { artifact, liveEditor, margin, navigate, outline, page, refuse, version };
+  current.current = { artifact, liveEditor, margin, navigate, page, refuse, version };
   return useCallback((view, selection) => {
-    const { artifact, margin, navigate, outline, page, refuse, version } = current.current;
+    const { artifact, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
     const { blocks, firstContentNode, lastContentNode } = readSelectionMarkdown(
       selection,
@@ -81,7 +77,7 @@ export function useDocumentQuoteReply(
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {
-      quoteInto(issueDocumentCommentKey(key, outline), quoteBlocks);
+      quoteInto(issueDocumentCommentKey(key), quoteBlocks);
       void navigate(buildIssuePath({ key, kind: "conversation" }), {
         state: issueDocumentQuoteNavigation,
       });

@@ -2,6 +2,7 @@ import type {
   Artifact,
   ArtifactText,
   GraphReferences,
+  IssueCheckResults,
   IssueCoverage,
   IssueReferences,
 } from "@legion/contracts";
@@ -57,6 +58,13 @@ export function answerIssuePageReads(
       } satisfies IssueCoverage)
     ),
     http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
+    http.get("/api/v1/issues/:key/results", ({ params }) =>
+      Response.json({
+        checks: [],
+        issue: String(params.key),
+        verification_artifact_id: "",
+      } satisfies IssueCheckResults)
+    ),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],

@@ -19,8 +19,7 @@ import type {
 import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
-  type BoundFunctions,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
+  type BoundFunctions, // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,
@@ -30,6 +29,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -70,7 +70,6 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, HELP_LINES, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -607,7 +606,7 @@ test("inRow draws no label and the words of Details", async () => {
 });
 
 const DETAILS_CHIP =
-  "min-h-5 rounded-md border px-1 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
+  "min-h-5 rounded-full px-2 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   const mainChip =

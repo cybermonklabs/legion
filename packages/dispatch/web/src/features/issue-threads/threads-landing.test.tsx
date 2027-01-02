@@ -1,11 +1,16 @@
-import { afterEach, expect } from "bun:test";
+import { afterEach, expect, spyOn } from "bun:test";
+import type { Actor, Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { test } from "../../__tests__/unmounting-test";
+import { api } from "../../api/client";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import type { ItemLanding } from "../issue/useItemLanding";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { commentQuery } from "../refs/reference-target";
 import { useThreadsLanding } from "./threads-landing";
 
 afterEach(() => {
@@ -13,6 +18,8 @@ afterEach(() => {
 });
 
 interface Landing {
+  readonly client?: QueryClient;
+  readonly history?: boolean;
   readonly inDocument?: boolean;
   readonly landing?: ItemLanding;
   readonly path: string;
@@ -20,19 +27,23 @@ interface Landing {
   readonly threads: boolean;
 }
 
-function Probe({ inDocument = false, landing, path, search = "", threads }: Landing): ReactNode {
+function Probe({
+  history = false,
+  inDocument = false,
+  landing,
+  path,
+  search = "",
+  threads,
+}: Landing): ReactNode {
   const route = parseIssuePath(path);
   if (route === undefined) throw new Error(`${path} names no route`);
-  return (
-    <p data-testid="landing">
-      {useThreadsLanding(route, landing, threads, search, inDocument) ?? "stays"}
-    </p>
-  );
+  const { to, waits } = useThreadsLanding(route, landing, threads, search, inDocument, history);
+  return <p data-testid="landing">{to ?? (waits ? "waits" : "stays")}</p>;
 }
 
-function landingOf(landing: Landing): string | null {
+function landingOf({ client = new QueryClient(), ...landing }: Landing): string | null {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <Probe {...landing} />
     </QueryClientProvider>
   );
@@ -70,3 +81,105 @@ test("an ask in a document opens its thread in the Threads tab from its own addr
   expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
   expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");
 });
+
+const KEY = "CORE-1";
+const PERSON: Actor = { id: "alice", kind: "user" };
+const AGENT: Actor = { id: "planner", kind: "session" };
+const DAEMON: Actor = { id: "legion-daemon:CORE", kind: "session" };
+
+function comment(id: string, author: Actor, reply_to: string | null = null): Comment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author,
+    body: `The words of ${id}.`,
+    created_at: "2026-11-05T01:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: KEY,
+    reply_to,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+const COMMENTS = [
+  comment("c-agents", AGENT),
+  comment("c-person", PERSON),
+  comment("c-agent-reply", AGENT, "c-person"),
+  comment("m-daemon", DAEMON),
+  comment("m-daemon-reply", AGENT, "m-daemon"),
+  comment("m-agents", AGENT),
+];
+
+function heldTurns({ issueReads = true } = {}): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  for (const one of COMMENTS) {
+    client.setQueryData(commentQuery(one.id).queryKey, { comment: one, replies: [] });
+  }
+  if (issueReads) {
+    client.setQueryData(issueCommentsQuery(KEY).queryKey, COMMENTS);
+    client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  }
+  return client;
+}
+
+const turn = (id: string): ItemLanding => ({ id, kind: "turn" });
+
+const threadOf = (record: string) => buildIssuePath({ key: KEY, kind: "threads", record });
+
+test.each([
+  ["an agent's comment tied to no text", "comment", "c-agents", "c-agents", true],
+  ["the root of a thread the Legion daemon began", "message", "m-daemon", "m-daemon", true],
+  ["a reply in a thread the Legion daemon began", "message", "m-daemon-reply", "m-daemon", true],
+  ["a message of a thread agents began", "message", "m-agents", "m-agents", true],
+  ["a person's comment", "comment", "c-person", "c-person", false],
+  ["an agent's reply in a thread a person wrote in", "comment", "c-agent-reply", "c-person", false],
+] as const)(
+  "where Details holds the history, the address of %s stays on the page when the history holds it and opens its thread in Threads otherwise; today's page opens Threads",
+  (_, kind, id, thread, inHistory) => {
+    const path = buildIssuePath({ id, key: KEY, kind });
+    const client = heldTurns();
+    expect(landingOf({ client, history: true, landing: turn(id), path, threads: true })).toBe(
+      inHistory ? "stays" : threadOf(thread)
+    );
+    expect(landingOf({ client, landing: turn(id), path, threads: true }), "on today's page").toBe(
+      threadOf(thread)
+    );
+  }
+);
+
+test.each([
+  ["a person's comment", "comment", "c-person", threadOf("c-person")],
+  ["the root of a thread the Legion daemon began", "message", "m-daemon", "stays"],
+] as const)(
+  "where Details holds the history, the address of %s waits for the issue's reads it needs, then lands",
+  async (_, kind, id, lands) => {
+    const comments = Promise.withResolvers<Comment[]>();
+    const reads = [
+      spyOn(api, "listComments").mockReturnValue(comments.promise),
+      spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    ];
+    try {
+      render(
+        <QueryClientProvider client={heldTurns({ issueReads: false })}>
+          <Probe history landing={turn(id)} path={buildIssuePath({ id, key: KEY, kind })} threads />
+        </QueryClientProvider>
+      );
+      expect(screen.getByTestId("landing").textContent, "the landing did not wait").toBe("waits");
+      await act(async () => {
+        comments.resolve(COMMENTS);
+        await comments.promise;
+      });
+      expect(screen.getByTestId("landing").textContent).toBe(lands);
+    } finally {
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);

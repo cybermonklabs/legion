@@ -34,7 +34,7 @@ export function canHoldFocus(
   );
 }
 
-export const FOCUS_ATTRIBUTES = ["disabled", "hidden", "inert"] as const;
+const FOCUS_ATTRIBUTES = ["disabled", "hidden", "inert"] as const;
 
 const LOSSES: MutationObserverInit = {
   attributeFilter: [...FOCUS_ATTRIBUTES],
@@ -161,7 +161,8 @@ function watchLayer(
 
 export function useFocusKeeper(
   root: RefObject<HTMLElement | null>,
-  fallbacks: readonly FocusFallback[]
+  fallbacks: readonly FocusFallback[],
+  handsOnItsOwn?: string
 ): void {
   const latestFallbacks = useRef(fallbacks);
   useLayoutEffect(() => {
@@ -266,6 +267,10 @@ export function useFocusKeeper(
       place: placeOf(lost, change),
       root: region,
     });
+    const holderAfter = (loss: FocusLoss) =>
+      handsOnItsOwn !== undefined && loss.place?.closest(handsOnItsOwn)
+        ? null
+        : firstHolder(latestFallbacks.current, loss);
     const check = () => {
       if (held === null) return;
       hear(observer.takeRecords());
@@ -289,7 +294,7 @@ export function useFocusKeeper(
       const loss = lossOf(lost, change);
       const disabled =
         lost.isConnected && lost.matches(":disabled") && lost.closest(OUT_OF_REACH) === null;
-      const next = firstHolder(latestFallbacks.current, loss);
+      const next = holderAfter(loss);
       if (next === null) {
         forget();
         return;
@@ -316,7 +321,7 @@ export function useFocusKeeper(
       if (lost.isConnected) return false;
       check();
       if (waiting === undefined || held !== lost) return false;
-      return firstHolder(latestFallbacks.current, lossOf(lost, heard)) !== null;
+      return holderAfter(lossOf(lost, heard)) !== null;
     };
 
     const active = page.activeElement;
@@ -330,5 +335,5 @@ export function useFocusKeeper(
       ownsLoss.current = () => false;
       layerWatch?.stop();
     };
-  }, [root]);
+  }, [handsOnItsOwn, root]);
 }

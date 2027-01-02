@@ -1,16 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
-
-import { whoAmIQuery } from "../../api/queries";
 import type { ViewportAnchor } from "../../components/ViewportAnchor";
 import { placeInView } from "../../lib/readers-place";
-import { ENTRY_CONTROLS } from "../../lib/roving";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH } from "../refs/reference-queries";
-import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
-import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
+import type { HistoryInput } from "./history-model";
 import { scrollingAncestor } from "./scroll-box";
 
 export const HISTORY_HEADING_LANDED_EVENT = "history-heading-landed";
@@ -125,78 +119,4 @@ export function useHistoryLandings({
     landEntry(anchor.current, line ?? entry, entry);
   });
   return () => turnLanding.settled() && headingLanding.settled() && entryLanding.settled();
-}
-
-export function useHistoryLanding({
-  bringIntoBox,
-  days,
-  endLanding,
-  handTo,
-  landing,
-  list,
-  open,
-  readsOnForThread,
-}: {
-  readonly bringIntoBox: (element: HTMLElement) => void;
-  readonly days: readonly HistoryDay[];
-  readonly endLanding: (() => void) | undefined;
-  readonly handTo: (element: HTMLElement) => void;
-  readonly landing: HeldLanding | undefined;
-  readonly list: RefObject<HTMLElement | null>;
-  readonly open: boolean;
-  readonly readsOnForThread: boolean;
-}): void {
-  const landingAtMount = useRef(landing);
-  const endsAtMount = landing === landingAtMount.current && landing?.opensDetails !== true;
-  const landingFrom = useRef<LandingSight | undefined>(undefined);
-  const signedIn = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH, enabled: landing !== undefined });
-  const reader = signedIn.data?.login;
-  useLayoutEffect(() => {
-    if (landing === undefined || endLanding === undefined) return;
-    if (endsAtMount || !open) {
-      endLanding();
-      return;
-    }
-    const answered = landing.under?.id;
-    const thread = answered === undefined ? undefined : threadOf(days, answered);
-    if (thread === undefined) {
-      if (!readsOnForThread) endLanding();
-      return;
-    }
-    const turns = [thread.root, ...thread.replies];
-    let to: HistoryTurn | undefined;
-    if (landing.to === "self") {
-      to = turns.find((turn) => turn.id === answered);
-    } else {
-      const look = newOwnNode(landing, landingFrom.current, turns, reader);
-      if ("sight" in look) {
-        landingFrom.current = look.sight;
-        return;
-      }
-      to = look.made;
-    }
-    const landedOn = to === undefined ? undefined : drawnTurn(list.current, to.id);
-    if (landedOn === undefined) return;
-    endLanding();
-    bringIntoBox(landedOn);
-    const control = landedOn.querySelector<HTMLElement>(ENTRY_CONTROLS);
-    if (control !== null) handTo(control);
-  });
-  const onPage = useRef(false);
-  useEffect(() => {
-    onPage.current = true;
-    return () => {
-      onPage.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (landing === undefined || endsAtMount || endLanding === undefined) return;
-    const late = window.setTimeout(endLanding, LANDING_WAIT_MS);
-    return () => {
-      window.clearTimeout(late);
-      queueMicrotask(() => {
-        if (!onPage.current) endLanding();
-      });
-    };
-  }, [endLanding, endsAtMount, landing]);
 }

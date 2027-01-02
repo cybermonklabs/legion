@@ -21,7 +21,7 @@ import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
-import "../features/issue-page/IssueOutlinePage";
+import "../features/issue-page/NewIssueFrame";
 import "../features/margin/Margin";
 import type {
   Agent,
@@ -262,7 +262,7 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-test("with the new page stored, a link to a row of the tree draws today's page with the tree, no frame of the new page and no margin", async () => {
+test("with the new page stored, a link to a row of the tree draws the tree under the new head, and the review margin in Details", async () => {
   const pageKey = userPreferenceStorageKey("alice", "issue.page");
   window.localStorage.setItem(pageKey, "outline");
   const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
@@ -273,20 +273,25 @@ test("with the new page stored, a link to a row of the tree draws today's page w
   }) as never);
   answerRequests(...READ_MARK_ANSWERS);
   api.getInbox = async () => [];
+  const reads = stubOutlineReads();
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
 
     await waitFor(() =>
-      expect(document.querySelector(`[data-issue-page], [data-tree-row="${row}"]`)).not.toBeNull()
+      expect(document.querySelector(`[data-issue-page] [data-tree-row="${row}"]`)).not.toBeNull()
     );
-    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(document.querySelector("[data-issue-page] [data-identity-block]")).not.toBeNull();
     expect(document.querySelector("[data-shell-layout]")).toHaveAttribute(
       "data-shell-layout",
-      "standard"
+      "full-width"
     );
-    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("complementary", { name: "Review margin" }).closest("aside[data-details]")
+    ).not.toBeNull();
   } finally {
+    cleanup();
     get.mockRestore();
+    for (const read of reads) read.mockRestore();
     window.localStorage.removeItem(pageKey);
   }
 });
@@ -570,6 +575,12 @@ function stubOutlineReads(): { mockRestore(): void }[] {
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({
+      before: null,
+      remaining: 0,
+      threads: [],
+    }),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
       issue_key: issue.key,
@@ -969,6 +980,8 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
 });
 
 test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
+  const drawerChoice = "dispatch.issue.drawer:alice";
+  window.localStorage.setItem(drawerChoice, "shut");
   const user = userEvent.setup();
   const answer = Promise.withResolvers<IssueDetails>();
   let reads = 0;
@@ -987,7 +1000,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
-    expect(screen.queryByTestId("issue-column")).toBeNull();
+    expect(screen.queryByRole("tabpanel", { name: "Dashboard" })).toBeNull();
     const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
@@ -1002,7 +1015,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     act(() => reader.focus());
     expect(reader).toHaveFocus();
     await act(async () => answer.resolve(issue));
-    await screen.findByTestId("issue-column");
+    await screen.findByRole("tabpanel", { name: "Dashboard" });
     await act(nextFrame);
     await act(nextFrame);
     expect(
@@ -1014,6 +1027,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     cleanup();
     client.clear();
     for (const read of outlineReads) read.mockRestore();
+    window.localStorage.removeItem(drawerChoice);
   }
 });
 

@@ -1,11 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { precedes } from "../../__tests__/document-order";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {

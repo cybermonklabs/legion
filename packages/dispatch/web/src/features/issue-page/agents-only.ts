@@ -4,7 +4,7 @@ type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_
 
 const DAEMON_SESSION = "legion-daemon:";
 
-function daemonBegan(head: CommentTurn): boolean {
+export function daemonBegan(head: Pick<Comment, "author">): boolean {
   return head.author.kind === "session" && head.author.id.startsWith(DAEMON_SESSION);
 }
 
@@ -42,33 +42,6 @@ export function historyIds(
     if (noPerson(thread)) for (const one of thread) ids.add(one.id);
   }
   return ids;
-}
-
-const NEW_TURN = "";
-
-const PERSON = { id: "", kind: "user" } as const;
-
-export function historyHoldsReply(
-  under: { readonly id: string; readonly kind: string },
-  comments: readonly CommentTurn[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
-): boolean {
-  const answered =
-    under.kind === "comment" ? comments?.find((one) => one.id === under.id) : undefined;
-  const withComment =
-    answered === undefined
-      ? comments
-      : [
-          ...(comments ?? []),
-          {
-            anchor: null,
-            ask_id: answered.ask_id,
-            author: PERSON,
-            id: NEW_TURN,
-            reply_to: answered.ask_id === null ? (answered.reply_to ?? answered.id) : null,
-          },
-        ];
-  return historyIds(withComment, asks).has(under.id);
 }
 
 export function issueAsks<Open, Read>(

@@ -574,7 +574,7 @@ test("a reference a row's own pass drew is copied as its address in the text, an
     <NoTooltips>
       <ReferenceNamesProvider>
         <Publisher published={published} />
-        <RowText markdown={text} tabStops tree={displayTree(text)} />
+        <RowText markdown={text} tree={displayTree(text)} />
       </ReferenceNamesProvider>
     </NoTooltips>
   );

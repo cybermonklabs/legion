@@ -1,26 +1,17 @@
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  getArtifact,
-  patchIssue,
-  requestApproval,
-} from "./api";
+import { createAsk, createIssue, createProject, patchIssue, requestApproval } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { selectWords } from "./ask-card";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, holdReadMarks, openThread, seedAskThread } from "./inbox-threads";
-import { OPEN_QUESTION_BLOCK_ID, requirementBlockId, specDocument } from "./issue-layout-seed-text";
+import { OPEN_QUESTION_BLOCK_ID, specDocument } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
-import { focusRow, openIssue } from "./issue-page-g";
-import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page } from "./test";
+import { ask } from "./tree-arrivals";
 import { chords, liveComposer, pressKey, type Reading, reading } from "./undo-reading";
 import { readIssue } from "./undo-reads";
 import { type ClaimedRun, type InputTimes, inputClock } from "./undo-timing";
@@ -59,13 +50,10 @@ export async function refusedLiveComposer(page: Page): Promise<Locator> {
   return liveComposer(page);
 }
 
-export async function refusedIssueComposer(page: Page): Promise<Locator> {
-  const world = await seedWritingBoxes();
+export async function refusedCommentBox(page: Page): Promise<Locator> {
   await withIssuePage(page.context(), "alice");
-  await page.goto(`/issues/${world.host}/conversation`);
-  const field = composerField(page);
-  await expect(field).toBeVisible();
-  const form = composerForm(page);
+  const field = await listBox(page, "comment");
+  const form = page.getByRole("form", { name: "Comment composer" });
   const send = form.getByRole("button", { exact: true, name: "Send" });
   await send.click({ force: true });
   const line = form.getByText(COMPOSER_WORDS.refusals.empty, { exact: true });
@@ -167,26 +155,33 @@ export async function sharedAnswerBoxes(
   return { other, typed };
 }
 
-export async function stagedAnswerBox(page: Page): Promise<Locator> {
+export const ANSWER_PLACES = ["a row of the tree", "the document"] as const;
+
+export async function answerBoxIn(
+  page: Page,
+  place: (typeof ANSWER_PLACES)[number]
+): Promise<Locator> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: specDocument({ openQuestion: true, requirements: 3, summary: false }),
-    title: "Staged answer",
+    title: "A question to answer",
   });
   await patchIssue(issue.key, { assignee: "alice" });
-  const ask = (await indexedBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID)).id;
-  const { slug } = await getArtifact(issue.primary_artifact_id);
+  const asked = (await indexedBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID)).id;
   await withIssuePage(page.context(), "alice");
-  await openIssue(page, issue.key);
-  const row = await focusRow(page, blockNodeId(slug, requirementBlockId(3)));
-  await page.keyboard.press("Enter");
-  const editable = row.locator('[contenteditable="true"]').first();
-  await expect(editable).toBeVisible();
-  const field = editable
-    .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
-    .getByTestId(`ask-${ask}`)
-    .locator("[data-ask-answer]");
+  let question: Locator;
+  if (place === "the document") {
+    await page.goto(`/issues/${issue.key}/spec`);
+    question = documentEditor(page)
+      .locator(`[data-dispatch-ask-block="${OPEN_QUESTION_BLOCK_ID}"]`)
+      .getByTestId(`ask-${asked}`);
+  } else {
+    const placed = await ask(issue.key, `dispatch://${issue.key}`, "Which way does it go?");
+    await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+    question = page.locator(`[data-tree-row="ask/${placed}"]`);
+  }
+  const field = question.locator("[data-ask-answer]");
   await expect(field).toHaveValue("");
   await field.click();
   return field;
@@ -293,11 +288,11 @@ export async function quoteBox(
     };
   } else if (box === "message reply") {
     await withIssuePage(page.context(), "alice");
-    const record = page.locator(`[data-thread-record="${world.message}"]`);
+    const record = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
     reached = {
       open: async () => {
         await page.goto(`/issues/${world.host}/threads/${world.message}`);
-        return record.locator('[data-thread-box="foot"] textarea');
+        return record.getByRole("textbox", { exact: true, name: "Reply" });
       },
       source: record,
       words: "The session answers it.",

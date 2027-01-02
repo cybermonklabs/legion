@@ -226,6 +226,23 @@ test("it draws More only while it holds an action", () => {
   }
 });
 
+test("by touch a bar with press room has each slot as high as the design's press square, and a bar without it keeps the height of its controls", () => {
+  const slotOf = (name: string) =>
+    within(row()).getByRole("button", { name }).parentElement ?? document.body;
+  const kept = render(<Bar actions={[]} main={pressAction("New document")} />);
+  expect(slotOf("New document").dataset.rowSlot).toBe("");
+  expect(slotOf("New document").classList.contains("any-pointer-coarse:min-h-11")).toBe(false);
+  kept.unmount();
+  const view = render(<Bar actions={[]} main={pressAction("New thread")} pressRoom />);
+  try {
+    expect(slotOf("New thread").dataset.rowSlot).toBe("");
+    expect(slotOf("New thread").classList.contains("any-pointer-coarse:min-h-11")).toBe(true);
+    expect(slotOf("New thread").classList.contains("items-center")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an action the page keeps in More is an item of More at every width", async () => {
   const user = userEvent.setup();
   for (const width of [1280, 640, 390]) {

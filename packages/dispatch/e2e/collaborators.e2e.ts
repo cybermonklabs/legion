@@ -17,7 +17,6 @@ import { createComment, createIssue, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
-import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo } from "./keyed-writes";
 import {
@@ -185,6 +184,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
+  const thread = await createComment(issueKey, { body: "The picker's thread" });
   const alice = await asUser(browser, "alice");
   try {
     await pollAgentListEvery(alice, 250);
@@ -192,9 +192,9 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
     const page = await alice.newPage();
     await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);
     await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
-      await gotoIssue(page, `/issues/${issueKey}/conversation`);
-      const layoutForm = composerForm(page);
-      const layoutField = composerField(page);
+      await gotoIssue(page, `/issues/${issueKey}/threads/${thread.id}`);
+      const layoutForm = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+      const layoutField = layoutForm.getByRole("textbox", { exact: true, name: "Reply" });
       await expect(layoutForm).toHaveCount(1);
       await expect(layoutField).toHaveCount(1);
       const seen = Date.now() - 5_000;
@@ -211,9 +211,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
           (await pickerRows(layoutList)).filter((row) => row.startsWith("Agents: "))
         )
         .toEqual(sessions.map((session) => `Agents: ${session.title}`));
-      await expect(layoutForm.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(
-        1
-      );
       await expect(page.getByRole("listbox")).toHaveCount(1);
       await expect(layoutList).toHaveAttribute("id", /\S/u);
       await expect(layoutField).toHaveAttribute(
@@ -232,7 +229,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
       const minimum = await mentionFieldGeometry(layoutField);
       expect(minimum.height).toBeGreaterThan(0);
       expect(minimum.height).toBeLessThan(50);
-      expect(minimum.maxHeight).toBe(150);
+      expect(minimum.maxHeight).toBeGreaterThan(minimum.height);
 
       const probe = await measureMentionLayout(layoutField);
       try {
@@ -282,7 +279,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         await nextFrames(page);
         const grown = await mentionFieldGeometry(layoutField);
         await expect(layoutField).toHaveValue(longDraft);
-        expect(grown.height).toBe(150);
+        expect(grown.height).toBeCloseTo(grown.maxHeight, 1);
         expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
 
         await layoutField.press("ControlOrMeta+A");

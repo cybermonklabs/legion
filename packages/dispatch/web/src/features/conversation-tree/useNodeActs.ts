@@ -19,6 +19,7 @@ import {
   sendNodeOperations,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
+import { refusedOutright } from "./tree-line-store";
 import {
   type FrozenEdit,
   type LineKind,
@@ -171,6 +172,8 @@ export function useNodeActs({
   login,
   treeNow,
   forget,
+  onTakeAway,
+  onTakeAwayRefused,
   onUndone,
   unsavedWords,
   writeBack,
@@ -179,6 +182,8 @@ export function useNodeActs({
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
+  readonly onTakeAway?: (rows: readonly string[]) => void;
+  readonly onTakeAwayRefused?: (rows: readonly string[]) => void;
   readonly onUndone?: (row: string) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
@@ -243,6 +248,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      if (refusedOutright(error)) onTakeAwayRefused?.(press.rows);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -268,10 +274,11 @@ export function useNodeActs({
 
   const send = useCallback(
     (press: Press) => {
+      if (press.act !== "accept" && press.act !== "reopen") onTakeAway?.(press.rows);
       hold(press.rows, true);
       mutate(press.step === undefined ? press : { ...press, step: stamp(press.step) });
     },
-    [hold, mutate, stamp]
+    [hold, mutate, onTakeAway, stamp]
   );
 
   const revisionOf = useCallback(
@@ -453,19 +460,23 @@ export function useNodeActs({
               method: "POST",
               path: `/api/v1/asks/${id}/resolve`,
             };
+      onTakeAway?.(rows);
       hold(rows, true);
       api
         .send(request, { key: crypto.randomUUID(), login })
         .then(
           () => note(rows, undefined),
-          (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
+          (error: unknown) => {
+            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
+            note(rows, refusalWords(error, TREE_WORDS.notes.refused));
+          }
         )
         .finally(() => {
           hold(rows, false);
           void readAgain();
         });
     },
-    [hold, login, note, readAgain]
+    [hold, login, note, onTakeAway, onTakeAwayRefused, readAgain]
   );
 
   const undo = useCallback(() => {

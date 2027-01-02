@@ -1,38 +1,20 @@
 import type { ReactNode } from "react";
 
 import { Tabs } from "../../components/Tabs";
-import { useThreadsWaiting } from "../issue-threads/waiting";
-import type { IssueTab } from "../refs/page-routes";
-import { issueTabs } from "./issue-tab-list";
+import { type IssueTabRowProps, useIssueTabs } from "./issue-tab-list";
 
-export function IssueTabs({
-  activeTab,
-  artifactCount,
-  issueKey,
-  onBeforeTabChange,
-  onSelect,
-  threads = false,
-}: {
-  activeTab: IssueTab;
-  artifactCount: number;
-  issueKey: string;
-  onBeforeTabChange: () => void;
-  onSelect: (tab: IssueTab) => void;
-  threads?: boolean;
-}): ReactNode {
-  const waiting = useThreadsWaiting(issueKey, threads);
-
+export function IssueTabs(row: IssueTabRowProps): ReactNode {
   return (
     <div data-testid="issue-tabs">
       <Tabs
-        activeTab={activeTab}
+        activeTab={row.activeTab}
         ariaLabel="Issue detail"
         compact
         idPrefix="issue"
-        onBeforeTabChange={onBeforeTabChange}
-        onSelect={onSelect}
-        subject={issueKey}
-        tabs={issueTabs(artifactCount, threads, waiting)}
+        onBeforeTabChange={row.onBeforeTabChange}
+        onSelect={row.onSelect}
+        subject={row.issue.key}
+        tabs={useIssueTabs(row)}
       />
     </div>
   );

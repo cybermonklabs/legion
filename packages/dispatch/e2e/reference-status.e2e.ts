@@ -11,14 +11,15 @@ import {
   createIssue,
   createProject,
   dashboardOrigin,
+  getIssue,
   patchIssue,
+  putIssueState,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
   expandedComment,
@@ -30,6 +31,7 @@ import {
   referenceAgent,
 } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
+import { comment } from "./tree-arrivals";
 import { asUser } from "./users";
 
 const MARKS = {
@@ -76,10 +78,10 @@ async function expectBare(
   return reference;
 }
 
-async function expectRowWordedLink(row: Locator): Promise<void> {
-  const worded = row.getByRole("link", { exact: true, name: WORDS });
-  await expect(worded, "the row's worded link is not named by its words alone").toHaveCount(1);
-  await expect(worded.locator("svg[data-status-glyph]")).toHaveCount(0);
+async function expectRowWordedLink(row: Locator, status: Status): Promise<void> {
+  const worded = row.getByRole("link", { exact: true, name: `${MARKS[status].words} ${WORDS}` });
+  await expect(worded, "the row's worded link is not named by its status and words").toHaveCount(1);
+  await expect(worded.locator("svg[data-status-glyph]")).toHaveCount(1);
   await expect(worded).toHaveText(WORDS);
 }
 
@@ -210,10 +212,18 @@ async function seedCited(status: Status = "todo"): Promise<Cited> {
     spec: `The plan waits on ${cited.key} and ${other.key}.`,
     title: "Status host",
   });
-  const comment = await createComment(host.key, {
-    body: `Before the rollout, ${cited.key} waits on ${other.key}, as [${WORDS}](dispatch://${cited.key}) says.`,
-  });
-  return { cited, comment: comment.id, host, other };
+  const placed = await comment(
+    host.key,
+    `dispatch://${host.key}`,
+    `Before the rollout, ${cited.key} waits on ${other.key}, as [${WORDS}](dispatch://${cited.key}) says.`,
+    false
+  );
+  await putIssueState(host.key, { last_read_seq: (await getIssue(host.key)).last_seq });
+  return { cited, comment: placed, host, other };
+}
+
+function treeWords(id: string): string {
+  return `[data-tree-row="comment/${id}"] [data-tree-words]`;
 }
 
 interface Surfaces {
@@ -229,8 +239,8 @@ async function openSurfaces(page: Page, rows: Page, seeded: Cited): Promise<Surf
   const editor = await page.context().newPage();
   await editor.goto(`/issues/${seeded.host.key}/spec`);
   await withIssuePage(rows.context(), "alice");
-  await openIssue(rows, seeded.host.key);
-  const row = rowWords(nodeRow(rows, seeded.comment).first());
+  await rows.goto(`/issues/${seeded.host.key}/conversation?conversation=tree`);
+  const row = rows.locator(treeWords(seeded.comment)).first();
   return { comment, editor, pages: [page, editor, rows], row };
 }
 
@@ -333,13 +343,11 @@ test("a reference's peek shows the title and the status on hover and keyboard fo
     await expect(peek(surfaces.editor)).toContainText(MARKS.in_progress.words);
 
     await expectBare(surfaces.row, cited, "in_progress");
-    await expectRowWordedLink(surfaces.row);
+    await expectRowWordedLink(surfaces.row, "in_progress");
 
     const inColumn = rows
       .locator("main[data-no-hover-preview]")
-      .locator(`[data-node-row][data-node-id="${seeded.comment}"] a[data-dispatch-ref]`, {
-        hasText: WORDS,
-      });
+      .locator(`${treeWords(seeded.comment)} a[data-dispatch-ref]`, { hasText: WORDS });
     await expect(inColumn).toHaveCount(1);
     await inColumn.hover();
     await rows.clock.runFor(REF_PREVIEW_OPEN_DELAY_MS * 2);
@@ -372,7 +380,7 @@ test("a bare key draws its mark and its key in a comment, the editor, a row and 
   try {
     const surfaces = await openSurfaces(page, await rowsContext.newPage(), seeded);
     await expectEverywhere(surfaces, cited, "todo");
-    await expectRowWordedLink(surfaces.row);
+    await expectRowWordedLink(surfaces.row, "todo");
 
     const inbox = await page.context().newPage();
     await inbox.goto("/");
@@ -399,7 +407,7 @@ test("a bare key draws its mark and its key in a comment, the editor, a row and 
     await expect(
       surfaces.comment.getByRole("link", { exact: true, name: `${MARKS.todo.words} ${WORDS}` })
     ).toHaveCount(1);
-    await expectRowWordedLink(surfaces.row);
+    await expectRowWordedLink(surfaces.row, "todo");
     await (await expectBare(surfaces.comment, renamed, "todo")).hover();
     await expect(peek(page)).toContainText(renamed.title);
     for (const shown of pages) await expectNotReloaded(shown);

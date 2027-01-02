@@ -62,7 +62,6 @@ import {
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
@@ -1104,7 +1103,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
 // If this test fails because it is brittle, delete it.
-test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser", async ({
+test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's menu of tabs", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -1131,22 +1130,20 @@ test("the search bar's key over an open shared panel closes the panel first, and
   if ((await viewMenu.count()) > 0) await page.keyboard.press("Escape");
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1024 });
-  await gotoIssue(page, presetPath(issueKey, "spec"));
-  await presetChooser(page).focus();
+  await page.goto(presetPath(issueKey, "spec"));
+  const tabsMenu = page.getByRole("menuitemradio");
+  await page.getByTestId("issue-tabs").locator("[data-tabs-menu]").focus();
   await page.keyboard.press("Enter");
-  await expect(presetMenu(page)).toHaveCount(1);
+  await expect(tabsMenu.first()).toBeVisible();
   await page.keyboard.press(`${mod}+k`);
   await expect(search, "new issue page: the search bar's key did not open the bar").toBeVisible();
   await expect
-    .soft(
-      presetMenu(page),
-      "new issue page: the search bar opened and left the view chooser's menu open"
-    )
+    .soft(tabsMenu, "new issue page: the search bar opened and left the menu of tabs open")
     .toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(search, "new issue page: Escape did not close the search bar").toHaveCount(0);
   await expect
-    .soft(presetMenu(page), "new issue page: Escape in the bar left the view chooser's menu open")
+    .soft(tabsMenu, "new issue page: Escape in the bar left the menu of tabs open")
     .toHaveCount(0);
 });
 

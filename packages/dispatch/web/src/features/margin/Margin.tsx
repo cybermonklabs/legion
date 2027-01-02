@@ -1,5 +1,13 @@
-import { Button, IconButton, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { IconButton, PaletteScope, TextButton, TooltipsOff } from "@legion/design/ui";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
@@ -21,7 +29,12 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
+import { DOCKED_DRAWER_HEIGHT } from "../issue-page/DrawerDock";
+import {
+  DETAILS_ATTRIBUTE,
+  DOCKED_DRAWER_QUERY,
+  type MarginDrawer,
+} from "../issue-page/margin-slot";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -218,6 +231,10 @@ export function Margin({
   );
 }
 
+// biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
+const OVER_THE_PAGE =
+  "fixed inset-y-0 right-0 z-40 min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)]";
+
 function DetailsDrawer({
   drawer,
   model,
@@ -230,15 +247,39 @@ function DetailsDrawer({
   width: number;
 }): ReactNode {
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
+  const dock = wide && !isPhoneViewport ? (page?.dock ?? null) : null;
+  const docked = dock !== null;
+  const home = useRef<HTMLSpanElement>(null);
+  const [holder] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "contents";
+    return element;
+  });
+  useLayoutEffect(() => {
+    const place = dock ?? home.current;
+    if (place === null || holder.parentElement === place) return;
+    const focused = document.activeElement;
+    const kept = focused instanceof HTMLElement && holder.contains(focused) ? focused : null;
+    const field =
+      kept instanceof HTMLTextAreaElement || kept instanceof HTMLInputElement ? kept : null;
+    const selection = field === null ? null : ([field.selectionStart, field.selectionEnd] as const);
+    place.append(holder);
+    if (kept === null) return;
+    kept.focus({ preventScroll: true });
+    if (field !== null && selection !== null) field.setSelectionRange(selection[0], selection[1]);
+  }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
   pageNow.current = page;
+  const openedByCallNow = useRef(drawer.openedByCall);
+  openedByCallNow.current = drawer.openedByCall;
   const phoneOpen = open && isPhoneViewport;
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
@@ -276,7 +317,9 @@ function DetailsDrawer({
       active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
         : null;
-    if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
+    if (!leavesFocus && openedByCallNow.current !== false) {
+      closeButton.current?.focus({ preventScroll: true });
+    }
     const closeOnEscape = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -310,7 +353,7 @@ function DetailsDrawer({
 
   return (
     <>
-      {open ? (
+      {open && !docked ? (
         <div
           aria-hidden="true"
           // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the shade lies over the page and under the Details panel
@@ -319,55 +362,73 @@ function DetailsDrawer({
           onClick={() => setOpen(false, "reader")}
         />
       ) : null}
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog */}
-      <aside
-        aria-label={page?.words.details}
-        aria-modal={open && isPhoneViewport ? true : undefined}
-        // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
-          isPhoneViewport ? "w-full" : ""
-        }`}
-        data-testid="desktop-margin-shell"
-        {...{ [DETAILS_ATTRIBUTE]: "", [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-        hidden={!open}
-        ref={(element) => {
-          box.current = element;
-          sheet.containerRef.current = element;
-        }}
-        role={isPhoneViewport ? "dialog" : undefined}
-        style={isPhoneViewport ? undefined : { width: `${width}px` }}
-        tabIndex={isPhoneViewport ? -1 : undefined}
-      >
-        {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
-        )}
-        {page === undefined ? null : (
-          <div className={`flex shrink-0 items-center gap-2 border-b px-4 py-3 ${pageLineBorder}`}>
-            <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
-              {page.words.details}
-            </h2>
-            <PaletteScope name="page">
-              <Button
-                data-testid="details-close"
-                onClick={() => setOpen(false, "reader")}
-                ref={closeButton}
-                {...page.chrome}
-              >
-                {page.words.close}
-              </Button>
-            </PaletteScope>
-          </div>
-        )}
-        <MarginSheet drawer model={model} />
-      </aside>
+      <span className="contents" ref={home} />
+      {createPortal(
+        // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog
+        <aside
+          aria-label={page?.words.details}
+          aria-modal={open && isPhoneViewport ? true : undefined}
+          className={`flex max-w-full flex-col border-l ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+            docked ? "sticky top-[var(--issue-identity-height,0px)] shrink-0" : OVER_THE_PAGE
+          } ${isPhoneViewport ? "w-full" : ""}`}
+          data-docked={docked ? "" : undefined}
+          data-testid="desktop-margin-shell"
+          {...{ [DETAILS_ATTRIBUTE]: "", [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+          hidden={!open}
+          ref={(element) => {
+            box.current = element;
+            sheet.containerRef.current = element;
+          }}
+          role={isPhoneViewport ? "dialog" : undefined}
+          style={
+            isPhoneViewport
+              ? undefined
+              : docked
+                ? { height: DOCKED_DRAWER_HEIGHT, width: `${width}px` }
+                : { width: `${width}px` }
+          }
+          tabIndex={isPhoneViewport ? -1 : undefined}
+        >
+          {isPhoneViewport ? null : (
+            <DetailsResizeHandle docked={docked} onWidthChange={onWidthChange} width={width} />
+          )}
+          {page === undefined ? null : (
+            <div
+              className={`flex shrink-0 items-center gap-2 border-b px-4 py-3 ${pageLineBorder}`}
+            >
+              <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
+                {page.words.details}
+              </h2>
+              <PaletteScope name="page">
+                <TooltipsOff>
+                  <div className="flex shrink-0">
+                    <TextButton
+                      data-testid="details-close"
+                      onClick={() => setOpen(false, "reader")}
+                      ref={closeButton}
+                      {...page.chrome}
+                    >
+                      {page.words.close}
+                    </TextButton>
+                  </div>
+                </TooltipsOff>
+              </PaletteScope>
+            </div>
+          )}
+          <MarginSheet drawer model={model} />
+        </aside>,
+        holder
+      )}
     </>
   );
 }
 
 function DetailsResizeHandle({
+  docked,
   onWidthChange,
   width,
 }: {
+  docked: boolean;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
@@ -382,8 +443,8 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed inset-y-0 h-auto w-2 border-0 border-l cursor-col-resize min-[768px]:top-[var(--issue-identity-height,0px)] focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
-      style={{ right: `${width - 4}px` }}
+      className={`${docked ? "absolute top-0 -left-1 h-full" : "fixed inset-y-0 h-auto min-[768px]:top-[var(--issue-identity-height,0px)]"} w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      style={docked ? undefined : { right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {

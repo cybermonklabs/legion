@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { settleFocus } from "../issue-page/issue-fixtures";
 import { footControl, footList, PAGES, renderFoot } from "./foot-references-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";

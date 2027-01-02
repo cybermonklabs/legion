@@ -346,7 +346,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     pattern: "/issues/:key/*",
     prepare: (context) => withIssuePage(context, "alice"),
     ready: (page) => [
-      page.getByTestId("issue-column"),
+      page.getByTestId("issue-body"),
       page
         .locator("[data-issue-page]")
         .getByRole("heading", { exact: true, level: 1, name: STRESS_TITLE }),

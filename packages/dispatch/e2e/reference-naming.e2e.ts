@@ -25,7 +25,8 @@ import {
   userHeaders,
 } from "./api";
 import { documentEditor } from "./editor";
-import { gotoIssue, openDetails } from "./issue-page";
+import { gotoIssue } from "./issue-page";
+import { openWholeHistory } from "./issue-page-m";
 import { commentField, pickReference } from "./ref-picker";
 import {
   expandedComment,
@@ -278,7 +279,7 @@ test("a session whose mention is still on its way reads as its words, and become
     );
 
     await gotoIssue(page, `/issues/${host.key}?issue_page=new`);
-    await openDetails(page);
+    await openWholeHistory(page);
     const deliveryLine = (session: string) =>
       page.getByTestId("issue-history").locator(`[data-event-seq] [data-agent-name="${session}"]`);
     await expect(

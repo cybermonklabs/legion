@@ -285,10 +285,6 @@ html[data-issue-page-drawn] {
     /* biome-ignore lint/plugin: this is the room under what stands fixed at the foot of a narrow page. */
     scroll-padding-bottom: 5rem;
   }
-
-  html[data-issue-page-drawn] {
-    scroll-padding-bottom: 0;
-  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
@@ -657,26 +653,6 @@ html[data-issue-page-drawn] {
   }
 }
 
-html[data-issue-page-drawn]
-  [data-issue-composer]
-  button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
-  min-width: 24px;
-  min-height: 24px;
-}
-
-@media (width < 80rem) and (any-pointer: coarse) {
-  html[data-issue-page-drawn]
-    [data-issue-composer]
-    button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
-    display: revert-layer;
-  }
-
-  html[data-issue-page-drawn] [data-issue-composer] textarea:not([role="dialog"] *) {
-    min-width: revert-layer;
-    min-height: revert-layer;
-  }
-}
-
 .dispatch-doc .proof-editor {
   --bg-color: transparent;
   --text-color: currentColor;
@@ -1023,6 +999,7 @@ html[data-issue-page-drawn]
   font-weight: 500;
   line-height: 20px;
   color: var(--color-root-ink);
+  overflow-wrap: anywhere;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {
@@ -1061,30 +1038,7 @@ html[data-issue-page-drawn]
   margin-bottom: 0;
 }
 
-@media (hover: hover) {
-  [data-issue-page] [data-node-row][data-editable]:hover,
-  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
-    cursor: text;
-  }
-
-  [data-issue-page] [data-node-row][data-editable]:hover > [data-node-card],
-  [data-issue-page] .dispatch-edit-cue[data-writable-document]:hover {
-    background-color: var(--color-page-pane);
-  }
-}
-
-[data-issue-page] .dispatch-edit-cue[data-writable-document]:has(:focus) {
-  outline: 1px solid var(--color-page-ink);
-  outline-offset: -1px;
-}
-
 @layer base {
-  [data-issue-page]
-    :is([data-node-row][data-editable], .dispatch-edit-cue[data-writable-document])
-    :is(button, select, summary, [role="button"]) {
-    cursor: auto;
-  }
-
   [data-ask-byline] + * a {
     position: relative;
   }

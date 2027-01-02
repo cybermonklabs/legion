@@ -65,6 +65,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v1/me/state", () => Response.json({})),
   http.get("/api/v2/issues/:key", ({ request, params }) => {
     const url = new URL(request.url);
     const include = url.searchParams.getAll("include");

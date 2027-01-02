@@ -54,25 +54,22 @@ import {
   closeOpenChildren,
   DESKTOP,
   details,
+  detailsGroup,
+  detailsLabels,
   editTitleButton,
   expectHeaderDrawn,
   HEADER_PROJECT,
-  headerLabels,
   holdClipboard,
   holdFrames,
-  holdLabelsAtTheirChips,
   holdReviewReads,
   IPHONE_13,
   identityBand,
   issueHeader,
-  LONGEST_LABEL,
-  labelFillingTheRoom,
-  labelsAgainstTheCount,
-  labelsLeft,
-  labelsReading,
   MEASURED_TITLE,
+  openReview,
   priorityTrigger,
   propertiesLine,
+  reviewGroup,
   seedHeader,
   shortControls,
   stickyReading,
@@ -90,15 +87,18 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { pendingWrites } from "./keyed-writes";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState, settledValue } from "./settled";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
+
+test.use({ conversation: "rule" });
 
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).ask.waiting_on_person;
@@ -158,10 +158,6 @@ async function expectTitleWhole(heading: Locator, title: string, message: string
     .toEqual({ clamp: "none", hidden: 0, words: title });
 }
 
-function labelsLeftWords(left: number): string {
-  return `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`;
-}
-
 type Press = "click" | "Enter" | "tap";
 
 async function press(control: Locator, how: Press): Promise<void> {
@@ -193,6 +189,12 @@ async function pressOutOfTheEdit(
   await page.mouse.up();
 }
 
+async function landAtTheTop(page: Page): Promise<void> {
+  await expectPageLanded(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await nextFrames(page);
+}
+
 async function openInApp(page: Page, key: string): Promise<void> {
   await navigateInApp(page, `/issues/${key}`);
   await expect(
@@ -213,13 +215,14 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, index === 0);
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
-      await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
-      await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
+      const review = await openReview(page);
+      await expect(review).toContainText(CONTROL_LABELS.not_requested);
+      await expect(review.getByRole("button", { name: "Approve" })).toHaveCount(0);
+      await closeDetails(page);
     }
 
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
 
-    let drawnAtDesktop: number | undefined;
     const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
     for (const [index, width] of widths.entries()) {
       const previous = widths[index - 1];
@@ -228,7 +231,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await expectHeaderDrawn(page);
       await expect(issueHeader(page)).toContainText(MEASURED_TITLE);
       if (loaded) {
-        await expectOpeningLanded(page);
+        await expectPageLanded(page);
         await focusThePage(page);
       }
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -249,7 +252,14 @@ test("the header shows issue properties and opens its controls @phone", async ({
           band.getByTestId("issue-path").getByText(seeded.key, { exact: true }),
           seeded.key,
         ],
-        ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
+        ...(wide
+          ? [
+              [
+                "the copy control",
+                header.getByRole("button", { name: /^Copy issue key / }),
+              ] as const,
+            ]
+          : []),
         [
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
@@ -257,20 +267,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })],
-        [
-          "the children's progress",
-          header.getByTestId("issue-progress-children"),
-          `${CONTROL_LABELS.children} 1 ${CONTROL_LABELS.count_of} 3`,
-        ],
-        [
-          "the whole tree's progress",
-          header.getByTestId("issue-progress-subtree"),
-          `${CONTROL_LABELS.whole_tree} 1 ${CONTROL_LABELS.count_of} 3`,
-        ],
         ["the count of what waits", waitingCount(page), WAITING_WORDS],
-        ["Approve", header.getByRole("button", { exact: true, name: "Approve" })],
-        ["Request changes", header.getByRole("button", { exact: true, name: "Request changes" })],
       ];
       for (const [name, at, words] of inTheHeader) {
         await expect(at, `${name} is not drawn in the header at ${width} px`).toBeVisible();
@@ -293,48 +290,10 @@ test("the header shows issue properties and opens its controls @phone", async ({
         for (const [name, at] of [
           ["the project", project],
           ["the parent's title", pathTitle],
+          ["the copy control", header.getByRole("button", { name: /^Copy issue key / })],
         ] as const) {
           await expect(at, `${name} is drawn in the header at ${width} px`).toBeHidden();
         }
-      }
-      for (const [name, at, heard] of [
-        [
-          "the children's progress",
-          header.getByTestId("issue-progress-children"),
-          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.children.toLowerCase()} ${CONTROL_LABELS.count_done}`,
-        ],
-        [
-          "the whole tree's progress",
-          header.getByTestId("issue-progress-subtree"),
-          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.count_of} ${CONTROL_LABELS.whole_tree.toLowerCase()} ${CONTROL_LABELS.count_done}`,
-        ],
-      ] as const) {
-        await expect(at, `${name} is not named "${heard}" at ${width} px`).toHaveAccessibleName(
-          heard
-        );
-      }
-      if ((await headerLabels(page).count()) === 0) {
-        await expect(
-          labelsLeft(page),
-          `the labels' count does not read every label at ${width} px`
-        ).toHaveText(labelsLeftWords(TWENTY_LABELS.length));
-        await expect(
-          labelsLeft(page),
-          `the labels' count is outside the ${width} px viewport`
-        ).toBeInViewport();
-        await assertWhole(labelsLeft(page));
-      } else {
-        const first = headerLabels(page).first();
-        await expect(
-          first,
-          `the first label is not drawn in the header at ${width} px`
-        ).toBeVisible();
-        await expect(
-          first,
-          `the first label does not read "${TWENTY_LABELS[0]}" at ${width} px`
-        ).toHaveText(TWENTY_LABELS[0]);
-        await expect(first, `the first label is outside the ${width} px viewport`).toBeInViewport();
-        await assertWhole(first);
       }
       await expect(
         header.getByRole("combobox", { name: "Status" }),
@@ -365,34 +324,6 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ).toHaveCount(0);
       }
 
-      await expect(labelsLeft(page), `the labels end on no count at ${width} px`).toBeVisible();
-      const drawn = await headerLabels(page).count();
-      expect(drawn, `the header draws every label at ${width} px`).toBeLessThan(20);
-      if (width === DESKTOP.width) drawnAtDesktop = drawn;
-      await expect(labelsLeft(page)).toHaveText(labelsLeftWords(TWENTY_LABELS.length - drawn));
-
-      if (width === DESKTOP.width || width === IPHONE_13.width) {
-        expect(
-          (await labelsAgainstTheCount(page, 60)).cut,
-          `a label is cut in the frame after the line narrowed at ${width} px`
-        ).toEqual([]);
-        await propertiesLine(page).evaluate((line) => line.style.removeProperty("max-width"));
-        let before = -1;
-        await expect
-          .poll(
-            async () => {
-              const now = await headerLabels(page).count();
-              const words = ((await labelsLeft(page).textContent()) ?? "").replace(/\s+/g, " ");
-              const settled =
-                now === before && words.trim() === labelsLeftWords(TWENTY_LABELS.length - now);
-              before = now;
-              return settled;
-            },
-            { message: `the labels were not read again once the line widened at ${width} px` }
-          )
-          .toBe(true);
-      }
-
       expect(
         await undersizedTargets(page),
         `a header control fails WCAG 2.5.8 at ${width} px`
@@ -402,8 +333,45 @@ test("the header shows issue properties and opens its controls @phone", async ({
         `a control held to 24 px is shorter at ${width} px`
       ).toEqual([]);
       await assertPageFits(page);
+      const review = await openReview(page);
+      const where = detailsGroup(page, "where");
+      await expect(
+        assigneeTrigger(page, seeded.key),
+        `Details draws no assignee at ${width} px`
+      ).toBeVisible();
+      await expect(
+        assigneeTrigger(page, seeded.key).getByText("alice", { exact: true }),
+        `Details' assignee does not name alice at ${width} px`
+      ).toBeVisible();
+      for (const [name, at, heard] of [
+        [
+          "the children's progress",
+          where.getByTestId("issue-progress-children"),
+          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.children.toLowerCase()} ${CONTROL_LABELS.count_done}`,
+        ],
+        [
+          "the whole tree's progress",
+          where.getByTestId("issue-progress-subtree"),
+          `1 ${CONTROL_LABELS.count_of} 3 ${CONTROL_LABELS.count_of} ${CONTROL_LABELS.whole_tree.toLowerCase()} ${CONTROL_LABELS.count_done}`,
+        ],
+      ] as const) {
+        await expect(at, `${name} is not drawn in Details at ${width} px`).toBeVisible();
+        await expect(at, `${name} is not named "${heard}" at ${width} px`).toHaveAccessibleName(
+          heard
+        );
+      }
+      for (const action of ["Approve", "Request changes"]) {
+        await expect(
+          review.getByRole("button", { exact: true, name: action }),
+          `Details' Review draws no ${action} at ${width} px`
+        ).toBeVisible();
+      }
+      await expect(
+        detailsLabels(page),
+        `Details does not draw every label at ${width} px`
+      ).toHaveText([...TWENTY_LABELS]);
       if (width === IPHONE_13.width) {
-        await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+        await review.getByRole("button", { exact: true, name: "Request changes" }).click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
         await expect(requestChanges, "Request changes opened no dialog at 390 px").toBeVisible();
         expect(
@@ -428,9 +396,6 @@ test("the header shows issue properties and opens its controls @phone", async ({
         await page.keyboard.press("Escape");
         await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
       }
-
-      await labelsLeft(page).click();
-      await expect(details(page), "the labels' count opened no Details").toBeVisible();
       await closeDetails(page);
       await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
@@ -466,74 +431,46 @@ test("the header shows issue properties and opens its controls @phone", async ({
       }
     }
 
-    if (drawnAtDesktop !== undefined) {
-      await page.goto("about:blank");
-      await page.setViewportSize(viewportAt(DESKTOP.width));
-
-      await patchIssue(seeded.key, {
-        labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), LONGEST_LABEL],
-      });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
-      await expect(
-        labelsLeft(page),
-        `${drawnAtDesktop + 1} labels at 1440 px do not end on "+1 ${CONTROL_LABELS.labels_left_one}"`
-      ).toHaveText(`+1 ${CONTROL_LABELS.labels_left_one}`);
-      await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
-
-      await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
-      for (const name of ["Approve", "Request changes"]) {
-        await expect(
-          issueHeader(page).getByRole("button", { exact: true, name }),
-          `${name} is not drawn beside the labels before their room is read`
-        ).toBeVisible();
-      }
-      await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
-      await expect(labelsLeft(page)).toHaveCount(0);
-      const lastThatFits = await labelFillingTheRoom(page, 4);
-      await patchIssue(seeded.key, {
-        labels: [...TWENTY_LABELS.slice(0, drawnAtDesktop), lastThatFits],
-      });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
-      await expect(headerLabels(page), "labels that fit draw a count").toHaveText([
-        ...TWENTY_LABELS.slice(0, drawnAtDesktop),
-        lastThatFits,
-      ]);
-      await expect(labelsLeft(page), "labels that fit draw a count").toHaveCount(0);
-    }
-
     await page.goto("about:blank");
     await page.setViewportSize(viewportAt(DESKTOP.width));
     await patchIssue(seeded.key, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(headerLabels(page)).toHaveText(["dispatch"]);
-    await expect(labelsLeft(page), "a label that fits ends on a count").toHaveCount(0);
-    await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(0);
+    await openDetails(page);
+    await expect(detailsLabels(page)).toHaveText(["dispatch"]);
+    await expect(assigneeTrigger(page, seeded.key), "Details draws no assignee").toBeVisible();
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${seeded.childKeys[0]}/conversation`);
     await expectHeaderDrawn(page);
+    await openDetails(page);
     await expect(
-      issueHeader(page).getByTestId("issue-progress-children"),
+      detailsGroup(page, "where").getByRole("link", { exact: true, name: seeded.key }),
+      "Details draws no parent of the child"
+    ).toBeVisible();
+    await expect(
+      detailsGroup(page, "where").getByTestId("issue-progress-children"),
       "an issue with no children draws its progress"
     ).toHaveCount(0);
 
     await patchIssue(seeded.parentKey, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(issueHeader(page).getByTestId("issue-route-unreachable")).toHaveCount(1);
-    await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
-    await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
-    await expect(headerLabels(page)).toHaveText(["dispatch"]);
+    const review = await openReview(page);
+    await expect(
+      detailsGroup(page, "people").getByTestId("issue-details-route-unreachable")
+    ).toHaveCount(1);
+    await expect(review).toContainText(CONTROL_LABELS.not_requested);
+    await expect(review.getByRole("button", { name: "Approve" })).toHaveCount(0);
+    await expect(detailsLabels(page)).toHaveText(["dispatch"]);
   });
 });
 
 // SLOW(>=2s): 7,145 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two more projects and
 // If this test fails because it is brittle, delete it.
-test("the approval entries stay in the header and read the document each step approves", async ({
+test("the approval entries in Details' Review read the document each step approves", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -546,7 +483,8 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(root.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
-    const steps = issueHeader(page).getByTestId("issue-approval-steps");
+    const review = await openReview(page);
+    const steps = review.getByTestId("issue-details-approval-steps");
     await expect
       .poll(async () =>
         steps
@@ -575,8 +513,8 @@ test("the approval entries stay in the header and read the document each step ap
       approvalEntry(page, "spec").getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(0);
     await expect(
-      issueHeader(page).getByRole("button", { exact: true, name: "Request changes" }),
-      "the header draws Request changes with no request waiting"
+      review.getByRole("button", { exact: true, name: "Request changes" }),
+      "Details' Review draws Request changes with no request waiting"
     ).toHaveCount(0);
 
     const verification = await createIssueArtifact(root.key, {
@@ -586,6 +524,7 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(verification.artifact.id, { summary: "Read it." });
     await gotoIssue(page, `/issues/${root.key}/conversation`);
     await expectHeaderDrawn(page);
+    await openReview(page);
     for (const action of ["Approve", "Request changes"]) {
       await expect(
         approvalEntry(page, "criteria").getByRole("button", { exact: true, name: action }),
@@ -604,20 +543,22 @@ test("the approval entries stay in the header and read the document each step ap
         message: "the press did not put the focus on the item of the request that waits",
       })
       .toMatch(/^dashboard-item-approval-/);
+    await openReview(page);
     await approvalEntry(page, "criteria")
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
     await expect
       .poll(async () => (await getArtifact(verification.artifact.id)).approval?.state)
       .toBe("approved");
-    await expect(reviewActions(issueHeader(page))).toHaveCount(0);
+    await expect(reviewActions(review)).toHaveCount(0);
 
     await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const plain = await createIssue({ project: "PLAIN", spec: "The plan.", title: "Plain root" });
     await openInApp(page, plain.key);
     await expectHeaderDrawn(page);
-    await expect(issueHeader(page).getByTestId("issue-approval-steps")).toHaveCount(0);
-    await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
+    await openReview(page);
+    await expect(review).toContainText(CONTROL_LABELS.not_requested);
+    await expect(steps).toHaveCount(0);
 
     const oneChip = async (
       key: string,
@@ -625,11 +566,12 @@ test("the approval entries stay in the header and read the document each step ap
     ) => {
       await open(key);
       await expectHeaderDrawn(page);
-      await expect(issueHeader(page).getByTestId("issue-approval-steps")).toHaveCount(0);
+      await openReview(page);
       await expect(
-        issueHeader(page).getByText(CONTROL_LABELS.not_requested, { exact: true }),
-        `the child's header draws no "${CONTROL_LABELS.not_requested}"`
+        review.getByText(CONTROL_LABELS.not_requested, { exact: true }),
+        `the child's Review draws no "${CONTROL_LABELS.not_requested}"`
       ).toHaveCount(1);
+      await expect(steps).toHaveCount(0);
     };
     const gatedChild = await createIssue({
       force: true,
@@ -666,7 +608,8 @@ test("the approval entries stay in the header and read the document each step ap
     await requestApproval(child.primary_artifact_id ?? "", { summary: "Read it." });
     await gotoIssue(page, `/issues/${child.key}/conversation`);
     await expectHeaderDrawn(page);
-    await issueHeader(page).getByRole("button", { exact: true, name: "Approve" }).click();
+    await openReview(page);
+    await review.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(child.primary_artifact_id ?? "")).approval?.state)
       .toBe("approved");
@@ -680,13 +623,14 @@ test("the approval entries stay in the header and read the document each step ap
     });
     await gotoIssue(page, `/issues/${plain.key}/conversation`);
     await expectHeaderDrawn(page);
+    await openReview(page);
     await expect(
-      issueHeader(page).getByRole("button", { name: "Changes requested" }),
+      review.getByRole("button", { name: "Changes requested" }),
       "the plain root's spec does not read its changes request"
     ).toBeVisible();
     await expect(
-      reviewActions(issueHeader(page)),
-      "the header draws an action with no request waiting"
+      reviewActions(review),
+      "Details' Review draws an action with no request waiting"
     ).toHaveCount(0);
   });
 });
@@ -1076,6 +1020,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await patchIssue(seeded.key, { title });
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         const heading = issueHeader(page).getByRole("heading", { level: 1 });
         await expect(heading).toHaveText(title);
         await editTitleButton(page).click();
@@ -1098,6 +1043,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         await editTitleButton(page).click();
         await expect(editor).toBeFocused();
         const status = issueHeader(page).getByRole("combobox", { name: "Status" });
@@ -1133,17 +1079,20 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 
 async function expectThePagesColours(
   button: Locator,
-  colorScheme: "light" | "dark"
+  colorScheme: "light" | "dark",
+  look: "small" | "text" = "small"
 ): Promise<void> {
   await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
     "data-palette",
     "page"
   );
   const looks = () =>
-    button.evaluate((element) => {
+    button.evaluate((element, shown) => {
       const probe = document.createElement("span");
       probe.style.cssText =
-        "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+        shown === "text"
+          ? "color: var(--color-page-ink); border: 0 solid"
+          : "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
       document.body.append(probe);
       const look = (one: Element) => {
         const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
@@ -1152,7 +1101,7 @@ async function expectThePagesColours(
       const read = { drawn: look(element), page: look(probe) };
       probe.remove();
       return read;
-    });
+    }, look);
   const { page: own } = await looks();
   await expect
     .poll(
@@ -1254,12 +1203,18 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
         "Details open does not say it is expanded"
       ).toHaveAttribute("aria-expanded", "true");
       await expectQuietColours(detailsControl(page), colorScheme, "open");
-      for (const button of [
+      await expectThePagesColours(
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
-        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
-      ]) {
-        await expectThePagesColours(button, colorScheme);
-      }
+        colorScheme
+      );
+      await expectThePagesColours(
+        details(page).getByRole("button", {
+          exact: true,
+          name: `${CONTROL_LABELS.add} issues ${seeded.key} waits on`,
+        }),
+        colorScheme,
+        "text"
+      );
     }
   });
 });
@@ -1272,6 +1227,7 @@ for (const font of [16, 24]) {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await setDefaultFont(page, font);
+      await landAtTheTop(page);
       const heading = issueHeader(page).getByRole("heading", { level: 1 });
       const title = await heading.innerText();
       const frame = await heading.boundingBox();
@@ -1313,6 +1269,7 @@ test("the title is drawn whole after a key ends an edit whose words the reader d
     await patchIssue(seeded.key, { title });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     const heading = issueHeader(page).getByRole("heading", { level: 1 });
     const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expect(heading).toHaveText(title);
@@ -1360,224 +1317,235 @@ test("the title is drawn whole after a key ends an edit whose words the reader d
 // If this test fails because it is brittle, delete it.
 test("the header's keys and the palette reach their controls", async ({ browser }) => {
   test.setTimeout(150_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    const key = seeded.key;
-    await page.setViewportSize({ height: 900, width: 1280 });
-    const issuePath = `/api/v1/issues/${key}`;
-    const refused = `**${issuePath}`;
-    const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
-    await page.route(refused, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
-      }
-      await route.fulfill({ json: refusal, status: 400 });
-    });
-    const priorityResponse = () =>
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "PATCH" && new URL(response.url()).pathname === issuePath
+  await phase(
+    browser,
+    seedHeader,
+    async (page, seeded) => {
+      const key = seeded.key;
+      await page.setViewportSize({ height: 900, width: 1280 });
+      const issuePath = `/api/v1/issues/${key}`;
+      const refused = `**${issuePath}`;
+      const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
+      await page.route(refused, async (route) => {
+        if (route.request().method() !== "PATCH") {
+          await route.continue();
+          return;
+        }
+        await route.fulfill({ json: refusal, status: 400 });
+      });
+      const priorityResponse = () =>
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === issuePath
+        );
+      const expectRefusedPriority = async (value: 2 | 3) => {
+        const response = await priorityResponse();
+        const request = response.request().postDataJSON();
+        expect(request).toEqual({ priority: value });
+        expect(response.status(), `the P${value} write bypassed the refusal`).toBe(400);
+        const answer = await response.json();
+        expect(answer).toEqual(refusal);
+        return { request, status: response.status(), answer };
+      };
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectHeaderDrawn(page);
+      await expectPageLanded(page);
+      await focusThePage(page);
+      const header = issueHeader(page);
+      const priority = priorityTrigger(page, key);
+      const status = header.getByRole("combobox", { name: "Status" });
+      const patched: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "PATCH") patched.push(new URL(request.url()).pathname);
+      });
+
+      await page.keyboard.press("p");
+      await expect(priority, "p did not put the focus on the priority").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect.poll(() => onBody(page)).toBe(true);
+      await page.keyboard.press("s");
+      await expect(status, "s did not put the focus on the status").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect.poll(() => onBody(page)).toBe(true);
+      expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
+
+      const failure = header.getByRole("alert").filter({ hasText: refusal.error });
+      const retry = failure.locator("..").getByRole("button", { exact: true, name: "Retry" });
+      const [keyboardRefusal] = await Promise.all([
+        expectRefusedPriority(2),
+        page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
+      ]);
+      await expect(failure).toBeVisible();
+      await expect(retry).toBeVisible();
+      const keyboardAlert = await failure.ariaSnapshot();
+      const [pickerRefusal] = await Promise.all([
+        expectRefusedPriority(3),
+        pickFromList(priority, "P3"),
+      ]);
+      await expect(failure).toHaveCount(1);
+      await expect(failure).toBeVisible();
+      await expect(retry).toBeVisible();
+      const pickerAlert = await failure.ariaSnapshot();
+      await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
+      await page.unroute(refused);
+      const [retried] = await Promise.all([priorityResponse(), retry.click()]);
+      expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
+      expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
+      await expect(failure).toHaveCount(0);
+      await expect(priority).toHaveText("P3");
+      await expect.poll(() => getIssue(key)).toMatchObject({ priority: 3 });
+      await test.info().attach("priority refusal and retry", {
+        body: JSON.stringify({
+          method: retried.request().method(),
+          path: new URL(retried.url()).pathname,
+          keyboard: { ...keyboardRefusal, alert: keyboardAlert },
+          picker: { ...pickerRefusal, alert: pickerAlert },
+          retry: { request: retried.request().postDataJSON(), status: retried.status() },
+        }),
+        contentType: "application/json",
+      });
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectHeaderDrawn(page);
+      await expectPageLanded(page);
+      await focusThePage(page);
+
+      const write = page.waitForRequest(
+        (request) =>
+          request.method() === "PATCH" &&
+          new URL(request.url()).pathname === `/api/v1/issues/${key}`
       );
-    const expectRefusedPriority = async (value: 2 | 3) => {
-      const response = await priorityResponse();
-      const request = response.request().postDataJSON();
-      expect(request).toEqual({ priority: value });
-      expect(response.status(), `the P${value} write bypassed the refusal`).toBe(400);
-      const answer = await response.json();
-      expect(answer).toEqual(refusal);
-      return { request, status: response.status(), answer };
-    };
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    const header = issueHeader(page);
-    const priority = priorityTrigger(page, key);
-    const status = header.getByRole("combobox", { name: "Status" });
-    const patched: string[] = [];
-    page.on("request", (request) => {
-      if (request.method() === "PATCH") patched.push(new URL(request.url()).pathname);
-    });
+      await page.keyboard.press("2");
+      expect((await write).postDataJSON()).toEqual({ priority: 2 });
+      await expect(priority).toHaveText("P2");
+      await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
+      await focusThePage(page);
+      const pinned = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v1/me/issues/${key}/state`
+      );
+      await page.keyboard.press("Shift+P");
+      expect((await pinned).ok()).toBe(true);
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectHeaderDrawn(page);
+      await expect(priority).toHaveText("P2");
+      await expectPageLanded(page);
+      await expectPinned(page, true);
+      await focusThePage(page);
 
-    await page.keyboard.press("p");
-    await expect(priority, "p did not put the focus on the priority").toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect.poll(() => onBody(page)).toBe(true);
-    await page.keyboard.press("s");
-    await expect(status, "s did not put the focus on the status").toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect.poll(() => onBody(page)).toBe(true);
-    expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
-
-    const failure = header.getByRole("alert").filter({ hasText: refusal.error });
-    const retry = failure.locator("..").getByRole("button", { exact: true, name: "Retry" });
-    const [keyboardRefusal] = await Promise.all([
-      expectRefusedPriority(2),
-      page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
-    ]);
-    await expect(failure).toBeVisible();
-    await expect(retry).toBeVisible();
-    const keyboardAlert = await failure.ariaSnapshot();
-    const [pickerRefusal] = await Promise.all([
-      expectRefusedPriority(3),
-      pickFromList(priority, "P3"),
-    ]);
-    await expect(failure).toHaveCount(1);
-    await expect(failure).toBeVisible();
-    await expect(retry).toBeVisible();
-    const pickerAlert = await failure.ariaSnapshot();
-    await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
-    await page.unroute(refused);
-    const [retried] = await Promise.all([priorityResponse(), retry.click()]);
-    expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
-    expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
-    await expect(failure).toHaveCount(0);
-    await expect(priority).toHaveText("P3");
-    await expect.poll(() => getIssue(key)).toMatchObject({ priority: 3 });
-    await test.info().attach("priority refusal and retry", {
-      body: JSON.stringify({
-        method: retried.request().method(),
-        path: new URL(retried.url()).pathname,
-        keyboard: { ...keyboardRefusal, alert: keyboardAlert },
-        picker: { ...pickerRefusal, alert: pickerAlert },
-        retry: { request: retried.request().postDataJSON(), status: retried.status() },
-      }),
-      contentType: "application/json",
-    });
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-
-    const write = page.waitForRequest(
-      (request) =>
-        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`
-    );
-    await page.keyboard.press("2");
-    expect((await write).postDataJSON()).toEqual({ priority: 2 });
-    await expect(priority).toHaveText("P2");
-    await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
-    await focusThePage(page);
-    const pinned = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/v1/me/issues/${key}/state`
-    );
-    await page.keyboard.press("Shift+P");
-    expect((await pinned).ok()).toBe(true);
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectHeaderDrawn(page);
-    await expect(priority).toHaveText("P2");
-    await expectOpeningLanded(page);
-    await expectPinned(page, true);
-    await focusThePage(page);
-
-    await page.keyboard.press("e");
-    const editor = header.getByRole("textbox", { name: "Issue title" });
-    await expect(editor, "e did not put the caret in the title").toBeFocused();
-    await page.keyboard.type("sp0");
-    await expect(editor).toHaveValue(/sp0/);
-    await page.keyboard.press("Escape");
-    await expect(header.getByRole("heading", { level: 1 })).toHaveText("The header's issue");
-    await expect
-      .poll(() => getIssue(key))
-      .toMatchObject({ priority: 2, title: "The header's issue" });
-
-    const edit = editTitleButton(page);
-    for (const leave of ["Escape", "Enter"] as const) {
-      await expect(edit, `${leave} dropped the focus out of the header`).toBeFocused();
       await page.keyboard.press("e");
+      const editor = header.getByRole("textbox", { name: "Issue title" });
+      await expect(editor, "e did not put the caret in the title").toBeFocused();
+      await page.keyboard.type("sp0");
+      await expect(editor).toHaveValue(/sp0/);
+      await page.keyboard.press("Escape");
+      await expect(header.getByRole("heading", { level: 1 })).toHaveText("The header's issue");
+      await expect
+        .poll(() => getIssue(key))
+        .toMatchObject({ priority: 2, title: "The header's issue" });
+
+      const edit = editTitleButton(page);
+      for (const leave of ["Escape", "Enter"] as const) {
+        await expect(edit, `${leave} dropped the focus out of the header`).toBeFocused();
+        await page.keyboard.press("e");
+        await expect(
+          editor,
+          "e did not open the title's editor from the focused Edit title"
+        ).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(editor, "Enter left the title's editor open").toHaveCount(0);
+      }
+
+      await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
+      await page.keyboard.press("Shift+M");
+      await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
+      await expectFocusInDetails(
+        page,
+        "Shift+M left the focus on Edit title, so none is given back"
+      );
+      await page.keyboard.press("Escape");
+      await expect(details(page), "Escape left Details open").toBeHidden();
+      await page.evaluate(() => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        return promise;
+      });
       await expect(
         editor,
-        "e did not open the title's editor from the focused Edit title"
-      ).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(editor, "Enter left the title's editor open").toHaveCount(0);
-    }
+        "a focus given back to Edit title opened the title's editor"
+      ).toHaveCount(0);
+      await expect(edit, "Details did not give the focus back to Edit title").toBeFocused();
+      await page.keyboard.press("x");
+      await focusThePage(page);
+      expect(
+        (await getIssue(key)).title,
+        "a focus given back to Edit title opened the title's editor"
+      ).toBe("The header's issue");
 
-    await expect(edit, "Enter dropped the focus out of the header").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on Edit title opened no Details").toBeVisible();
-    await expectFocusInDetails(page, "Shift+M left the focus on Edit title, so none is given back");
-    await page.keyboard.press("Escape");
-    await expect(details(page), "Escape left Details open").toBeHidden();
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      return promise;
-    });
-    await expect(editor, "a focus given back to Edit title opened the title's editor").toHaveCount(
-      0
-    );
-    await expect(edit, "Details did not give the focus back to Edit title").toBeFocused();
-    await page.keyboard.press("x");
-    await focusThePage(page);
-    expect(
-      (await getIssue(key)).title,
-      "a focus given back to Edit title opened the title's editor"
-    ).toBe("The header's issue");
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
+        name: "Actions",
+      });
+      await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
+      await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
+      await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      const palette = page.getByRole("dialog", { name: "Search" });
+      await expect(palette, "Escape did not close the palette").toHaveCount(0);
 
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
-      name: "Actions",
-    });
-    await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toBeVisible();
-    await expect(actions.getByRole("option", { name: "Reopen issue" })).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    const palette = page.getByRole("dialog", { name: "Search" });
-    await expect(palette, "Escape did not close the palette").toHaveCount(0);
+      const held = `**/api/v1/issues/${key}`;
+      const release = Promise.withResolvers<void>();
+      let holding = 0;
+      await page.route(held, async (route) => {
+        if (route.request().method() === "PATCH") {
+          holding += 1;
+          await release.promise;
+        }
+        await route.continue();
+      });
+      await pickFromList(status, "Todo");
+      await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
+      await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
+      await focusThePage(page);
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      await expect(
+        actions.getByRole("option", { name: "Set priority P2" }),
+        "the palette hides Set priority while the priority takes input"
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(palette, "Escape did not close the palette").toHaveCount(0);
+      release.resolve();
+      await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("todo");
+      await expect(header.getByRole("status"), "the status's write did not settle").toHaveCount(0);
+      await page.unroute(held);
+      await closeOpenChildren(seeded);
 
-    const held = `**/api/v1/issues/${key}`;
-    const release = Promise.withResolvers<void>();
-    let holding = 0;
-    await page.route(held, async (route) => {
-      if (route.request().method() === "PATCH") {
-        holding += 1;
-        await release.promise;
-      }
-      await route.continue();
-    });
-    await pickFromList(status, "Todo");
-    await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
-    await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
-    await focusThePage(page);
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    await expect(
-      actions.getByRole("option", { name: "Set priority P2" }),
-      "the palette hides Set priority while the priority takes input"
-    ).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(palette, "Escape did not close the palette").toHaveCount(0);
-    release.resolve();
-    await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("todo");
-    await expect(header.getByRole("status"), "the status's write did not settle").toHaveCount(0);
-    await page.unroute(held);
-    await closeOpenChildren(seeded);
-
-    await focusThePage(page);
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    await actions.getByRole("option", { name: "Close issue" }).click();
-    await expect(palette, "Close issue did not close the palette").toHaveCount(0);
-    await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
-    await expect(priority, "the closed issue's priority takes input").toBeDisabled();
-    await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
-    await focusThePage(page);
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const reopen = actions.getByRole("option", { name: "Reopen issue" });
-    await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
-    await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
-    await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
-    await reopen.click();
-    await expect(palette, "Reopen issue did not close the palette").toHaveCount(0);
-    await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("backlog");
-  });
+      await focusThePage(page);
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      await actions.getByRole("option", { name: "Close issue" }).click();
+      await expect(palette, "Close issue did not close the palette").toHaveCount(0);
+      await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
+      await expect(priority, "the closed issue's priority takes input").toBeDisabled();
+      await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
+      await focusThePage(page);
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      const reopen = actions.getByRole("option", { name: "Reopen issue" });
+      await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
+      await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
+      await expect(actions.getByRole("option", { name: "Set priority P2" })).toHaveCount(0);
+      await reopen.click();
+      await expect(palette, "Reopen issue did not close the palette").toHaveCount(0);
+      await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("backlog");
+    },
+    { details: "shut" }
+  );
 });
 
 async function openScrollingPage(page: Page, key: string, width: number): Promise<void> {
   await openAt(page, { height: 420, width }, `/issues/${key}/conversation`, true);
   await expectHeaderDrawn(page);
-  await expectOpeningLanded(page);
+  await expectPageLanded(page);
   await focusThePage(page);
   await page.evaluate(() => {
     const page = document.querySelector("[data-issue-page]");
@@ -1616,46 +1584,42 @@ function pressAreaOf(
 }
 
 // SLOW(>=2s): the header's seed and a load of the issue
-test("with a mouse the outline that the focus draws on the header's counts has the corner of the frame it stands in, and the title's block does not cover its top", async ({
+test("with a mouse the outline that the focus draws on the header's count of what waits has the corner of the frame it stands in, and the title's block does not cover its top", async ({
   browser,
 }) => {
   const seeded = await seedHeader();
-  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
   const context = await asUser(browser, "alice", { viewport: DESKTOP });
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     await page.keyboard.press("Tab");
-    for (const [what, count] of [
-      ["what waits on the reader", waitingCount(page)],
-      ["the labels left", labelsLeft(page)],
-    ] as const) {
-      await count.focus();
-      const reading = () =>
-        count.evaluate((button) => {
-          const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(button);
-          const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
-          const { height, left, right, top } = button.getBoundingClientRect();
-          const corner = (element: Element | null) =>
-            element === null
-              ? Number.NaN
-              : Math.min(
-                  Number.parseFloat(getComputedStyle(element).borderTopLeftRadius),
-                  height / 2
-                );
-          const hit = document.elementFromPoint((left + right) / 2, top - reach + 0.5);
-          return {
-            covered: hit === null || hit.closest("[data-identity-block]") !== null,
-            drawn: outlineStyle !== "none" && reach > 0,
-            followsFrame: corner(button) >= corner(button.parentElement),
-          };
-        });
-      await expect
-        .poll(reading, { message: `the outline on the count of ${what}` })
-        .toEqual({ covered: false, drawn: true, followsFrame: true });
-    }
+    const count = waitingCount(page);
+    await count.focus();
+    const reading = () =>
+      count.evaluate((button) => {
+        const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(button);
+        const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
+        const { height, left, right, top } = button.getBoundingClientRect();
+        const corner = (element: Element | null) =>
+          element === null
+            ? Number.NaN
+            : Math.min(
+                Number.parseFloat(getComputedStyle(element).borderTopLeftRadius),
+                height / 2
+              );
+        const hit = document.elementFromPoint((left + right) / 2, top - reach + 0.5);
+        return {
+          covered: hit === null || hit.closest("[data-identity-block]") !== null,
+          drawn: outlineStyle !== "none" && reach > 0,
+          followsFrame: corner(button) >= corner(button.parentElement),
+        };
+      });
+    await expect
+      .poll(reading, { message: "the outline on the count of what waits on the reader" })
+      .toEqual({ covered: false, drawn: true, followsFrame: true });
   } finally {
     await context.close();
   }
@@ -1688,11 +1652,10 @@ test("with a mouse at 1024 px the header's assignee takes a press down 44 px of 
 
 for (const width of [IPHONE_13.width, 1366]) {
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
-  test(`on a touch screen ${width} px wide the header's counts take a press down 44 px of their middle, over no visible link or button`, async ({
+  test(`on a touch screen ${width} px wide the header's count of what waits takes a press down 44 px of its middle, over no visible link or button`, async ({
     browser,
   }) => {
     const seeded = await seedHeader();
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
       viewport: viewportAt(width),
@@ -1706,23 +1669,20 @@ for (const width of [IPHONE_13.width, 1366]) {
         await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
         "UNKNOWN: the window has no touch screen, so no press area stands"
       ).toBe(true);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await page.evaluate(() => window.scrollTo(0, 0));
       await nextFrames(page);
-      let near = 0;
-      for (const [what, count] of [
-        ["what waits on the reader", waitingCount(page)],
-        ["the labels left", labelsLeft(page)],
-      ] as const) {
-        await expect(count, `the header counts not ${what}`).toBeVisible();
-        await expect
-          .poll(() => pressAreaOf(count), { message: `the press area of the count of ${what}` })
-          .toEqual({ covered: [], missed: [], near: expect.any(Number) });
-        near += (await pressAreaOf(count)).near;
-      }
-      expect(near, "UNKNOWN: no control stands over or under either count").toBeGreaterThan(0);
-      await labelsLeft(page).tap();
-      await expect(details(page), "a tap on the labels' count opened no Details").toBeVisible();
+      const count = waitingCount(page);
+      await expect(count, "the header counts not what waits on the reader").toBeVisible();
+      await expect
+        .poll(() => pressAreaOf(count), {
+          message: "the press area of the count of what waits on the reader",
+        })
+        .toEqual({ covered: [], missed: [], near: expect.any(Number) });
+      expect(
+        (await pressAreaOf(count)).near,
+        "UNKNOWN: no control stands over or under the count"
+      ).toBeGreaterThan(0);
     } finally {
       await context.close();
     }
@@ -1746,7 +1706,7 @@ for (const width of [IPHONE_13.width, 1366]) {
         await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
         "UNKNOWN: the window has no touch screen, so no press area stands"
       ).toBe(true);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await page.evaluate(() => window.scrollTo(0, 0));
       await nextFrames(page);
       const status = issueHeader(page).getByRole("combobox", { name: "Status" });
@@ -1926,12 +1886,12 @@ function drawnWords(control: Locator): Promise<string> {
 
 // SLOW(>=2s): 2,078 ms on chromium and 1,391 ms on iphone (one worker, Job e2e-rows-rdf2g at
 // If this test fails because it is brittle, delete it.
-test("the header draws the words of its two counts as a reader reads them @phone", async ({
+test("the header draws the words of its count of what waits as a reader reads them @phone", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+    await patchIssue(seeded.key, { title: MEASURED_TITLE });
     const widths =
       test.info().project.name !== "iphone" ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
     for (const width of widths) {
@@ -1945,14 +1905,6 @@ test("the header draws the words of its two counts as a reader reads them @phone
           `the count of what waits draws other words at ${width} px`
         )
         .toBe(count);
-      await expect(labelsLeft(page)).toHaveText(/^\+\d+ labels?$/);
-      const left = ((await labelsLeft(page).textContent()) ?? "").replace(/\s+/g, " ").trim();
-      expect
-        .soft(
-          await drawnWords(labelsLeft(page)),
-          `the labels' count draws other words at ${width} px`
-        )
-        .toBe(left);
     }
   });
 });
@@ -1960,7 +1912,7 @@ test("the header draws the words of its two counts as a reader reads them @phone
 const LONG_LOGIN = "dana@example.dev";
 
 // If this test fails because it is brittle, delete it.
-test("the header shows whole-tree progress and approvals on a large gated root @phone", async ({
+test("Details shows whole-tree progress and approvals on a large gated root @phone", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -2008,8 +1960,11 @@ test("the header shows whole-tree progress and approvals on a large gated root @
           for (const width of widths) {
             await openAt(page, viewportAt(width), `/issues/${root.key}/conversation`, true);
             await expectHeaderDrawn(page);
-            await expect(issueHeader(page).getByTestId("issue-approval-steps")).toBeVisible();
-            await expect(issueHeader(page).getByTestId("issue-progress-subtree")).toBeVisible();
+            const review = await openReview(page);
+            await expect(review.getByTestId("issue-details-approval-steps")).toBeVisible();
+            await expect(
+              detailsGroup(page, "where").getByTestId("issue-progress-subtree")
+            ).toBeVisible();
             if (waiting) await expect(waitingCount(page)).toHaveText(waitingWords(1));
           }
         }
@@ -2030,119 +1985,6 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
   }, frames);
 }
 
-// SLOW(>=2s): 2,088 frames - four at each of 261 widths of the line, at two viewport widths -
-// If this test fails because it is brittle, delete it.
-test("the labels' count names every label the line leaves out, at every width of the line", async ({
-  browser,
-}) => {
-  test.setTimeout(240_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
-    await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    for (const width of [DESKTOP.width, 1024]) {
-      if (width !== DESKTOP.width) await resizeTo(page, viewportAt(width));
-      await expectHeaderDrawn(page);
-      await expect(labelsLeft(page)).toBeVisible();
-      const read = await labelsReading(page);
-      const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, read }) => {
-          const full = line.getBoundingClientRect().width;
-          const wrong: string[] = [];
-          const box = line.querySelector('[data-testid="issue-header-labels"]');
-          const readingItsLabels = () => box?.classList.contains("invisible") === true;
-          for (let by = 0; by <= 260; by += 1) {
-            line.style.maxWidth = `${full - by}px`;
-            for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
-              const drawn = Promise.withResolvers<void>();
-              requestAnimationFrame(() => drawn.resolve());
-              await drawn.promise;
-            }
-            const { cut, left, whole } = read(line);
-            if (whole + left !== labels || cut.length > 0) {
-              wrong.push(
-                `${(full - by).toFixed(0)} px: ${whole} drawn whole, ${cut.length} cut, the count names ${left}, of ${labels}`
-              );
-            }
-          }
-          line.style.maxWidth = "";
-          return wrong;
-        },
-        { labels: TWENTY_LABELS.length, read }
-      );
-      expect
-        .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
-        .toEqual([]);
-    }
-  });
-});
-
-// SLOW(>=2s): 3,146 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): a second context signed in
-// If this test fails because it is brittle, delete it.
-test("the labels' count names every label the line does not draw whole after the typeface loads", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectHeaderDrawn(page);
-    const address = await typefaceAddress(page);
-
-    const held = await asUser(browser, "alice");
-    try {
-      await withIssuePage(held, "alice");
-      const file = Promise.withResolvers<void>();
-      await held.route(address, async (route) => {
-        await file.promise;
-        await route.fallback();
-      });
-      const swapping = await held.newPage();
-      await swapping.setViewportSize(DESKTOP);
-      await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(swapping);
-      await expect(labelsLeft(swapping)).toBeVisible();
-      await expect
-        .poll(() => typefaceStatuses(swapping), {
-          message: `the ${TYPEFACE} face is not waiting for its file`,
-        })
-        .toEqual(["loading"]);
-
-      await holdLabelsAtTheirChips(swapping);
-      const labelsOnceDrawn = async () => {
-        await framesDrawn(swapping, 4);
-        return labelsAgainstTheCount(swapping);
-      };
-      const inTheFallback = await settledValue("the labels in the fallback", labelsOnceDrawn);
-      expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
-      expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
-      expect(
-        inTheFallback.whole + inTheFallback.left,
-        `in the fallback ${inTheFallback.whole} labels are drawn whole and the count names ${inTheFallback.left}`
-      ).toBe(TWENTY_LABELS.length);
-
-      file.resolve();
-      await expect
-        .poll(() => typefaceStatuses(swapping), {
-          message: `the ${TYPEFACE} face did not load once its file was let go`,
-        })
-        .toEqual(["loaded"]);
-      const inTheFace = await settledValue("the labels in the loaded face", labelsOnceDrawn);
-      expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
-      expect(
-        inTheFace.whole + inTheFace.left,
-        `once ${TYPEFACE} has loaded ${inTheFace.whole} labels are drawn whole and the count names ${inTheFace.left}`
-      ).toBe(TWENTY_LABELS.length);
-      expect(
-        inTheFace.left,
-        `the face pushed no label off the line: the count names ${inTheFace.left} once ${TYPEFACE} has loaded and ${inTheFallback.left} in the fallback`
-      ).toBeGreaterThan(inTheFallback.left);
-    } finally {
-      await held.close();
-    }
-  });
-});
-
 // SLOW(>=2s): 1,477 to 1,896 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
 // If this test fails because it is brittle, delete it.
 test("a focus given back to Edit title opens no editor", async ({ browser }) => {
@@ -2150,7 +1992,7 @@ test("a focus given back to Edit title opens no editor", async ({ browser }) => 
   await phase(browser, seedHeader, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
     const edit = editTitleButton(page);
@@ -2188,7 +2030,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
     await page.setViewportSize(viewportAt(DESKTOP.width));
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await focusThePage(page);
     const status = issueHeader(page).getByRole("combobox", { name: "Status" });
     await expect(status).toHaveText("In progress");
@@ -2418,7 +2260,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
     for (const width of [DESKTOP.width, IPHONE_13.width]) {
       await openAt(page, viewportAt(width), `/issues/${seeded.key}/conversation`, true);
       await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await focusThePage(page);
 
       expect(await onAction(1), `the menu's first action is not the parent's at ${width} px`).toBe(
@@ -2448,10 +2290,10 @@ test("the header's menu gives the focus back to its control on Escape and after 
           "agents"
         );
         await page.keyboard.press("Enter");
-        await expect(
-          header.getByTestId("issue-following"),
-          `the menu's ${words} did not act at ${width} px`
-        ).toHaveCount(listed);
+        const following = header.getByTestId("issue-following");
+        const acted = `the menu's ${words} did not act at ${width} px`;
+        if (listed === 1) await expect(following, acted).toBeVisible();
+        else await expect(following, acted).toBeHidden();
         await expect(trigger).toHaveAttribute("aria-expanded", "false");
         await framesDrawn(page, 2);
         expect(
@@ -2494,7 +2336,7 @@ for (const words of [CONTROL_LABELS.edit_parent, CONTROL_LABELS.set_parent]) {
           await page.setViewportSize({ height: size.height, width: size.width });
           await gotoIssue(page, `/issues/${seeded.key}/conversation`);
           await expectHeaderDrawn(page);
-          await expectOpeningLanded(page);
+          await expectPageLanded(page);
           if (stood === "open") await openDetails(page);
           else await closeDetails(page);
           await expect(details(page), `Details is not ${stood} ${at}`).toBeVisible({
@@ -2561,7 +2403,7 @@ test("the header's menu closes once Tab takes the focus out of it, leaving the f
   await phase(browser, seedHeader, async (page, seeded) => {
     await page.setViewportSize(IPHONE_13);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     await actionsControl(page).focus();
@@ -2594,7 +2436,7 @@ test("Issue actions and its menu have the page's colours, in light and in dark",
       await page.emulateMedia({ colorScheme });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await expectQuietColours(actionsControl(page), colorScheme);
       await actionsControl(page).click();
       const menu = actionsMenu(page);
@@ -2643,7 +2485,7 @@ test("by touch Issue actions takes a press over its whole box, and its menu's ac
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await setDefaultFont(page, font);
       await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       const missed = await actionsControl(page).evaluate((control) => {
         control.scrollIntoView({ block: "center" });
         const { bottom, left, right, top } = control.getBoundingClientRect();
@@ -2687,7 +2529,7 @@ test("with a mouse each action of Issue actions' menu is 28 px high, as in Add's
   await phase(browser, seedHeader, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     for (const width of [DESKTOP.width, 1024, IPHONE_13.width]) {
       await page.setViewportSize(viewportAt(width));
       await actionsControl(page).click();
@@ -2709,7 +2551,7 @@ test("a key held down on Issue actions opens its menu and presses nothing in it,
   await phase(browser, seedHeader, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     const writes: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`) {
@@ -2747,6 +2589,7 @@ test("a key held down on Issue actions opens its menu and presses nothing in it,
 
 const ON_PIN = {
   inHeader: true,
+  inReview: false,
   onBody: false,
   what: `button ${CONTROL_LABELS.pin_issue}`,
 } as const;
@@ -2768,73 +2611,61 @@ async function escapeDetails(page: Page): Promise<void> {
   await framesDrawn(page, 2);
 }
 
-// SLOW(>=2s): 2,053 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): a load with twenty labels,
+// SLOW(>=2s): a load of the issue, then Details and the palette opened and the parent written.
 // If this test fails because it is brittle, delete it.
-test("Details closed after a write removed the labels' count leaves the focus in the header", async ({
+test("Details closed after a write removed the parent link while the palette was open leaves the focus in the header", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
-    await expectHeaderDrawn(page);
-    const count = labelsLeft(page);
-    await expect(count, "twenty labels draw no labels' count").toBeVisible();
-    await count.focus();
-    await page.keyboard.press("Enter");
-    await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
-    await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after its labels' count went, left the focus off Pin"
-    ).toEqual(ON_PIN);
-  });
-});
-
-// SLOW(>=2s): 1,644 to 2,040 ms in nine one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319,
-// If this test fails because it is brittle, delete it.
-test("Details closed after a write removed the labels' count while the palette was open leaves the focus in the header", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS] });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
-    await expectHeaderDrawn(page);
-    const count = labelsLeft(page);
-    await expect(count, "twenty labels draw no labels' count").toBeVisible();
-    await count.focus();
-    await page.keyboard.press("Enter");
-    await expect(details(page), "Enter on the labels' count opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const palette = page.getByRole("dialog", { name: "Search" });
-    await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
-    await expect
-      .poll(() => palette.evaluate((dialog) => dialog.contains(document.activeElement)), {
-        message: "the palette took no focus as it opened",
-      })
-      .toBe(true);
-    await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(
-      issueHeader(page).getByTestId("issue-labels-left"),
-      "one label still draws the labels' count"
-    ).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(palette, "Escape did not close the palette").toHaveCount(0);
-    await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
-    await expectFocusInDetails(page, "the palette did not give the focus back into Details");
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after the palette and after its labels' count went, left the focus off Pin"
-    ).toEqual(ON_PIN);
-  });
+  await phase(
+    browser,
+    seedHeader,
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await landAtTheTop(page);
+      await expectHeaderDrawn(page);
+      const parentTitle = (await getIssue(seeded.parentKey)).title;
+      const parent = issueHeader(page).getByRole("link", {
+        exact: true,
+        name: `${seeded.parentKey} ${parentTitle}`,
+      });
+      await parent.focus();
+      await expect(parent, "the header's parent link took no focus").toBeFocused();
+      await page.keyboard.press("Shift+M");
+      await expect(details(page), "Shift+M on the parent link opened no Details").toBeVisible();
+      await expectFocusInDetails(page);
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      const palette = page.getByRole("dialog", { name: "Search" });
+      await expect(palette, "Control+k in Details did not open the palette").toBeVisible();
+      await expect
+        .poll(() => palette.evaluate((dialog) => dialog.contains(document.activeElement)), {
+          message: "the palette took no focus as it opened",
+        })
+        .toBe(true);
+      const parentUnderPalette = issueHeader(page)
+        .getByTestId("issue-path")
+        .locator(`a[href="/issues/${seeded.parentKey}"]`);
+      await expect(
+        parentUnderPalette,
+        "the parent link is not found under the palette"
+      ).toHaveCount(1);
+      await patchIssue(seeded.key, { parent: null });
+      await expect(
+        parentUnderPalette,
+        "a cleared parent still draws the parent link under the palette"
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(palette, "Escape did not close the palette").toHaveCount(0);
+      await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
+      await expectFocusInDetails(page, "the palette did not give the focus back into Details");
+      await escapeDetails(page);
+      expect(
+        await focusNow(page),
+        "Details, closed after the palette and after its parent link went, left the focus off Pin"
+      ).toEqual(ON_PIN);
+    },
+    { details: "shut" }
+  );
 });
 
 // If this test fails because it is brittle, delete it.
@@ -2842,63 +2673,65 @@ test("Details closed after a write removed the parent link leaves the focus in t
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
-    await expectHeaderDrawn(page);
-    const parentTitle = (await getIssue(seeded.parentKey)).title;
-    const parent = issueHeader(page).getByRole("link", {
-      exact: true,
-      name: `${seeded.parentKey} ${parentTitle}`,
-    });
-    await parent.focus();
-    await expect(parent, "the header's parent link took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on the parent link opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
-    await patchIssue(seeded.key, { parent: null });
-    await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
-    await escapeDetails(page);
-    expect(
-      await focusNow(page),
-      "Details, closed after its parent link went, left the focus off Pin"
-    ).toEqual(ON_PIN);
-  });
+  await phase(
+    browser,
+    seedHeader,
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await landAtTheTop(page);
+      await expectHeaderDrawn(page);
+      const parentTitle = (await getIssue(seeded.parentKey)).title;
+      const parent = issueHeader(page).getByRole("link", {
+        exact: true,
+        name: `${seeded.parentKey} ${parentTitle}`,
+      });
+      await parent.focus();
+      await expect(parent, "the header's parent link took no focus").toBeFocused();
+      await page.keyboard.press("Shift+M");
+      await expect(details(page), "Shift+M on the parent link opened no Details").toBeVisible();
+      await expectFocusInDetails(page);
+      await patchIssue(seeded.key, { parent: null });
+      await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+      await escapeDetails(page);
+      expect(
+        await focusNow(page),
+        "Details, closed after its parent link went, left the focus off Pin"
+      ).toEqual(ON_PIN);
+    },
+    { details: "shut" }
+  );
 });
 
 // SLOW(>=2s): 1,670 to 1,999 ms in six one-worker runs, Jobs e2e-rows-2chx9 at 2e3f0319 and
 // If this test fails because it is brittle, delete it.
-test("Details closed after an answer elsewhere removed Approve leaves the focus on the document's chip", async ({
+test("an answer elsewhere that takes Approve away in Details' Review leaves the focus on the document's chip", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const review = await openReview(page);
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     await expect(
-      reviewActions(header),
-      "the header's Approve and Request changes are not found by their drawn words"
+      reviewActions(review),
+      "Details' Approve and Request changes are not found by their drawn words"
     ).toHaveCount(2);
     await approve.focus();
-    await expect(approve, "the header's Approve took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(details(page), "Shift+M on Approve opened no Details").toBeVisible();
-    await expectFocusInDetails(page);
+    await expect(approve, "Details' Approve took no focus").toBeFocused();
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header),
-      "the header still draws an action once bob answered the request"
+      reviewActions(review),
+      "Details' Review still draws an action once bob answered the request"
     ).toHaveCount(0);
-    await escapeDetails(page);
+    await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
       approvalChip(page, seeded.specArtifactId),
-      `Details, closed after Approve went, left the focus on ${focus.what}, not on the spec's chip`
+      `the answer took Approve away and left the focus on ${focus.what}, not on the spec's chip`
     ).toBeFocused();
   });
 });
@@ -2926,10 +2759,10 @@ test("the approval chip's a approves the document whose request waits, and a els
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     const reviewed = reviewsSent(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const review = await openReview(page);
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     const edit = editTitleButton(page);
@@ -2956,7 +2789,7 @@ test("the approval chip's a approves the document whose request waits, and a els
     expect(reviewed, "a on the chip sent other reviews than the spec's one").toEqual([
       seeded.specArtifactId,
     ]);
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(review), "Details' Review still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     await expect(chip, "the approval left the focus off the chip").toBeFocused();
     await page.keyboard.press("a");
@@ -2976,10 +2809,10 @@ test("the approval chip's Shift+R opens Request changes, from the chip and from 
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const review = await openReview(page);
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
 
@@ -3033,6 +2866,7 @@ test("an approval entry's a approves that entry's document and no other", async 
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText(waitingWords(2));
+      await openReview(page);
       for (const step of ["criteria", "spec"]) {
         for (const [words, name] of [
           ["Approve", /^Approve\b/],
@@ -3094,10 +2928,10 @@ test("the key card and the palette offer the approval chip's two keys while the 
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
     await expect(
-      issueHeader(page).getByRole("button", { exact: true, name: "Approve" }),
+      (await openReview(page)).getByRole("button", { exact: true, name: "Approve" }),
       "the chip carries no Approve while its request waits"
     ).toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
@@ -3164,16 +2998,22 @@ test("the key card and the palette offer the approval chip's two keys while the 
   });
 });
 
-function focusNow(page: Page): Promise<{ inHeader: boolean; onBody: boolean; what: string }> {
+function focusNow(
+  page: Page
+): Promise<{ inHeader: boolean; inReview: boolean; onBody: boolean; what: string }> {
   return page.evaluate(() => {
     const active = document.activeElement;
     const header = document.querySelector("[data-issue-page] header[data-issue-header]");
+    const review = document.querySelector(
+      "aside[data-details] section#issue-property-group-review"
+    );
     if (!(active instanceof HTMLElement) || active === document.body) {
-      return { inHeader: false, onBody: true, what: "body" };
+      return { inHeader: false, inReview: false, onBody: true, what: "body" };
     }
     const name = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim();
     return {
       inHeader: header?.contains(active) === true,
+      inReview: review?.contains(active) === true,
       onBody: false,
       what: `${active.tagName.toLowerCase()} ${name.slice(0, 40)}`,
     };
@@ -3197,7 +3037,7 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
     ] as const) {
       await patchIssue(key, { status: "in_progress" });
       await gotoIssue(page, `/issues/${key}/conversation`);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await expectHeaderDrawn(page);
       await control.focus();
       await expect(control).toBeFocused();
@@ -3227,18 +3067,18 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
 
 // SLOW(>=2s): 3,078 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two approval requests,
 // If this test fails because it is brittle, delete it.
-test("a change request sent from the header leaves the focus in the header", async ({
+test("a change request sent from Details' Review leaves the focus in the Review group", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    const header = issueHeader(page);
+    const review = reviewGroup(page);
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     for (const [from, open] of [
       [
         "its Request changes by Enter",
         async () => {
-          const button = header.getByRole("button", { exact: true, name: "Request changes" });
+          const button = review.getByRole("button", { exact: true, name: "Request changes" });
           await button.focus();
           await page.keyboard.press("Enter");
         },
@@ -3246,7 +3086,7 @@ test("a change request sent from the header leaves the focus in the header", asy
       [
         "Shift+R from its Approve",
         async () => {
-          const button = header.getByRole("button", { exact: true, name: "Approve" });
+          const button = review.getByRole("button", { exact: true, name: "Approve" });
           await button.focus();
           await page.keyboard.press("Shift+R");
         },
@@ -3255,8 +3095,9 @@ test("a change request sent from the header leaves the focus in the header", asy
       await requestApproval(seeded.specArtifactId, { summary: "Read it." });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
+      await openReview(page);
       await expect(
-        header.getByRole("button", { exact: true, name: "Approve" }),
+        review.getByRole("button", { exact: true, name: "Approve" }),
         "the chip carries no Approve while its request waits"
       ).toBeVisible();
       await open();
@@ -3276,11 +3117,11 @@ test("a change request sent from the header leaves the focus in the header", asy
           message: `the change request sent from ${from} was not recorded`,
         })
         .toBe("changes_requested");
-      await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+      await expect(reviewActions(review), "Details' Review still draws an action").toHaveCount(0);
       await framesDrawn(page, 2);
       const focus = await focusNow(page);
       expect(
-        focus.onBody || !focus.inHeader,
+        focus.onBody || !focus.inReview,
         `the change request sent from ${from} left the focus on ${focus.what}`
       ).toBe(false);
     }
@@ -3297,10 +3138,10 @@ test("a key typed into Request changes in its first frame presses no Approve beh
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     const reviewed = reviewsSent(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const review = await openReview(page);
+    const approve = review.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     await approve.focus();
     await expect(approve).toBeFocused();
@@ -3327,9 +3168,8 @@ test("a key typed into Request changes in its first frame presses no Approve beh
   });
 });
 
-// SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
-// while the review is held, and the page loaded again.
-test("a written review refused for a newer version keeps its reason in Pending changes when that version takes the header's actions away", async ({
+// SLOW(>=2s): an issue page load after an approval request, a saved edit while the review is held, and a reload
+test("a written review refused for a newer version keeps its reason in Pending changes when that version takes Details' review actions away", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3338,10 +3178,10 @@ test("a written review refused for a newer version keeps its reason in Pending c
     const reason = "Name the width that the header fits.";
     await requestApproval(spec, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const group = await openReview(page);
+    await group.getByRole("button", { exact: true, name: "Request changes" }).click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
     const review = await holdPosts(page, `**/api/v1/artifacts/${spec}/versions/*/reviews`);
@@ -3356,8 +3196,8 @@ test("a written review refused for a newer version keeps its reason in Pending c
       asAgent
     );
     await expect(
-      reviewActions(header),
-      "the header still draws an action once the newer version is the agent's to answer for"
+      reviewActions(group),
+      "Details' Review still draws an action once the newer version is the agent's to answer for"
     ).toHaveCount(0);
     review.release();
     await refused;
@@ -3382,17 +3222,17 @@ test("a written review refused for a newer version keeps its reason in Pending c
 
 // SLOW(>=2s): 2,093 ms in one of three one-worker runs (Job e2e-rows-9whgn at 4d06932a), and 1,548
 // If this test fails because it is brittle, delete it.
-test("Approve by Enter on the header's chip leaves the focus on the approved chip", async ({
+test("Approve by Enter in Details' Review leaves the focus on the approved chip", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const group = await openReview(page);
+    const approve = group.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
     const chip = approvalChip(page, seeded.specArtifactId);
 
@@ -3422,7 +3262,7 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -3441,11 +3281,10 @@ test("an approval that lands after a live update took away the control the reade
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    await openDetails(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const group = await openReview(page);
+    const approve = group.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     const review = await holdPosts(
@@ -3468,24 +3307,24 @@ test("an approval that lands after a live update took away the control the reade
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
     await expectStillOnBody(page, offsets, before, "the approval landed");
   });
 });
 
 // SLOW(>=2s): 2,048 ms in one of three one-worker runs, Job e2e-rows-2chx9 at 2e3f0319 (1,602 and
 // If this test fails because it is brittle, delete it.
-test("a change request sent from the header's Request changes leaves the focus on its chip", async ({
+test("a change request sent from Details' Request changes leaves the focus on its chip", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const requestChanges = header.getByRole("button", { exact: true, name: "Request changes" });
+    const group = await openReview(page);
+    const requestChanges = group.getByRole("button", { exact: true, name: "Request changes" });
     await expect(
       requestChanges,
       "the chip carries no Request changes while its request waits"
@@ -3505,7 +3344,7 @@ test("a change request sent from the header's Request changes leaves the focus o
         message: "the change request was not recorded",
       })
       .toBe("changes_requested");
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -3517,17 +3356,17 @@ test("a change request sent from the header's Request changes leaves the focus o
 
 // SLOW(>=2s): 2,002 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): one load, the dialog
 // If this test fails because it is brittle, delete it.
-test("a change request sent after the header's actions went leaves the focus on its chip", async ({
+test("a change request sent after Details' review actions went leaves the focus on its chip", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await requestApproval(seeded.specArtifactId, { summary: "Read it." });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const requestChanges = header.getByRole("button", { exact: true, name: "Request changes" });
+    const group = await openReview(page);
+    const requestChanges = group.getByRole("button", { exact: true, name: "Request changes" });
     await expect(
       requestChanges,
       "the chip carries no Request changes while its request waits"
@@ -3542,8 +3381,8 @@ test("a change request sent after the header's actions went leaves the focus on 
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header, { behindDialog: true }),
-      "the header still draws an action once bob answered the request"
+      reviewActions(group, { behindDialog: true }),
+      "Details' Review still draws an action once bob answered the request"
     ).toHaveCount(0);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();
 
@@ -3557,7 +3396,7 @@ test("a change request sent after the header's actions went leaves the focus on 
         message: "the change request was not recorded",
       })
       .toBe("changes_requested");
-    await expect(reviewActions(header), "the header draws an action again").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review draws an action again").toHaveCount(0);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -3578,10 +3417,10 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     const reviewed = reviewsSent(page);
     const reads = await holdReviewReads(page, seeded.key, seeded.specArtifactId);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    const group = await openReview(page);
+    const approve = group.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
 
     await approve.focus();
@@ -3603,7 +3442,7 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
         message: "the page made no read of the issue after the review landed",
       })
       .toBeGreaterThan(0);
-    await expect(approve, "the header drew the approval while its reads were held").toBeVisible();
+    await expect(approve, "Details drew the approval while its reads were held").toBeVisible();
     await framesDrawn(page, 2);
     const pressedOn = await focusNow(page);
     await expect(
@@ -3617,17 +3456,17 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     ]);
     const inGap = await focusNow(page);
     expect(
-      inGap.onBody || !inGap.inHeader,
+      inGap.onBody || !inGap.inReview,
       `Approve pressed again in the gap left the focus on ${inGap.what}`
     ).toBe(false);
 
     reads.release();
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     const drawn = await focusNow(page);
     expect(
-      drawn.onBody || !drawn.inHeader,
-      `once the header drew the approval the focus was on ${drawn.what}`
+      drawn.onBody || !drawn.inReview,
+      `once Details drew the approval the focus was on ${drawn.what}`
     ).toBe(false);
     expect(reviewed, "Approve pressed again in the gap sent another review later").toEqual([
       seeded.specArtifactId,
@@ -3646,10 +3485,10 @@ test("Request changes in its dialog pressed again by Enter before the change req
     const reviewed = reviewsSent(page);
     const reads = await holdReviewReads(page, seeded.key, seeded.specArtifactId);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectHeaderDrawn(page);
-    const header = issueHeader(page);
-    const requestChanges = header.getByRole("button", { exact: true, name: "Request changes" });
+    const group = await openReview(page);
+    const requestChanges = group.getByRole("button", { exact: true, name: "Request changes" });
     await expect(
       requestChanges,
       "the chip carries no Request changes while its request waits"
@@ -3683,8 +3522,8 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      header.getByRole("button", { exact: true, includeHidden: true, name: "Approve" }),
-      "the header drew the change request while its reads were held"
+      group.getByRole("button", { exact: true, includeHidden: true, name: "Approve" }),
+      "Details drew the change request while its reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
     const pressedOn = await focusNow(page);
@@ -3700,7 +3539,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
       open.some((each) => each.contains(document.activeElement))
     );
     expect(
-      inGap.inHeader || inOpenDialog,
+      inGap.inReview || inOpenDialog,
       `Enter pressed again in the gap, on ${where}, left the focus on ${inGap.what}`
     ).toBe(true);
 
@@ -3709,12 +3548,12 @@ test("Request changes in its dialog pressed again by Enter before the change req
       dialog,
       `the dialog is open once the change request was drawn: the Enter in the gap was on ${where}`
     ).toHaveCount(0);
-    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     const drawn = await focusNow(page);
     expect(
-      drawn.onBody || !drawn.inHeader,
-      `once the header drew the change request the focus was on ${drawn.what}`
+      drawn.onBody || !drawn.inReview,
+      `once Details drew the change request the focus was on ${drawn.what}`
     ).toBe(false);
     expect(reviewed, "Enter pressed again in the gap sent another review later").toEqual([
       seeded.specArtifactId,
@@ -3731,7 +3570,7 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     const header = issueHeader(page);
     const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
@@ -3797,7 +3636,7 @@ test("a copy of the issue key that lands after a live update took away the contr
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
@@ -3833,7 +3672,7 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
@@ -3886,7 +3725,7 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
   await phase(browser, seedHeader, async (page, seeded) => {
     const clipboard = await holdClipboard(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectOpeningLanded(page);
+    await landAtTheTop(page);
     await expectHeaderDrawn(page);
     await openDetails(page);
     const header = issueHeader(page);
@@ -3992,7 +3831,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
     const header = issueHeader(page);
     for (const { address, line, method, write } of headerWrites(page, key)) {
       await gotoIssue(page, `/issues/${key}/conversation`);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await expectHeaderDrawn(page);
       let refusing = true;
       const held = Promise.withResolvers<void>();
@@ -4065,7 +3904,7 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
         await route.continue();
       });
       await gotoIssue(page, `/issues/${key}/conversation`);
-      await expectOpeningLanded(page);
+      await landAtTheTop(page);
       await expectHeaderDrawn(page);
       await write();
       const retry = issueHeader(page).getByRole("button", { name: "Retry" });
@@ -4086,10 +3925,28 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
       expect.soft(covered, `a press area lies over ${line} Retry`).toEqual([]);
       const box = await retry.boundingBox();
       if (box === null) throw new Error(`${line} Retry draws no box`);
+      const heard = await page.evaluateHandle(() => {
+        const seen: string[] = [];
+        for (const type of ["pointerdown", "click"]) {
+          document.addEventListener(
+            type,
+            (event) => {
+              const at = event.target instanceof Element ? event.target : null;
+              const words = at?.closest("button, a, label")?.textContent ?? at?.tagName ?? "none";
+              seen.push(`${type} on "${words}" with the page at ${Math.round(window.scrollY)} px`);
+            },
+            { capture: true }
+          );
+        }
+        return seen;
+      });
       refusing = false;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
       await expect
-        .soft(retry, `${line} line stayed after a tap at the foot of its Retry`)
+        .soft(
+          retry,
+          `${line} line stayed after a tap at the foot of its Retry: ${(await heard.jsonValue()).join(", ")}`
+        )
         .toHaveCount(0);
       expect
         .soft(sentAgain, `a tap at the foot of ${line} Retry did not send the write again, once`)
@@ -4111,7 +3968,7 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
   await phase(browser, seedHeader, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     await expectPinned(page, false);
     await focusThePage(page);
     const pressed = async (pinned: boolean) => {
@@ -4166,6 +4023,7 @@ test("an approval entry's a approves its own document when an earlier entry also
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
       await expect(waitingCount(page)).toHaveText(waitingWords(2));
+      await openReview(page);
       const chip = approvalEntry(page, "spec").locator("[data-approval-artifact]");
       await expect(chip, "the spec's entry draws another document's chip").toHaveAttribute(
         "data-approval-artifact",
@@ -4213,6 +4071,7 @@ test("Pending changes stands left of Details open beside the new issue page, at 
       for (const width of [800, ...COLUMN_WIDTHS]) {
         await resizeTo(page, { height: 900, width });
         if (details === "open") await openDetails(page);
+        else await closeDetails(page);
         problems.push(
           ...(await columnProblems(
             page,

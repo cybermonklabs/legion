@@ -1,22 +1,24 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index 9df3693..096afcc 100644
+index 3b5504be4e01..4ca3fe295644 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -35,7 +35,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -36,8 +36,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
+   { loaded: string; requests: readonly RouteCount[] }
  > = {
    notification: {
-     loaded: "[data-testid=issue-column]",
--    requests: PAGE_LOAD,
 +    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
+     loaded: "[data-issue-page] [aria-label='Requirements empty state']",
+-    requests: PAGE_LOAD,
 +    requests: [
++      { count: 3, route: "/api/v1/issues/:id/asks" },
 +      { count: 2, route: "/api/v1/issues/:id" },
-+      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++      ...PAGE_LOAD.filter(({ route }) => !/^\/api\/v1\/issues\/:id(?:\/asks)?$/.test(route)),
 +    ],
    },
    query: {
-     loaded: "[data-testid=issue-column]",
+     loaded: "[data-issue-page] [aria-label='Requirements empty state']",
 diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
-index 24d7966..c4c9ad1 100644
+index 24d79663da81..c4c9ad12a8c3 100644
 --- a/packages/dispatch/web/src/api/notify-scheduler.ts
 +++ b/packages/dispatch/web/src/api/notify-scheduler.ts
 @@ -1,5 +1,12 @@
@@ -47,32 +49,32 @@ index 24d7966..c4c9ad1 100644
    };
    return Object.assign(schedule, { queued: () => waiting.length });
  }
-diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index 88433ff..950a881 100644
---- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-+++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
+index 39468e16017a..47aa8e76cb09 100644
+--- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
++++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,7 +1,8 @@
 -import { useQuery } from "@tanstack/react-query";
--import { type ReactNode, useState } from "react";
+-import type { ReactNode } from "react";
 +import { useQuery, useQueryClient } from "@tanstack/react-query";
-+import { type ReactNode, useEffect, useState } from "react";
- import { Navigate, useLocation } from "react-router-dom";
++import { type ReactNode, useEffect } from "react";
+ import { createPortal } from "react-dom";
  
 +import { putOffNextRun } from "../../api/notify-scheduler";
  import { issueQuery } from "../../api/queries";
- import { useFailedRead } from "../../api/query-client";
+ import { useKeptElement } from "../../components/useKeptElement";
  import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-@@ -70,6 +71,36 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const read = issueQuery(route.key, true);
-   const issue = useQuery(read);
-   const failed = useFailedRead(read.queryKey);
+@@ -26,6 +27,36 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
+   // The panels see the issue's documents alone; Details lists its files too.
+   const whole = useQuery(issueQuery(route.key, true)).data;
+   const issue = head === undefined ? undefined : (whole ?? head.issue);
 +  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
 +  // query's data is set, whose observer's notification the notify scheduler queues, and the run
 +  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for
 +  // 300 ms nothing is in flight and nothing is owed, and only the scheduler's own queue of
 +  // notifications not yet told shows that read to come.
 +  const client = useQueryClient();
-+  const answered = issue.data !== undefined;
++  const answered = issue !== undefined;
 +  const trigger = useQuery({
 +    enabled: false,
 +    queryFn: () => true,
@@ -96,6 +98,6 @@ index 88433ff..950a881 100644
 +    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-read", route.key],
 +  });
-   const [body, setBody] = useState<HTMLDivElement | null>(null);
-   const contentsWidth = useContentsPaneWidth(body);
-   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   const [dock, holdDock] = useKeptElement();
+   useDrawerPage(issue, dock);
+   return (

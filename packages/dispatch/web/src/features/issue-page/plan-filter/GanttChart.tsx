@@ -18,11 +18,10 @@ import {
   pageTimelineLate,
 } from "../../../theme/classes";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../../theme/shell-classes";
-import { useReleaseFocus } from "../IssueTree";
-import { useRowOnScreen } from "../NodeRow";
 import { type OneLineBox, useOneLineBox } from "../one-line";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
+import { useReleaseFocus, useRowOnScreen } from "./chart-focus";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
 import type { GanttArrow, GanttBars, GanttLayout } from "./gantt-rows";
@@ -277,7 +276,7 @@ export function GanttChart({
     setFocused(undefined);
     onLeave?.();
   }, [onLeave]);
-  const blur = useReleaseFocus({ editing: false, onLeave: leave });
+  const blur = useReleaseFocus(leave);
   // The row the address names takes the focus by the caller's landing, once it is drawn.
   useEffect(() => {
     if (land === undefined) return;

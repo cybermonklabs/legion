@@ -1,6 +1,6 @@
 /** @stack real
  *  The server serves two tabs of one person, and the issue page choice that one tab stores
- *  remounts the other tab's issue page. */
+ *  changes the other tab's frame round the panels, which stay. */
 import { createComment, createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issuePage } from "./issue-page";
@@ -15,7 +15,7 @@ test("tester probe returning to today's issue page through another tab's stored 
   browser,
 }, testInfo) => {
   await createProject({ key: "RPLY", name: "Held reply focus" });
-  const issue = await createIssue({ project: "RPLY", title: "A reply whose composer remounts" });
+  const issue = await createIssue({ project: "RPLY", title: "A reply whose composer stays" });
   const parent = await createComment(issue.key, { body: "The parent of the kept reply." });
   const draft = "A refused reply that must not take focus on its own.";
   const context = await asUser(browser, "alice");
@@ -24,7 +24,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByTestId("issue-header")).toContainText("A reply whose composer remounts");
+    await expect(page.getByTestId("issue-header")).toContainText("A reply whose composer stays");
     await expect(issuePage(page)).toHaveCount(0);
     const composer = viewPanel(page, "Conversation").getByRole("form", {
       exact: true,
@@ -94,14 +94,15 @@ test("tester probe returning to today's issue page through another tab's stored 
       issuePage(page).getByRole("heading", {
         level: 1,
         exact: true,
-        name: "A reply whose composer remounts",
+        name: "A reply whose composer stays",
       })
     ).toBeVisible();
-    await expect(composer).toHaveCount(0);
+    await expect(composer, "the change of page took the composer away").toHaveCount(1);
+    await expect(field).toHaveValue(draft);
     await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
-    const reader = issuePage(page).locator("[data-filter-row]").getByRole("button", {
+    const reader = page.getByTestId("issue-identity").getByRole("button", {
       exact: true,
-      name: "Keys",
+      name: "Pin issue",
     });
     await expect(reader).toBeVisible();
     await reader.focus();
@@ -165,7 +166,7 @@ test("tester probe returning to today's issue page through another tab's stored 
       page,
       offsets,
       before,
-      "another tab's stored choice removed Keys and remounted the refused reply's composer"
+      "another tab's stored choice removed Pin beside the refused reply's composer"
     );
   } finally {
     await context.close();

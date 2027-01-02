@@ -25,6 +25,7 @@ import {
 } from "./list-types";
 import { type OwnSendHold, type SendHoldInput, useInboxOwnSend } from "./own-send-landing";
 import type { ReadingItem } from "./PhoneReadingView";
+import { useBoxAround, useHoldsBothPanes } from "./pane-room";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
@@ -401,12 +402,13 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   );
   const rowsById = rowsByIdGiven ?? candidatesById;
   const search = searchGiven ?? NO_SEARCH;
-  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(split);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
    *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
    *  (`useInboxHandOff`). */
   const regionRef = useRef<HTMLElement>(null);
+  const roomy = useHoldsBothPanes(useBoxAround(regionRef));
+  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(split, roomy);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);

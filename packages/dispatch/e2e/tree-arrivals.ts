@@ -17,10 +17,11 @@ export async function comment(
   under: string,
   body: string,
   agent: boolean,
-  login = "alice"
+  login = "alice",
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
 ): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
+    body: JSON.stringify(agent ? { actor, body, under } : { body, under }),
     headers: agent
       ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
       : { ...(await userHeaders(login)), "Content-Type": "application/json" },
@@ -47,10 +48,15 @@ async function ownedComment(
   return ((await response.json()) as { readonly id: string }).id;
 }
 
-export async function ask(key: string, under: string, question: string): Promise<string> {
+export async function ask(
+  key: string,
+  under: string,
+  question: string,
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
+): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
     body: JSON.stringify({
-      actor: SESSION,
+      actor,
       options: [{ label: "Yes" }, { label: "No" }],
       question,
       under,
@@ -149,6 +155,9 @@ async function arrivalsOn(page: Page, tree: FarTree, one: ArrivalCase): Promise<
   }
   const deep = page.locator(`[data-tree-row="comment/${tree.deep}"]`);
   await expect(deep).toBeAttached();
+  await expect(page.locator('[role="treeitem"]:focus'), `${project}: no first focus`).toHaveCount(
+    1
+  );
   await deep.evaluate((row) => row.scrollIntoView({ block: "center" }));
   await page.waitForTimeout(400);
   if (select) {

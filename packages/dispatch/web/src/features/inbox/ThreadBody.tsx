@@ -25,6 +25,7 @@ import {
   Suspense,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,7 +33,7 @@ import {
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
-import { agentCommentsQuery, issueQuery } from "../../api/queries";
+import { agentCommentsQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
@@ -44,6 +45,7 @@ import { usePaintMark } from "../../components/list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { placeInView } from "../../lib/readers-place";
@@ -147,6 +149,7 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
+import { TurnLanding } from "./turn-landing";
 import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
@@ -292,6 +295,7 @@ export function HeadedQuestion({
 const ThreadTurnView = memo(function ThreadTurnView({
   elementTiming,
   first,
+  landing = false,
   place = false,
   root,
   threadOn,
@@ -301,6 +305,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
 }: {
   elementTiming: string | undefined;
   first?: boolean;
+  landing?: boolean;
   place?: boolean;
   root: boolean;
   threadOn: OpenAskOwner | null;
@@ -308,6 +313,13 @@ const ThreadTurnView = memo(function ThreadTurnView({
   turnActions: TurnActions | undefined;
   unread: boolean;
 }): ReactNode {
+  const held = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = held.current;
+    if (!landing || element === null) return;
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({ block: "nearest" });
+  }, [landing]);
   const read = isRead(turn);
   const actions = read ? turnActions?.(turn) : undefined;
   const note = read ? turn.note : undefined;
@@ -363,6 +375,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
         data-inbox-thread-first-unread={first === true ? "" : undefined}
         data-inbox-thread-turn={turn.id}
         data-inbox-thread-unread={unread ? "" : undefined}
+        ref={held}
+        tabIndex={landing ? -1 : undefined}
       >
         <p
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
@@ -394,6 +408,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
+      ref={held}
+      tabIndex={landing ? -1 : undefined}
     >
       <p
         className={`mb-1 flex min-h-4 flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}
@@ -555,6 +571,7 @@ function ThreadTurns({
   const threadOn = thread.kind === "agent" ? null : threadOwner(thread);
   const framed = useContext(FramedThread);
   const columnThread = useContext(ColumnThread);
+  const landOn = useContext(TurnLanding);
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const mark = usePaintMark();
@@ -605,6 +622,7 @@ function ThreadTurns({
           <ThreadTurnView
             elementTiming={turn === root ? mark : undefined}
             first={turn.id === firstUnreadId}
+            landing={turn.id === landOn}
             place={held && turn === root}
             root={turn === root}
             threadOn={threadOn}
@@ -888,7 +906,7 @@ function CommentThreadBody({
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issue = useQuery({ ...usePageIssueQuery(issueKey), enabled: issueKey !== undefined });
   const commentsKey = commentQuery(thread.thread_id).queryKey;
   const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({

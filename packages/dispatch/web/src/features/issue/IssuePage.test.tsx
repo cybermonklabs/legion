@@ -7,6 +7,7 @@ import type {
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
+  IssueDecisions,
   IssueDetails,
   RequirementCoverage,
   Subscriber,
@@ -22,7 +23,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -60,7 +61,12 @@ import {
 } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
+import {
+  issueCoverageQuery,
+  issueQuery,
+  standingResultsQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
@@ -70,17 +76,8 @@ import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { DocumentRuntime } from "../doc/runtime";
-import {
-  artifact,
-  entryOf,
-  personDecision,
-} from "../issue-page/decisions-filter/decisions-fixtures";
-import {
-  COMMIT,
-  check,
-  result,
-  VERIFICATION_SLUG,
-} from "../issue-page/verification-filter/verification-fixtures";
+import { COMMIT, check, result, VERIFICATION_SLUG } from "../issue-page/check-fixtures";
+import { artifact, entryOf, personDecision } from "../issue-page/issue-read-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
@@ -88,6 +85,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { IssuePage } from "./IssuePage";
+import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -303,8 +301,10 @@ function BackButton() {
   );
 }
 
+type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
+
 function renderIssuePage(
-  path = "/issues/CORE-1",
+  path: InitialEntry = "/issues/CORE-1",
   navigateTo?: string,
   seedText?: string,
   queryClient = new QueryClient({
@@ -334,7 +334,7 @@ function renderIssuePage(
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
               <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
+                <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>
@@ -2117,7 +2117,7 @@ test("t c, t s, t k, t d, t p and t e open their tabs from another tab, each wit
         screen
           .getAllByRole("tab")
           .filter((tab) => tab.tabIndex === 0)
-          .map((tab) => tab.textContent),
+          .map((tab) => tab.textContent?.trim()),
         `the Tab stop after ${keys}`
       ).toEqual([name]);
     }
@@ -2542,6 +2542,38 @@ test("an unanchored comment link that asks for the tree lands on its thread in T
         view.unmount();
       }
     }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  {
+    named: "a plain link",
+    state: null,
+    to: `/issues/CORE-1/threads/${itemComment.id}?conversation=tree`,
+  },
+  {
+    named: "a move to its document",
+    state: { inDocument: true },
+    to: `/issues/CORE-1/spec?comment=${itemComment.id}`,
+  },
+])("$named at the address of a comment on a document's words opens $to", async ({ state, to }) => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
+  try {
+    renderIssuePage({
+      pathname: `/issues/CORE-1/comments/${itemComment.id}`,
+      search: "?conversation=tree",
+      state,
+    });
+    await waitFor(() => expect(screen.getByTestId("current-route").textContent).toBe(to));
   } finally {
     getComment.mockRestore();
     getInbox.mockRestore();
@@ -3011,6 +3043,36 @@ test("a refetch keeps the marks while it is out, and once it fails every mark go
   }
 });
 
+test("a coverage read that fails offers Retry, which asks once while it is out, keeps the focus, and takes the line away once the read answers", async () => {
+  const restore = stubIssuePage(issue);
+  const again = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(500, again.promise);
+  const view = renderIssuePage("/issues/CORE-1");
+  const user = userEvent.setup();
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+    const retry = within(panel).getByRole("button", { name: "Retry" });
+
+    await user.click(retry);
+    await waitFor(() => expect(reads()).toBe(2));
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    await user.click(retry);
+    expect(retry).toHaveFocus();
+    expect(reads()).toBe(2);
+
+    await act(async () => again.resolve(ANSWERED));
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+  } finally {
+    view.unmount();
+    again.resolve(500);
+    restore();
+  }
+});
+
 test("a coverage read that finds no requirement says so once under the spec", async () => {
   const restore = stubIssuePage(issue);
   answerCoverageReads(coverageAnswer([]));
@@ -3268,7 +3330,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
           <MarginProvider>
             <Link to="/issues/CORE-2">Go to CORE-2</Link>
             <Routes>
-              <Route path="/issues/:key/*" element={<IssuePage />} />
+              <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
             </Routes>
           </MarginProvider>
         </QueryClientProvider>
@@ -3462,6 +3524,40 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     restore();
   }
 });
+
+test.each(["issue", "state"] as const)(
+  "a later read of the %s that fails for a while keeps the page and says so in one line, and Retry takes the line away",
+  async (read) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = renderIssuePage("/issues/CORE-1/children", undefined, undefined, queryClient);
+    const line = "Could not refresh this issue. Showing what was last loaded.";
+    const name = read === "issue" ? "getIssue" : "getMyState";
+    const answers = api[name];
+    try {
+      await screen.findByRole("tabpanel", { name: "Children" });
+      expect(screen.queryByText(line)).not.toBeInTheDocument();
+
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      api[name] = async () => Promise.reject(down);
+      const failed = read === "issue" ? issueQuery("CORE-1") : userStateQuery();
+      await act(() => queryClient.refetchQueries({ queryKey: failed.queryKey }));
+      const alert = await screen.findByText(line);
+      expect(screen.getByRole("tabpanel", { name: "Children" })).toBeInTheDocument();
+
+      Object.assign(api, { [name]: answers });
+      await user.click(
+        within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", { name: "Retry" })
+      );
+      await waitFor(() => expect(screen.queryByText(line)).not.toBeInTheDocument());
+      expect(screen.getByRole("tabpanel", { name: "Children" })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
 
 test("an upload stopped while Dispatch refuses the reads that follow it keeps the page, the file, its summary and its key", async () => {
   jest.useFakeTimers();
@@ -5144,7 +5240,7 @@ function renderLandingHistory(entries: string[]) {
               <CurrentRoute />
               <GoBack />
               <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
+                <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>
@@ -5516,6 +5612,62 @@ test("an item's id as ?comment= or ?ask= on a tab lands where the item's own add
   } finally {
     getAsk.mockRestore();
     getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("an item's id as ?ask= under Decisions stays there when Decisions draws it, and goes to the document that draws it only once the decisions read says Decisions does not", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  answerTree([]);
+  const anchoredAsk: Ask = { ...openIssueAsk, anchor: itemComment.anchor, id: "ask-anchored" };
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...ASK_READ, ask: anchoredAsk });
+  const drawn = {
+    ...NO_DECISIONS,
+    entries: [
+      {
+        ...entryOf(personDecision(anchoredAsk.id)),
+        answer: null,
+        answer_state: "open" as const,
+        answered_at: null,
+        answered_by: null,
+        question: "Which index should the table carry?",
+      },
+    ],
+  };
+  const from = `/issues/CORE-1/decisions?conversation=tree&ask=${anchoredAsk.id}`;
+  try {
+    for (const [what, answer, lands] of [
+      ["a question Decisions draws", drawn, from],
+      [
+        "a question of the spec that Decisions does not draw",
+        NO_DECISIONS,
+        `/issues/CORE-1/spec?ask=${anchoredAsk.id}`,
+      ],
+    ] as const) {
+      const read = Promise.withResolvers<IssueDecisions>();
+      const decisions = spyOn(api, "getIssueDecisions").mockImplementation(() => read.promise);
+      getAsk.mockClear();
+      const view = renderIssuePage(from);
+      const route = () => screen.getByTestId("current-route").textContent;
+      try {
+        await waitFor(() => expect(getAsk).toHaveBeenCalledWith(anchoredAsk.id));
+        await waitFor(() => expect(decisions).toHaveBeenCalledWith("CORE-1"));
+        await act(async () => void (await getAsk.mock.results.at(-1)?.value));
+        await afterFrameAndTasks();
+        expect(route(), `${what} left Decisions before the decisions read answered`).toBe(from);
+        await act(async () => read.resolve(answer));
+        await waitFor(() => expect(route(), `${what} lands at its place`).toBe(lands));
+        await afterFrameAndTasks();
+        expect(route(), `${what} moved on from its place`).toBe(lands);
+      } finally {
+        view.unmount();
+        decisions.mockRestore();
+      }
+    }
+  } finally {
+    getAsk.mockRestore();
     getInbox.mockRestore();
     restore();
   }

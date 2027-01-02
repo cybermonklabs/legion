@@ -8,19 +8,15 @@ import { composerNameOf } from "./composer-names";
 import { useHeldSends } from "./held-sends";
 import { useUnsentDrafts } from "./unsent-drafts";
 
-export interface IssueDocumentQuote {
+interface IssueDocumentQuote {
   readonly active: boolean;
   readonly end: () => void;
   readonly key: MutationKey;
 }
 
-export function useIssueDocumentQuote(
-  issueKey: string,
-  outline: boolean,
-  open?: () => boolean
-): IssueDocumentQuote {
-  const sendKey = useMemo(() => issueComposerKey(issueKey, outline), [issueKey, outline]);
-  const key = useMemo(() => issueDocumentCommentKey(issueKey, outline), [issueKey, outline]);
+export function useIssueDocumentQuote(issueKey: string, open?: () => boolean): IssueDocumentQuote {
+  const sendKey = useMemo(() => issueComposerKey(issueKey), [issueKey]);
+  const key = useMemo(() => issueDocumentCommentKey(issueKey), [issueKey]);
   const name = composerNameOf(key);
   const store = useHeldSends();
   const unsent = useUnsentDrafts();

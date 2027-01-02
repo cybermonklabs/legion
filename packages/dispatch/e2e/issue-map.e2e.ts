@@ -12,20 +12,12 @@ function childRows(page: Page) {
   return childrenPanel(page).locator(":scope > ul > li");
 }
 
-function watchMap(page: Page): string[] {
-  const requests: string[] = [];
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (/\/issues\/[^/]+\/map$|^\/assets\/IssueMap-[\w-]+\.js$/.test(path)) requests.push(path);
-  });
-  return requests;
-}
-
 // SLOW(>=2s): nine issues written through the API and read back, and two pages drawn.
-test("Children lists the same direct children without loading a map @phone", async ({ page }) => {
+test("Children lists the direct children and reads no project-wide list @phone", async ({
+  page,
+}) => {
   const { a, b, c, r, x } = await seedMap();
   const traffic = await watchLoad(page);
-  const mapRequests = watchMap(page);
   await page.goto(`/issues/${r.key}/activity`);
   await expectNothingLater(page, traffic, () =>
     expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible()
@@ -41,8 +33,6 @@ test("Children lists the same direct children without loading a map @phone", asy
     }
     await expect(childRows(page).filter({ hasText: b.key })).toContainText("1/4 done");
   });
-  await expect(childrenPanel(page).getByTestId("issue-map")).toHaveCount(0);
-  expect(mapRequests).toEqual([]);
   expect(
     traffic.requests
       .filter(
@@ -57,7 +47,6 @@ test("Children lists the same direct children without loading a map @phone", asy
     expect(childrenPanel(page).getByText("No child issues")).toBeVisible()
   );
   await expect(childRows(page)).toHaveCount(0);
-  expect(mapRequests).toEqual([]);
 });
 
 // SLOW(>=2s): seed the tree, then wait for the live child event before reopening the tab.
@@ -66,7 +55,6 @@ test("a first child appears in the list after arriving while Children is hidden"
 }) => {
   const { x } = await seedMap();
   const traffic = await watchLoad(page);
-  const mapRequests = watchMap(page);
   await page.goto(`/issues/${x.key}/children`);
   await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
   await page.getByRole("tab", { name: "Activity", exact: true }).click();
@@ -78,15 +66,12 @@ test("a first child appears in the list after arriving while Children is hidden"
     title: "First child",
   });
   await expectNothingLater(page, traffic, () => expect(childRows(page)).toContainText(child.key));
-  expect(mapRequests).toEqual([]);
   await page.getByRole("tab", { name: "Children", exact: true }).click();
   await expectNothingLater(page, traffic, () =>
     expect(
       childRows(page).getByRole("link", { name: `${child.key} · ${child.title}` })
     ).toBeVisible()
   );
-  await expect(childrenPanel(page).getByTestId("issue-map")).toHaveCount(0);
-  expect(mapRequests).toEqual([]);
 });
 
 // SLOW(>=2s): seed the tree, then wait for the live reparenting event.

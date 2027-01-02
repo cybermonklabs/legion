@@ -1,5 +1,5 @@
-import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AuthenticatedUser } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,7 +7,6 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { signOutItem } from "./__tests__/account-menu";
 import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
@@ -31,14 +30,10 @@ import { heldPress } from "./components/held-press";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
-import "./features/issue-page/IssueOutlinePage";
+import "./features/issue-page/NewIssueFrame";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
-import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
-import { readComment } from "./features/issue-page/outline-fixtures";
-import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
-import { buildIssuePath } from "./features/refs/page-routes";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/useWrites";
 import { plainWrite } from "./features/writes/write-kind";
@@ -952,7 +947,8 @@ test("a whoami 401 drops every other read the page holds", async () => {
 
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
-  const storageKey = userPreferenceStorageKey("alice", "issue.page");
+  const pageKey = userPreferenceStorageKey("alice", "issue.page");
+  const conversationKey = userPreferenceStorageKey("alice", "conversation.page");
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = ((query: string) =>
     ({
@@ -965,7 +961,8 @@ test("a page identity change at an unchanged location leaves the focus on the bo
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  window.localStorage.setItem(storageKey, "outline");
+  window.localStorage.setItem(pageKey, "tabs");
+  window.localStorage.removeItem(conversationKey);
   const sockets = installFakeLiveSockets();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({
@@ -993,25 +990,25 @@ test("a page identity change at an unchanged location leaves the focus on the bo
   try {
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(screen.getByTestId("main-content")).not.toHaveFocus();
-    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
-      name: "Open navigation",
+    const leaving = within(screen.getByTestId("main-content")).getByRole("link", {
+      name: "Back to inbox",
     });
-    act(() => navigation.focus());
-    expect(navigation).toHaveFocus();
+    act(() => leaving.focus());
+    expect(leaving).toHaveFocus();
     await act(async () => {
-      window.localStorage.setItem(storageKey, "tabs");
+      window.localStorage.setItem(conversationKey, "today");
       window.dispatchEvent(
         new StorageEvent("storage", {
-          key: storageKey,
-          newValue: "tabs",
-          oldValue: "outline",
+          key: conversationKey,
+          newValue: "today",
+          oldValue: null,
           storageArea: window.localStorage,
         })
       );
     });
     await screen.findByRole("heading", { name: "Page not found" });
     expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
-    expect(navigation.isConnected).toBe(false);
+    expect(leaving.isConnected).toBe(false);
     expect(document.body).toHaveFocus();
 
     await user.click(screen.getByRole("link", { name: "Back to inbox" }));
@@ -1022,209 +1019,8 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     liveSocketFor(queryClient).close();
     sockets.restore();
     for (const read of reads) read.mockRestore();
-    window.localStorage.removeItem(storageKey);
+    window.localStorage.removeItem(pageKey);
     window.matchMedia = originalMatchMedia;
-  }
-});
-
-const ADDRESSED_ISSUE: IssueDetails = {
-  ...issueDetails(),
-  artifacts: [],
-  title: "The address starts here",
-};
-const OWNER_ISSUE: IssueDetails = {
-  ...issueDetails(),
-  artifacts: [],
-  key: "CORE-2",
-  number: 2,
-  title: "The comment belongs here",
-};
-const OWNED_COMMENT: Comment = {
-  ...readComment("9b1d7e52-4c3a-4f0e-8d21-6a5b3c2e1f40", 1),
-  issue_key: OWNER_ISSUE.key,
-};
-const MISADDRESSED = buildIssuePath({
-  id: OWNED_COMMENT.id,
-  key: ADDRESSED_ISSUE.key,
-  kind: "comment",
-});
-const OWNED_ADDRESS = buildIssuePath({
-  id: OWNED_COMMENT.id,
-  key: OWNER_ISSUE.key,
-  kind: "comment",
-});
-
-const router: { navigate?: NavigateFunction } = {};
-function RouterNavigate(): null {
-  router.navigate = useNavigate();
-  return null;
-}
-
-const OWNED_ROW = `[data-node-row][data-node-id="${OWNED_COMMENT.id}"]`;
-function ownedRow(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(OWNED_ROW);
-}
-
-function loadOwnedCommentUnderAnotherKey() {
-  const storageKey = userPreferenceStorageKey("alice", "issue.page");
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  window.localStorage.setItem(storageKey, "outline");
-  const sockets = installFakeLiveSockets();
-  const comment = Promise.withResolvers<void>();
-  const owner = Promise.withResolvers<void>();
-  const reads = [
-    ...stubReads(),
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getIssue").mockImplementation(async (key) => {
-      if (key !== OWNER_ISSUE.key) return ADDRESSED_ISSUE;
-      await owner.promise;
-      return OWNER_ISSUE;
-    }),
-    spyOn(api, "getComment").mockImplementation(async () => {
-      await comment.promise;
-      return { comment: OWNED_COMMENT, replies: [] };
-    }),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: OWNER_ISSUE.key,
-      legion_registry: "ok",
-      people: [],
-    }),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
-  ];
-  (api.listComments as Mock<typeof api.listComments>).mockImplementation(async (key) =>
-    key === OWNER_ISSUE.key ? [OWNED_COMMENT] : []
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={[`/issues/${ADDRESSED_ISSUE.key}`, MISADDRESSED]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-        <RouterAddress />
-        <RouterNavigate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return {
-    answerComment: () => act(async () => comment.resolve()),
-    answerOwner: () => act(async () => owner.resolve()),
-    done(): void {
-      view.unmount();
-      liveSocketFor(queryClient).close();
-      sockets.restore();
-      for (const read of reads) read.mockRestore();
-      window.localStorage.removeItem(storageKey);
-      window.matchMedia = originalMatchMedia;
-    },
-  };
-}
-
-test("an item's address under another issue's key, sent to the owner issue after the reader's key, keeps their focus until a new navigation", async () => {
-  const page = loadOwnedCommentUnderAnotherKey();
-  try {
-    await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(OWNED_COMMENT.id));
-    const control = screen.getByRole("link", { name: "Skip to content" });
-    act(() => {
-      control.focus();
-      control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
-    });
-    expect(document.activeElement).toBe(control);
-
-    await page.answerComment();
-    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
-    await act(nextFrame);
-    expect(
-      document.activeElement,
-      "the page change to the owner issue took the focus from the reader's control"
-    ).toBe(control);
-
-    await page.answerOwner();
-    await waitFor(() =>
-      expect(ownedRow(), "the owner issue drew no row of the comment").not.toBeNull()
-    );
-    await act(nextFrame);
-    await act(nextFrame);
-    expect(
-      document.activeElement,
-      "the owner issue's row of the comment took the focus from the reader's control"
-    ).toBe(control);
-
-    await act(async () => router.navigate?.(`/issues/${ADDRESSED_ISSUE.key}`));
-    await waitFor(() => expect(routerAddress.pathname).toBe(`/issues/${ADDRESSED_ISSUE.key}`));
-    await act(async () => router.navigate?.(-1));
-    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
-    await waitFor(() =>
-      expect(document.activeElement, "Back to the owner issue's entry landed on no row").toBe(
-        ownedRow()
-      )
-    );
-
-    await act(async () => router.navigate?.(-1));
-    await waitFor(() => expect(routerAddress.pathname).toBe(`/issues/${ADDRESSED_ISSUE.key}`));
-    await act(async () => router.navigate?.(1));
-    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
-    await waitFor(() =>
-      expect(document.activeElement, "Forward to the owner issue's entry landed on no row").toBe(
-        ownedRow()
-      )
-    );
-
-    act(() => {
-      control.focus();
-      control.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
-    });
-    await act(async () => router.navigate?.(OWNED_ADDRESS));
-    await waitFor(() =>
-      expect(document.activeElement, "following the owner address again landed on no row").toBe(
-        ownedRow()
-      )
-    );
-  } finally {
-    page.done();
-  }
-});
-
-test("an item's address under another issue's key, sent to the owner issue before the reader acts, lands on main and then on the comment's row", async () => {
-  const page = loadOwnedCommentUnderAnotherKey();
-  try {
-    await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(OWNED_COMMENT.id));
-    expect(document.activeElement).toBe(document.body);
-
-    await page.answerComment();
-    await waitFor(() => expect(routerAddress.pathname).toBe(OWNED_ADDRESS));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the page change to the owner issue left the focus off main"
-      ).toBe(screen.getByTestId("main-content"))
-    );
-
-    await page.answerOwner();
-    await waitFor(() =>
-      expect(document.activeElement, "the owner issue's row of the comment took no focus").toBe(
-        ownedRow()
-      )
-    );
-  } finally {
-    page.done();
   }
 });
 
@@ -1576,6 +1372,12 @@ test("a live socket refused once the person is signed out takes the page to sign
     sockets.restore();
   }
 });
+
+const router: { navigate?: NavigateFunction } = {};
+function RouterNavigate(): null {
+  router.navigate = useNavigate();
+  return null;
+}
 
 test("a live view stays mounted when the route changes", async () => {
   const session = "01a0e090-4848-7473-acc5-fc96e6a646d3";

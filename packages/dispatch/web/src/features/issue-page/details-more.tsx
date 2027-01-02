@@ -1,52 +1,45 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
-  type FocusEvent,
-  memo,
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
+  NavigationType,
+  UNSAFE_NavigationContext,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useKeymap } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../../lib/readers-place";
 import { isPageMainFocus } from "../../lib/roving";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../../lib/viewport-watch";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import { stateForIssue } from "../issue/pins";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
+import type { ItemRoute } from "../issue/useItemLanding";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { historyIds, issueAsks } from "./agents-only";
+import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
-import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
-import { type IssueAddress, issueAddress } from "./issue-address";
+import { addressedItem } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { useOutlineReads } from "./outline-reads";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
-import { SubscribersList } from "./subscribers-list";
-import { useIssueSubscribers } from "./useIssueSubscribers";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -62,84 +55,6 @@ const FOCUS_FRAMES = 4;
 const COLLABORATORS_ROW = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
 
 const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
-
-export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
-  const { pathname } = useLocation();
-  const following = useFollowing();
-  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
-  const collaboratorsFollowing = opensCollaborators ? following : undefined;
-  return <PeopleRows collaboratorsFollowing={collaboratorsFollowing} issue={issue} />;
-}
-
-const PeopleRows = memo(function PeopleRows({
-  collaboratorsFollowing,
-  issue,
-}: {
-  readonly collaboratorsFollowing: string | undefined;
-  readonly issue: IssueDetails;
-}): ReactNode {
-  const subscribers = useIssueSubscribers(issue.key);
-  const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
-  useEffect(() => {
-    if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
-  }, [collaboratorsFollowing]);
-  const subscribersControl = useRef<HTMLButtonElement>(null);
-  const collaboratorsControl = useRef<HTMLButtonElement>(null);
-  return (
-    <>
-      <WideRow>
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={subscribersOpen}
-              onClick={() => setSubscribersOpen((open) => !open)}
-              ref={subscribersControl}
-              wrap
-              {...pageChrome}
-            >
-              <span className="flex items-center gap-2">
-                <span>
-                  {subscribers.counted
-                    ? `${PROPERTY_LABELS.subscribers}:`
-                    : PROPERTY_LABELS.subscribers}
-                </span>
-                {subscribers.counted ? (
-                  <span {...authorText}>{subscribers.rows.length}</span>
-                ) : null}
-              </span>
-            </TextButton>
-          </span>
-        </PaletteScope>
-        <SubscribersList
-          issueKey={issue.key}
-          open={subscribersOpen}
-          opener={subscribersControl}
-          subscribers={subscribers}
-        />
-      </WideRow>
-      <WideRow row="collaborators">
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={collaboratorsOpen}
-              onClick={() => setCollaboratorsOpen((open) => !open)}
-              ref={collaboratorsControl}
-              {...pageChrome}
-            >
-              {PROPERTY_LABELS.collaborators}
-            </TextButton>
-          </span>
-        </PaletteScope>
-        {collaboratorsOpen ? (
-          <div className="w-full" {...authorText}>
-            <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
-          </div>
-        ) : null}
-      </WideRow>
-    </>
-  );
-});
 
 export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNode {
   const focusedNode = useFocusedNode();
@@ -164,18 +79,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const { navigator } = useContext(UNSAFE_NavigationContext);
   const route = parseIssuePath(pathname);
   const addressed =
-    route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const namesItem =
-    route !== undefined &&
-    addressed !== undefined &&
-    outlineItemRoute(route, search, addressed) !== undefined;
+    route === undefined ? undefined : addressedItem(route, search, primarySpec(issue)?.slug);
+  const named =
+    addressed === undefined || addressed.inDocument || addressed.kind === "mark"
+      ? undefined
+      : { id: addressed.id, key: issue.key, kind: addressed.kind };
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
-  const item = namesItem && turn?.following === following ? turn : undefined;
+  const item = named !== undefined && turn?.following === following ? turn : undefined;
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
-  const inHistory: AddressedHistory | undefined =
-    handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || handoff !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -186,9 +99,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const watchAddress = useDelayedFocus();
   const watchChord = useDelayedFocus();
   const openedFor = useRef<string | undefined>(undefined);
+  const openedShut = useRef(false);
+  const navigationType = useNavigationType();
   const addressWait = useRef<AbortController | undefined>(undefined);
   const commandedAddress = useRef<
-    { readonly source: typeof location; readonly address: string } | undefined
+    | { readonly source: typeof location; readonly address: string; readonly shut: boolean }
+    | undefined
   >(undefined);
   useEffect(
     () => () => {
@@ -203,9 +119,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const command = commandedAddress.current;
     if (command !== undefined && command.source !== location) {
       commandedAddress.current = undefined;
-      if (command.address === `${pathname}${search}${hash}`) return;
+      if (command.address === `${pathname}${search}${hash}`) {
+        if (command.shut) openedShut.current = true;
+        return;
+      }
     }
-    if (!opensPanel || openDetails === undefined) return;
+    if (!opensPanel || openDetails === undefined || drawer?.closedByReader() === true) return;
     const landing = watchAddress(
       (into) =>
         isPageMainFocus(into) ||
@@ -219,6 +138,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const expired = landing.signal.aborted;
     if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
       if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
+      if (drawer?.open === false) openedShut.current = true;
       openDetails(true, "automatic");
     }
     if (opensCollaborators) {
@@ -252,6 +172,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     search,
     watchAddress,
   ]);
+  useEffect(() => {
+    if (opensPanel || !openedShut.current) return;
+    openedShut.current = false;
+    if (navigationType === NavigationType.Pop) drawer?.setOpen(false, "automatic");
+  }, [drawer, navigationType, opensPanel]);
   const drawsHistory = drawer?.open === true || opensHistory;
   const open = drawer === undefined || drawer.open;
   const lastReadSeq = stateForIssue(state, issue.key).last_read_seq;
@@ -261,6 +186,28 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
+  const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
+  if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
+  const showAll = opensHistory || shownWhole === issue.key;
+  const commandDetails = (kind: "activity" | "collaborators"): void => {
+    const address = {
+      pathname: buildIssuePath({ key: issue.key, kind }),
+      search: keptConversationSwitch(search),
+    };
+    commandedAddress.current = {
+      address: navigator.createHref(address),
+      shut: drawer?.open === false,
+      source: location,
+    };
+    if (kind === "collaborators") openDetailsAt("collaborators");
+    navigate(address);
+  };
+  const showWholeHistory = () => {
+    setShownWhole(issue.key);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`${HISTORY_IN_DETAILS} h2`)?.focus()
+    );
+  };
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -271,9 +218,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         const landing = watchChord((into) =>
           detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
         );
-        const address = buildIssuePath({ key: issue.key, kind: "activity" });
-        commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        navigate(address);
+        commandDetails("activity");
         openDetails?.(true, "reader");
         requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
         holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
@@ -285,26 +230,19 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
-        const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
-        commandedAddress.current = { source: location, address: navigator.createHref(address) };
-        openDetailsAt("collaborators");
-        navigate(address);
+        commandDetails("collaborators");
         holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
       },
     },
   ]);
   return (
     <>
-      {namesItem ? (
-        <AddressedHistoryTurn
-          address={addressed}
-          issue={issue}
-          onTurn={setTurn}
-          route={route}
-          search={search}
-        />
-      ) : null}
-      {drawsHistory ? (
+      {named === undefined ? null : (
+        <AddressedHistoryTurn issue={issue} item={named} onTurn={setTurn} />
+      )}
+      {drawsHistory && !showAll ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
+      ) : drawsHistory ? (
         <>
           {open ? (
             <>
@@ -314,7 +252,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           ) : null}
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={inHistory}
+            addressed={handoff}
             fold={fold}
             issue={issue}
             item={item}
@@ -329,37 +267,27 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
 }
 
 function AddressedHistoryTurn({
-  address,
   issue,
+  item,
   onTurn,
-  route,
-  search,
 }: {
-  address: IssueAddress;
   issue: IssueDetails;
+  item: ItemRoute;
   onTurn: (turn: AddressedTurn | undefined) => void;
-  route: IssueRoute;
-  search: string;
 }): null {
+  const { key, open_asks: openAsks } = issue;
   const following = useFollowing();
-  const { reads, readsHeld, root } = useOutlineReads(issue);
-  const { reveal } = useAddressTarget(root, address);
-  const fallback = useAddressFallback({
-    address,
-    issue,
-    reads,
-    readsHeld,
-    reveal,
-    root,
-    route,
-    search,
-  });
-  const id = fallback?.kind === "agents-only" ? fallback.id : undefined;
+  const { data: asks } = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH });
+  const { data: comments } = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH });
+  const inHistory =
+    asks !== undefined &&
+    comments !== undefined &&
+    historyIds(comments, issueAsks(openAsks, asks)).has(item.id);
   useEffect(() => {
-    if (id === undefined) return;
-    onTurn({ following, id });
+    if (!inHistory) return;
+    onTurn({ following, id: item.id });
     return () => onTurn(undefined);
-  }, [following, id, onTurn]);
+  }, [following, inHistory, item.id, onTurn]);
   return null;
 }
 
@@ -518,32 +446,4 @@ function holdLandedPlace(target: string, frames: number): () => void {
     frame = requestAnimationFrame(() => findFocus(frames));
   });
   return release;
-}
-
-function WideRow({
-  children,
-  onFocus,
-  ref,
-  row,
-}: {
-  children: ReactNode;
-  onFocus?: (event: FocusEvent<HTMLDivElement>) => void;
-  ref?: Ref<HTMLDivElement>;
-  row?: DetailsRow;
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
-    <div
-      className={`grid min-w-0 grid-cols-1 gap-2 border-b py-2 text-sm ${pageRowBorder}`}
-      onFocus={onFocus}
-      ref={ref}
-      {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
-    >
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
-      >
-        {children}
-      </div>
-    </div>
-  );
 }

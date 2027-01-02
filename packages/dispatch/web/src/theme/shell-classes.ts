@@ -26,7 +26,6 @@ export const pressClearanceAround = "xl:any-pointer-coarse:py-3";
 export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
 export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
 export const dockedRoom = "[--docked-room:14rem] sm:[--docked-room:4rem] xl:[--docked-room:0rem]";
-export const pressClearanceInComposer = "any-pointer-coarse:in-data-issue-composer:py-3";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",

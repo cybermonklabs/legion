@@ -186,10 +186,10 @@ test("?conversation=today draws today's views, and ?conversation=tree decides th
 
 test("the Threads tab shows where the tree is drawn, and with ?threads=1 alone", () => {
   expect([
-    threadsShown("", true),
-    threadsShown("", false),
-    threadsShown("?threads=1", false),
-    threadsShown("?conversation=today&threads=1", false),
-    threadsShown("?conversation=today", false),
+    threadsShown("", true, false),
+    threadsShown("", false, false),
+    threadsShown("?threads=1", false, false),
+    threadsShown("?conversation=today&threads=1", false, false),
+    threadsShown("?conversation=today", false, false),
   ]).toEqual([true, false, true, true, false]);
 });

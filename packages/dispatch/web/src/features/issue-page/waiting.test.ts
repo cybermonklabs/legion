@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import type {
   Artifact,
-  ArtifactBlock,
   Comment,
   Decision,
   DecisionEntry,
@@ -15,8 +14,6 @@ import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
 import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
-import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
-import { nodesInOrder } from "./tree-keys";
 
 const KEY = "CORE-1";
 
@@ -298,36 +295,6 @@ const planned: IssueDetails = {
   plan_artifact_id: plan.id,
 };
 
-function requirementBlock(id: string): ArtifactBlock {
-  return {
-    attributes: [],
-    from: 0,
-    id,
-    references: { asks: 0, comments: 0 },
-    to: 1,
-    token: id,
-    type: "requirement",
-  };
-}
-
-function waitingIn(root: TreeNode): string[] {
-  return [
-    ...(root.waiting ? [root.id] : []),
-    ...root.children.flatMap((child) => waitingIn(child)),
-  ];
-}
-
-function specDecisions(ids: readonly string[]): string[] {
-  return ids.filter((id) => id.startsWith("spec#b-"));
-}
-
-function parentsOf(root: TreeNode, id: string): string[] {
-  return root.children.flatMap((child) => [
-    ...(child.id === id ? [root.id] : []),
-    ...parentsOf(child, id),
-  ]);
-}
-
 function run(text: string): DisplayTree {
   return { text, type: "text" };
 }
@@ -432,12 +399,8 @@ test("what waits on the reader is their open questions, the review list and thei
   const counted = waitingOf("alice", issue, decisions, coverage, [change]);
   expect(counted).toEqual(["approval:approve-spec", "decision:listed", "question:mine"]);
 
-  const root = buildIssueTree({ comments: [change], coverage, decisions, issue, viewer: "alice" });
-  expect(waitingIn(root)).toEqual(["spec#b-listed", "mine"]);
-
   const unknown = waitingOf(undefined, issue, decisions, coverage, [change]);
   expect(unknown).toEqual([]);
-  expect(waitingIn(buildIssueTree({ comments: [change], coverage, decisions, issue }))).toEqual([]);
 });
 
 test("a Change its author deleted leaves its decision on the review list and in the count", () => {
@@ -454,15 +417,6 @@ test("a Change its author deleted leaves its decision on the review list and in 
     "decision:listed",
     "question:mine",
   ]);
-
-  const root = buildIssueTree({ comments: [deleted], coverage, decisions, issue, viewer: "alice" });
-  expect(waitingIn(root)).toEqual(["spec#b-listed", "spec#b-changed", "mine"]);
-  expect(parentsOf(root, deleted.id)).toEqual(["spec#b-changed"]);
-  const node = nodesInOrder(root).find((one) => one.id === deleted.id);
-  expect({ deletedAt: node?.deletedAt, text: node?.text }).toEqual({
-    deletedAt: "2026-11-05T12:00:00Z",
-    text: "Deleted by alice · 2026-11-05T12:00:00Z",
-  });
 });
 
 test("a decision's document is the one the read names, before the issue read lists its documents", () => {
@@ -480,7 +434,7 @@ test("a decision's document is the one the read names, before the issue read lis
   };
   const read: IssueDecisions = { ...decisions, entries: [asked, ...(decisions.entries ?? [])] };
 
-  expect(decisionChangeComments(read, [change], unlisted, undefined)).toEqual(
+  expect(decisionChangeComments(read, [change], unlisted)).toEqual(
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
   expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
@@ -488,17 +442,6 @@ test("a decision's document is the one the read names, before the issue read lis
     one.startsWith("decision:")
   );
   expect(counted).toEqual(["decision:listed"]);
-  const root = buildIssueTree({
-    comments: [change],
-    coverage,
-    decisions: read,
-    issue: unlisted,
-    viewer: "alice",
-  });
-  const listed = nodesInOrder(root).find(
-    (node) => node.reference === `dispatch://${KEY}/spec#b-listed`
-  );
-  expect(listed?.source).toEqual({ document: spec.id, id: spec.id, issue: KEY, kind: "artifact" });
 });
 
 test("a person's comment on a decision block a person decided asks no change of it", () => {
@@ -509,22 +452,12 @@ test("a person's comment on a decision block a person decided asks no change of 
   };
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
-  expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChangeComments(read, [change], issue)).toEqual(new Map());
+  expect(decisionChanges(read, [change], issue)).toEqual(new Map());
   expect(changeDocumentIds(issue, read)).toEqual(new Set());
-  const root = buildIssueTree({
-    comments: [change],
-    coverage,
-    decisions: read,
-    issue,
-    viewer: "alice",
-  });
-  const node = nodesInOrder(root).find((one) => one.reference === decided.ref);
-  expect({ id: node?.id, state: node?.state }).toEqual({ id: "spec#b-changed", state: undefined });
-  expect(parentsOf(root, change.id)).toEqual([root.id]);
 });
 
-test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
+test("a Change asks a change of the first decision whose words hold its quote", () => {
   const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({
     ...waitingDecision(blockId, shaped),
     text: decisionText(blockId, own),
@@ -541,77 +474,14 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
     version: 3,
   };
   const moved: Comment = { ...change, anchor, id: "c-change" };
-  const placed = (id: string, type: string, from: number, to: number): ArtifactBlock => ({
-    attributes: [],
-    from,
-    id,
-    references: { asks: 0, comments: 0 },
-    to,
-    token: id,
-    type,
-  });
-  const documents: DocumentBlocks[] = [
-    {
-      artifactId: spec.id,
-      blocks: [
-        placed("intro", "paragraph", 0, 14),
-        placed("d1", "decision", 16, 100),
-        placed("d1-heading", "heading", 33, 57),
-        placed("d1-words", "paragraph", 59, 95),
-        placed("d2", "decision", 102, 156),
-        placed("d2-heading", "heading", 119, 135),
-        placed("d2-words", "paragraph", 137, 151),
-      ],
-    },
-  ];
   const counted = waitingOf("alice", issue, both, coverage, [moved]).filter((one) =>
     one.startsWith("decision:")
   );
-  const root = buildIssueTree({
-    comments: [moved],
-    coverage,
-    decisions: both,
-    documents,
-    issue,
-    viewer: "alice",
-  });
-  const waitingDecisions = specDecisions(waitingIn(root));
-
-  expect(waitingDecisions).toEqual([]);
-  expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
-  expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
-    new Map([["c-change", second.ref]])
-  );
-
-  const onBlock: Comment = { ...moved, anchor: { ...anchor, block_id: "d2" } };
-  expect(decisionChangeComments(both, [onBlock], issue, documents)).toEqual(
-    new Map([["c-change", second.ref]])
-  );
-
-  const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], issue, documents)).toEqual(
-    new Map([["c-change", first.ref]])
-  );
-
-  const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
-  expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
-
-  const unread = buildIssueTree({
-    comments: [moved],
-    coverage,
-    decisions: both,
-    issue,
-    viewer: "alice",
-  });
-  expect(specDecisions(waitingIn(unread))).toEqual(["spec#b-d2"]);
+  expect(decisionChangeComments(both, [moved], issue)).toEqual(new Map([["c-change", first.ref]]));
   expect(counted).toEqual(["decision:d2"]);
 });
 
 test("a tie to a requirement the coverage read does not hold puts no decision on the review list", () => {
-  const documents: DocumentBlocks[] = [
-    { artifactId: spec.id, blocks: [requirementBlock("r1")] },
-    { artifactId: plan.id, blocks: [requirementBlock("p1")] },
-  ];
   const tiedToPlan = waitingDecision("planned", ["p1"]);
   const toPlan: Decision = {
     ...tiedToPlan,
@@ -621,30 +491,15 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
     })),
   };
   const both = decisionsRead([waitingDecision("listed", ["r1"]), toPlan]);
-  const waitingDecisions = (read: IssueCoverage | undefined): string[] =>
-    specDecisions(
-      waitingIn(
-        buildIssueTree({
-          ...(read === undefined ? {} : { coverage: read }),
-          decisions: both,
-          documents,
-          issue: planned,
-          viewer: "alice",
-        })
-      )
-    );
-
   const countedDecisions = (read: IssueCoverage | undefined): string[] =>
     waitingOf("alice", planned, both, read, []).filter((one) => one.startsWith("decision:"));
 
-  expect(waitingDecisions(coverage)).toEqual(["spec#b-listed"]);
   expect(countedDecisions(coverage)).toEqual(["decision:listed"]);
 
-  expect(waitingDecisions(undefined)).toEqual([]);
   expect(countedDecisions(undefined)).toEqual([]);
 });
 
-test("the count and the tree read a tie by one rule for a statement, whatever address it writes", () => {
+test("a tie counts only where the coverage holds its statement, whatever address it writes", () => {
   const tiedTo = (blockId: string, block: string, documentId: string, ref: string): Decision => {
     const decision = waitingDecision(blockId, [block]);
     return {
@@ -662,35 +517,12 @@ test("the count and the tree read a tie by one rule for a statement, whatever ad
     tiedTo("elsewhere", "r1", "artifact-other-spec", "dispatch://ACME-2/spec#b-r1"),
     tiedTo("planned", "p1", plan.id, `dispatch://${KEY}/artifact/plan-md#b-p1`),
   ];
-  const reviewed = decisionsRead(tied);
-  const documents: DocumentBlocks[] = [
-    { artifactId: spec.id, blocks: [requirementBlock("r1"), requirementBlock("r2")] },
-    { artifactId: plan.id, blocks: [requirementBlock("p1")] },
-  ];
-  const root = buildIssueTree({
-    coverage,
-    decisions: reviewed,
-    documents,
-    issue: planned,
-    viewer: "alice",
-  });
-  expect(
-    nodesInOrder(root)
-      .filter(isStatement)
-      .map((node) => node.id)
-      .sort()
-  ).toEqual(["spec#b-r1", "spec#b-r2"]);
-
-  const waitingDecisions = specDecisions(waitingIn(root));
-  expect(waitingDecisions).toEqual(["spec#b-short", "spec#b-slugged"]);
-  expect(tied).toHaveLength(5);
   for (const decision of tied) {
-    const alone = decisionsRead([decision]);
-    const counted = waitingOf("alice", planned, alone, coverage, []).filter((one) =>
-      one.startsWith("decision:")
+    const counted = waitingOf("alice", planned, decisionsRead([decision]), coverage, []).filter(
+      (one) => one.startsWith("decision:")
     );
-    const marked = waitingDecisions.includes(`spec#b-${decision.block_id}`);
-    expect(counted.length, decision.block_id).toBe(marked ? 1 : 0);
+    const holds = decision.block_id === "short" || decision.block_id === "slugged";
+    expect(counted.length, decision.block_id).toBe(holds ? 1 : 0);
   }
 });
 
@@ -998,7 +830,7 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
     },
     id: "c-quoted",
   };
-  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined)).toEqual(
+  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue)).toEqual(
     new Map([["c-quoted", first.ref]])
   );
 });

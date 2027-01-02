@@ -1,9 +1,19 @@
 import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { Link } from "react-router-dom";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { isEditableTarget } from "../../hooks/keymap";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
@@ -36,6 +46,12 @@ import type { TextSource } from "../refs/text-references";
 import { decisionTextSource, isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
+  DECISION_PART_ORDER,
+  type DecisionPartName,
+  type DecisionPartRules,
+  decisionParts,
+} from "./decision-parts";
+import {
   blocksBelowHeading,
   isUnsureBlock,
   pieceMarkdown,
@@ -43,6 +59,7 @@ import {
   UNSURE_PREFIX,
   wordsOf,
 } from "./decision-text";
+import type { DecisionBesideProps, DecisionsParts } from "./issue-frame";
 
 interface DecisionBlock {
   readonly text: string;
@@ -193,6 +210,8 @@ function DecisionBlocks({
 }
 
 function TabDecision({
+  authorLine = false,
+  Beside,
   decision,
   documentId,
   issueKey,
@@ -200,6 +219,8 @@ function TabDecision({
   spec,
   writes,
 }: {
+  authorLine?: boolean;
+  Beside?: ComponentType<DecisionBesideProps> | undefined;
   decision: DecisionEntry;
   documentId: string | undefined;
   issueKey: string;
@@ -219,7 +240,7 @@ function TabDecision({
   const blockId = decisionBlockId(decision) ?? decision.node.id;
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
-    authorLine: false,
+    authorLine,
     children: (
       <MarkdownBody
         taskComments={taskComments}
@@ -246,8 +267,8 @@ function TabDecision({
       />
     ),
   };
-  return (
-    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
+  const drawn = (
+    <>
       {reads}
       {writes && documentId !== undefined ? (
         <WritableDecisionCard
@@ -259,6 +280,17 @@ function TabDecision({
       ) : (
         <DecisionCard {...props} />
       )}
+    </>
+  );
+  return Beside === undefined ? (
+    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
+      {drawn}
+    </li>
+  ) : (
+    <li data-decision={blockId}>
+      <Beside entry={decision}>
+        <div className={`rounded-lg border p-3 ${card}`}>{drawn}</div>
+      </Beside>
     </li>
   );
 }
@@ -270,6 +302,9 @@ interface DecisionRow {
 }
 
 function DecisionSection({
+  authorLine,
+  Beside,
+  elementTiming,
   empty,
   issueKey,
   rows,
@@ -277,6 +312,9 @@ function DecisionSection({
   title,
   writes,
 }: {
+  authorLine?: boolean;
+  Beside?: ComponentType<DecisionBesideProps> | undefined;
+  elementTiming?: string | undefined;
   empty: string;
   issueKey: string;
   rows: readonly DecisionRow[];
@@ -285,9 +323,11 @@ function DecisionSection({
   writes: boolean;
 }): ReactNode {
   return (
-    <Section empty={empty} title={title}>
+    <Section elementTiming={elementTiming} empty={empty} title={title}>
       {rows.map(({ decision, documentId, shown }) => (
         <TabDecision
+          authorLine={authorLine}
+          Beside={Beside}
           decision={decision}
           documentId={documentId}
           issueKey={issueKey}
@@ -298,6 +338,130 @@ function DecisionSection({
         />
       ))}
     </Section>
+  );
+}
+
+export interface DecisionsPanelProps {
+  readonly artifacts: readonly Artifact[];
+  readonly besideTree?: boolean;
+  readonly isClosed: boolean;
+  readonly issueKey: string;
+  readonly parts?: DecisionsParts;
+}
+
+export function partCard(entry: DecisionEntry, rules: DecisionPartRules): CardDecision {
+  const card = fromEntry(entry);
+  if (entry.node.kind === "ask" && entry.declined) {
+    const by = entry.resolution?.actor;
+    return {
+      ...card,
+      ...(by === undefined ? {} : { decided_by: by, declined_by: by }),
+      kind: "person",
+      text: entry.declined_note ?? "",
+    };
+  }
+  const change = entry.replaced ? undefined : rules.changeOf(entry);
+  return {
+    ...card,
+    ...(card.decided_by === undefined && entry.answered_by !== null
+      ? { decided_by: { id: entry.answered_by, kind: "user" as const } }
+      : {}),
+    ...(change === undefined ? {} : { change: { author: { id: change.by, kind: "user" } } }),
+  };
+}
+
+function pressDecisionKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.repeat || !event.shiftKey) return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const act = event.key === "K" ? "keep" : event.key === "C" ? "change" : undefined;
+  if (act === undefined || isEditableTarget(event.target)) return;
+  const card = event.target instanceof Element ? event.target.closest("[data-decision]") : null;
+  const control = card?.querySelector<HTMLElement>(`[data-decision-act="${act}"]`);
+  if (card === null || control === null || control === undefined) return;
+  event.preventDefault();
+  const box = act === "change" ? card.querySelector<HTMLElement>("form textarea") : null;
+  if (box === null) control.click();
+  else box.focus();
+}
+
+function PartsList({
+  entries,
+  isClosed,
+  issueKey,
+  parts,
+  rowOf,
+  spec,
+}: {
+  entries: readonly DecisionEntry[];
+  isClosed: boolean;
+  issueKey: string;
+  parts: DecisionsParts;
+  rowOf: (entry: DecisionEntry, shown: CardDecision) => DecisionRow;
+  spec: Artifact | undefined;
+}): ReactNode {
+  const list = useRef<HTMLDivElement>(null);
+  const held = useRef<Element | undefined>(undefined);
+  useEffect(() => {
+    const root = list.current;
+    const focused = (event: FocusEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      held.current = target?.closest("li[data-decision]") ?? undefined;
+    };
+    root?.addEventListener("keydown", pressDecisionKey);
+    root?.addEventListener("focusin", focused);
+    return () => {
+      root?.removeEventListener("keydown", pressDecisionKey);
+      root?.removeEventListener("focusin", focused);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const item = held.current;
+    const root = list.current;
+    if (item === undefined || root === null || item.isConnected) return;
+    held.current = undefined;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const id = item.getAttribute("data-decision") ?? "";
+    root
+      .querySelector<HTMLElement>(`li[data-decision="${CSS.escape(id)}"] [data-decision-card] h3 a`)
+      ?.focus({ preventScroll: true });
+  });
+  const drawn = decisionParts(entries, parts.rules);
+  const { words } = parts;
+  const titles: Readonly<Record<Exclude<DecisionPartName, "open_questions">, string>> = {
+    agents: words.agents(drawn.agents.length),
+    others: words.others,
+    review: words.review,
+    yours: words.yours,
+  };
+  const first = DECISION_PART_ORDER.find((part) => drawn[part].length > 0);
+  const timing = (part: DecisionPartName) => (part === first ? PANEL_TIMING : undefined);
+  return (
+    <div className="space-y-4" ref={list}>
+      {drawn.open_questions.length === 0 ? null : (
+        <Section elementTiming={timing("open_questions")} empty="" title={words.open_questions}>
+          {drawn.open_questions.map((entry) => (
+            <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
+          ))}
+        </Section>
+      )}
+      {(["review", "yours", "others", "agents"] as const).map((part) =>
+        drawn[part].length === 0 ? null : (
+          <DecisionSection
+            authorLine
+            Beside={parts.Beside}
+            elementTiming={timing(part)}
+            empty=""
+            issueKey={issueKey}
+            key={part}
+            rows={drawn[part].map((entry) => rowOf(entry, partCard(entry, parts.rules)))}
+            spec={spec}
+            title={titles[part]}
+            writes={part === "review" && !isClosed}
+          />
+        )
+      )}
+    </div>
   );
 }
 
@@ -322,17 +486,15 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
   );
 }
 
+const PANEL_TIMING = "issue-panel-content";
+
 export function DecisionsPanel({
   artifacts,
   besideTree = false,
   isClosed,
   issueKey,
-}: {
-  artifacts: readonly Artifact[];
-  besideTree?: boolean;
-  isClosed: boolean;
-  issueKey: string;
-}): ReactNode {
+  parts,
+}: DecisionsPanelProps): ReactNode {
   const view = useQuery(issueDecisionsQuery(issueKey, true));
   const { data: inTree, isPending: treePending } = useQuery({
     ...conversationTreeQuery(issueKey),
@@ -346,26 +508,37 @@ export function DecisionsPanel({
   const entries = useMemo(
     () =>
       (view.data?.entries ?? []).filter(
-        ({ answer_state, node }) =>
+        ({ answer_state, declined, node }) =>
           !besideTree ||
           answer_state === "open" ||
+          declined ||
           node.kind !== "ask" ||
           inTree?.has(node.id) !== true
       ),
     [besideTree, inTree, view.data?.entries]
   );
-  const rows = useMemo(() => {
-    const documents = { artifacts, key: issueKey, primary_artifact_id: spec?.id ?? "" };
-    return entries
-      .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
-      .map((entry) => ({
-        decision: entry,
-        documentId: decisionDocumentId(documents, entry),
-        shown: withStatementTexts(fromEntry(entry), statementExcerpt),
-      }));
-  }, [artifacts, entries, issueKey, spec?.id, statementExcerpt]);
-  if (besideTree && (treePending || view.isPending)) return null;
-  if (view.isPending) {
+  const documents = useMemo(
+    () => ({ artifacts, key: issueKey, primary_artifact_id: spec?.id ?? "" }),
+    [artifacts, issueKey, spec?.id]
+  );
+  const rowOf = useCallback(
+    (entry: DecisionEntry, shown: CardDecision): DecisionRow => ({
+      decision: entry,
+      documentId: decisionDocumentId(documents, entry),
+      shown: withStatementTexts(shown, statementExcerpt),
+    }),
+    [documents, statementExcerpt]
+  );
+  const rows = useMemo(
+    () =>
+      entries
+        .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
+        .map((entry) => rowOf(entry, fromEntry(entry))),
+    [entries, rowOf]
+  );
+  const waits = view.isPending || parts?.ready === false;
+  if (besideTree && (treePending || waits)) return null;
+  if (waits) {
     return <LoadingSkeleton label="Decisions loading" />;
   }
   if (view.isError) {
@@ -379,6 +552,29 @@ export function DecisionsPanel({
     );
   }
   if (besideTree && entries.length === 0) return null;
+  if (parts !== undefined) {
+    return (
+      <div className="space-y-4">
+        {entries.length === 0 ? (
+          <p
+            className={`text-sm ${textMutedOnSurface}`}
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
+            This issue has no decisions yet.
+          </p>
+        ) : null}
+        <StatementNamesError failure={namesFailure} />
+        <PartsList
+          entries={entries}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          parts={parts}
+          rowOf={rowOf}
+          spec={spec}
+        />
+      </div>
+    );
+  }
   const questions = entries.filter((entry) => entry.answer_state === "open");
   const waiting = rows.filter((row) => row.decision.waiting_review);
   const mine = rows.filter(
@@ -395,7 +591,7 @@ export function DecisionsPanel({
       <StatementNamesError failure={namesFailure} />
       {besideTree && questions.length === 0 ? null : (
         <Section
-          elementTiming={entries.length === 0 ? undefined : "issue-panel-content"}
+          elementTiming={entries.length === 0 ? undefined : PANEL_TIMING}
           empty="No open questions."
           title="Open questions"
         >

@@ -25,6 +25,7 @@ import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
+import { useIssueCheckIn } from "../issue/check-in-thread";
 import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { askQuery, commentQuery, standsFailed } from "../refs/reference-target";
@@ -208,6 +209,7 @@ export function useIssueThreads(
   const { key } = issue;
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
+  const checkIn = useIssueCheckIn(key);
   const posts = section === "all" || mine !== undefined;
   const commentRead = issueCommentThreadsQuery(
     key,
@@ -382,7 +384,8 @@ export function useIssueThreads(
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
     const marked = issueEventMarks(streams, eventPage, lastRead, viewer);
-    const posts = threads.rows.map((thread, index): IssueThreadEntry => {
+    const posts = threads.rows.map((read, index): IssueThreadEntry => {
+      const thread = read.thread_id === checkIn?.thread_id ? { ...read, check_in: checkIn } : read;
       const count = unread.has(thread.thread_id) ? 0 : (marked.get(thread.thread_id) ?? 0);
       const listed = count === 0 ? thread : { ...thread, unread: true, unread_count: count };
       const ask = askRows.get(thread.thread_id);
@@ -408,6 +411,7 @@ export function useIssueThreads(
     };
   }, [
     askRows,
+    checkIn,
     eventPage,
     handoffRows,
     handoffsFirstRead,

@@ -28,6 +28,20 @@ test("inside TooltipsOff a trigger with no aria-label takes the label as its nam
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
+test("TooltipsOff with off={false} leaves the tooltips on, and what stands in it stays mounted through the change", () => {
+  const drawn = (off: boolean) => (
+    <TooltipsOff off={off}>
+      <Button title="The whole reason">Order</Button>
+    </TooltipsOff>
+  );
+  const { rerender } = render(drawn(false));
+  const button = screen.getByRole("button", { name: "Order" });
+  expect(button.getAttribute("title")).toBe("The whole reason");
+  rerender(drawn(true));
+  expect(screen.getByRole("button", { name: "Order" })).toBe(button);
+  expect(button.hasAttribute("title")).toBe(false);
+});
+
 test("inside TooltipsOff a trigger keeps the name it gives itself", () => {
   render(
     <TooltipsOff>

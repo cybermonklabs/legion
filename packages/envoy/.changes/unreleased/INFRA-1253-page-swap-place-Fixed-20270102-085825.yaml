@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When another tab turns the new issue page off, the open tab draws today's page from the issue it
+  has already read while it reads it again, so the window keeps its scroll. Before, the page stood
+  empty for a moment and the window scrolled to the top.
+time: 2027-01-02T08:58:25Z
+custom:
+  Issue: INFRA-1253

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -9,19 +9,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
+import { framesByHand } from "../../__tests__/held-frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { whoAmIQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
 import { useIssuePageChoice } from "./choice";
-import { useRowOnScreen } from "./NodeRow";
-import { framesByHand } from "./outline-fixtures";
-import { FollowingReaderActsProvider, useFollowingReaderActs } from "./reader-acts";
-import { ViewStage } from "./slots/stage";
 import type { IssuePageChoice } from "./stored-choice";
 
 const KEY = userPreferenceStorageKey("alice", "issue.page");
@@ -30,17 +26,11 @@ const SCREEN = 844;
 function swappedPage({
   address = "/issues/CORE-1?tab=spec",
   from = "outline",
-  mountLater = false,
   shorter = 600,
-  suspended = false,
-  viewStage = false,
 }: {
   address?: string;
   from?: IssuePageChoice;
-  mountLater?: boolean;
   shorter?: number;
-  suspended?: boolean;
-  viewStage?: boolean;
 } = {}) {
   const frames = framesByHand();
   const sizes = installResizeObserver();
@@ -61,9 +51,6 @@ function swappedPage({
   let failed = false;
   let y = 0;
   let navigate: NavigateFunction | undefined;
-  let followingWatch: AbortController | undefined;
-  let pending = suspended;
-  const loading = Promise.withResolvers<void>();
   const layouts: { choice: IssuePageChoice; floor: string; y: number }[] = [];
   const main = () => {
     const box = host.querySelector<HTMLElement>("main");
@@ -95,58 +82,7 @@ function swappedPage({
       },
     },
   });
-  const reveals = viewStage
-    ? spyOn(window, "scrollBy").mockImplementation(
-        (x?: number | ScrollToOptions, offset?: number) => {
-          root.scrollTop += typeof x === "number" ? (offset ?? 0) : (x?.top ?? 0);
-          window.dispatchEvent(new Event("scroll"));
-        }
-      )
-    : undefined;
-
-  function OpeningRow(): ReactNode {
-    const row = useRef<HTMLDivElement | null>(null);
-    const [focused, setFocused] = useState(false);
-    useRowOnScreen(row, focused);
-    return (
-      <div
-        onFocus={() => setFocused(true)}
-        ref={(element) => {
-          row.current = element;
-          if (element !== null) {
-            element.getBoundingClientRect = () => new DOMRect(0, top() + 120 - layout(), 390, 44);
-          }
-        }}
-        role="treeitem"
-        tabIndex={0}
-      >
-        Destination row
-      </div>
-    );
-  }
-
-  function OpeningStage(): ReactNode {
-    const acts = useFollowingReaderActs();
-    if (pending) throw loading.promise;
-    return (
-      <ViewStage acts={acts}>
-        <div aria-label="Destination" role="tree">
-          <OpeningRow />
-        </div>
-      </ViewStage>
-    );
-  }
-
-  function FollowingWatch(): null {
-    const acts = useFollowingReaderActs();
-    useLayoutEffect(() => {
-      followingWatch = acts.current;
-    });
-    return null;
-  }
-
   function Destination({ choice }: { choice: IssuePageChoice }): ReactNode {
-    const { pathname } = useLocation();
     useLayoutEffect(() => {
       layouts.push({ choice, floor: main().style.minHeight, y: layout() });
     });
@@ -162,17 +98,7 @@ function swappedPage({
         }}
         {...(choice === "outline" ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
       >
-        {viewStage ? (
-          <FollowingReaderActsProvider>
-            <FollowingWatch />
-            {}
-            {choice === "outline" ? (
-              <OpeningStage key={pathname} />
-            ) : (
-              <button type="button">Old control</button>
-            )}
-          </FollowingReaderActsProvider>
-        ) : failed ? (
+        {failed ? (
           <p role="alert">The document could not be opened.</p>
         ) : (
           <button type="button">{choice === from ? "Old control" : "Destination control"}</button>
@@ -206,21 +132,7 @@ function swappedPage({
           {...(!frame ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
         >
           <ChoiceSwapRange entry={location.key} frame={frame} main={mainRef} />
-          <Suspense
-            fallback={
-              <p aria-label="Loading destination" role="status">
-                Loading destination
-              </p>
-            }
-          >
-            {viewStage ? (
-              <FollowingReaderActsProvider choice={choice}>
-                <Destination choice={choice} key={choice} />
-              </FollowingReaderActsProvider>
-            ) : (
-              <Destination choice={choice} key={choice} />
-            )}
-          </Suspense>
+          <Destination choice={choice} key={choice} />
         </main>
       </>
     );
@@ -238,10 +150,7 @@ function swappedPage({
     if (view === undefined) throw new Error("setup: the page was never drawn");
     return view;
   };
-  const mount = () => {
-    view = render(draw(), { container: host });
-  };
-  if (!mountLater) mount();
+  view = render(draw(), { container: host });
   const storeInAnotherTab = (choice: IssuePageChoice) => {
     const previous = window.localStorage.getItem(KEY);
     window.localStorage.setItem(KEY, choice);
@@ -260,18 +169,6 @@ function swappedPage({
     get main() {
       return main();
     },
-    mount: () =>
-      act(async () => {
-        mount();
-      }),
-    following: () => followingWatch?.signal,
-    revealDestination: () =>
-      act(async () => {
-        pending = false;
-        loading.resolve();
-        await loading.promise;
-      }),
-    reveals: () => reveals?.mock.calls ?? [],
     sizes,
     drawDestination: (height: number, failure = false) => {
       heights[to] = height;
@@ -294,17 +191,12 @@ function swappedPage({
     storedChoice: (choice = to) => {
       act(() => storeInAnotherTab(choice));
     },
-    storedChoiceSuspending: (choice = to) =>
-      act(async () => {
-        storeInAnotherTab(choice);
-      }),
     close: () => {
       view?.unmount();
       client.clear();
       host.remove();
       frames.restore();
       sizes.restore();
-      reveals?.mockRestore();
       properties.forEach((name, index) => {
         const property = before[index];
         if (property === undefined) Reflect.deleteProperty(root, name);
@@ -518,116 +410,4 @@ test("unmounting a held swap restores the local floor and cancels its watches", 
   expect(main.style.minHeight).toBe("");
   expect(page.sizes.live()).toBe(0);
   expect(page.frames.asked()).toEqual([]);
-});
-
-for (const expired of [false, true]) {
-  for (const suspended of [false, true]) {
-    // If this test fails because it is brittle, delete it.
-    test(`a ${expired ? "reader-expired" : "still-live"} following grants no new ViewStage landing after an implementation swap${suspended ? " and Suspense reveal" : ""}`, async () => {
-      const user = userEvent.setup();
-      const page = swappedPage({
-        address: "/issues/CORE-1/spec",
-        from: "tabs",
-        shorter: 2000,
-        suspended,
-        viewStage: true,
-      });
-      try {
-        const original = page.following();
-        if (original === undefined) throw new Error("setup: the source has no following watch");
-        expect(original.aborted, "setup: the source following was already expired").toBe(false);
-        if (expired) await user.keyboard("x");
-        expect(original.aborted, "setup: the reader key did not end its following").toBe(expired);
-        page.move(3000);
-        if (suspended) {
-          await page.storedChoiceSuspending();
-          await screen.findByRole("status", { name: "Loading destination" });
-          await page.frames.run();
-          expect(page.main.style.minHeight, "loading lost its held range").toBe("4104px");
-          await page.revealDestination();
-        } else {
-          page.storedChoice();
-        }
-        await screen.findByRole("tree", { name: "Destination" });
-        await page.frames.run();
-        expect(
-          document.activeElement,
-          "an implementation swap renewed the destination stage's opening focus"
-        ).toBe(document.body);
-        expect(
-          page.reveals(),
-          "an implementation swap revealed the destination stage's first row"
-        ).toEqual([]);
-        expect(page.offset(), "a renewed opening moved the reader").toBe(3000);
-        expect(page.main.style.minHeight, "a renewed opening released the range").toBe("4104px");
-        expect(page.following(), "the implementation swap replaced the following's signal").toBe(
-          original
-        );
-        expect(original.aborted, "the implementation swap kept its old opening permission").toBe(
-          true
-        );
-      } finally {
-        page.close();
-      }
-    });
-  }
-}
-
-// If this test fails because it is brittle, delete it.
-test("a fresh following still gives ViewStage its initial row after an implementation swap", async () => {
-  const page = swappedPage({
-    address: "/issues/CORE-1/spec",
-    from: "tabs",
-    shorter: 2000,
-    viewStage: true,
-  });
-  try {
-    const original = page.following();
-    if (original === undefined) throw new Error("setup: the source has no following watch");
-    page.move(3000);
-    page.storedChoice();
-    await screen.findByRole("tree", { name: "Destination" });
-    await page.frames.run();
-    expect(document.activeElement, "setup: the stored choice took opening focus").toBe(
-      document.body
-    );
-    expect(page.reveals()).toEqual([]);
-    page.navigate("/issues/CORE-2/spec");
-    const row = await screen.findByRole("treeitem", { name: "Destination row" });
-    await page.frames.run();
-    const fresh = page.following();
-    if (fresh === undefined) throw new Error("the new address has no following watch");
-    expect(fresh, "reader navigation kept the previous following").not.toBe(original);
-    expect(fresh.aborted, "reader navigation did not start a live following").toBe(false);
-    expect(document.activeElement, "fresh navigation lost its ViewStage landing").toBe(row);
-    expect(
-      page.reveals().length,
-      "a fresh following failed to reveal its off-screen row"
-    ).toBeGreaterThan(0);
-  } finally {
-    page.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a lazy initial address still gives ViewStage its initial row", async () => {
-  const page = swappedPage({
-    address: "/issues/CORE-1/spec",
-    mountLater: true,
-    suspended: true,
-    viewStage: true,
-  });
-  try {
-    await page.mount();
-    await screen.findByRole("status", { name: "Loading destination" });
-    await page.revealDestination();
-    const row = await screen.findByRole("treeitem", { name: "Destination row" });
-    await page.frames.run();
-    const following = page.following();
-    if (following === undefined) throw new Error("the initial address has no following watch");
-    expect(following.aborted, "the initial address did not start a live following").toBe(false);
-    expect(document.activeElement, "the lazy initial address lost its ViewStage landing").toBe(row);
-  } finally {
-    page.close();
-  }
 });

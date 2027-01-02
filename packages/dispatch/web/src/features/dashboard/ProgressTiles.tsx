@@ -15,6 +15,13 @@ import {
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
+import {
+  drawsWritten,
+  entriesDrawn,
+  type TreeCounts,
+  type TreeViewsDrawn,
+  useTreeCounts,
+} from "../issue/tree-counts";
 import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -23,7 +30,14 @@ import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { PartHeading } from "./PartHeading";
-import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
+import {
+  childrenTile,
+  metTile,
+  passedTile,
+  questionsTile,
+  type Tile as TileOf,
+  tileList,
+} from "./tiles";
 
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
@@ -46,21 +60,30 @@ interface TileView {
   readonly whole: number;
 }
 
-export function tileViews({
+interface TileReads {
+  readonly asks: readonly IssueAskRow[] | undefined;
+  readonly coverage: IssueCoverage | undefined;
+  readonly issue: IssueDetails;
+  readonly results: IssueCheckResults | undefined;
+  readonly viewer: string | undefined;
+  readonly views: TreeViewsDrawn;
+}
+
+function tileViews({
   asks,
   coverage,
+  inTree,
   issue,
   results,
   viewer,
-}: {
-  asks: readonly IssueAskRow[] | undefined;
-  coverage: IssueCoverage | undefined;
-  issue: IssueDetails;
-  results: IssueCheckResults | undefined;
-  viewer: string | undefined;
-}): readonly TileView[] {
-  const met = metTile(issue, coverage, results);
-  const passed = passedTile(results);
+  views,
+}: TileReads & { readonly inTree: TreeCounts | undefined }): readonly TileView[] {
+  const ofView = <Entry,>(written: TileOf<Entry>, tree: number | undefined): TileOf<Entry> => ({
+    counted: drawsWritten(views) ? written.counted : [],
+    whole: entriesDrawn(views, tree, written.whole) ?? 0,
+  });
+  const met = ofView(metTile(issue, coverage, results), inTree?.spec);
+  const passed = ofView(passedTile(results), inTree?.verification);
   const children = childrenTile(issue);
   const questions = questionsTile(asks, viewer);
   const plain = (count: number): readonly BarPart[] => [{ className: pageSegmentDoneBg, count }];
@@ -234,11 +257,11 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   );
 }
 
-export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
-  const { asks, coverage, issue, results, viewer } = reads;
+export function Tiles({ asks, coverage, issue, results, viewer, views }: TileReads): ReactNode {
+  const inTree = useTreeCounts(issue.key, views);
   const tiles = useMemo(
-    () => tileViews({ asks, coverage, issue, results, viewer }),
-    [asks, coverage, issue, results, viewer]
+    () => tileViews({ asks, coverage, inTree, issue, results, viewer, views }),
+    [asks, coverage, inTree, issue, results, viewer, views]
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">

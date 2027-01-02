@@ -2,8 +2,6 @@
  *  the bare key and the address read as the titles of issues the server holds, the party as the
  *  name of a session in the fake registry, and the decision as the person's answer to an ask in
  *  the document; the Activity row pins an event and reads it back in the margin */
-import type { Locator } from "@playwright/test";
-
 import { issueProject } from "../web/src/lib/issue-key";
 import {
   answerAsk,
@@ -14,21 +12,21 @@ import {
   getIssueEvents,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
-import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
+import { READER } from "./issue-page-g";
+import { daemonOf, historyItem, historyPanel, openWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   expectReadsReferences,
   formReadings,
   READING_LEAD,
-  type ReadingWorld,
   readingQuestionBlock,
   readingText,
   scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
-import { expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
+import { RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
+import { comment } from "./tree-arrivals";
 
 const readingAgent = {
   actor: { id: "e2e-reading-agent", kind: "session" as const },
@@ -160,7 +158,12 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   page,
 }) => {
   const world = await seedReadingWorld();
-  const comment = await createComment(world.host.key, { body: readingText(world) });
+  const placed = await comment(
+    world.host.key,
+    `dispatch://${world.host.key}`,
+    readingText(world),
+    false
+  );
   const askedAlone: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -168,42 +171,18 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   });
 
   await withIssuePage(page.context(), READER);
-  await openIssue(page, world.host.key);
+  await page.goto(`/issues/${world.host.key}/conversation?conversation=tree`);
 
-  await expectRowReadsForms(rowWords(nodeRow(page, comment.id)), world);
+  const row = page.getByTestId("tree-tab").locator(`[data-tree-row="comment/${placed}"]`);
+  await expectReadsReferences(row.locator(`[data-tree-words] ${RENDERED_BODY}`), world, "link");
   const batched = formReadings(world)
-    .filter(({ form }) => form === "bare-key" || form === "address" || form === "short-id")
-    .flatMap(({ form, reference, written }) =>
-      form === "short-id" ? [reference, written] : [reference]
-    );
+    .filter(({ form }) => form === "bare-key" || form === "address")
+    .map(({ reference }) => reference);
   expect(
     askedAlone.filter((to) => batched.includes(to)),
     "a reference the page's batched read names was read on its own"
   ).toEqual([]);
 });
-
-async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise<void> {
-  for (const { form, label, opens, reads, status, unread, written } of formReadings(world)) {
-    const link = scope.getByRole("link", { exact: true, name: label ?? reads });
-    await expect(link, `the ${form} is named by its node's name`).toHaveCount(1);
-    await expect(link, `the ${form} reads as its node's name`).toHaveText(reads);
-    const mark = link.locator("svg[data-status-glyph]");
-    if (label === undefined || status === undefined) {
-      await expect(mark, `the ${form} draws no status mark`).toHaveCount(0);
-    } else {
-      await expectStatusMark(mark, status, `the ${form}`);
-    }
-    const prefix = written.slice(written.lastIndexOf("/") + 1);
-    await expect(link, `the ${form} opens its node`).toHaveAttribute(
-      "href",
-      form === "short-id" ? `/issues/${world.keyed.key}/comments/${prefix}` : opens
-    );
-    if (unread !== undefined) {
-      await expect(scope, `the ${form} is not left as written`).not.toContainText(unread);
-    }
-  }
-  await expect(scope).not.toContainText("dispatch://");
-}
 
 // SLOW(>=2s): seeds the reading world and a Legion daemon's message, then loads the new issue
 test("issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer", async ({
@@ -217,7 +196,8 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   );
 
   await withIssuePage(page.context(), READER);
-  await page.goto(`/issues/${world.host.key}/activity`);
+  await page.goto(`/issues/${world.host.key}/conversation`);
+  await openWholeHistory(page);
 
   const body = historyItem(page, turn.id).locator(RENDERED_BODY);
   await expectReadsReferences(body, world, "link");
@@ -237,7 +217,8 @@ test("issue-page-history-handoff-body: a handoff's field of words in the new pag
   );
 
   await withIssuePage(page.context(), READER);
-  await page.goto(`/issues/${world.host.key}/activity`);
+  await page.goto(`/issues/${world.host.key}/conversation`);
+  await openWholeHistory(page);
 
   await expectReadsReferences(
     historyPanel(page).locator('[data-handoff-field="summary"] .dispatch-markdown'),

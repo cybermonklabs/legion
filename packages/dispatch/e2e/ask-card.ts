@@ -253,9 +253,7 @@ export async function openSurface(
     case "thread record": {
       await withIssuePage(page.context(), "alice");
       await page.goto(`/issues/${issueKey}/threads/${askId}`);
-      const card = page.locator(
-        `[data-thread-record="${askId}"] [data-thread-entry="${askId}"] [data-ask-body]`
-      );
+      const card = inboxPane(page).locator(cardSelector);
       await drawn(card);
       return ownHand(card);
     }

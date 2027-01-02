@@ -42,7 +42,6 @@ export const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
 export type ReferenceNameReading = (
   | {
       readonly tree: DisplayTree;
-      readonly fallback?: string;
       readonly taskComments: TaskCommentScope;
     }
   | { readonly words: string }
@@ -301,7 +300,7 @@ function useReadingName(
   if (reading === undefined) return undefined;
   if ("words" in reading) return reading.words;
   if (headline === undefined) return undefined;
-  return plainHeadlineText(headline) || (reading.fallback ?? "");
+  return plainHeadlineText(headline);
 }
 
 export function namesBlockByLine(

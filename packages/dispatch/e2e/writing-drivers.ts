@@ -1,6 +1,5 @@
 import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
@@ -27,9 +26,6 @@ import {
 import { listTrigger } from "./filters";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectIssuePageDrawn } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
-import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
   commentField,
   expectPickerArrowWalk,
@@ -578,25 +574,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
   },
-  "issue-page-composer": {
-    drive: async (page, world) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(`/issues/${world.host}/conversation`);
-      await expectIssuePageDrawn(page);
-      const box = page.getByTestId("issue-composer");
-      const field = box.locator("[data-issue-composer] textarea");
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "issue-page-composer", "comment", () =>
-        box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
-      );
-      await expect(field).toHaveValue("");
-      const question = box.locator('[data-composer-kind="ask"]');
-      await question.click();
-      await expect(question).toHaveAttribute("aria-pressed", "true");
-      await expectRow(field, "issue-page-composer", "ask");
-    },
-  },
   "margin-comment-edit": {
     drive: async (page, world) => {
       await openSpec(page, world.host, ANCHOR);
@@ -727,33 +704,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(field, "suggestion-replacement", "suggestion");
-    },
-  },
-  "threads-comment-edit": {
-    drive: async (page, world) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(threadsPath(world.host, world.comment));
-      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.comment);
-      const entry = recordEntry(page, world.comment);
-      await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
-      const field = entry.getByRole("textbox", { name: "Edit comment" });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "threads-comment-edit", "comment-edit");
-    },
-  },
-  "threads-reply": {
-    drive: async (page, world) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(threadsPath(world.host, world.comment));
-      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.comment);
-      const box = recordBox(page, "foot");
-      const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "threads-reply", "comment", () =>
-        composerSend(page, "Reply", box).click()
-      );
     },
   },
 };

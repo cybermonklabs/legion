@@ -27,6 +27,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { comment as treeComment } from "./tree-arrivals";
 import { asUser } from "./users";
 
 const agentSession = {
@@ -415,14 +416,17 @@ test("a picture and a link stored at an old file address show and save the file 
     await thread.getByRole("link", { name: "a missing file" }).click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/gone-png?v=1`);
 
-    const line = await createComment(issue.key, {
-      body: `[save from a row](${bySlug}?download=true)`,
-    });
-    const issueAddress = `/issues/${issue.key}/conversation?issue_page=new`;
+    const line = await treeComment(
+      issue.key,
+      `dispatch://${issue.key}`,
+      `[save from a row](${bySlug}?download=true)`,
+      false
+    );
+    const issueAddress = `/issues/${issue.key}/conversation?conversation=tree&issue_page=new`;
     await gotoIssue(page, issueAddress);
     const savedFromRow = page.waitForEvent("download");
     await page
-      .locator(`[data-node-row][data-node-id="${line.id}"]`)
+      .locator(`[data-tree-row="comment/${line}"]`)
       .getByRole("link", { name: "save from a row" })
       .click();
     expect((await savedFromRow).suggestedFilename()).toBe("shot.png");
@@ -572,9 +576,9 @@ test("a picture open at full size keeps the focus and the page's keys from the p
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
-    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await gotoIssue(page, `/issues/${issue.key}/conversation?conversation=tree`);
     const shot = page
-      .locator(`[data-node-row][data-node-id="${comment.id}"]`)
+      .locator(`[data-tree-row="comment/${comment.id}"]`)
       .getByRole("img", { name: "shot.png" });
     await expectDrawn(shot, src);
     const keys = page.getByRole("dialog", { includeHidden: true, name: "Keyboard shortcuts" });

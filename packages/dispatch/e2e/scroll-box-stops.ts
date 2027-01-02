@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { PARKED_SCROLLER } from "../web/src/components/scroll-box-names";
 import { expectTimeout } from "./expect-timeout";
 
 export interface TabStop {
@@ -27,7 +26,6 @@ interface SweptBox {
   readonly inWords: boolean;
   readonly holds: string | null;
   readonly around: string | null;
-  readonly rowKeysReach: boolean;
 }
 
 interface PageAnswers {
@@ -43,7 +41,6 @@ type PageRequest = keyof PageAnswers;
 
 interface AskedOfPage {
   readonly asked: PageRequest;
-  readonly parked: string;
   readonly settleMs: number;
   readonly what: string;
 }
@@ -73,12 +70,11 @@ function askIn<K extends PageRequest>(
 ): Promise<PageAnswers[K]> {
   const sent: AskedOfPage = {
     asked: request,
-    parked: PARKED_SCROLLER,
     settleMs: expectTimeout,
     what,
   };
   return target.evaluate(async (element: Element, asking: AskedOfPage) => {
-    const { asked, parked, settleMs, what } = asking;
+    const { asked, settleMs, what } = asking;
     type Walk = { readonly ids: WeakMap<Element, number>; next: number };
     const walks = window as unknown as Record<string, Walk | undefined>;
     const WALK = "__dispatchE2eTabWalk";
@@ -226,11 +222,6 @@ function askIn<K extends PageRequest>(
       while (active?.shadowRoot?.activeElement != null) active = active.shadowRoot.activeElement;
       return active;
     };
-    const reachedByRowKeys = (node: Element): boolean => {
-      if (!node.hasAttribute(parked)) return false;
-      const row = node.closest("[data-node-row], [data-spec-cell]");
-      return row !== null && !row.contains(focused());
-    };
     const browserTimers = () => {
       const clock = Reflect.get(window, "__pwClock") as
         | {
@@ -313,11 +304,10 @@ function askIn<K extends PageRequest>(
           around: around === null ? null : describe(around),
           description: describe(box),
           holds: control === null ? null : `${describe(control)} "${textOf(control).slice(0, 40)}"`,
-          inWords: box.closest("[data-node-words]") !== null,
+          inWords: box.closest("[data-node-words], [data-tree-words], [data-turn]") !== null,
           keptOut: box.getAttribute("tabindex") === "-1",
           name,
           role: roleOf(box, name),
-          rowKeysReach: reachedByRowKeys(box),
         });
       }
       return { found, judged };
@@ -481,7 +471,7 @@ export function expectMarkedBoxIsNamedStop(
 
 function refusal(box: SweptBox): string | null {
   if (box.keptOut) {
-    if (box.holds !== null || box.rowKeysReach) return null;
+    if (box.holds !== null) return null;
     return "kept out with tabindex -1, holds no control and its content runs past it: no keyboard path";
   }
   if (namedFittingly(box)) return null;

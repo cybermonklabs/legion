@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { Artifact } from "@legion/contracts";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-read-fixtures";
 import { ownDocumentRefs } from "./own-documents";
 
 function document(slug: string, extra: Pick<Partial<Artifact>, "primary" | "role"> = {}): Artifact {

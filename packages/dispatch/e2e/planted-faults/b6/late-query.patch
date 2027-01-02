@@ -1,44 +1,45 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index 9df3693..94c665a 100644
+index 3b5504be4e01..26c907b13feb 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -38,7 +38,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -40,7 +40,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
      requests: PAGE_LOAD,
    },
    query: {
--    loaded: "[data-testid=issue-column]",
+-    loaded: "[data-issue-page] [aria-label='Requirements empty state']",
 -    requests: PAGE_LOAD,
 +    // Planted fault (planted-faults/b6/late-query.patch): the late query's own content, and one
 +    // more read of the issue.
 +    loaded: "[data-planted-late-query]",
 +    requests: [
++      { count: 3, route: "/api/v1/issues/:id/asks" },
 +      { count: 2, route: "/api/v1/issues/:id" },
-+      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++      ...PAGE_LOAD.filter(({ route }) => !/^\/api\/v1\/issues\/:id(?:\/asks)?$/.test(route)),
 +    ],
    },
  };
-diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index e0c1aae..7284521 100644
---- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-+++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
+index 39468e16017a..3081b67ebecd 100644
+--- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
++++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,5 +1,5 @@
 -import { useQuery } from "@tanstack/react-query";
--import { type ReactNode, useState } from "react";
+-import type { ReactNode } from "react";
 +import { useQuery, useQueryClient } from "@tanstack/react-query";
 +import { type ReactNode, useEffect, useState } from "react";
- import { Navigate, useLocation } from "react-router-dom";
+ import { createPortal } from "react-dom";
  
  import { issueQuery } from "../../api/queries";
-@@ -72,6 +72,41 @@
-   const read = issueQuery(route.key, true);
-   const issue = useQuery(read);
-   const failed = useFailedRead(read.queryKey);
+@@ -26,10 +26,48 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
+   // The panels see the issue's documents alone; Details lists its files too.
+   const whole = useQuery(issueQuery(route.key, true)).data;
+   const issue = head === undefined ? undefined : (whole ?? head.issue);
 +  // Planted fault (e2e/planted-faults/b6): a query that depends on the first answer, started on a
 +  // 300 ms timer from the moment the page's reads have all answered, and set afresh each time a
 +  // read starts first, whose answer draws `data-planted-late-query`. So for 300 ms after the
 +  // page's last answer nothing is in flight, and only the caller's fact shows that query to come.
 +  const client = useQueryClient();
-+  const answered = issue.data !== undefined;
++  const answered = issue !== undefined;
 +  const [lateQuery, setLateQuery] = useState(false);
 +  useEffect(() => {
 +    if (!answered) return;
@@ -68,14 +69,13 @@ index e0c1aae..7284521 100644
 +    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
 +    queryKey: ["planted-late-query", route.key],
 +  });
-   const [body, setBody] = useState<HTMLDivElement | null>(null);
-   const contentsWidth = useContentsPaneWidth(body);
-   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
-@@ -123,6 +158,7 @@
-             data-testid="issue-column"
-             {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-           >
-+            {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
-             <StageSlot {...props} />
-             <FootSlot {...props} />
-           </div>
+   const [dock, holdDock] = useKeptElement();
+   useDrawerPage(issue, dock);
+   return (
+     <>
++      {late.data === undefined || over === null
++        ? null
++        : createPortal(<p data-planted-late-query="">The late query answered.</p>, over)}
+       {/* The dock is there before the issue is, so the body has its width from the first draw. */}
+       {beside === null ? null : createPortal(<DrawerDock onDock={holdDock} />, beside)}
+       {issue === undefined || over === null ? null : (

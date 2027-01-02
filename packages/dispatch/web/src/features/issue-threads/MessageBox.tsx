@@ -198,16 +198,13 @@ export function MessageBox({
         <ComposerDeliveryNotices
           alternatives={notices.alternatives}
           deaf={notices.deaf}
-          deafOutlineMessage={undefined}
           failedTone={pageFailedText}
-          hasOutlineAnswers={false}
           mutedTone={pageMutedText}
           outboundMode={notices.outboundMode}
           plainMode={plainMode}
           plainNotice={notices.plainNotice}
           unsupported={notices.unsupported}
           unsupportedOptions={notices.unsupportedOptions}
-          words={COMPOSER_WORDS.delivery}
         />
       </div>
       {write.isError && !sending ? (

@@ -3,7 +3,7 @@ import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 
-export const EVENTS_PAGE = 200;
+const EVENTS_PAGE = 200;
 
 export const threadEventsQuery = (key: string) =>
   infiniteQueryOptions({

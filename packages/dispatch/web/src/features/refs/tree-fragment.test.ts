@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { DisplayTree } from "@legion/contracts";
 import { storedReading } from "../decision-card/stored-reading";
-import { nameOf } from "../issue-page/projection-fixture";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
+import { knownTo } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { WHOLE_TEXT } from "./task-comments";
 import { firstWordedBlock, linkedWordsOf, sameDisplayTree, wordsOf } from "./tree-fragment";
 
 function run(text: string, marks: readonly string[] = []): DisplayTree {
@@ -118,14 +118,12 @@ test("a chip naming a block that opens with a list reads the first item alone", 
     ]),
   ]);
 
-  expect(
-    nameOf({
-      answered: true,
-      gone: false,
-      reading: { taskComments: WHOLE_TEXT, tree },
-      ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
-    })
-  ).toBe("Keep the old page");
+  const ref = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  const { lines } = knownTo({
+    issue: issueDetails(),
+    targets: [{ gone: false, kind: "block", name: "", ref, text_tree: tree }],
+  });
+  expect(lines.get(ref)).toBe("Keep the old page");
 });
 
 test("a block's words hold no more than 500 characters of the address of each link without words", () => {

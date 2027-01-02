@@ -1,28 +1,19 @@
 import { expect, test } from "bun:test";
-import type { Actor, AskResolution } from "@legion/contracts";
+import type { AskResolution } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
 import { ASK_RESOLUTION_WORDS, askResolutionBadge } from "../refs/actor";
 import { freeze } from "./page-structure";
 import {
   AUTHOR_KIND_WORDS,
   BLOCK_ATTRIBUTE_LABELS,
-  blockAttributeLabel,
   CHECK_WHEN_WORDS,
   GAP_LINES,
   GAP_WORDS,
   GLYPH_NAMES,
   GLYPH_TOKENS,
-  isReader,
-  NODE_FACT_LABELS,
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
   NODE_TYPES,
-  type NodeState,
-  nodeFactLabel,
-  nodeStateWord,
-  nodeStateWords,
-  nodeTypeName,
-  RESULT_VERDICT_WORDS,
   VERIFICATION_WORDS,
 } from "./page-words";
 import {
@@ -61,24 +52,13 @@ test("every node type has a plain name, and no name is an internal token", () =>
   }
 });
 
-test("every block type the schema declares has a name, and one it does not still reads", () => {
+test("every block type the schema declares has a name", () => {
   for (const type of schema.types) {
     expect(Object.keys(NODE_TYPE_NAMES)).toContain(type.name);
-    expect(nodeTypeName(type.name)).toBe(
-      NODE_TYPE_NAMES[type.name as keyof typeof NODE_TYPE_NAMES]
-    );
   }
-  expect(Object.keys(NODE_TYPE_NAMES)).not.toContain("gantt_chart");
-  expect(nodeTypeName("gantt_chart")).toBe("gantt chart");
 });
 
-test("a type the model gives no state has no state words, and the ask, the check and the decision have theirs", () => {
-  for (const type of NODE_TYPES) {
-    if (type === "ask" || type === "check" || type === "decision") {
-      continue;
-    }
-    expect(nodeStateWords(type)).toBeUndefined();
-  }
+test("the ask and the decision have a word for each of their states", () => {
   expect(Object.keys(NODE_STATE_WORDS.ask).sort()).toEqual(
     [...new Set([...choicesOf("ask", "state"), ...Object.keys(ASK_RESOLUTION_WORDS)])].sort()
   );
@@ -88,20 +68,11 @@ test("a type the model gives no state has no state words, and the ask, the check
     "replaced",
     "waiting_review",
   ]);
-  expect(nodeStateWord("no-result")).toBe("No result");
-  expect(nodeStateWord("answered")).toBe("Answered");
-  expect(nodeStateWord("waiting_review")).toBe("Waiting for review");
-  expect(nodeStateWord("kept")).toBe("Kept by");
-  expect(nodeStateWord("replaced")).toBe("Replaced");
-});
-
-test("every state of every type is drawn by the one word the page declares for it", () => {
-  const byType: Readonly<Record<string, Readonly<Record<string, string>>>> = NODE_STATE_WORDS;
-  for (const [type, words] of Object.entries(byType)) {
-    for (const [state, word] of Object.entries(words)) {
-      expect(nodeStateWord(state as NodeState), `${type}'s ${state}`).toBe(word);
-    }
-  }
+  expect(NODE_STATE_WORDS.check["no-result"]).toBe("No result");
+  expect(NODE_STATE_WORDS.ask.answered).toBe("Answered");
+  expect(NODE_STATE_WORDS.decision.waiting_review).toBe("Waiting for review");
+  expect(NODE_STATE_WORDS.decision.kept).toBe("Kept by");
+  expect(NODE_STATE_WORDS.decision.replaced).toBe("Replaced");
 });
 
 test("every glyph token has an accessible name", () => {
@@ -197,30 +168,12 @@ test("every `when` the block schema declares reads as words", () => {
   }
 });
 
-test("every block attribute the schema declares has a label, and one it does not still reads", () => {
+test("every block attribute the schema declares has a label", () => {
+  const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
   for (const type of schema.types) {
     for (const attribute of Object.keys(type.attributes)) {
-      expect(Object.keys(BLOCK_ATTRIBUTE_LABELS)).toContain(attribute);
-      expect(blockAttributeLabel(attribute).includes("_")).toBe(false);
+      expect(labels[attribute], `the attribute ${attribute} has no plain label`).toMatch(/^[^_]+$/);
     }
-  }
-  expect(Object.keys(BLOCK_ATTRIBUTE_LABELS)).not.toContain("owner_of_record");
-  expect(blockAttributeLabel("owner_of_record")).toBe("owner of record");
-});
-
-test("every fact a node's body draws has a plain label, and a block attribute keeps its own", () => {
-  for (const [name, label] of Object.entries(NODE_FACT_LABELS)) {
-    expect(label, `the fact ${name} is named with an internal token`).toMatch(/^[a-z][^_]*$/);
-  }
-  expect(nodeFactLabel("stands")).toBe("how it stands");
-  expect(nodeFactLabel("negative_control")).toBe(BLOCK_ATTRIBUTE_LABELS.negative_control);
-  expect(nodeFactLabel("owner_of_record")).toBe("owner of record");
-});
-
-test("a result's verdict reads as a word", () => {
-  expect(Object.keys(RESULT_VERDICT_WORDS).sort()).toEqual(["fail", "pass"]);
-  for (const word of Object.values(RESULT_VERDICT_WORDS)) {
-    expect(word).toMatch(/^[A-Z][^_]*$/);
   }
 });
 
@@ -240,14 +193,8 @@ test("each way a question is closed has one word on its card and in the list", (
       reason: "",
     };
     expect(askResolutionBadge(resolution), kind).toBe(word);
-    expect(nodeStateWord(kind as NodeState), kind).toBe(word);
+    expect(NODE_STATE_WORDS.ask[kind as keyof typeof NODE_STATE_WORDS.ask], kind).toBe(word);
   }
-});
-
-test("the reader's own words are theirs whatever the case of the login", () => {
-  const alice: Actor = { id: "Alice", kind: "user" };
-  expect(isReader(alice, "alice")).toBe(true);
-  expect(isReader({ ...alice, act: { session: "planner" } }, "alice")).toBe(false);
 });
 
 function entriesOf(value: unknown): unknown {
@@ -356,9 +303,9 @@ test("the join adds each file's keys after the table's own, nested as the table 
     },
     {
       title: "a key of the table whose value is undefined stays",
-      name: "NODE_FACT_LABELS",
+      name: "GAP_LINES",
       main: freeze({ answer: "answer", unknown: undefined }),
-      files: [partFile("s", { NODE_FACT_LABELS: { superseded: "Superseded" } })],
+      files: [partFile("s", { GAP_LINES: { superseded: "Superseded" } })],
       table: { answer: "answer", unknown: undefined, superseded: "Superseded" },
       clashes: [],
     },

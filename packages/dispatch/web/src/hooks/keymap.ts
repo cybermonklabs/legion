@@ -541,7 +541,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         const enabled = binding.when?.() !== false;
         const key = `${scope}\u0000${binding.id}`;
         const seen = described.get(key);
-        if (seen === undefined) {
+        if (seen === undefined || (enabled && !seen.enabled)) {
           described.set(key, {
             enabled,
             id: binding.id,
@@ -549,8 +549,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             label: binding.label,
             scope,
           });
-        } else {
-          seen.enabled ||= enabled;
         }
       }
       return [...described.values()];

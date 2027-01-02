@@ -144,6 +144,6 @@ test("the new issue page loads with no count of what links to the issue, and its
   browser,
 }) => {
   await phase(browser, seedIssues, (page, seeded) =>
-    expectNoCountOnEitherLoad(page, page.getByTestId("issue-column"), seeded, [SPEC, CITING])
+    expectNoCountOnEitherLoad(page, page.getByTestId("issue-body"), seeded, [SPEC, CITING])
   );
 });

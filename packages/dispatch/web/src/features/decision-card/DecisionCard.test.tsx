@@ -4,6 +4,7 @@ import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { precedes } from "../../__tests__/document-order";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -13,7 +14,6 @@ import {
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -330,6 +330,24 @@ test("Keep and Change call the acts the caller hands", async () => {
     expect(change).toHaveBeenCalledTimes(1);
     expect(change.mock.calls[0]?.[0]).toBe("Use a queue.");
     expect(within(card).queryByRole("form")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Change puts the caret in its box, by press and by key, and the card takes no focus as it is drawn", async () => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    expect(document.body).toHaveFocus();
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const open of [() => user.click(change), () => user.keyboard("{Enter}")]) {
+      await open();
+      const form = within(card).getByRole("form");
+      expect(within(form).getByLabelText(DECISION_ACT_WORDS.your_change)).toHaveFocus();
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(change).toHaveFocus();
+    }
   } finally {
     view.unmount();
   }

@@ -2,7 +2,8 @@ import type { DispatchEvent } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { issueArtifactsQuery, issueQuery } from "../../api/queries";
+import { issueArtifactsQuery } from "../../api/queries";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { linkText } from "../../theme/shell-classes";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import { buildIssuePath } from "../refs/page-routes";
@@ -63,7 +64,7 @@ function SavedVersionLine({
   linkClassName: string;
   oneLine: boolean;
 }): ReactNode {
-  const issue = useQuery(issueQuery(issueKey));
+  const issue = useQuery(usePageIssueQuery(issueKey));
   const id = event.payload.artifact_id;
   const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
   const attachments = useQuery({

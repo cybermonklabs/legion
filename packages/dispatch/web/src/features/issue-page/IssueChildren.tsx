@@ -3,40 +3,13 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
-import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
 import { PROPERTY_LABELS } from "./property-labels";
 
-export function ChildIssueTag({
-  child,
-  tabStops = false,
-}: {
-  child: IssueChild;
-  tabStops?: boolean;
-}): ReactNode {
-  return (
-    <Link
-      className={`dispatch-inline-link font-semibold whitespace-nowrap ${pageKindTag.child}`}
-      data-child-key=""
-      tabIndex={tabStops ? undefined : -1}
-      to={buildIssuePath({ key: child.key, kind: "issue" })}
-      {...authorText}
-    >
-      {child.key}
-    </Link>
-  );
-}
-
-export function ChildIssueFacts({
-  child,
-  tabStops = false,
-}: {
-  child: IssueChild;
-  tabStops?: boolean;
-}): ReactNode {
+export function ChildIssueFacts({ child }: { child: IssueChild }): ReactNode {
   const blockers = child.needs ?? [];
   return (
     <span
@@ -54,7 +27,6 @@ export function ChildIssueFacts({
               {index === 0 ? null : ", "}
               <Link
                 className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
-                tabIndex={tabStops ? undefined : -1}
                 to={buildIssuePath({ key, kind: "issue" })}
                 {...authorText}
               >

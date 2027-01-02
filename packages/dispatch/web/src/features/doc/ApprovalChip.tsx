@@ -6,13 +6,17 @@ import {
   ChipText,
   type ChipTextProps,
   type StatedTone,
+  TextButton,
+  type TextButtonProps,
   XL_CLEARANCE_FOR_28,
 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type HTMLAttributes,
   type MouseEvent,
+  type MouseEventHandler,
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
   useId,
@@ -408,6 +412,31 @@ function RequestChangesDialog({
   );
 }
 
+function ActionButton({
+  primary = false,
+  quiet,
+  size,
+  ...props
+}: {
+  readonly "aria-label": string | undefined;
+  readonly children: string;
+  readonly onClick: MouseEventHandler<HTMLButtonElement>;
+  readonly onClickCapture: MouseEventHandler<HTMLButtonElement>;
+  readonly pending: boolean;
+  readonly primary?: boolean;
+  readonly quiet: boolean;
+  readonly ref: Ref<HTMLButtonElement>;
+  readonly refused: TextButtonProps["refused"];
+  readonly size: "compact" | undefined;
+}): ReactNode {
+  if (quiet) return <TextButton {...props} />;
+  return primary ? (
+    <Button {...props} size={size} variant="primary" />
+  ) : (
+    <Button {...props} size={size} />
+  );
+}
+
 function focusPressed(event: MouseEvent<HTMLButtonElement>): void {
   if (event.detail > 0) event.currentTarget.focus();
 }
@@ -420,7 +449,9 @@ function ActionsGroup({
   together: boolean;
 }): ReactNode {
   return together ? (
-    <span className="inline-flex flex-nowrap items-center gap-2 whitespace-nowrap">{children}</span>
+    <span className="inline-grid auto-cols-max grid-flow-col items-center gap-2 whitespace-nowrap">
+      {children}
+    </span>
   ) : (
     children
   );
@@ -435,6 +466,7 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
+  quietActions?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
 }
@@ -458,6 +490,7 @@ export function ApprovalChip({
   layout = "inline",
   onReviewed,
   pageVersion,
+  quietActions = false,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -749,7 +782,7 @@ export function ApprovalChip({
         {variant === "header" && showActions ? (
           <ActionsGroup together={keepActionsTogether}>
             {!approve || approval.state === "approved" ? null : (
-              <Button
+              <ActionButton
                 aria-label={actionNames?.approve}
                 onClickCapture={focusPressed}
                 onClick={(event) => {
@@ -772,15 +805,16 @@ export function ApprovalChip({
                   });
                 }}
                 pending={pending}
+                quiet={quietActions}
                 ref={approveButton}
                 refused={refused}
+                primary
                 size={buttonSize}
-                variant="primary"
               >
                 {approveLabel}
-              </Button>
+              </ActionButton>
             )}
-            <Button
+            <ActionButton
               aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
               onClick={(event) => {
                 armHeldClick(event);
@@ -793,12 +827,13 @@ export function ApprovalChip({
               }}
               onClickCapture={focusPressed}
               pending={pending}
+              quiet={quietActions}
               ref={requestChangesButton}
               refused={refused}
               size={buttonSize}
             >
               {requestChangesLabel}
-            </Button>
+            </ActionButton>
           </ActionsGroup>
         ) : null}
       </PagePalette>

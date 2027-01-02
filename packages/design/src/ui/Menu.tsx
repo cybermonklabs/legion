@@ -106,7 +106,7 @@ function useHighlightAtFocus(positioner: HTMLElement | null) {
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
-> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" };
+> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" | "secondary" };
 
 export function MenuTrigger<Payload = unknown>({
   keepSelection = false,

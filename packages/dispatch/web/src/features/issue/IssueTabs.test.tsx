@@ -4,9 +4,19 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { issue } from "../margin/margin-fixture";
 import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { IssueTabs } from "./IssueTabs";
 import { issueTabs } from "./issue-tab-list";
+
+const PAGE = {
+  asked: undefined,
+  threads: false,
+  tree: false,
+  views: "today",
+  works: false,
+  written: true,
+} as const;
 
 function TabsHarness() {
   const location = useLocation();
@@ -15,10 +25,10 @@ function TabsHarness() {
     <>
       <IssueTabs
         activeTab={location.pathname.split("/").at(-1) as IssueTab}
-        artifactCount={2}
-        issueKey="CORE-1"
+        issue={{ ...issue, artifact_count: 2 }}
         onBeforeTabChange={() => {}}
         onSelect={(kind) => navigate(buildIssuePath({ key: "CORE-1", kind }))}
+        page={PAGE}
       />
       <output data-testid="location">{location.pathname}</output>
     </>
@@ -27,7 +37,7 @@ function TabsHarness() {
 
 test("the one row holds the conversation and its four documents after Dashboard, then Threads where the issue has them, then the rest", () => {
   const labels = (threads: boolean, waiting = 0) =>
-    issueTabs(0, threads, waiting).map((tab) =>
+    issueTabs(threads, { threads: waiting }).map((tab) =>
       tab.count === undefined ? tab.label : `${tab.label} ${tab.count}`
     );
   const before = ["Dashboard", "Conversation", "Spec", "Verification", "Decisions", "Plan"];
@@ -49,7 +59,7 @@ test("each tab of the row opens its own address and is then the one selected tab
 
   try {
     const row = screen.getByRole("tablist", { name: "Issue detail" });
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual([
       "Dashboard",
       "Conversation",
       "Spec",
@@ -74,26 +84,28 @@ test("each tab of the row opens its own address and is then the one selected tab
   }
 });
 
-test("a count that goes keeps its room for the issue it was shown for, and keeps none on another issue", () => {
+test("a count that goes leaves its place held and empty, on the issue it was shown for and on another", () => {
   const row = (issueKey: string, artifactCount: number) => (
     <QueryClientProvider client={new QueryClient()}>
       <IssueTabs
         activeTab="conversation"
-        artifactCount={artifactCount}
-        issueKey={issueKey}
+        issue={{ ...issue, artifact_count: artifactCount, key: issueKey }}
         onBeforeTabChange={() => {}}
         onSelect={() => {}}
+        page={PAGE}
       />
     </QueryClientProvider>
   );
   const view = render(row("CORE-1", 2));
 
   try {
-    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    const room = (name = "Artifacts") =>
+      screen.getByRole("tab", { name }).querySelector("[data-count-room]");
+    expect(room("Artifacts 2")).toBeNull();
     view.rerender(row("CORE-1", 0));
-    expect(kept()).toHaveAttribute("data-kept", "2");
+    expect(room()).toHaveAttribute("aria-hidden", "true");
     view.rerender(row("CORE-2", 0));
-    expect(kept()).toBeNull();
+    expect(room()).toHaveAttribute("aria-hidden", "true");
   } finally {
     view.unmount();
   }

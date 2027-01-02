@@ -19,6 +19,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { pressArms } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -33,7 +34,6 @@ import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { thePageLeftItThere } from "../../lib/readers-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
@@ -453,7 +453,6 @@ test("a component note replaces a standalone issue query and keeps an inline que
   const sentence = "See dispatch://issues?label=example in the examples.";
   const prose = `The **SPA**.\n\n${standalone}\n\n${sentence}`;
   answerRequests(
-    http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v2/issues", ({ request }) => {
       const params = new URL(request.url).searchParams;
       const items =

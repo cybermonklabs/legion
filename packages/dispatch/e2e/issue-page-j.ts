@@ -1,13 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createComment, createIssue, createProject, editArtifact, getArtifact } from "./api";
 import { PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId, specDocument } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
 import { DESKTOP } from "./issue-page-g";
-import { onScreen, openPreset } from "./issue-page-i";
+import { openPreset } from "./issue-page-i";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
@@ -22,60 +21,9 @@ export interface ChildWithSpecSeed {
   readonly parent: IssueWithSpec;
 }
 
-export function statementBlock(id: string, words: string): string {
-  return `:::requirement{#${id}}\n${words}\n:::`;
-}
-
 async function specSlugOf(artifactId: string): Promise<string> {
   if (artifactId === "") throw new Error("the seeded issue holds no spec");
   return (await getArtifact(artifactId)).slug;
-}
-
-export async function seedChildWithSpec(): Promise<ChildWithSpecSeed> {
-  await createProject({ key: PROJECT, name: "Issue layout" });
-  const parentRequirements = ["r-parent-1", "r-parent-2"] as const;
-  const parentSummary = "summary";
-  const parent = await createIssue({
-    force: true,
-    project: PROJECT,
-    spec:
-      `:::callout{#${parentSummary} title="What this issue is"}\n` +
-      "Every part of the spring release ships together.\n:::\n",
-    title: "The spring release ships as one",
-  });
-  const childRequirements = ["r-child-1", "r-child-2"] as const;
-  const child = await createIssue({
-    force: true,
-    parent: parent.key,
-    project: PROJECT,
-    spec: `${[
-      ':::callout{#summary title="What this issue is"}\n' +
-        "The release notes ship with the release. They name every change a customer sees. " +
-        "Each change links the pull request that made it.\n:::",
-      statementBlock(childRequirements[0], "The notes list each change under the part it changed."),
-      statementBlock(childRequirements[1], "The notes are published an hour before the release."),
-    ].join("\n\n")}\n`,
-    title: "The release notes ship with the spring release",
-  });
-  const parentStatements = [
-    statementBlock(parentRequirements[0], "The release ships on one day for every customer."),
-    statementBlock(parentRequirements[1], "The release can be rolled back within ten minutes."),
-  ].join("\n\n");
-  await editArtifact(parent.primary_artifact_id, {
-    ops: [{ after: `block:${parentSummary}`, markdown: parentStatements, op: "insert" }],
-  });
-  return {
-    child: {
-      key: child.key,
-      requirements: childRequirements,
-      specSlug: await specSlugOf(child.primary_artifact_id),
-    },
-    parent: {
-      key: parent.key,
-      requirements: parentRequirements,
-      specSlug: await specSlugOf(parent.primary_artifact_id),
-    },
-  };
 }
 
 export interface TallSpecSeed extends IssueWithSpec {
@@ -116,14 +64,6 @@ export function seedStatement(
   };
 }
 
-export function threeThings(page: Page): Locator {
-  return page.getByTestId("issue-three-things");
-}
-
-export function briefRow(scope: Locator | Page, filter: "plan" | "verification"): Locator {
-  return scope.locator(`[data-brief-row="${filter}"]`);
-}
-
 export interface ChecksDrawn {
   readonly states: readonly {
     readonly count: string;
@@ -134,90 +74,10 @@ export interface ChecksDrawn {
   readonly total: string;
 }
 
-export function checksDrawn(row: Locator): Promise<ChecksDrawn> {
-  return row.evaluate((element) => ({
-    states: [...element.querySelectorAll("[data-brief-state]")].map((part) => ({
-      count: part.querySelector("[data-author-text]")?.textContent?.trim() ?? "",
-      shape: part.querySelector("svg")?.getAttribute("data-glyph") ?? null,
-      state: part.getAttribute("data-brief-state"),
-      word: part.querySelector("[data-page-chrome]")?.textContent?.trim() ?? "",
-    })),
-    total: (element.querySelector("[data-brief-total]")?.textContent ?? "").trim(),
-  }));
-}
-
-export function rowAuthor(scope: Locator): Locator {
-  return scope.locator("[data-node-author]");
-}
-
-export function drawnContentsEntries(scope: Locator): Locator {
-  return scope.locator("[data-contents-entry]");
-}
-
-export function focusBranchControl(scope: Locator): Locator {
-  return scope.getByRole("switch", { exact: true, name: CONTROL_LABELS.focus_branch });
-}
-
-export function contentsLineFaults(entry: Locator, text: string): Promise<string[]> {
-  return entry.evaluate((element, text) => {
-    const line = element.querySelector<HTMLElement>("[data-contents-line]");
-    if (line === null) return ["the entry draws no line"];
-    const shown = line.textContent ?? "";
-    const words = shown.endsWith("…") ? shown.slice(0, -1) : shown;
-    if (!text.startsWith(words)) {
-      return [`the entry draws "${shown}", which "${text}" does not begin with`];
-    }
-    const room = line.getBoundingClientRect().width;
-    const drawn = document.createRange();
-    drawn.selectNodeContents(line);
-    const width = drawn.getBoundingClientRect().width;
-    const faults: string[] = [];
-    if (width > room + 1) {
-      faults.push(`"${shown}" is ${width.toFixed(1)} px, past its ${room.toFixed(1)} px box`);
-    }
-    const next = text.slice(words.length).trim().split(" ")[0] ?? "";
-    if (next === "") return faults;
-    const probe = line.cloneNode(false) as HTMLElement;
-    probe.textContent = `${words} ${next}…`;
-    probe.style.cssText =
-      "position: absolute; visibility: hidden; flex: none; width: auto; white-space: nowrap";
-    line.after(probe);
-    const longer = probe.getBoundingClientRect().width;
-    probe.remove();
-    if (longer <= room - 2) {
-      faults.push(
-        `"${shown}" leaves out "${next}", though "${words} ${next}…" is ${longer.toFixed(1)} px, inside its ${room.toFixed(1)} px box`
-      );
-    }
-    return faults;
-  }, text);
-}
-
 export interface DecidedByCell {
   readonly ids: readonly string[];
   readonly said: string | null;
   readonly text: string;
-}
-
-export function decidedByCells(page: Page): Promise<DecidedByCell[]> {
-  return page.evaluate(() =>
-    [...document.querySelectorAll("[data-spec-cell]")].map((cell) => ({
-      ids: (cell.getAttribute("data-spec-statements") ?? "").split(" ").filter(Boolean),
-      said: cell.getAttribute("data-said"),
-      text: (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
-    }))
-  );
-}
-
-export function becauseLines(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() =>
-    Object.fromEntries(
-      [...document.querySelectorAll("[data-spec-statement]")].map((row) => [
-        row.getAttribute("data-node-id") ?? "",
-        (row.querySelector("[data-spec-because]")?.textContent ?? "").replace(/\s+/g, " ").trim(),
-      ])
-    )
-  );
 }
 
 export interface SpecBox {
@@ -233,22 +93,6 @@ export interface SpecRun {
   readonly first: SpecBox | null;
 }
 
-export function specRuns(page: Page): Promise<SpecRun[]> {
-  return page.locator("[data-issue-page] [data-spec-run]").evaluateAll((runs) =>
-    runs.map((run) => {
-      const box = (element: Element | null) => {
-        if (element === null) return null;
-        const { bottom, left, right, top, width } = element.getBoundingClientRect();
-        return { bottom, left, right, top, width };
-      };
-      return {
-        cell: box(run.querySelector("[data-spec-cell]")),
-        first: box(run.querySelector("[data-spec-statement]")),
-      };
-    })
-  );
-}
-
 export function ownWords(scope: Locator): Promise<string[]> {
   return scope.locator("[data-page-chrome]").evaluateAll((elements) =>
     elements.map((element) => {
@@ -257,29 +101,6 @@ export function ownWords(scope: Locator): Promise<string[]> {
       return own.textContent ?? "";
     })
   );
-}
-
-export async function expectOnScreen(target: Locator, what: string): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        if (await onScreen(target)) return "on screen";
-        if ((await target.count()) === 0) return `${what} draws no focused element`;
-        const at = await target.first().evaluate((element) => {
-          const box = element.getBoundingClientRect();
-          return {
-            bottom: box.bottom,
-            height: window.innerHeight,
-            scrollHeight: document.documentElement.scrollHeight,
-            scrollY: window.scrollY,
-            top: box.top,
-          };
-        });
-        return `${what}: the focused element stands from ${at.top} px to ${at.bottom} px in a viewport ${at.height} px tall, on a page ${at.scrollHeight} px tall scrolled ${at.scrollY} px, not on screen`;
-      },
-      { message: `${what} leaves the focused element off screen` }
-    )
-    .toBe("on screen");
 }
 
 export async function openSpecStatement(

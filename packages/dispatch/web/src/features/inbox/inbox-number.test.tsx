@@ -13,7 +13,7 @@ import { AuthGate } from "../../app";
 import "../issue-page/IssuePage";
 import "../margin/Margin";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 beforeAll(async () => {

@@ -33,6 +33,8 @@ import { highlightedRow, pickerRows, refPicker } from "./ref-picker";
 import { holdPosts, pasteFile, pastePicture } from "./sends";
 import { expect, type Page, test } from "./test";
 import {
+  ANSWER_PLACES,
+  answerBoxIn,
   approvalReasonBox,
   BEFORE_QUOTE,
   broadcastBox,
@@ -43,14 +45,13 @@ import {
   pressQuote,
   quoteBox,
   refusedAskBox,
-  refusedIssueComposer,
+  refusedCommentBox,
   refusedLiveComposer,
   SHARED_RUNS,
   selectedListItem,
   selectToQuote,
   sharedAnswerBoxes,
   sharedDraftKeys,
-  stagedAnswerBox,
   TWO_ITEMS,
   triggerBeforeText,
 } from "./undo-boxes";
@@ -340,14 +341,14 @@ for (const detour of ["names", "names no"] as const) {
 for (const pass of ["takes room", "releases room", "resizes with room"] as const) {
   // SLOW(>=2s): opens the frame, types beside a real update banner, and undoes once, in up to
   // If this test fails because it is brittle, delete it.
-  test(`issue page composer: a typed run survives when its column ${pass} @firefox`, async ({
+  test(`comment: a typed run survives when the page ${pass} @firefox`, async ({
     browser,
     browserName,
     page,
   }) => {
     test.skip(
       browserName !== "firefox",
-      "Only Firefox discards a box's native history with an ancestor's ::after"
+      "Only Firefox has discarded a box's native history when the room under the page changed"
     );
     const run = await withinRunPause(browser, page, [[2, 3]], acrossRoom(pass));
     expect(run.readings).toEqual([at("abcZe"), at("abc")]);
@@ -383,11 +384,11 @@ test("agent live composer: a typed run after a refused Send is one undo step", a
 
 // SLOW(>=2s): opens the issue page, presses its Send with nothing typed, then types and undoes.
 // If this test fails because it is brittle, delete it.
-test("issue page composer: a typed run after a refused Send is one undo step @webkit @firefox", async ({
+test("comment: a typed run after a refused Send is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {
-  await expectPlainRun(browser, page, refusedIssueComposer);
+  await expectPlainRun(browser, page, refusedCommentBox);
 });
 
 for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
@@ -1013,20 +1014,70 @@ for (const focus of ["another control", "none"] as const) {
   });
 }
 
-// SLOW(>=2s): opens a requirement row's editor in the outline and uploads a real file into it.
-// If this test fails because it is brittle, delete it.
-test("staged row's ask answer: an attachment append after a press on the box moves no focus @webkit @firefox", async ({
-  browserName,
-  page,
-}) => {
-  const field = await stagedAnswerBox(page);
-  const holds = browserName !== "chromium";
-  if (holds) await expect(field).toBeFocused();
-  const { redo, undo } = await chords(page);
-  const held = await holdPosts(page, "**/api/v1/issues/CORE-1/artifacts");
-  try {
-    await pasteFile(field, "staged-notes.md", "Notes for the review.\n");
-    await expect.poll(held.posts).toBe(1);
+for (const place of ANSWER_PLACES) {
+  // SLOW(>=2s): opens a question's answer box on the one page and uploads a real file into it.
+  // If this test fails because it is brittle, delete it.
+  test(`ask answer in ${place}: an attachment append after a press on the box moves no focus @webkit @firefox`, async ({
+    browserName,
+    page,
+  }) => {
+    const field = await answerBoxIn(page, place);
+    const holds = place !== "the document" || browserName !== "chromium";
+    if (holds) await expect(field).toBeFocused();
+    const { redo, undo } = await chords(page);
+    const held = await holdPosts(page, "**/api/v1/issues/CORE-1/artifacts");
+    try {
+      await pasteFile(field, "staged-notes.md", "Notes for the review.\n");
+      await expect.poll(held.posts).toBe(1);
+      const focus = await page.evaluateHandle(() => {
+        const seen = { active: document.activeElement, moves: [] as string[] };
+        for (const type of ["focusin", "focusout"]) {
+          const record = (event: Event) =>
+            seen.moves.push(`${type} ${(event.target as Element).tagName}`);
+          document.addEventListener(type, record, true);
+        }
+        return seen;
+      });
+      const unmoved = () =>
+        focus.evaluate((seen) => ({
+          moves: seen.moves,
+          same: seen.active === document.activeElement,
+        }));
+      held.release();
+      const reference = "dispatch://CORE-1/artifact/staged-notes-md";
+      await expect(field).toHaveValue(reference);
+      expect(await unmoved()).toEqual({ moves: [], same: true });
+      if (holds) {
+        expect(await reading(field)).toEqual(at(reference));
+        await page.keyboard.press(undo);
+        expect(await reading(field)).toEqual(at(""));
+        await page.keyboard.press(redo);
+        expect(await reading(field)).toEqual(at(reference));
+        expect(await unmoved()).toEqual({ moves: [], same: true });
+      }
+      await focus.dispose();
+    } finally {
+      held.release();
+    }
+  });
+
+  // SLOW(>=2s): opens a question's answer box on the one page and types a list into its box.
+  // If this test fails because it is brittle, delete it.
+  test(`ask answer in ${place}: Tab and Shift+Tab in a list indent in place and keep the focus @firefox`, async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      place === "the document" && browserName === "chromium",
+      "Chromium's document takes the press on the box back"
+    );
+    const field = await answerBoxIn(page, place);
+    await expect(field).toBeFocused();
+    const { redo, undo } = await chords(page);
+    await page.keyboard.type("- a");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("b");
+    expect(await reading(field)).toEqual(at("- a\n- b"));
     const focus = await page.evaluateHandle(() => {
       const seen = { active: document.activeElement, moves: [] as string[] };
       for (const type of ["focusin", "focusout"]) {
@@ -1036,72 +1087,27 @@ test("staged row's ask answer: an attachment append after a press on the box mov
       }
       return seen;
     });
-    const unmoved = () =>
-      focus.evaluate((seen) => ({
+    await page.keyboard.press("Tab");
+    expect(await reading(field)).toEqual(at("- a\n  - b"));
+    await page.keyboard.press("Shift+Tab");
+    expect(await reading(field)).toEqual(at("- a\n- b"));
+    await page.keyboard.press(undo);
+    expect(await reading(field)).toEqual(at("- a\n  - b"));
+    await page.keyboard.press(undo);
+    expect(await reading(field)).toEqual(at("- a\n- b"));
+    await page.keyboard.press(redo);
+    expect(await reading(field)).toEqual(at("- a\n  - b"));
+    await page.keyboard.press(redo);
+    expect(await reading(field)).toEqual(at("- a\n- b"));
+    expect(
+      await focus.evaluate((seen) => ({
         moves: seen.moves,
         same: seen.active === document.activeElement,
-      }));
-    held.release();
-    const reference = "dispatch://CORE-1/artifact/staged-notes-md";
-    await expect(field).toHaveValue(reference);
-    expect(await unmoved()).toEqual({ moves: [], same: true });
-    if (holds) {
-      expect(await reading(field)).toEqual(at(reference));
-      await page.keyboard.press(undo);
-      expect(await reading(field)).toEqual(at(""));
-      await page.keyboard.press(redo);
-      expect(await reading(field)).toEqual(at(reference));
-      expect(await unmoved()).toEqual({ moves: [], same: true });
-    }
+      }))
+    ).toEqual({ moves: [], same: true });
     await focus.dispose();
-  } finally {
-    held.release();
-  }
-});
-
-// SLOW(>=2s): opens a requirement row's editor in the outline and types a list into its box.
-// If this test fails because it is brittle, delete it.
-test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and keep the focus @firefox", async ({
-  browserName,
-  page,
-}) => {
-  test.skip(browserName === "chromium", "Chromium's row editor takes the press on the box back");
-  const field = await stagedAnswerBox(page);
-  await expect(field).toBeFocused();
-  const { redo, undo } = await chords(page);
-  await page.keyboard.type("- a");
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("b");
-  expect(await reading(field)).toEqual(at("- a\n- b"));
-  const focus = await page.evaluateHandle(() => {
-    const seen = { active: document.activeElement, moves: [] as string[] };
-    for (const type of ["focusin", "focusout"]) {
-      const record = (event: Event) =>
-        seen.moves.push(`${type} ${(event.target as Element).tagName}`);
-      document.addEventListener(type, record, true);
-    }
-    return seen;
   });
-  await page.keyboard.press("Tab");
-  expect(await reading(field)).toEqual(at("- a\n  - b"));
-  await page.keyboard.press("Shift+Tab");
-  expect(await reading(field)).toEqual(at("- a\n- b"));
-  await page.keyboard.press(undo);
-  expect(await reading(field)).toEqual(at("- a\n  - b"));
-  await page.keyboard.press(undo);
-  expect(await reading(field)).toEqual(at("- a\n- b"));
-  await page.keyboard.press(redo);
-  expect(await reading(field)).toEqual(at("- a\n  - b"));
-  await page.keyboard.press(redo);
-  expect(await reading(field)).toEqual(at("- a\n- b"));
-  expect(
-    await focus.evaluate((seen) => ({
-      moves: seen.moves,
-      same: seen.active === document.activeElement,
-    }))
-  ).toEqual({ moves: [], same: true });
-  await focus.dispose();
-});
+}
 
 for (const box of ["comment reply", "ask reply", "message reply", "ask answer"] as const) {
   // SLOW(>=2s): quotes twice into a real box, undoes, then loads its saved draft, in up to three
@@ -1266,7 +1272,7 @@ test("dashboard thread item: a typed run while another session reads another ite
 
 // SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
 // If this test fails because it is brittle, delete it.
-test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
+test("threads record reply: a typed run while its read takes it out of the Threads tab's count is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {

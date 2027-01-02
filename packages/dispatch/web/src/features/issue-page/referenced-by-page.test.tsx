@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import {
@@ -21,7 +22,6 @@ import { citesFromIssueConversation } from "../refs/referenced-by-keys";
 import { DETAILS } from "../refs/referenced-by-list-fixture";
 import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "./details-leaves";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 

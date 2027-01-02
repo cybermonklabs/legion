@@ -28,6 +28,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import {
   agentRow as agentCommentRow,
   commentDeliveryFields,
@@ -65,7 +66,6 @@ import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "..
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";

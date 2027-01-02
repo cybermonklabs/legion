@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch has one issue page. "New issue page", under Preview in Settings, now changes its head, its row of tabs and Details, and keeps the same panels: what you were writing, and your place, stay when you change it.
+  On the new page the row holds Dashboard, Conversation, Spec, Verification, Decisions, Plan, Threads and Artifacts. Where the window is narrow, one control holds them all. The history, the collaborators and the handoffs stand in Details, and their addresses open them there.
+  Outline opens the list of the conversation as a sheet where the window is too narrow for it to stand beside the conversation.
+  The issue's children stand over the conversation and the documents, and fold.
+  The earlier trial page is no longer reachable: its tree, its filters and their keys, and its message box at the foot. The Conversation tab draws the conversation instead.
+time: 2027-01-01T13:45:22Z
+custom:
+  Issue: INFRA-1253

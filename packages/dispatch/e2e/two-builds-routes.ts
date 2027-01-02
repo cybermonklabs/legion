@@ -44,9 +44,6 @@ export const lazyPieces = {
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",
-  "issue-map":
-    "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
-    "(features/issue/ChildrenTab.tsx)",
   "issue-query-table":
     "the live issue table, which a standalone issue query draws inside a document " +
     "(features/doc/document-paragraphs.tsx, features/project/IssueQueryTable.tsx)",
@@ -60,6 +57,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "plan-chart":
+    "the Plan view of the new issue page, its Chart and its Tasks (features/plan/PlanPanel.tsx), " +
+    "which the Plan tab loads the first time it opens (features/issue/IssuePage.tsx)",
   "table-controls":
     "the controls of a document table: Sort, Search and filter, and pages " +
     "(features/doc/MarkdownTableFrame.tsx), which the document editor loads when a reader first " +

@@ -211,7 +211,6 @@ test("VersionView keeps a saved issue query visible where a comment quotes it", 
     },
   ];
   answerRequests(
-    http.get("/api/v1/me/state", () => Response.json({})),
     http.get("/api/v2/issues", ({ request }) => {
       const params = new URL(request.url).searchParams;
       const label = params.get("label");

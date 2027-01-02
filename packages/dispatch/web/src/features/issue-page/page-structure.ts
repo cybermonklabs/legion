@@ -1,3 +1,5 @@
+import { pageQuietText } from "../../theme/shell-classes";
+
 export {
   AUTHOR_TEXT_ATTRIBUTE,
   authorText,
@@ -14,20 +16,19 @@ export function freeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
-export const STAGE_COLUMN = "mx-auto w-full max-w-[1000px] min-w-0";
-
 export const pressLine =
   "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
 
-export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);
-
-export type MarginSection = (typeof MARGIN_SECTION_ORDER)[number];
-
-export const MARGIN_SECTION_NAMES = freeze({
-  development: "Development",
+export const PROPERTY_GROUP_NAMES = freeze({
   people: "People",
-  references: "References",
-} as const satisfies Record<MarginSection, string>);
+  labels: "Labels",
+  where: "Where it sits",
+  review: "Review",
+  code: "Code",
+  about: "About",
+} as const);
+
+export type PropertyGroupName = keyof typeof PROPERTY_GROUP_NAMES;
 
 export const HELP_LINES = freeze({
   blocked_by:
@@ -49,3 +50,4 @@ export const KEY_REPORTS = freeze({
   whole_tree: "The tree is already showing the whole issue.",
   agents_thread: "This thread is in the history, in Details.",
 } as const);
+export const CAP = `text-xs font-semibold ${pageQuietText}`;

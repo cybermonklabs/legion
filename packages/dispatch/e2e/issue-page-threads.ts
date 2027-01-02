@@ -12,11 +12,10 @@ import type {
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { type FakeSession, setLiveSessions } from "./agents";
+import type { FakeSession } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -30,7 +29,6 @@ import {
   getMyState,
   listAgents,
   listMyReplies,
-  putIssueRoleHolders,
   putIssueState,
   replyToCommentBlock,
   resolveAsk,
@@ -270,7 +268,7 @@ const FILLERS = {
   between: ["comment", "ask", "message", "text", "comment", "ask", "message", "comment", "ask"],
 } as const satisfies Record<string, readonly Filler[]>;
 
-export interface ThreadsSeed {
+interface ThreadsSeed {
   readonly key: string;
   readonly project: string;
   readonly second: { readonly key: string; readonly note: string } | null;
@@ -421,6 +419,7 @@ export async function seedThreads(
 
   const post = await createComment(key, {
     body: "The list reads three routes.\n\nEach route answers twenty threads at a time.",
+    under: `dispatch://${key}`,
   });
   const postReply = await createComment(
     key,
@@ -631,6 +630,7 @@ export async function seedThreads(
   const quoting = await createComment(key, {
     body: "The row draws its first line.\n\nThe line is cut at a word with an ellipsis.",
     delivery: "aside",
+    under: `dispatch://${key}`,
     mentions: [{ target: "role:tester" }],
   });
   const quotingReply = await replyToCommentBlock(
@@ -703,11 +703,6 @@ export const LIVE_PLANNER: FakeSession = {
   session_id: PLANNER.id,
   title: PLANNER.origin?.session_title ?? PLANNER.id,
 };
-
-export async function seedParties(seed: ThreadsSeed): Promise<void> {
-  await setLiveSessions([{ ...LIVE_PLANNER, last_seen: Date.now() - 5_000 }]);
-  await putIssueRoleHolders(seed.key, [{ role: "reviewer", session: REVIEWER.id }]);
-}
 
 export async function readAs<T>(path: string, login: string = READER): Promise<T> {
   const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders(login) });
@@ -1102,6 +1097,19 @@ export function markOf(
   );
   const plus = reads.events.length === 200 && oldest > reads.lastReadSeq && oldest > 1;
   return count === 0 ? null : `${count}${plus ? "+" : ""}`;
+}
+
+const ROLE_END = /\s*(?:·|\(|\[|—|–|\s-\s|:)/u;
+
+function agentRoleWord(name: string): string {
+  const title = name.trim();
+  if (/^Legion daemon\b/u.test(title)) return title;
+  const role =
+    title
+      .replace(/^Legion\s+/u, "")
+      .split(ROLE_END)[0]
+      ?.trim() ?? "";
+  return role === "" ? title : role;
 }
 
 export function authorName(actor: Actor, project: string): string {

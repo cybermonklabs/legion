@@ -250,7 +250,7 @@ test("the pass links what painted words cite, and names it again when the names 
   const links = () => [...root.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")];
   expect(
     links().map((link) => [link.getAttribute("href"), link.textContent, link.tabIndex])
-  ).toEqual([["/issues/CORE-7", "dispatch://CORE-7", -1]]);
+  ).toEqual([["/issues/CORE-7", "dispatch://CORE-7", 0]]);
   expect(root.firstElementChild?.textContent).toBe(
     "From: dispatch://CORE-7, and dispatch://CORE-7 in UTF-16."
   );

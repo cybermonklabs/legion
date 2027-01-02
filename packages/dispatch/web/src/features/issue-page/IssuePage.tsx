@@ -1,18 +1,27 @@
-import { lazy, type ReactNode } from "react";
+import { type ReactNode, use, useDeferredValue } from "react";
 
-import { IssuePage as TodaysIssuePage } from "../issue/IssuePage";
+import { PageWordsProvider } from "../../components/tooltips";
+import { IssuePage as OneIssuePage } from "../issue/IssuePage";
+import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
 import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
 
-const IssueOutlinePage = lazy(() =>
-  import("./IssueOutlinePage").then((module) => ({ default: module.IssueOutlinePage }))
-);
+let newFrame: Promise<typeof import("./NewIssueFrame")> | undefined;
+
+function importNewFrame() {
+  newFrame ??= import("./NewIssueFrame");
+  return newFrame;
+}
 
 export function IssuePage(): ReactNode {
   const [choice] = useIssuePageChoice();
+  const drawn = useDeferredValue(choice);
+  const page = drawn === "outline" ? use(importNewFrame()) : undefined;
   return (
-    <FollowingReaderActsProvider choice={choice}>
-      {choice === "outline" ? <IssueOutlinePage /> : <TodaysIssuePage />}
+    <FollowingReaderActsProvider choice={drawn}>
+      <PageWordsProvider words={page?.PAGE_WORDS ?? null}>
+        <OneIssuePage {...(page?.NEW_FRAME ?? TODAYS_FRAME)} />
+      </PageWordsProvider>
     </FollowingReaderActsProvider>
   );
 }

@@ -10,7 +10,6 @@ import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { issueCheckInQuery } from "../../api/check-ins";
 import {
   AGENT_LIST_REFILLING,
   api,
@@ -62,14 +61,12 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { EVENT_FRESH } from "../refs/reference-queries";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
-import { keptConversationSwitch } from "./conversation-switch";
+import { checkInThreadPath, useIssueCheckIn } from "./check-in-thread";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
@@ -123,12 +120,6 @@ const TURN_PILL =
   "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
 const CHECK_IN_LINK = `inline-flex h-9 shrink-0 items-center gap-2 rounded-md border ${borderTransparent} px-3 text-sm font-medium whitespace-nowrap text-text hover:bg-surface-hover md:h-7 ${focusVisibleRing}`;
 
-function checkInThreadPath(issueKey: string, threadId: string, search: string): string {
-  const query = new URLSearchParams(keptConversationSwitch(search));
-  query.set(THREADS_TAB.name, THREADS_TAB.value);
-  return `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}?${query}`;
-}
-
 export function IssueHeader({
   documentArtifact,
   documentPageVersion,
@@ -158,8 +149,7 @@ export function IssueHeader({
   const smViewport = useMediaQuery(SM_VIEWPORT_QUERY);
   const agentText = useCachedAgentText();
   const { search } = useLocation();
-  const liveCheckIn =
-    useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in ?? undefined;
+  const liveCheckIn = useIssueCheckIn(issue.key);
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
@@ -629,7 +619,7 @@ export function IssueHeader({
             />
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            {liveCheckIn == null ? null : (
+            {liveCheckIn === undefined ? null : (
               <WorkspaceLink
                 className={CHECK_IN_LINK}
                 data-issue-check-in={liveCheckIn.state}

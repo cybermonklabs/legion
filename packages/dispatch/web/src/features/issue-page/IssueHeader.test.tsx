@@ -9,18 +9,17 @@ import type {
   Subscriber,
   UserIssueState,
 } from "@legion/contracts";
-import { deadlineFor } from "@legion/test-fixtures/deadline";
-import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the events the title's and the actions group's cases send: a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { issueCheckIn } from "../../__tests__/check-in-fixture";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -36,12 +35,12 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import * as waitingItems from "../dashboard/useWaitingItems";
@@ -50,20 +49,27 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
+import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
-import { producingMessages } from "./contents-entries";
+import { emptyDetailsReads } from "./details-reads-fixture";
 import { PIN_CONTROL } from "./HeaderActs";
-import { ContentsList } from "./IssueContents";
 import { SCROLLED_TITLE_ATTRIBUTE } from "./IssueIdentityRow";
-import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
-import type { TreeNode } from "./issue-tree";
+import {
+  DETAILS_ATTRIBUTE,
+  FilledMarginSlot,
+  type MarginDrawer,
+  MarginSlotProvider,
+  useMarginSlotFill,
+} from "./margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
-import { lineNamesOf } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
+import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
@@ -281,6 +287,86 @@ function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
   );
 }
 
+const OPEN_DETAILS: MarginDrawer = {
+  closedByReader: () => false,
+  open: true,
+  setOpen: () => undefined,
+  setPage: () => undefined,
+};
+
+function PageAlone(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const read = useQuery(issueQuery(route?.key));
+  if (route === undefined || read.data === undefined) return null;
+  return (
+    <IssueWritesProvider issue={read.data}>
+      <HeaderSlot issue={read.data} route={route} />
+      <DetailsSlot issue={read.data} route={route} />
+    </IssueWritesProvider>
+  );
+}
+
+function DetailsDrawer(): ReactNode {
+  const box = useRef<HTMLElement>(null);
+  useDetailsFocusKeeper(box, true);
+  return (
+    <aside aria-label="Details" ref={box} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+      <FilledMarginSlot fill={useMarginSlotFill()}>{null}</FilledMarginSlot>
+    </aside>
+  );
+}
+
+function pageClient(): QueryClient {
+  return new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+}
+
+function renderPage(
+  path = "/issues/CORE-1",
+  queryClient = pageClient(),
+  projects: typeof api.listProjects = async () => []
+) {
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const reads = emptyDetailsReads();
+  reads.pinReads.asks.mockImplementation(async () =>
+    (stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open")
+  );
+  const listProjects = spyOn(api, "listProjects").mockImplementation(projects);
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <MarginProvider>
+            <MarginSlotProvider drawer={OPEN_DETAILS} drawsSlot>
+              <FollowingReaderActsProvider>
+                <Routes>
+                  <Route path="/issues/:key/*" element={<PageAlone />} />
+                </Routes>
+              </FollowingReaderActsProvider>
+              <DetailsDrawer />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    listProjects,
+    unmount: () => {
+      view.unmount();
+      listProjects.mockRestore();
+      reads.restore();
+    },
+  };
+}
+
+async function reviewGroup(): Promise<HTMLElement> {
+  return screen.findByTestId("issue-review");
+}
+
 async function openIssueActions(): Promise<void> {
   const user = userEvent.setup();
   const control = await screen.findByRole("button", { name: "Issue actions" });
@@ -298,7 +384,6 @@ test("the header follows issue and user-state cache updates after a preset-only 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).not.toHaveAttribute(
       "aria-pressed"
     );
@@ -321,7 +406,32 @@ test("the header follows issue and user-state cache updates after a preset-only 
     expect(
       await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })
     ).not.toHaveAttribute("aria-pressed");
-    expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Review follows an issue cache update that drops the primary document, and its Not requested goes", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = pageClient();
+  const view = renderPage("/issues/CORE-1/spec", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(
+      await within(await reviewGroup()).findByText(CONTROL_LABELS.not_requested)
+    ).toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(issueQuery(issue.key).queryKey, {
+        ...issue,
+        primary_artifact_id: "",
+        title: "Review the updated spec",
+      });
+    });
+    await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
+    await waitFor(() =>
+      expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument()
+    );
   } finally {
     view.unmount();
     restore();
@@ -551,7 +661,7 @@ test("the count draws no control where nothing waits", async () => {
   }
 });
 
-test("a preset switch draws the header's properties line no more", async () => {
+test("a preset switch draws the header's state line no more", async () => {
   const restore = stubThreadAndStaleApproval();
   const queryClient = headerClient();
   const draws = spyOn(waitingItems, "useWaitingItems");
@@ -562,7 +672,7 @@ test("a preset switch draws the header's properties line no more", async () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const drawn = draws.mock.calls.length;
     view.follow("/issues/CORE-1/spec");
-    expect(draws.mock.calls.length, "the preset switch drew the properties line again").toBe(drawn);
+    expect(draws.mock.calls.length, "the preset switch drew the state line again").toBe(drawn);
     expect(screen.getByTestId("issue-whose-turn"), "the switch drew a new count").toBe(count);
   } finally {
     view.unmount();
@@ -582,7 +692,7 @@ test("the header keeps state actions available while approval awaits", async () 
     ],
     open_asks: [approvalAsk()],
   });
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderPage("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
@@ -596,19 +706,23 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
+    const review = await reviewGroup();
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(await within(review).findByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(stateActions.querySelector("[data-approval-artifact]")).toBeNull();
   } finally {
     view.unmount();
     restore();
   }
 });
 
+const HELD: typeof api.listProjects = () => new Promise(() => undefined);
+
 const unwrittenSteps: ApprovalGateLine[] = [
   { approval: null, artifact_id: null, step: "criteria" },
 ];
 
-test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
+test("Review draws a gated root issue's steps in place of the document's one chip, while the project list is still out", async () => {
   const spec = {
     ...issue.artifacts[0],
     approval: { carries_version: null, latest_version: 1, state: "awaiting" },
@@ -622,34 +736,29 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     artifacts: [spec],
     open_asks: [approvalAsk()],
   });
-  const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderPage("/issues/CORE-1/conversation", pageClient(), HELD);
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const steps = await within(await reviewGroup()).findByTestId("issue-details-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria", "spec"]);
-    expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(await within(steps).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(await within(steps).findByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
-    expect(
-      within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
-    ).toBe(1);
-    expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
-    expect(listProjects).not.toHaveBeenCalled();
+    expect(screen.queryAllByRole("button", { name: "Awaiting approval" }).length).toBe(1);
+    expect(screen.queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(view.listProjects, "Details did not ask for the project list").toHaveBeenCalled();
   } finally {
     view.unmount();
-    listProjects.mockRestore();
     restore();
   }
 });
 
-test("the header draws the steps of a root whose parent is in another project", async () => {
+test("Review draws the steps of a root whose parent is in another project while the project list is still out", async () => {
   const restore = stubHeader({
     ...issue,
     approval_gate: [
@@ -658,27 +767,24 @@ test("the header draws the steps of a root whose parent is in another project", 
     ],
     parent: "OTHR-6",
   });
-  const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderPage("/issues/CORE-1/conversation", pageClient(), HELD);
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const steps = await within(await reviewGroup()).findByTestId("issue-details-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria", "spec"]);
-    expect(listProjects).not.toHaveBeenCalled();
+    expect(view.listProjects, "Details did not ask for the project list").toHaveBeenCalled();
   } finally {
     view.unmount();
-    listProjects.mockRestore();
     restore();
   }
 });
 
-test("the header keeps the primary document's chip when no gated step reviews it", async () => {
+test("Review keeps the primary document's chip when no gated step reviews it, while the project list is still out", async () => {
   const restore = stubHeader({
     ...issue,
     approval_gate: unwrittenSteps,
@@ -690,13 +796,12 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ],
     open_asks: [approvalAsk()],
   });
-  const listProjects = spyOn(api, "listProjects");
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderPage("/issues/CORE-1/conversation", pageClient(), HELD);
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    const review = await reviewGroup();
+    const steps = await within(review).findByTestId("issue-details-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -704,13 +809,12 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ).toEqual(["criteria"]);
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
-    expect(listProjects).not.toHaveBeenCalled();
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(await within(review).findByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(review).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(view.listProjects, "Details did not ask for the project list").toHaveBeenCalled();
   } finally {
     view.unmount();
-    listProjects.mockRestore();
     restore();
   }
 });
@@ -956,7 +1060,7 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
   }
 });
 
-test("the header keeps an unrequested draft approval passive", async () => {
+test("Review keeps an unrequested draft approval passive", async () => {
   const restore = stubHeader({
     ...issue,
     artifacts: [
@@ -966,13 +1070,16 @@ test("the header keeps an unrequested draft approval passive", async () => {
       },
     ],
   });
-  const view = renderHeader("/issues/CORE-1/conversation");
+  const view = renderPage("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(
-      within(screen.getByTestId("issue-state-actions")).getByText(CONTROL_LABELS.not_requested)
+      await within(await reviewGroup()).findByText(CONTROL_LABELS.not_requested)
     ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("issue-state-actions")).queryByText(CONTROL_LABELS.not_requested)
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draft" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Request changes" })).not.toBeInTheDocument();
@@ -1167,74 +1274,6 @@ test("Close issue pressed while a title save is out is kept, goes once that save
   }
 });
 
-test("the approval chip's keys press its own actions, and only while those take a press", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader({
-    ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
-      },
-    ],
-    open_asks: [approvalAsk()],
-  });
-  const answered = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
-  const view = renderHeader();
-  const bothApply = () =>
-    ["approve", "request-changes"].map(
-      (id) => appKeymap.describe().find((key) => key.scope === "issue" && key.id === id)?.enabled
-    );
-
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const approve = await within(stateActions).findByRole("button", { name: "Approve v2" });
-    const requestChanges = within(stateActions).getByRole("button", { name: "Request changes" });
-    const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
-    if (chip === null) throw new Error("the header draws no approval chip");
-
-    act(() => editTitleButton().focus());
-    expect(bothApply()).toEqual([false, false]);
-    await user.keyboard("a");
-    expect(createArtifactReview).not.toHaveBeenCalled();
-
-    for (const focused of [chip, approve, requestChanges]) {
-      act(() => focused.focus());
-      expect(bothApply()).toEqual([true, true]);
-    }
-    act(() => chip.focus());
-    await user.keyboard("{Shift>}R{/Shift}");
-    expect(await screen.findByRole("dialog", { name: "Request changes" })).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Request changes" })).not.toBeInTheDocument()
-    );
-    expect(document.activeElement).toBe(chip);
-
-    await user.keyboard("a");
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    expect(createArtifactReview).toHaveBeenCalledWith(
-      "artifact-1",
-      { state: "approved" },
-      keyedAttempt
-    );
-    await waitFor(() => expect(approve).toHaveAttribute("aria-disabled", "true"));
-    expect(requestChanges).toHaveAttribute("aria-disabled", "true");
-    expect(bothApply()).toEqual([false, false]);
-    await user.keyboard("a");
-    await user.keyboard("{Shift>}R{/Shift}");
-    expect(createArtifactReview).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("dialog", { name: "Request changes" })).not.toBeInTheDocument();
-  } finally {
-    answered.reject(new Error("the connection dropped"));
-    view.unmount();
-    createArtifactReview.mockRestore();
-    restore();
-  }
-});
-
 function keyApplies(id: string): boolean | undefined {
   return appKeymap.describe().find((key) => key.scope === "issue" && key.id === id)?.enabled;
 }
@@ -1272,7 +1311,7 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
   }
 });
 
-test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch has the focus", async () => {
+test("0 to 3 set the priority and Shift+P pins while a switch beside the header has the focus", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
@@ -1285,43 +1324,23 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
     pinned: true,
     seq: 1,
   });
-  const root: TreeNode = {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
-    id: issue.key,
-    question: false,
-    replaced: false,
-    text: issue.title,
-    transcluded: false,
-    type: "issue",
-    waiting: false,
-  };
   const view = renderHeader(
     "/issues/CORE-1",
     headerClient(),
-    <ContentsList
-      focusBranch={false}
-      lineNames={lineNamesOf(issue.key)}
-      onFocusBranch={() => {}}
-      onGo={() => {}}
-      producing={producingMessages(root)}
-      root={root}
-    />
+    <button aria-checked="false" role="switch" type="button">
+      A switch beside the header
+    </button>
   );
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const focusBranch = screen.getByRole("switch", { name: CONTROL_LABELS.focus_branch });
-    act(() => focusBranch.focus());
+    const beside = screen.getByRole("switch", { name: "A switch beside the header" });
+    act(() => beside.focus());
     const priorities = [0, 1, 2, 3];
     for (const priority of priorities) {
       await user.keyboard(String(priority));
       await waitFor(() =>
-        expect(patchIssue, `${priority} on Focus branch set no priority`).toHaveBeenCalledTimes(
+        expect(patchIssue, `${priority} on the switch set no priority`).toHaveBeenCalledTimes(
           priority + 1
         )
       );
@@ -1329,13 +1348,13 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
     expect(patchIssue.mock.calls.map(([, input]) => input.priority)).toEqual(priorities);
     await user.keyboard("{Shift>}P{/Shift}");
     await waitFor(() =>
-      expect(putIssueState, "Shift+P on Focus branch sent no pin").toHaveBeenCalledWith(
+      expect(putIssueState, "Shift+P on the switch sent no pin").toHaveBeenCalledWith(
         "CORE-1",
         { pinned: true },
         keyedAttempt
       )
     );
-    expect(focusBranch).toHaveFocus();
+    expect(beside).toHaveFocus();
   } finally {
     view.unmount();
     putIssueState.mockRestore();
@@ -1436,9 +1455,9 @@ const changeRequest: ArtifactReview = {
 
 async function openRequestChanges(
   user: UserEvent
-): Promise<{ readonly dialog: HTMLElement; readonly stateActions: HTMLElement }> {
-  const stateActions = await screen.findByTestId("issue-state-actions");
-  const requestChanges = await within(stateActions).findByRole("button", {
+): Promise<{ readonly dialog: HTMLElement; readonly review: HTMLElement }> {
+  const review = await reviewGroup();
+  const requestChanges = await within(review).findByRole("button", {
     name: "Request changes",
   });
   act(() => requestChanges.focus());
@@ -1447,12 +1466,12 @@ async function openRequestChanges(
   const reason = within(dialog).getByRole("textbox", { name: "Reason" });
   await waitFor(() => expect(reason).toHaveFocus());
   await user.keyboard(CHANGE_REASON);
-  return { dialog, stateActions };
+  return { dialog, review };
 }
 
-function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
+function reviewActions(review: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
-  return within(stateActions)
+  return within(review)
     .queryAllByRole("button", { hidden: true })
     .filter(
       (button) =>
@@ -1461,9 +1480,9 @@ function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
     );
 }
 
-function documentChip(stateActions: HTMLElement): HTMLElement {
-  const chip = stateActions.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
-  if (chip === null) throw new Error("the header draws no approval chip for the document");
+function documentChip(review: HTMLElement): HTMLElement {
+  const chip = review.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
+  if (chip === null) throw new Error("Review draws no approval chip for the document");
   return chip;
 }
 
@@ -1493,11 +1512,11 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
 test("a change request sent by Enter on the dialog's submit leaves the focus on the document's chip", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
-  const view = renderHeader();
+  const view = renderPage();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, review } = await openRequestChanges(user);
+    expect(reviewActions(review).length).toBe(2);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1509,8 +1528,8 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(reviewActions(review)).toEqual([]);
+    await waitFor(() => expect(documentChip(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1520,11 +1539,11 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
 test("a change request sent by Ctrl+Enter in the dialog's text box leaves the focus on the document's chip", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
-  const view = renderHeader();
+  const view = renderPage();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, review } = await openRequestChanges(user);
+    expect(reviewActions(review).length).toBe(2);
     const reason = within(dialog).getByRole("textbox", { name: "Reason" });
     expect(reason).toHaveFocus();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1536,8 +1555,8 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(reviewActions(review)).toEqual([]);
+    await waitFor(() => expect(documentChip(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1548,12 +1567,12 @@ test("a change request closed by Escape while its write is out leaves the focus 
   const user = userEvent.setup();
   const landing = Promise.withResolvers<void>();
   const { createArtifactReview, restore } = answerChangeRequest(landing.promise);
-  const view = renderHeader();
+  const view = renderPage();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
+    const { dialog, review } = await openRequestChanges(user);
+    expect(reviewActions(review).length).toBe(2);
+    const requestChanges = reviewActions(review).find((action) =>
       ACTION_WORDS["request-changes"].test(action.textContent ?? "")
     );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
@@ -1578,8 +1597,8 @@ test("a change request closed by Escape while its write is out leaves the focus 
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    await waitFor(() => expect(reviewActions(review)).toEqual([]));
+    await waitFor(() => expect(documentChip(review)).toHaveFocus());
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
     landing.resolve();
@@ -1593,12 +1612,12 @@ test.each(["Cancel", "Escape"])(
   async (shutBy) => {
     const user = userEvent.setup();
     const restore = stubHeader(awaitingApprovalIssue());
-    const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
+    const queryClient = pageClient();
+    const view = renderPage("/issues/CORE-1", queryClient);
 
     try {
-      const { dialog, stateActions } = await openRequestChanges(user);
-      expect(headerReviewActions(stateActions).length).toBe(2);
+      const { dialog, review } = await openRequestChanges(user);
+      expect(reviewActions(review).length).toBe(2);
       act(() => {
         queryClient.setQueryData<IssueDetails>(
           ["issue", "CORE-1"],
@@ -1606,7 +1625,7 @@ test.each(["Cancel", "Escape"])(
         );
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+      await waitFor(() => expect(reviewActions(review)).toEqual([]));
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1619,7 +1638,7 @@ test.each(["Cancel", "Escape"])(
       }
 
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+      await waitFor(() => expect(documentChip(review)).toHaveFocus());
     } finally {
       view.unmount();
       restore();
@@ -1628,19 +1647,22 @@ test.each(["Cancel", "Escape"])(
 );
 
 test.each(["waits on the reader", "is answered"])(
-  "Status keeps the focus and says that it cannot be used as the issue turns closed while the document's request %s, and the chip takes nothing",
+  "Status keeps the focus and says that it cannot be used as the issue turns closed while the document's request %s, and the chip in Review takes nothing",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
     const restore = stubHeader(open);
-    const queryClient = headerClient();
-    const view = renderHeader("/issues/CORE-1", queryClient);
+    const queryClient = pageClient();
+    const view = renderPage("/issues/CORE-1", queryClient);
 
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
       const status = within(stateActions).getByRole("combobox", STATUS);
-      const chip = documentChip(stateActions);
-      expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
+      const review = await reviewGroup();
+      await waitFor(() =>
+        expect(reviewActions(review).length).toBe(request === "is answered" ? 0 : 2)
+      );
+      const chip = documentChip(review);
       act(() => status.focus());
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -3162,6 +3184,39 @@ test("an action whose words change while Issue actions is open is found by its n
   }
 });
 
+function AddressLine(): ReactNode {
+  const { pathname, search } = useLocation();
+  return <p data-testid="address">{`${pathname}${search}`}</p>;
+}
+
+test("Issue actions opens the thread that holds the issue's check-in, and offers nothing where no check-in stands", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const getIssueCheckIn = spyOn(api, "getIssueCheckIn").mockResolvedValue({ check_in: null });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient, <AddressLine />);
+
+  try {
+    await waitFor(() => expect(getIssueCheckIn).toHaveBeenCalledWith("CORE-1"));
+    await openIssueActions();
+    await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following });
+    expect(
+      screen.queryByRole("menuitem", { name: CONTROL_LABELS.see_check_in })
+    ).not.toBeInTheDocument();
+
+    getIssueCheckIn.mockResolvedValue({ check_in: issueCheckIn("comment-1") });
+    await act(() => queryClient.invalidateQueries());
+    await user.click(await screen.findByRole("menuitem", { name: CONTROL_LABELS.see_check_in }));
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "/issues/CORE-1/threads/comment-1?threads=1"
+    );
+  } finally {
+    view.unmount();
+    getIssueCheckIn.mockRestore();
+    restore();
+  }
+});
+
 test("on a closed issue the parent's action is refused and says why", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -3236,6 +3291,156 @@ test("Agents following in Issue actions reads the issue's agents only once press
     restore();
   }
 });
+
+test("an agent that another session unsubscribes takes its focused Unsubscribe away and leaves the focus on the page, not on Pin", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner")],
+  });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await openIssueActions();
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.agents_following }));
+    const following = await screen.findByTestId("issue-following");
+    const unsubscribe = await within(following).findByRole("button", { name: "Unsubscribe" });
+    act(() => unsubscribe.focus());
+    expect(unsubscribe).toHaveFocus();
+
+    getIssueSubscribers.mockResolvedValue({ rows: [subscriber("reviewer", "Reviewer")] });
+    await act(() => queryClient.invalidateQueries());
+    await within(following).findByText("Reviewer");
+    expect(unsubscribe).not.toBeInTheDocument();
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  { name: "outside a writing box, the box opens again", writing: false },
+  { name: "in a writing box, Issue actions is marked until the box opens", writing: true },
+])(
+  "a failed read of the agents that lands after Agents following was shut reaches the reader: $name",
+  async ({ writing }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    let refuse: (error: Error) => void = () => undefined;
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+      () =>
+        new Promise<SubscriberList>((_resolve, reject) => {
+          refuse = reject;
+        })
+    );
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      await openIssueActions();
+      await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.agents_following }));
+      const following = await screen.findByTestId("issue-following");
+      await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(1));
+      await openIssueActions();
+      await user.click(
+        await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+      );
+      await waitFor(() => expect(following).not.toBeVisible());
+      if (writing) act(() => screen.getByRole("textbox", { name: "Draft" }).focus());
+
+      await act(async () => {
+        refuse(new ApiError(500, { code: "unavailable", error: "unavailable" }));
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      if (writing) {
+        expect(following, "the box opened over the reader's writing").not.toBeVisible();
+        expect(
+          screen.getByRole("button", { name: "Issue actions" }),
+          "Issue actions does not say that something failed"
+        ).toHaveAttribute("aria-description", "1 failed");
+        expect(screen.getByRole("textbox", { name: "Draft" })).toHaveFocus();
+        await openIssueActions();
+        await user.click(
+          await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+        );
+      }
+      await waitFor(() =>
+        expect(following, "the failed read did not reach the reader").toBeVisible()
+      );
+      expect(
+        within(following).getByText(STATE_LINES.subscribers_unreadable, { exact: false })
+      ).toBeVisible();
+      expect(screen.getByRole("button", { name: "Issue actions" })).not.toHaveAttribute(
+        "aria-description",
+        "1 failed"
+      );
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      restore();
+    }
+  }
+);
+
+test.each([
+  { name: "outside a writing box", writing: false },
+  { name: "in a writing box", writing: true },
+])(
+  "a failed read of the agents that nobody asked for here neither opens nor marks Agents following: $name",
+  async ({ writing }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      if (writing) act(() => screen.getByRole("textbox", { name: "Draft" }).focus());
+      await act(async () => {
+        await queryClient.prefetchQuery({
+          queryFn: () =>
+            Promise.reject(new ApiError(503, { code: "unavailable", error: "unavailable" })),
+          queryKey: ["subscribers", "CORE-1"],
+          retry: false,
+        });
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(
+        screen.queryByTestId("issue-following"),
+        "a read nobody asked for put Agents following on the page"
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Issue actions" }),
+        "a read nobody asked for marked Issue actions"
+      ).not.toHaveAttribute("aria-description", "1 failed");
+      expect(getIssueSubscribers).not.toHaveBeenCalled();
+
+      await openIssueActions();
+      await user.click(
+        await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("issue-following"),
+          "the first press on Agents following did not open it"
+        ).toBeVisible()
+      );
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("Copy reference in Issue actions copies the issue's reference and says it did", async () => {
   const user = userEvent.setup();
@@ -3507,18 +3712,6 @@ test("the header links the issue's pull request by its number and its state", as
     const url = `https://github.com/cybermonklabs/legion/pull/5545`;
     const restore = stubHeader({
       ...issue,
-      children: [
-        {
-          active_at: "2026-09-09T00:00:00Z",
-          blockers: [],
-          external_links: null,
-          key: "CORE-2",
-          status: "done",
-          subtree_done: 1,
-          subtree_total: 1,
-          title: "Child",
-        },
-      ],
       open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" }],
       pull_request: { number: 5545, repo: "cybermonklabs/legion", state, url },
     });
@@ -3532,19 +3725,11 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
       const priority = within(line).getByRole("button", { name: pickNamed("Priority of CORE-1") });
-      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
-      const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");
       expect(
         priority.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(link.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(
-        count.compareDocumentPosition(assignee) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
-      expect(
-        assignee.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
     } finally {
       view.unmount();
       restore();
@@ -3561,850 +3746,5 @@ test("an issue with no pull request draws no link", async () => {
   } finally {
     view.unmount();
     restore();
-  }
-});
-
-const TWENTY_LABELS = [
-  "dispatch",
-  "layout",
-  "redesign",
-  "header",
-  "details",
-  "keyboard",
-  "phone",
-  "typeface",
-  "accessibility",
-  "approval",
-  "outline",
-  "presets",
-  "contents",
-  "composer",
-  "decisions",
-  "verification",
-  "plan",
-  "children",
-  "routing",
-  "web",
-] as const;
-
-const LINE = {
-  across: 600,
-  character: 7,
-  chipGap: 6,
-  chipPadding: 16,
-  itemGap: 12,
-  padding: 14,
-  row: 30,
-} as const;
-
-function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
-  const laid = new Map<Element, DOMRect>();
-  const line = document.querySelector('[data-testid="issue-state-actions"]');
-  const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
-  if (line === null || box === null) return laid;
-  const count = document.querySelector<HTMLElement>('[data-testid="issue-labels-left"]');
-  const { across, character, chipGap, chipPadding, itemGap, padding, row } = LINE;
-  const words = (element: Element) => (element.textContent ?? "").length * character;
-  const least = (element: HTMLElement) => {
-    const capped = /^min\(([\d.]+)px, 100%\)$/u.exec(element.style.minWidth);
-    return capped === null
-      ? Number.parseFloat(element.style.minWidth) || 0
-      : Math.min(Number(capped[1]), across);
-  };
-  const boxLeast = least(box);
-  const moved = boxLeast > room;
-  const left = moved ? 0 : across - room;
-  const top = (moved ? row : 0) + 2;
-  const space = moved ? across : room;
-  const countWidth = count === null ? 0 : Math.max(words(count), least(count));
-  const beside = count !== null && boxLeast + itemGap + countWidth <= space;
-  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
-  const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
-  laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
-  laid.set(box, new DOMRect(left, top, width, 20));
-  if (count !== null) {
-    laid.set(
-      count,
-      beside
-        ? new DOMRect(left + width + itemGap, top - 2, countWidth, 24)
-        : new DOMRect(0, top - 2 + row, countWidth, 24)
-    );
-  }
-  let x = 0;
-  let y = 0;
-  for (const chip of box.querySelectorAll("[data-header-label]")) {
-    const chipWidth = words(chip) + chipPadding;
-    if (x + chipWidth > width && (y === 0 || x > 0)) {
-      x = 0;
-      y += 20 + chipGap;
-    }
-    laid.set(chip, new DOMRect(left + x, top + y, chipWidth, 20));
-    x += chipWidth + chipGap;
-  }
-  return laid;
-}
-
-function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
-  readonly chipReads: () => number;
-  readonly restore: () => void;
-} {
-  let chipReads = 0;
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
-  });
-  const computed = window.getComputedStyle;
-  const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
-    if (element.matches('[data-testid="issue-header-labels"]')) {
-      return { columnGap: `${LINE.chipGap}px` } as CSSStyleDeclaration;
-    }
-    if (element.matches('[data-testid="issue-state-actions"]')) {
-      return {
-        borderLeftWidth: "0px",
-        borderRightWidth: "0px",
-        columnGap: `${LINE.itemGap}px`,
-        paddingLeft: `${LINE.padding}px`,
-        paddingRight: `${LINE.padding}px`,
-      } as CSSStyleDeclaration;
-    }
-    return computed(element, pseudo);
-  });
-  return {
-    chipReads: () => chipReads,
-    restore: () => {
-      boxes.mockRestore();
-      styles.mockRestore();
-    },
-  };
-}
-
-interface DrawnLabels {
-  readonly count: string | null;
-  readonly hidden: readonly string[];
-  readonly shown: readonly string[];
-}
-
-function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
-  const laid = labelsLaidOut(room, narrowWhenDrawn);
-  const box = screen.getByTestId("issue-header-labels");
-  const outer = laid.get(box) ?? new DOMRect();
-  const chips = [...box.querySelectorAll("[data-header-label]")];
-  return {
-    count: screen.queryByTestId("issue-labels-left")?.textContent ?? null,
-    hidden: chips
-      .filter((chip) => {
-        const drawn = laid.get(chip);
-        return drawn === undefined || drawn.top !== outer.top || drawn.right > outer.right;
-      })
-      .map((chip) => chip.textContent ?? ""),
-    shown: chips.map((chip) => chip.textContent ?? ""),
-  };
-}
-
-test("with 20 labels the line draws no chip it hides and the count names every chip left out", async () => {
-  const sizes = installResizeObserver();
-  const room = { width: 480 };
-  const layout = layOutLabels(room);
-  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
-  const view = renderHeader();
-  try {
-    const box = await screen.findByTestId("issue-header-labels");
-    sizes.resize(box);
-    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
-      count: "+15 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 5),
-    });
-    expect(screen.getByTestId("issue-labels-left").style.minWidth).toBe("70px");
-
-    await act(nextFrame);
-    room.width = 200;
-    sizes.resize(box);
-    sizes.resize(box);
-    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
-      count: "+19 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 1),
-    });
-
-    await act(nextFrame);
-    room.width = 60;
-    sizes.resize(box);
-    sizes.resize(box);
-    expect(labelsDrawn(room.width), "in 60 px of room").toEqual({
-      count: "+13 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 7),
-    });
-    expect(box.style.minWidth, "the labels did not go on to the count's row").toBe(
-      "min(72px, 100%)"
-    );
-  } finally {
-    view.unmount();
-    restore();
-    layout.restore();
-    sizes.restore();
-  }
-});
-
-function installLabelResizeObserver(reportFreshInFrame = false) {
-  const original = globalThis.ResizeObserver;
-  const live = new Set<ObserverStub>();
-
-  class ObserverStub implements ResizeObserver {
-    readonly targets = new Map<Element, boolean>();
-
-    constructor(readonly callback: ResizeObserverCallback) {
-      live.add(this);
-    }
-
-    observe(target: Element): void {
-      if (!this.targets.has(target)) this.targets.set(target, true);
-    }
-
-    unobserve(target: Element): void {
-      this.targets.delete(target);
-    }
-
-    disconnect(): void {
-      live.delete(this);
-    }
-  }
-
-  function depth(target: Element): number {
-    let level = 0;
-    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
-      level += 1;
-    }
-    return level;
-  }
-
-  function entryFor(target: Element): ResizeObserverEntry {
-    const contentRect = target.getBoundingClientRect();
-    const size = [{ inlineSize: contentRect.width, blockSize: contentRect.height }];
-    return {
-      target,
-      borderBoxSize: size,
-      contentBoxSize: size,
-      devicePixelContentBoxSize: [],
-      contentRect,
-    };
-  }
-
-  globalThis.ResizeObserver = ObserverStub;
-  return {
-    newlyObserved(target: Element) {
-      return [...live].some((observer) => observer.targets.get(target) === true);
-    },
-    resize(target: Element) {
-      const root = document.documentElement;
-      const first = new Set([target]);
-      if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
-        first.add(root);
-      }
-      act(() => {
-        let targets = first;
-        while (targets.size > 0) {
-          const entries = [...targets].map(entryFor);
-          for (const observer of [...live]) {
-            const observed = entries.filter((entry) => observer.targets.has(entry.target));
-            if (observed.length === 0) continue;
-            for (const entry of observed) observer.targets.set(entry.target, false);
-            observer.callback(observed, observer);
-          }
-          if (!reportFreshInFrame) break;
-          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
-          targets = new Set<Element>();
-          for (const observer of live) {
-            for (const [element, fresh] of observer.targets) {
-              if (fresh && depth(element) > shallowest) targets.add(element);
-            }
-          }
-        }
-      });
-    },
-    restore() {
-      globalThis.ResizeObserver = original;
-    },
-  };
-}
-
-function labelMeasureDetails(): unknown[] {
-  return performance
-    .getEntriesByName(LABELS_MEASURE, "measure")
-    .map((entry) => (entry as PerformanceMeasure).detail);
-}
-
-const WIDE_FIRST_LABELS = ["w".repeat(75), "needs-design-review", "api"];
-
-function fullLabelReadings(): number {
-  return labelMeasureDetails().filter((detail) => detail !== "check").length;
-}
-
-interface LabelGridLine extends DrawnLabels {
-  readonly place: "none" | "below" | "beside";
-  readonly boxRow: number;
-  readonly boxInvisible: boolean;
-  readonly countInvisible: boolean;
-}
-
-function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number): LabelGridLine {
-  const drawn = labelsDrawn(room, narrowWhenDrawn);
-  const laid = labelsLaidOut(room, narrowWhenDrawn);
-  const count = screen.queryByTestId("issue-labels-left");
-  const outer = laid.get(box) ?? new DOMRect();
-  const counter = count === null ? undefined : laid.get(count);
-  const place = counter === undefined ? "none" : counter.top > outer.bottom ? "below" : "beside";
-  return {
-    ...drawn,
-    place,
-    boxRow: outer.top > LINE.row ? 1 : 0,
-    boxInvisible: box.classList.contains("invisible"),
-    countInvisible: count?.classList.contains("invisible") === true,
-  };
-}
-
-async function frameInTime(): Promise<void> {
-  await act(nextFrame);
-  if (timeLeft() === 0) {
-    const { source } = deadlineFor(performance.now(), "frameInTime");
-    throw new Error(
-      `a frame ended with no time left before its deadline, ${source}: refused, so the row ` +
-        "ends here, at this line, inside its guard"
-    );
-  }
-}
-
-type LabelGridDrive = "stub" | "depth";
-
-interface LabelLine {
-  readonly draw: (labels: readonly string[]) => HTMLElement;
-  readonly clear: () => void;
-  readonly unmount: () => void;
-}
-
-function labelLine(): LabelLine {
-  const view = render(<div data-testid="issue-state-actions" />);
-  return {
-    draw: (labels) => {
-      view.rerender(
-        <div data-testid="issue-state-actions">
-          <HeaderLabels labels={labels} onOpenAll={() => undefined} />
-        </div>
-      );
-      return view.getByTestId("issue-header-labels");
-    },
-    clear: () => view.rerender(<div data-testid="issue-state-actions" />),
-    unmount: () => view.unmount(),
-  };
-}
-
-function headerLabelLine(): LabelLine {
-  const view = render(<div />);
-  let restoreReads: (() => void) | undefined;
-  return {
-    draw: (labels) => {
-      const nextIssue = { ...issue, labels: [...labels] };
-      restoreReads = stubHeader(nextIssue);
-      const client = headerClient();
-      client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-      client.setQueryData(["issue", "CORE-1"], nextIssue);
-      view.rerender(headerTree("/issues/CORE-1", client));
-      return view.getByTestId("issue-header-labels");
-    },
-    clear: () => {
-      view.rerender(<div />);
-      restoreReads?.();
-    },
-    unmount: () => view.unmount(),
-  };
-}
-
-async function driveLabelGrid(
-  host: LabelLine,
-  drive: LabelGridDrive,
-  labels: readonly string[],
-  before: number,
-  after: number,
-  ownMove: boolean,
-  narrowWhenDrawn = 0
-) {
-  performance.clearMeasures(LABELS_MEASURE);
-  const sizes = installLabelResizeObserver(drive === "depth");
-  const room = { width: before, narrowWhenDrawn: before === after ? narrowWhenDrawn : 0 };
-  const layout = layOutLabels(room);
-  try {
-    const box = host.draw(labels);
-    const line = () => labelGridLine(room.width, box, room.narrowWhenDrawn);
-    const frame = async () => {
-      await frameInTime();
-      sizes.resize(box);
-      if (drive === "stub") sizes.resize(box);
-    };
-    sizes.resize(box);
-    const read = line();
-    const afterReading = fullLabelReadings();
-    if (ownMove) sizes.resize(box);
-
-    room.width = after;
-    room.narrowWhenDrawn = narrowWhenDrawn;
-    const atNewWidth = line();
-    const breaksRule = atNewWidth.hidden.length > 0 || atNewWidth.place !== read.place;
-    if (before !== after) sizes.resize(box);
-    const changed = line();
-    await frame();
-    const between = line();
-    await frame();
-    const settled = line();
-    const settledAt = fullLabelReadings();
-    await frame();
-    await frame();
-    return {
-      read,
-      changed,
-      between,
-      settled,
-      breaksRule,
-      afterReading,
-      settledAt,
-      final: fullLabelReadings(),
-    };
-  } finally {
-    host.clear();
-    layout.restore();
-    sizes.restore();
-    performance.clearMeasures(LABELS_MEASURE);
-  }
-}
-
-function labelGridBrief(line: LabelGridLine): string {
-  const cut = line.hidden.length > 0 ? ` (${line.hidden.length} cut)` : "";
-  const visibility = `${line.boxInvisible ? ", box hidden" : ""}${line.countInvisible ? ", count hidden" : ""}`;
-  return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
-}
-
-async function labelGrid(
-  host: LabelLine,
-  drive: LabelGridDrive,
-  sets: Record<string, readonly string[]>,
-  narrowWhenDrawn: number
-) {
-  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
-  const countWords = (left: number) =>
-    left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
-  const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
-  const fit = ({ shown, count, place, boxRow }: LabelGridLine) =>
-    JSON.stringify([shown, count, place, boxRow]);
-  const failures: string[] = [];
-  const kinds = new Map<string, number>();
-  const ownMoves = drive === "stub" ? [true, false] : [true];
-  let states = 0;
-  for (const [name, labels] of Object.entries(sets)) {
-    const freshFits = new Map<number, LabelGridLine>();
-    for (const room of rooms) {
-      freshFits.set(
-        room,
-        (await driveLabelGrid(host, drive, labels, room, room, true, narrowWhenDrawn)).settled
-      );
-    }
-    for (const before of rooms) {
-      for (const [after, fresh] of freshFits) {
-        if (before === after) continue;
-        for (const ownMove of ownMoves) {
-          states += 1;
-          const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(host, drive, labels, before, after, ownMove, narrowWhenDrawn);
-          const fail = (kind: string) => {
-            kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-            const variant = ownMove ? "" : " (no own-move notification)";
-            failures.push(
-              `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
-            );
-          };
-          for (const [line, phase] of [
-            [changed, "before paint"],
-            [between, "in the next frame"],
-            [settled, "once settled"],
-          ] as const) {
-            if (!line.boxInvisible && line.hidden.length > 0) {
-              fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
-            }
-            if (!line.countInvisible) {
-              const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
-              if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
-            }
-            if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
-          }
-          if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
-          if (settled.boxInvisible) fail("still hidden once settled");
-          const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
-          if (emptyBelow(settled) && !trimmedEmptyBelow) {
-            fail(
-              changed.shown.length < read.shown.length
-                ? "empty box, count below"
-                : "empty box, count below, no chip taken out"
-            );
-          }
-          if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
-          if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
-          if (final - afterReading > 1) fail("more than one reading after the fit's own");
-          if (final !== settledAt) fail("a reading after the line settled");
-        }
-      }
-    }
-  }
-  return { states, failures, kinds };
-}
-
-interface LabelGridPart {
-  readonly name: string;
-  readonly sets: Record<string, readonly string[]>;
-  readonly narrowWhenDrawn: number;
-}
-
-const LABEL_GRID_SETS = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
-
-const LABEL_GRID_PARTS: readonly LabelGridPart[] = [
-  { name: "one, three and twenty labels", sets: LABEL_GRID_SETS, narrowWhenDrawn: 0 },
-  { name: "a wide first label", sets: { wide: WIDE_FIRST_LABELS }, narrowWhenDrawn: 0 },
-  {
-    name: "every set, with 40 px of drawn-only narrowing",
-    sets: { ...LABEL_GRID_SETS, wide: WIDE_FIRST_LABELS },
-    narrowWhenDrawn: 40,
-  },
-];
-
-async function expectWideMovedBox(host: LabelLine) {
-  for (const width of [30, 45, 60]) {
-    const { read, settled, afterReading, final } = await driveLabelGrid(
-      host,
-      "depth",
-      WIDE_FIRST_LABELS,
-      width,
-      width,
-      true
-    );
-    const expected: LabelGridLine = {
-      boxRow: 1,
-      boxInvisible: false,
-      count: "+2 labels",
-      countInvisible: false,
-      hidden: [],
-      place: "below",
-      shown: [WIDE_FIRST_LABELS[0]],
-    };
-    expect(read, `the count should be under the moved box at ${width} px`).toEqual(expected);
-    expect(final, `the count below the moved box at ${width} px should take only one reading`).toBe(
-      1
-    );
-    expect(afterReading, `the first fit at ${width} px takes one reading`).toBe(1);
-    expect(settled, `the moved box should stay drawn at ${width} px`).toEqual(expected);
-  }
-}
-
-async function expectLabelsFitAfterInFrameChange() {
-  performance.clearMeasures(LABELS_MEASURE);
-  const sizes = installLabelResizeObserver();
-  const room = { width: 150, narrowWhenDrawn: 0 };
-  const layout = layOutLabels(room);
-  const shortLabels = ["api", "web", "docs"];
-  const restore = stubHeader({ ...issue, labels: shortLabels });
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-  try {
-    const box = await screen.findByTestId("issue-header-labels");
-    const setRoom = (width: number) => {
-      room.width = width;
-      sizes.resize(box);
-    };
-    const labelsHidden = () =>
-      box.classList.contains("invisible") &&
-      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
-    const readFrame = (boxChanged = false) => {
-      const before = box.getBoundingClientRect().width;
-      sizes.resize(document.documentElement);
-      const reobserved = sizes.newlyObserved(box);
-      if (boxChanged || reobserved || box.getBoundingClientRect().width !== before) {
-        sizes.resize(box);
-      }
-      return reobserved;
-    };
-    const nextReadingFrame = async (boxChanged = false) => {
-      await frameInTime();
-      return readFrame(boxChanged);
-    };
-    const expectAfterTwoFrames = async (readings: number, fit: DrawnLabels) => {
-      await nextReadingFrame();
-      await nextReadingFrame();
-      expect(fullLabelReadings(), `another reading followed at ${room.width} px`).toBe(readings);
-      expect(labelsDrawn(room.width), `the fit changed at ${room.width} px`).toEqual(fit);
-    };
-
-    const allThree = { count: null, hidden: [], shown: shortLabels };
-    readFrame();
-    expect(labelsDrawn(room.width), "all three chips fit without a count at 150 px").toEqual(
-      allThree
-    );
-    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
-
-    setRoom(30);
-    const hiddenAt30 = labelsHidden();
-    await nextReadingFrame();
-    expect(
-      { ...labelsDrawn(room.width), readings: fullLabelReadings() },
-      "narrowing to 30 px should take one more reading and move the chips to the count's line"
-    ).toEqual({ ...allThree, readings: 2 });
-    expect(hiddenAt30, "the box and count should be hidden before the reading at 30 px").toBe(true);
-    const expectMovedBox = () => {
-      expect(box.style.minWidth, "the box needs the width of the first chip").toBe(
-        "min(37px, 100%)"
-      );
-      expect(box.getBoundingClientRect().top, "the box should be on the count's line").toBe(
-        LINE.row + 2
-      );
-    };
-    expectMovedBox();
-    await expectAfterTwoFrames(2, allThree);
-    expectMovedBox();
-
-    const readAllThreeAgain = async (readings: number) => {
-      setRoom(150);
-      await nextReadingFrame();
-      expect(labelsDrawn(room.width), "all three chips fit again without a count").toEqual(
-        allThree
-      );
-      expect(fullLabelReadings(), "widening outside the reading's frame takes one reading").toBe(
-        readings
-      );
-    };
-    await readAllThreeAgain(3);
-
-    setRoom(115);
-    expect(labelsHidden(), "the box and count should be hidden before the reading at 115 px").toBe(
-      true
-    );
-    await nextReadingFrame();
-    const oneChip = { count: "+2 labels", hidden: [], shown: ["api"] };
-    expect(labelsDrawn(room.width), "one whole chip fits beside the count at 115 px").toEqual(
-      oneChip
-    );
-    expect(
-      screen.getByTestId("issue-labels-left").style.minWidth,
-      "the count keeps the width it had for three labels"
-    ).toBe("63px");
-    expect(fullLabelReadings(), "narrowing to 115 px did not take one more reading").toBe(4);
-    await expectAfterTwoFrames(4, oneChip);
-
-    await readAllThreeAgain(5);
-
-    setRoom(70);
-    expect(labelsHidden(), "the box and count should be hidden before the reading at 70 px").toBe(
-      true
-    );
-    await nextReadingFrame();
-    expect(labelsDrawn(room.width), "one whole chip fits above the count at 70 px").toEqual(
-      oneChip
-    );
-    expect(
-      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
-      "the count should be on the row below the box"
-    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
-    expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
-    await expectAfterTwoFrames(6, oneChip);
-
-    setRoom(100);
-    await nextReadingFrame();
-    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
-      count: "+3 labels",
-      hidden: [],
-      shown: [],
-    });
-    expect(
-      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
-      "the count starts beside the box"
-    ).toBeLessThan(box.getBoundingClientRect().bottom);
-    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
-
-    setRoom(70);
-    expect(
-      labelsHidden(),
-      "moving the count should hide the box and count before the reading"
-    ).toBe(true);
-    await nextReadingFrame();
-    expect(labelsDrawn(room.width), "a chip fits when the count moves below the box").toEqual(
-      oneChip
-    );
-    expect(
-      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
-      "the count should stay below the box after the reading"
-    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
-    expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
-      8
-    );
-    await expectAfterTwoFrames(8, oneChip);
-
-    room.width = 480;
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        labels: [...TWENTY_LABELS],
-      });
-    });
-    expect(await nextReadingFrame(), "the box should report again even at the same width").toBe(
-      true
-    );
-    expect(labelsDrawn(room.width), "five whole chips fit beside the count at 480 px").toEqual({
-      count: "+15 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 5),
-    });
-    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
-
-    setRoom(430);
-    expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
-      true
-    );
-    await nextReadingFrame();
-    const fourChips = { count: "+16 labels", hidden: [], shown: TWENTY_LABELS.slice(0, 4) };
-    expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
-      fourChips
-    );
-    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
-    await expectAfterTwoFrames(10, fourChips);
-
-    setRoom(400);
-    await nextReadingFrame();
-    expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
-    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
-
-    setRoom(480);
-    await nextReadingFrame();
-    await nextReadingFrame();
-    expect(
-      fullLabelReadings(),
-      "widening in the reading's frame should not take another reading"
-    ).toBe(11);
-    expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
-      fourChips
-    );
-
-    performance.clearMeasures(LABELS_MEASURE);
-    room.width = 150;
-    room.narrowWhenDrawn = 45;
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        labels: shortLabels,
-      });
-    });
-    await nextReadingFrame();
-    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
-    expect(labelsHidden(), "the first break hides the box for another reading").toBe(true);
-    await nextReadingFrame();
-    expect(fullLabelReadings(), "the first break takes one more reading").toBe(2);
-    const afterRereading = labelsDrawn(room.width, room.narrowWhenDrawn);
-
-    await nextReadingFrame(true);
-    await nextReadingFrame();
-    expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
-    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
-    const settled = { count: "+3 labels", hidden: [], shown: [] };
-    expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
-    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
-  } finally {
-    view.unmount();
-    restore();
-    layout.restore();
-    sizes.restore();
-    performance.clearMeasures(LABELS_MEASURE);
-  }
-  const host = labelLine();
-  try {
-    await expectWideMovedBox(host);
-  } finally {
-    host.unmount();
-  }
-}
-
-test(
-  "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange
-);
-
-for (const drive of ["stub", "depth"] as const) {
-  for (const part of LABEL_GRID_PARTS) {
-    test(`the label grid's ${drive} drive, ${part.name}: no state draws a chip it hides, and each count names every chip left out`, async () => {
-      const host = labelLine();
-      try {
-        const { states, failures, kinds } = await labelGrid(
-          host,
-          drive,
-          part.sets,
-          part.narrowWhenDrawn
-        );
-        console.log(
-          `GRID ${drive}, ${part.name}: ${states} states, ${failures.length} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
-        );
-        expect(
-          failures.length,
-          `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
-        ).toBe(0);
-      } finally {
-        host.unmount();
-      }
-    });
-  }
-}
-
-test("the header draws its one label whole, and narrowed to 30 px hides it for a second reading that moves the box to the next row", async () => {
-  const host = headerLabelLine();
-  const drawnWhole = (boxRow: number): LabelGridLine => ({
-    boxInvisible: false,
-    boxRow,
-    count: null,
-    countInvisible: false,
-    hidden: [],
-    place: "none",
-    shown: ["api"],
-  });
-  try {
-    expect(
-      await driveLabelGrid(host, "depth", ["api"], 150, 150, true),
-      "the header draws its one label whole at 150 px, after one reading"
-    ).toEqual({
-      read: drawnWhole(0),
-      changed: drawnWhole(0),
-      between: drawnWhole(0),
-      settled: drawnWhole(0),
-      breaksRule: false,
-      afterReading: 1,
-      settledAt: 1,
-      final: 1,
-    });
-    expect(
-      await driveLabelGrid(host, "depth", ["api"], 150, 30, true),
-      "narrowed to 30 px, the header hides its one label for a second reading, which moves the box to the next row"
-    ).toEqual({
-      read: drawnWhole(0),
-      changed: {
-        boxInvisible: true,
-        boxRow: 0,
-        count: "+1 label",
-        countInvisible: true,
-        hidden: ["api"],
-        place: "below",
-        shown: ["api"],
-      },
-      between: drawnWhole(1),
-      settled: drawnWhole(1),
-      breaksRule: true,
-      afterReading: 1,
-      settledAt: 2,
-      final: 2,
-    });
-  } finally {
-    host.unmount();
   }
 });

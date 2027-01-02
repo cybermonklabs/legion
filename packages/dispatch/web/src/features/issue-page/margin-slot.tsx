@@ -4,12 +4,17 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-
+import { READER_ACTS } from "../../components/reader-acts";
+import { useMediaQuery } from "../../hooks/useDialog";
+import { useUserPreference } from "../../hooks/userPreference";
+import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
+import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { useFollowing } from "./slots/following";
 
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
@@ -20,11 +25,19 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
 
 const MarginDrawsSlotContext = createContext(false);
 
-export type MarginDrawerCause = "reader" | "automatic";
+export type MarginDrawerCause = "reader" | "automatic" | "refusal";
+
+export const DOCKED_DRAWER_QUERY = "(min-width: 1280px)";
+
+export const OPEN_UNSEEN_MS = 350;
+
+export const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
 
 export interface MarginDrawer {
   readonly closedByReader: () => boolean;
   readonly open: boolean;
+  readonly openUnseen?: () => boolean;
+  readonly openedByCall?: boolean;
   readonly page?: MarginDrawerPage;
   readonly setOpen: (open: boolean, cause: MarginDrawerCause) => void;
   readonly setPage: (page: MarginDrawerPage | undefined) => void;
@@ -32,6 +45,7 @@ export interface MarginDrawer {
 
 export interface MarginDrawerPage {
   readonly chrome: Readonly<Record<string, string>>;
+  readonly dock?: HTMLElement | null;
   readonly leaveFocusOnNextOpen: () => void;
   readonly routeItem: (location: {
     readonly hash: string;
@@ -42,10 +56,58 @@ export interface MarginDrawerPage {
   readonly words: { readonly close: string; readonly details: string };
 }
 
+interface HeldOpen {
+  readonly open: boolean;
+  readonly openedUnseen?: symbol;
+  readonly owner: string | undefined;
+  readonly wide: boolean;
+}
+
+function watchUnseenOpen(): AbortController {
+  const unseen = new AbortController();
+  const seen = () => unseen.abort();
+  const acted = (event: Event) => {
+    if (event instanceof KeyboardEvent && MODIFIER_KEYS[event.key] === true) return;
+    if (event.target instanceof Element && event.target.closest(DETAILS_CONTROL) !== null) return;
+    window.setTimeout(seen);
+  };
+  for (const type of READER_ACTS) {
+    window.addEventListener(type, acted, { capture: true, signal: unseen.signal });
+  }
+  const timer = window.setTimeout(seen, OPEN_UNSEEN_MS);
+  unseen.signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  return unseen;
+}
+
+export function pressOpens(drawer: MarginDrawer): boolean {
+  return !drawer.open || drawer.openUnseen?.() === true;
+}
+
+const SHUT = "shut";
+
+export function useDetailsShutBeside() {
+  return useUserPreference(
+    "issue.drawer",
+    (stored) => stored === SHUT,
+    (shut) => (shut ? SHUT : "open")
+  );
+}
+
 export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
   const following = useFollowing();
-  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
-  if (openedFor !== undefined && openedFor !== owner) setOpenedFor(undefined);
+  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
+  const [shutWhenWide, setShutWhenWide] = useDetailsShutBeside();
+  const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
+  const current =
+    held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;
+  const openedUnseen = current?.openedUnseen;
+  const unseen = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (openedUnseen === undefined) return;
+    const watching = watchUnseenOpen();
+    unseen.current = watching;
+    return () => watching.abort();
+  }, [openedUnseen]);
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
   const readerClose = useRef<{
     closed: boolean;
@@ -59,26 +121,46 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     visit.closed = false;
   }
   visit.owner = owner;
+  const open =
+    owner !== undefined &&
+    (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
   return useMemo(
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
-      open: openedFor !== undefined && openedFor === owner,
+      open,
+      openUnseen: () =>
+        open && openedUnseen !== undefined && unseen.current?.signal.aborted === false,
+      openedByCall: current?.open === true,
       page,
-      setOpen: (open: boolean, cause: MarginDrawerCause) => {
+      setOpen: (next: boolean, cause: MarginDrawerCause) => {
         if (visit.following !== following || visit.owner !== owner) return;
-        if (cause === "automatic" && open && visit.closed) return;
-        if (cause === "reader") visit.closed = !open;
-        setOpenedFor(open ? owner : undefined);
+        if (cause === "automatic" && next && visit.closed) return;
+        if (cause === "reader") visit.closed = !next;
+        if (cause === "reader" && wide) setShutWhenWide(!next);
+        setHeld((before) => {
+          const kept =
+            before !== undefined && before.owner === owner && before.wide === wide
+              ? before
+              : undefined;
+          const wasOpen = kept?.open ?? open;
+          const openedUnseen =
+            cause !== "automatic" || !next
+              ? undefined
+              : wasOpen
+                ? kept?.openedUnseen
+                : Symbol(owner);
+          return { open: next, openedUnseen, owner, wide };
+        });
       },
       setPage,
     }),
-    [following, openedFor, owner, page, visit]
+    [current, following, open, openedUnseen, owner, page, setShutWhenWide, visit, wide]
   );
 }
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
-export const DETAILS_ATTRIBUTE = "data-details";
+export { DETAILS_ATTRIBUTE };
 
 export const DETAILS_OR_PHONE_THREAD = `[${DETAILS_ATTRIBUTE}], [${PHONE_THREAD_ATTRIBUTE}]`;
 

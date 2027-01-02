@@ -14,11 +14,11 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openFilterPanel } from "./filters";
 import { asSession } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
@@ -371,27 +371,6 @@ test("by touch, each priority's chip in an issue's Details stands in the middle 
   }
 });
 
-const CHOICE_HEIGHTS = [
-  [1440, 28],
-  [1280, 28],
-  [800, 28],
-  [390, 36],
-] as const;
-
-async function expectRow(
-  chips: Locator,
-  count: number,
-  height: number,
-  where: string
-): Promise<void> {
-  await expect(chips, `the controls of ${where}`).toHaveCount(count);
-  const heights = await chips.evaluateAll((all) =>
-    all.map((chip) => Math.round(chip.getBoundingClientRect().height))
-  );
-  expect.soft(heights, `the heights of ${where}`).toEqual(heights.map(() => height));
-  await expectClear(chips, count, where);
-}
-
 async function linesOf(chips: Locator): Promise<number> {
   const tops = await chips.evaluateAll((all) =>
     all.map((chip) => Math.round(chip.getBoundingClientRect().top))
@@ -399,7 +378,7 @@ async function linesOf(chips: Locator): Promise<number> {
   return new Set(tops).size;
 }
 
-for (const [width, height] of CHOICE_HEIGHTS) {
+for (const width of [1440, 1280, 800, 390]) {
   // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
   test(`by touch at ${width} px, each tab of an issue takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
     browser,
@@ -430,7 +409,7 @@ for (const [width, height] of CHOICE_HEIGHTS) {
 
   if (width >= 1280) continue;
   // SLOW(>=2s): a sign-in on a touch screen and a load of the issue page's threads.
-  test(`by touch at ${width} px, the choices above the threads are ${height} px high on one line and each takes a 44 px press`, async ({
+  test(`by touch at ${width} px, the sections of the threads stand on one line in the Filter panel and each takes a 44 px press`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -443,12 +422,15 @@ for (const [width, height] of CHOICE_HEIGHTS) {
     try {
       await withIssuePage(context, "alice");
       const page = await context.newPage();
-      await page.goto(threadsPath(key));
+      await page.goto(`/issues/${key}/threads`);
       await expect(issuePage(page)).toHaveCount(1);
-      const choices = threadsView(page).locator(SELECTORS.choices).getByRole("button");
+      const panel = await openFilterPanel(page);
+      const choices = panel.getByLabel("Threads section", { exact: true }).getByRole("button");
       await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
-      await expect(threadsView(page).locator(SELECTORS.row)).toHaveCount(1);
-      await expectRow(choices, 4, height, `the choices at ${width} px`);
+      await expect(
+        page.getByRole("list", { exact: true, name: "Threads" }).locator("[data-inbox-row]")
+      ).toHaveCount(1);
+      await expectClear(choices, 4, `the choices at ${width} px`);
       expect(await linesOf(choices), `the lines of the choices at ${width} px`).toBe(1);
     } finally {
       await context.close();

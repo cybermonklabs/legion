@@ -50,7 +50,7 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
-import { openedRecord, threadsPath } from "./issue-page-threads";
+import { threadsPath } from "./issue-page-threads";
 import { viewPanel } from "./issue-views";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -691,11 +691,15 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    framed: true,
     name: "the new page's Threads",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
       await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
-      return { card: openedRecord(page), question: LONG_QUESTION };
+      return {
+        card: ask(page.locator("#issue-threads-panel"), long),
+        question: LONG_QUESTION,
+      };
     },
   },
   {

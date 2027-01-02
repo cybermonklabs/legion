@@ -3,12 +3,13 @@
  *  priority's description is the server's stored description, drawn in the same editor; the
  *  comment, on today's page and as a row of the new page, is drawn from the display tree the
  *  server sends for it; and each hover card reads the reference's target from the server. */
-import { createComment, createIssue, createPriority, createProject, editArtifact } from "./api";
+import { createIssue, createPriority, createProject, editArtifact } from "./api";
 import { documentEditor, openSpec } from "./editor";
-import { DESKTOP, focusRow, nodeRow, openIssue, rowWords } from "./issue-page-g";
+import { DESKTOP } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
+import { comment } from "./tree-arrivals";
 import { asUser } from "./users";
 
 const LINK_WORDS = "the spec rule";
@@ -87,7 +88,7 @@ test("a link whose words hold a mark is one link on today's page, in the documen
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: text, op: "insert" }],
   });
-  const comment = await createComment(issue.key, { body: text });
+  const placed = await comment(issue.key, `dispatch://${issue.key}`, text, false);
   const priority = await createPriority({
     description: text,
     owner: "alice",
@@ -100,7 +101,7 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     await page.setViewportSize(DESKTOP);
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const card = await expandedComment(page, comment.id);
+    const card = await expandedComment(page, placed);
     const link = await expectOneLink(
       card,
       issue.key,
@@ -147,14 +148,15 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const page = await outline.newPage();
     await page.setViewportSize(DESKTOP);
 
-    await openIssue(page, issue.key);
+    await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+    const row = page.locator(`[data-tree-row="comment/${placed}"]`);
     const link = await expectOneLink(
-      rowWords(nodeRow(page, comment.id).first()),
+      row.locator("[data-tree-words]").first(),
       issue.key,
       "the new page drew the marked link in the comment's row"
     );
 
-    await focusRow(page, comment.id);
+    await row.focus();
     const own = await link.elementHandle();
     const stops: string[] = [];
     for (let press = 0; press < F_PRESSES; press += 1) {

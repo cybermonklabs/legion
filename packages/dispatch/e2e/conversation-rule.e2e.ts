@@ -327,24 +327,20 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
 });
 
 // SLOW(>=2s): two page loads.
-test("conversation-rule-outline: a stored choice of the outline page keeps it on an issue with no parent, and ?conversation=tree draws the tree", async ({
+test("conversation-rule-new-page: a stored choice of the new page draws the tree on an issue with no parent, as ?conversation=tree does", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
-  const key = await newIssue("An issue read on the outline page");
+  const key = await newIssue("An issue read on the new page");
   await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await page.addInitScript(() => {
     localStorage.setItem("dispatch.issue.page:alice", "outline");
   });
-  await page.goto(`/issues/${key}/conversation`);
-  await expect(
-    page.getByTestId("issue-column"),
-    "the stored choice keeps the outline page"
-  ).toBeVisible();
-  await expect(page.getByTestId("tree-tab")).toHaveCount(0);
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  await expect(page.getByTestId("tree-tab"), "the address draws the tree").toContainText(
-    "A thought written in the tree."
-  );
-  await expect(page.getByTestId("issue-column")).toHaveCount(0);
+  for (const search of ["", "?conversation=tree"]) {
+    await page.goto(`/issues/${key}/conversation${search}`);
+    await expect(
+      page.locator("[data-issue-page]").getByTestId("tree-tab"),
+      `the new page draws the tree at "${search}"`
+    ).toContainText("A thought written in the tree.");
+  }
 });

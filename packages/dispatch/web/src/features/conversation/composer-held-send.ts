@@ -31,7 +31,6 @@ interface HeldSendInput {
   readonly onClose: (byReader: boolean) => void;
   readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outgoing: ComposerSend;
-  readonly outlined: boolean;
   readonly sending: boolean;
 }
 
@@ -45,7 +44,6 @@ export function createHeldSend({
   onClose,
   onSent,
   outgoing,
-  outlined,
   sending,
 }: HeldSendInput) {
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown, press: WritePress) => {
@@ -63,7 +61,7 @@ export function createHeldSend({
     keepNothing?.();
     clearDraft();
     pressThroughReads(client, press, () => onSent(answer, press !== null));
-    if (!inline && sentEdit === undefined && !outlined) onClose(false);
+    if (!inline && sentEdit === undefined) onClose(false);
   };
   const stopHeldComposerInput = (event: SyntheticEvent) => {
     if (!sending && !outgoing.sendingNow()) return;

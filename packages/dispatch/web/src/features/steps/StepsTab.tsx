@@ -212,9 +212,11 @@ export function RunAgent({
 }
 
 export function TaskSection({
+  historyBelow = false,
   standalone = false,
   task: { needs, planned, planVersions, rows, runsInHistory, task },
 }: {
+  historyBelow?: boolean;
   standalone?: boolean;
   task: StepTaskRows;
 }): ReactNode {
@@ -244,9 +246,13 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>
-          {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
-        </p>
+        runsInHistory === true && historyBelow ? null : (
+          <p className={`text-xs ${textMutedOnCanvas}`}>
+            {runsInHistory === true
+              ? "See this task’s runs under Other task runs."
+              : noRunLine(task)}
+          </p>
+        )
       ) : (
         <RunsTable planVersions={planVersions} rows={rows} task={task} />
       )}

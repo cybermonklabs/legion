@@ -268,7 +268,6 @@ type MarkdownBodyProps = {
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
   markdown: string;
-  namesScrollers?: boolean;
   onCurrentRendered?: () => void;
   pictures?: "framed";
   onRendered?: () => void;
@@ -309,7 +308,6 @@ function PaintedBody({
   keepsPlace,
   localizeAgentTimestamps = false,
   markdown,
-  namesScrollers = true,
   onCurrentRendered,
   pictures,
   onRendered,
@@ -431,7 +429,7 @@ function PaintedBody({
         createPortal(<ItemChip hover={hover} issue={issue} />, anchor, key)
       )
     : null;
-  useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
+  useNamedScrollers(blockRoot, { enabled: !inline });
   const links = (
     <RecordIssue.Provider value={source?.issue}>
       <MarkdownPortals {...portals} />

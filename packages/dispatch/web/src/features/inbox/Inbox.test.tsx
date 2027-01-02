@@ -35,6 +35,7 @@ import userEvent from "@testing-library/user-event";
 import { flushSync } from "react-dom";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   drawnPick,
@@ -123,7 +124,6 @@ import { appKeymap, DIALOG_SCOPE, takesText } from "../../hooks/keymap";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";

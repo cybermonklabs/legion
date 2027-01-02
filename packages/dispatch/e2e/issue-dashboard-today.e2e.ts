@@ -8,17 +8,9 @@
  *  to read the new page's Verification view by the rule its tiles count by (R6). */
 
 import { conversationItemId } from "../web/src/features/issue/pins";
-import {
-  DECLARED_WORDS,
-  VERIFICATION_WORDS,
-  wordsIn,
-} from "../web/src/features/issue-page/page-words";
-import {
-  blockNodeId,
-  checkStanding,
-  namedCommit,
-} from "../web/src/features/issue-page/statement-rules";
+import { DECLARED_WORDS, wordsIn } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { checkStanding, namedCommit } from "../web/src/lib/check-state";
 import {
   getArtifact,
   getAsk,
@@ -73,10 +65,8 @@ import {
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
-import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
-import { verificationCard } from "./issue-page-v";
-import { expectView, viewTab } from "./issue-views";
+import { expectView, issueTabList, viewPanel, viewTab } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -331,11 +321,19 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
   await expect(panel.getByRole("region", { exact: true, name: "Agents at work" })).toHaveCount(0);
   await expect(itemsOf(waiting)).toHaveCount(0);
   await expect(nextFive(waiting)).toHaveCount(0);
-  const lines = (await waiting.innerText())
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && line !== "Waiting on you" && !/^\d+$/.test(line));
-  expect(lines, "the list of what waits holds no line, or more than one").toHaveLength(1);
+  let lines: string[] = [];
+  await expect
+    .poll(
+      async () => {
+        lines = (await waiting.innerText())
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line !== "" && line !== "Waiting on you" && !/^\d+$/.test(line));
+        return lines.length;
+      },
+      { message: "the list of what waits holds no line, or more than one" }
+    )
+    .toBe(1);
   expect(
     wordsIn(lines[0] ?? "").filter((word) => !DECLARED_WORDS.includes(word)),
     "the nothing-waits line draws words the page's list does not declare"
@@ -608,35 +606,24 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
   expect(linking(linked.passed ?? [], older), `the passed list links ${older}`).toEqual([]);
 
   await withIssuePage(page.context(), READER);
-  await openPreset(page, seed.key, "verification");
-  const specSlug = (await getArtifact(seed.specArtifactId)).slug;
-  const verificationSlug = (await getArtifact(seed.verificationArtifactId)).slug;
-  const card = verificationCard(page, blockNodeId(specSlug, statement));
+  await page.goto(buildIssuePath({ key: seed.key, kind: "verification" }));
+  const checks = (await getIssueResults(seed.key)).checks ?? [];
+  expect(checks.length, "the tile counts other checks than the tab").toBe(counted.passed.whole);
+  await expect(
+    issueTabList(page).getByRole("tab", { exact: true, name: `Verification ${checks.length}` }),
+    "the Verification tab does not count the checks that its panel draws"
+  ).toHaveAttribute("aria-selected", "true");
+  const drawn = viewPanel(page, "Verification").getByTestId("verification-check");
+  await expect(drawn).toHaveCount(checks.length);
   for (const id of [older, newer]) {
+    const words = checks.find((check) => check.block_id === id)?.text;
+    if (words === undefined) throw new Error(`the results hold no check ${id}`);
     await expect(
-      card.locator(
-        `[data-verification-check][data-node-id="${blockNodeId(verificationSlug, id)}"]`
-      ),
-      `the Verification view does not draw ${id} Passed on its row`
-    ).toHaveAttribute("data-node-state", "passed");
-  }
-  await expect(card, `the Verification view does not draw ${statement} Unknown`).toHaveAttribute(
-    "data-statement-state",
-    "unknown"
-  );
-  await expect(card.locator("span[data-statement-state]")).toHaveText(
-    VERIFICATION_WORDS.states.unknown
-  );
-  for (const id of ((await getIssueCoverage(seed.key)).requirements ?? []).map(
-    (requirement) => requirement.block_id
-  )) {
-    await expect(
-      verificationCard(page, blockNodeId(specSlug, id)),
-      `the Verification view and the Met tile read ${id} otherwise`
-    ).toHaveAttribute(
-      "data-statement-state",
-      counted.met.ids.includes(id) ? "met" : /^(?:not_met|unknown)$/
-    );
+      drawn
+        .filter({ has: page.getByText(words, { exact: true }) })
+        .getByTestId("verification-result-verdict"),
+      `the Verification tab does not draw the pass of ${id} on its row`
+    ).toHaveText("Pass");
   }
 });
 

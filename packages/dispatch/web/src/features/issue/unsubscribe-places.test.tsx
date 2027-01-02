@@ -4,8 +4,9 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -24,10 +25,10 @@ import { activityDescription } from "../activity/activity-model";
 import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
 import { renderRecipients } from "../inbox/ask-recipients-fixture";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
-import { DetailsPeople } from "../issue-page/details-more";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { SubscribersList } from "../issue-page/subscribers-list";
+import { useIssueSubscribers } from "../issue-page/useIssueSubscribers";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -208,7 +209,24 @@ async function openHeader(): Promise<OpenPlace> {
   };
 }
 
-async function openDetails(): Promise<OpenPlace> {
+function NewPageFollowing(): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={opener} type="button">
+        Issue actions
+      </button>
+      <SubscribersList
+        issueKey={ISSUE.key}
+        open
+        opener={opener}
+        subscribers={useIssueSubscribers(ISSUE.key)}
+      />
+    </>
+  );
+}
+
+async function openNewPageFollowing(): Promise<OpenPlace> {
   const client = pageClient();
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
     rows: listed,
@@ -216,10 +234,13 @@ async function openDetails(): Promise<OpenPlace> {
   const view = drawn(
     client,
     <NoTooltips>
-      <DetailsPeople issue={ISSUE} state={undefined} />
+      <NewPageFollowing />
     </NoTooltips>
   );
-  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?[1-9]/u }));
+  await waitFor(() => {
+    expect(subscribers).toHaveBeenCalled();
+    expect(client.isFetching()).toBe(0);
+  });
   return {
     client,
     close: () => {
@@ -316,8 +337,8 @@ const LISTS: ListPlace[] = [
   },
   {
     ...ON_ISSUE,
-    name: "the issue page's Details",
-    open: openDetails,
+    name: "the new issue page's Agents following",
+    open: openNewPageFollowing,
   },
   {
     ...ON_DOCUMENT,

@@ -1,14 +1,24 @@
-import { Tab, TabList, type TabProps, Tabs as TabRoot } from "@legion/design/ui";
-import { type ReactNode, useRef } from "react";
+import {
+  MD_CLEARANCE_FOR_28,
+  Tab,
+  TabList,
+  type TabProps,
+  Tabs as TabRoot,
+} from "@legion/design/ui";
+import { type ReactNode, type RefObject, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
 import { Pill } from "./Pill";
+import { TabCount } from "./TabCount";
 
 export interface TabDefinition<Id extends string> {
   id: Id;
   label: string;
   count?: number;
+  counted?: boolean;
 }
+
+export const OFF_THE_ROW = "invisible absolute! top-0 left-0";
 
 export function tabButtonId(idPrefix: string, id: string): string {
   return `${idPrefix}-${id}-tab`;
@@ -16,7 +26,10 @@ export function tabButtonId(idPrefix: string, id: string): string {
 
 interface TabRowProps<Id extends string> {
   ariaLabel: string;
+  children?: ReactNode;
   compact?: boolean;
+  offRow?: ReadonlySet<Id>;
+  rowRef?: RefObject<HTMLDivElement | null>;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
    *  the subject stays, and a count shown for one subject keeps no room for another. */
   subject?: string;
@@ -26,7 +39,10 @@ interface TabRowProps<Id extends string> {
 
 export function TabRow<Id extends string>({
   ariaLabel,
+  children,
   compact = false,
+  offRow,
+  rowRef,
   subject = "",
   tabProps,
   tabs,
@@ -38,38 +54,68 @@ export function TabRow<Id extends string>({
     subject
   );
 
-  return (
+  const margin = compact ? "md:any-pointer-coarse:mb-2" : "mb-3";
+  const noneInRow = offRow?.size === tabs.length;
+  const list = (
     <TabList
       aria-label={ariaLabel}
-      className={`${compact ? "md:any-pointer-coarse:mb-2" : "mb-3"} [overflow-anchor:none]`}
+      className={offRow === undefined ? `${margin} [overflow-anchor:none]` : "flex-nowrap!"}
+      inert={noneInRow}
+      lineBelow={offRow === undefined}
     >
       {tabs.map((tab) => (
         <Tab
           aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
+          className={offRow?.has(tab.id) ? OFF_THE_ROW : undefined}
+          inert={offRow?.has(tab.id)}
           key={tab.id}
           value={tab.id}
           {...tabProps?.(tab.id)}
         >
-          {tab.label}
-          {tab.count !== undefined ? (
-            <>
-              {" "}
-              <Pill>{tab.count}</Pill>
-            </>
-          ) : counts[tab.id] === undefined ? null : (
-            // A count shown on this visit keeps its room when it goes, so no tab after it moves
-            // and the row keeps its lines. Its words are drawn by CSS, so no one reads them.
-            <Pill
-              aria-hidden="true"
-              className="invisible before:content-[attr(data-kept)]"
-              data-kept={counts[tab.id]}
-            >
-              {null}
-            </Pill>
-          )}
+          <TabWords kept={counts[tab.id]} tab={tab} />
         </Tab>
       ))}
     </TabList>
+  );
+  if (offRow === undefined) return list;
+  return (
+    <div
+      className={`${margin} relative flex ${noneInRow ? "flex-wrap" : ""} items-end gap-1 border-b border-border [overflow-anchor:none] ${MD_CLEARANCE_FOR_28}`}
+      ref={rowRef}
+    >
+      {list}
+      {children}
+    </div>
+  );
+}
+
+export function TabWords({
+  kept,
+  tab,
+}: {
+  kept?: string | undefined;
+  tab: TabDefinition<string>;
+}): ReactNode {
+  return (
+    <>
+      {tab.label}
+      {tab.counted === true ? (
+        <TabCount count={tab.count} />
+      ) : tab.count !== undefined ? (
+        <>
+          {" "}
+          <Pill>{tab.count}</Pill>
+        </>
+      ) : kept === undefined ? null : (
+        <Pill
+          aria-hidden="true"
+          className="invisible before:content-[attr(data-kept)]"
+          data-kept={kept}
+        >
+          {null}
+        </Pill>
+      )}
+    </>
   );
 }
 

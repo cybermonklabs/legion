@@ -6,7 +6,6 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
@@ -18,7 +17,6 @@ import {
   createIssue,
   createProject,
   editArtifact,
-  getArtifact,
   getIssueDecisions,
   listComments,
   markThreadRead,
@@ -59,8 +57,6 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { issueFootReferences } from "./issue-details";
-import { nodeRow } from "./issue-page-g";
-import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import {
   keptAges,
@@ -749,8 +745,10 @@ for (const [label, field] of [
     );
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/threads/${root.id}`);
-    const foot = page.locator('[data-thread-box="foot"]');
-    const box = foot.getByRole("textbox");
+    const foot = page
+      .locator("#issue-threads-panel")
+      .getByRole("form", { name: "Comment composer" });
+    const box = foot.getByRole("textbox", { exact: true, name: "Reply" });
     await box.fill("The replay is complete.");
     await checkPress(
       field ? box : button(foot, "Send"),
@@ -1011,20 +1009,20 @@ async function issuePageChange(page: Page) {
     )
     .toBe(true);
   await withIssuePage(page.context(), "alice");
-  await openPreset(page, issue.key, "decisions");
-  const row = nodeRow(page, blockNodeId((await getArtifact(artifact)).slug, "d-store"));
-  await expect(row, "the new issue page draws the seeded decision once").toHaveCount(1);
-  await expect(row).toHaveAttribute("data-node-state", "waiting_review");
-  await button(row, "Change").press("Enter");
-  const composer = row.getByRole("form", { name: "Change Store notices in a table" });
+  await page.goto(`/issues/${issue.key}/decisions`);
+  const waiting = page.getByRole("region", { name: "Waiting for your review" });
+  const change = button(waiting, "Change");
+  await expect(change, "the new issue page draws the seeded decision once").toHaveCount(1);
+  await change.press("Enter");
+  const composer = waiting.getByRole("form", { name: "Change Store notices in a table" });
   const words = "Measure the file store first.";
   await composer.getByRole("textbox").fill(words);
-  return { artifact, composer, issue, row, words };
+  return { artifact, change, composer, issue, waiting, words };
 }
 
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
-  const { artifact, composer, issue, row, words } = await issuePageChange(page);
+  const { artifact, change, composer, issue, waiting, words } = await issuePageChange(page);
   const path = `/api/v1/issues/${issue.key}/comments`;
   const posts = watchWrites(page, "POST", path);
   const network = await outage(page, `**${path}`, "POST");
@@ -1036,14 +1034,7 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   await expect.poll(() => keptAges(page)).toEqual([{ age: expect.any(Number), status: "late" }]);
   expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
   await page.reload();
-  await expect(row).toHaveCount(1);
-  await expect(
-    row.getByText(
-      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.",
-      { exact: true }
-    )
-  ).toBeVisible();
-  const keptSend = button(row, "Send change");
+  const keptSend = button(waiting, "Send change");
   await expect(keptSend).toBeVisible();
   await expect(composer).toHaveCount(0);
   network.end();
@@ -1061,8 +1052,8 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
     await read.release();
     await expect.poll(write.count).toBe(1);
     await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-    await expectFocus(row, {
-      message: "removing the kept Send hands focus to its decision row",
+    await expectFocus(change, {
+      message: "removing the kept Send hands focus to its decision's Change",
       timeout: 15_000,
     });
     await write.release();
@@ -1070,8 +1061,8 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
     await expect
       .poll(async () => (await listComments(issue.key)).filter((comment) => comment.body === words))
       .toHaveLength(1);
-    await expect(row).toHaveAttribute("data-node-state", "change_requested");
-    await expectFocus(row, {
+    await expect(keptSend).toHaveCount(0);
+    await expectFocus(change, {
       message: "the answer leaves focus on the same decision",
       timeout: 15_000,
     });
@@ -1086,9 +1077,9 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
 });
 
 // SLOW(>=2s): A second tab holds a real sign-out while Change queues; reload past the resume window before releasing it.
-test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) => {
+test("Issue-page Kept Retry hands focus to its decision's Change", async ({ page }) => {
   await page.clock.install();
-  const { composer, issue, row, words } = await issuePageChange(page);
+  const { change, composer, issue, waiting, words } = await issuePageChange(page);
   const path = `/api/v1/issues/${issue.key}/comments`;
   const posts = watchWrites(page, "POST", path);
   const sockets: Socket[] = [];
@@ -1149,9 +1140,8 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       .toEqual([{ age: expect.any(Number), status: "queued" }]);
     expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
     await page.reload();
-    await expect(row).toHaveCount(1);
-    await expect(row.getByText(ANSWER_LINES.change_interrupted, { exact: true })).toBeVisible();
-    const keptRetry = button(row, "Retry");
+    await expect(waiting.getByText(ANSWER_LINES.change_interrupted)).toBeVisible();
+    const keptRetry = button(waiting, "Retry");
     await expect(keptRetry).toBeVisible();
     await expect(composer).toHaveCount(0);
     expect(posts, "the reload does not send the old queued Change on its own").toEqual([]);
@@ -1165,13 +1155,13 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       await page.keyboard.press("Enter");
       await afterPress(page);
       await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-      await expectFocus(row, {
-        message: "Retry's press-time removal hands focus to its decision row",
+      await expectFocus(change, {
+        message: "Retry's press-time removal hands focus to its decision's Change",
         timeout: 15_000,
       });
       await runClockUntil(page, expect.poll(write.count).toBe(1), 1_000);
-      await expectFocus(row, {
-        message: "the decision row keeps focus while Retry's request is out",
+      await expectFocus(change, {
+        message: "Change keeps focus while Retry's request is out",
         timeout: 15_000,
       });
       expect(posts, "Retry sends the kept request once, under its original key").toEqual([
@@ -1184,9 +1174,13 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
           (await listComments(issue.key)).filter((comment) => comment.body === words)
         )
         .toHaveLength(1);
-      await expect(row).toHaveAttribute("data-node-state", "change_requested");
-      await expectFocus(row, {
-        message: "the confirmed Retry leaves focus on its decision row",
+      await expect(keptRetry).toHaveCount(0);
+      const moved = page
+        .getByRole("region", { name: "Your decisions" })
+        .getByRole("link", { exact: true, name: "Store notices in a table" });
+      await runClockUntil(page, expect(moved).toHaveCount(1), 1_000);
+      await expectFocus(moved, {
+        message: "the confirmed Retry leaves focus on its decision where it now stands",
         timeout: 15_000,
       });
       expect(posts, "the never-sent Change is not posted twice").toHaveLength(1);

@@ -90,6 +90,17 @@ test("with the tree turned off, an issue with no parent that works in its tree d
   });
 });
 
+test("the new page has a Threads tab on an issue whose Conversation is not the tree, and today's page has none there", () => {
+  const pages = "dispatch.issue.page:alice";
+  window.localStorage.setItem(pages, "outline");
+  try {
+    expect(choiceOn(true, null, "")).toEqual({ ...TODAY, threads: true, threadsRuledOut: false });
+  } finally {
+    window.localStorage.removeItem(pages);
+  }
+  expect(choiceOn(true, null, "")).toEqual(TODAY);
+});
+
 test("a closed issue with nothing in its tree draws the tree while this browser holds a line that is not saved, and today's page once it is", () => {
   const closed = { ...TOP, closed_at: "2026-09-12T10:00:00Z", conversation_nodes: false };
   const line: Line = {
@@ -151,18 +162,20 @@ function unknownAt(search: string, stored: { page?: string; conversation?: strin
   }
 }
 
-test("the shell knows a Threads address where the page draws the Threads tab, and on the new page, and no other", () => {
+test("the shell knows a Threads address where the page draws the Threads tab, whichever page the reader chose, and no other", () => {
   expect({
     "today stored": unknownAt("", { conversation: "today" }),
     "today stored, ?threads=1": unknownAt("?threads=1", { conversation: "today" }),
     "today stored, ?conversation=tree": unknownAt("?conversation=tree", { conversation: "today" }),
     "the rule": unknownAt("", {}),
-    "the new page stored": unknownAt("", { conversation: "today", page: "outline" }),
+    "the new page and today stored": unknownAt("", { conversation: "today", page: "outline" }),
+    "the new page stored": unknownAt("", { page: "outline" }),
   }).toEqual({
     "today stored": true,
     "today stored, ?threads=1": false,
     "today stored, ?conversation=tree": false,
     "the rule": false,
+    "the new page and today stored": false,
     "the new page stored": false,
   });
 });

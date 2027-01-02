@@ -3,7 +3,7 @@ import { DESIGN_GATE_STEPS } from "@legion/contracts/legion-roles";
 
 type DesignGateStep = (typeof DESIGN_GATE_STEPS)[number];
 
-export const STEP_LABELS: Record<DesignGateStep, string> = {
+const STEP_LABELS: Record<DesignGateStep, string> = {
   criteria: "Verification",
   spec: "Spec",
 };
@@ -26,6 +26,10 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
     entries.push({ document, label: STEP_LABELS[step], step });
   }
   return entries;
+}
+
+export function primaryStepEntry(document: ArtifactWithTrees): StepEntry {
+  return { document, label: STEP_LABELS.spec, step: "spec" };
 }
 
 export function gateStepLabel(step: string | undefined): string | undefined {

@@ -322,10 +322,7 @@ export function linkRowReferences(
     for (const one of found) {
       pieces.push(value.slice(at, one.start));
       const element = document.createElement(one.path === undefined ? "span" : "a");
-      if (one.path !== undefined) {
-        element.setAttribute("href", one.path);
-        element.tabIndex = -1;
-      }
+      if (one.path !== undefined) element.setAttribute("href", one.path);
       element.setAttribute(ROW_REFERENCE, one.reference);
       element.setAttribute(ROW_WRITTEN, one.written);
       nameReference(element, one, naming, issue);

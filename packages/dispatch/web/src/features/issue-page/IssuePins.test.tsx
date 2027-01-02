@@ -8,7 +8,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { lostConnectionReads } from "../../api/event-refresh";
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
@@ -18,7 +18,6 @@ import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { SHOW_MORE } from "./show-more-fixture";
-import { issueCommentsQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 

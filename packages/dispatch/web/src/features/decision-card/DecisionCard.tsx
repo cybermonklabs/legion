@@ -1,7 +1,8 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -102,6 +103,7 @@ export interface CardDecision {
   readonly change?: CardDecisionChange;
   readonly changed_at: string | null;
   readonly decided_by?: Actor;
+  readonly declined_by?: Actor;
   readonly heading: string;
   readonly kept_by?: Actor;
   readonly kind: "agent" | "person";
@@ -237,13 +239,15 @@ export function DecisionCard({
   const authorMark = decision.decided_by === undefined ? marks?.pageChrome : marks?.authorText;
   const state = decision.replaced
     ? { words: DECISION_STATE_WORDS.replaced }
-    : authorLine && decision.change !== undefined
-      ? { name: agentText.author(decision.change.author), words: DECISION_STATE_WORDS.changed_by }
-      : decision.waiting_review
-        ? { words: DECISION_STATE_WORDS.waiting_review }
-        : decision.kept_by === undefined
-          ? undefined
-          : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
+    : decision.declined_by !== undefined
+      ? { name: agentText.author(decision.declined_by), words: DECISION_STATE_WORDS.declined_by }
+      : authorLine && decision.change !== undefined
+        ? { name: agentText.author(decision.change.author), words: DECISION_STATE_WORDS.changed_by }
+        : decision.waiting_review
+          ? { words: DECISION_STATE_WORDS.waiting_review }
+          : decision.kept_by === undefined
+            ? undefined
+            : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
   const text: DecisionText =
     decision.kind === "person" && decision.answer !== undefined
       ? { markdown: decision.answer, wholeText: decision.whole_text }
@@ -378,6 +382,7 @@ export function DecisionCard({
 }
 
 interface CardButtonProps {
+  readonly act?: "change" | "keep";
   readonly children: string;
   readonly expanded?: boolean;
   readonly look: "primary" | "secondary" | "secondary-compact";
@@ -391,6 +396,7 @@ interface CardButtonProps {
 }
 
 function CardButton({
+  act,
   children,
   expanded,
   look,
@@ -407,6 +413,7 @@ function CardButton({
     <PaletteScope name={palette === "page" ? "page" : null}>
       <Button
         aria-expanded={expanded}
+        data-decision-act={act}
         onClick={onClick}
         pending={pending}
         ref={ref}
@@ -445,15 +452,21 @@ function DecisionActs({
     setChanging(false);
   };
   const { cancel, formLeft, opener } = useChangeCancel(close);
+  const acts = useRef<HTMLDivElement>(null);
+  const openBox = () => {
+    flushSync(() => setChanging(true));
+    acts.current?.querySelector<HTMLElement>("form textarea")?.focus();
+  };
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
+            act="keep"
             look="secondary-compact"
             marks={marks}
             onClick={(event) => {
@@ -468,10 +481,11 @@ function DecisionActs({
         )}
         {change === undefined ? null : (
           <CardButton
+            act="change"
             expanded={changing}
             look="secondary-compact"
             marks={marks}
-            onClick={() => (changing ? close() : setChanging(true))}
+            onClick={() => (changing ? close() : openBox())}
             palette={palette}
             ref={opener}
           >

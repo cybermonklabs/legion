@@ -8,7 +8,7 @@ import {
 } from "@legion/contracts/check-results-words";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ComponentType, type ReactNode, type RefObject, useRef, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
@@ -103,6 +103,54 @@ function Fact({
     </div>
   );
 }
+
+export interface RunProps {
+  readonly run: string;
+}
+
+export interface UnreadableProps {
+  readonly error: unknown;
+  readonly failure: number;
+  readonly held: boolean;
+  readonly pending: boolean;
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
+
+export interface ChecksPlace {
+  readonly active: boolean;
+  readonly pending: boolean;
+  readonly rows: RefObject<HTMLUListElement | null>;
+}
+
+export interface VerificationParts {
+  readonly Run?: ComponentType<RunProps>;
+  readonly Unreadable?: ComponentType<UnreadableProps>;
+  readonly useLanding?: (place: ChecksPlace) => void;
+}
+
+function PlainRun({ run }: RunProps): ReactNode {
+  return run;
+}
+
+function LoadingChecks(): ReactNode {
+  return (
+    <p className={textMutedOnCanvas} data-testid="verification-loading">
+      Loading checks…
+    </p>
+  );
+}
+
+function UnreadableLine({ held, pending }: UnreadableProps): ReactNode {
+  if (pending) return <LoadingChecks />;
+  return (
+    <p className={dangerText} data-testid="verification-error">
+      {held ? "Could not refresh the checks." : "Could not load the checks."}
+    </p>
+  );
+}
+
+function useNoLanding(): void {}
 
 function Screenshot({ reference }: { reference: string }): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
@@ -310,11 +358,13 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-function Check({
+export function Check({
+  Run,
   active,
   check,
   issueKey,
 }: {
+  Run: ComponentType<RunProps>;
   active: boolean;
   check: CheckBlock;
   issueKey: string;
@@ -363,7 +413,7 @@ function Check({
           {check.surface}
         </Fact>
         <Fact label="Run" testId="verification-check-run">
-          {check.run}
+          {check.run === "" ? undefined : <Run run={check.run} />}
         </Fact>
         {check.ci === undefined ? null : (
           <Fact label="CI check" testId="verification-check-ci">
@@ -453,63 +503,80 @@ function CheckResults({
 }
 
 function Checks({
+  Run,
+  Unreadable,
   active,
   issueKey,
   markEmpty,
+  useLanding,
 }: {
+  Run: ComponentType<RunProps>;
+  Unreadable: ComponentType<UnreadableProps>;
   active: boolean;
   issueKey: string;
   markEmpty: boolean;
+  useLanding: (place: ChecksPlace) => void;
 }): ReactNode {
   const results = useQuery({
     ...standingResultsQuery(issueKey, true),
     enabled: active,
     staleTime: 0,
   });
+  const rows = useRef<HTMLUListElement>(null);
+  useLanding({ active, pending: results.isPending, rows });
 
-  if (results.isPending) {
-    return (
-      <p className={textMutedOnCanvas} data-testid="verification-loading">
-        Loading checks…
-      </p>
-    );
-  }
-  if (results.isError) {
-    return (
-      <p className={dangerText} data-testid="verification-error">
-        Could not load the checks.
-      </p>
-    );
-  }
-  if ((results.data.checks ?? []).length === 0) {
-    return (
-      <div data-testid="verification-no-checks">
-        <EmptyState
-          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          key={markEmpty ? "marked" : "unmarked"}
-          label="Verification checks empty state"
-          message="This Verification document marks no checks."
-        />
-      </div>
-    );
-  }
-
+  const unreadable = results.isError || (results.isPending && results.errorUpdateCount > 0);
+  if (results.isPending && !unreadable) return <LoadingChecks />;
+  const read = results.data;
+  const checks = read?.checks ?? [];
   return (
-    <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
-        <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
-      ))}
-    </ul>
+    <>
+      {unreadable ? (
+        <Unreadable
+          error={results.error}
+          failure={results.errorUpdateCount}
+          held={read !== undefined}
+          pending={results.isPending}
+          retry={() => void results.refetch()}
+          retrying={results.fetchStatus !== "idle"}
+        />
+      ) : null}
+      {read === undefined ? null : checks.length === 0 ? (
+        <div data-testid="verification-no-checks">
+          <EmptyState
+            elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+            key={markEmpty ? "marked" : "unmarked"}
+            label="Verification checks empty state"
+            message="This Verification document marks no checks."
+          />
+        </div>
+      ) : (
+        <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={rows}>
+          {checks.map((check) => (
+            <Check
+              Run={Run}
+              active={active}
+              check={check}
+              issueKey={issueKey}
+              key={check.block_id}
+            />
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
 export function VerificationTab({
+  Run = PlainRun,
+  Unreadable = UnreadableLine,
   active = true,
   artifact,
   children,
   documentHasWords,
   issueKey,
-}: RoleDocumentTabProps): ReactNode {
+  useLanding = useNoLanding,
+}: RoleDocumentTabProps & VerificationParts): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="verification-empty">
@@ -528,7 +595,14 @@ export function VerificationTab({
   return (
     <section className="space-y-4" data-testid="verification-tab">
       {children}
-      <Checks active={active} issueKey={issueKey} markEmpty={documentHasWords === false} />
+      <Checks
+        Run={Run}
+        Unreadable={Unreadable}
+        active={active}
+        issueKey={issueKey}
+        markEmpty={documentHasWords === false}
+        useLanding={useLanding}
+      />
     </section>
   );
 }

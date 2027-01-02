@@ -1,0 +1,98 @@
+import type { IssueDetails } from "@legion/contracts";
+import { Property } from "@legion/design/compositions";
+import { PaletteScope, TextButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import { memo, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { issueCollaboratorsQuery } from "../../../api/queries";
+import { parseIssuePath } from "../../refs/page-routes";
+import { IssueCollaboratorList } from "../IssueCollaboratorList";
+import { authorText, pageChrome } from "../page-structure";
+import { PROPERTY_LABELS } from "../property-labels";
+import { useFollowing } from "../slots/following";
+import { rowMarks } from "./group-parts";
+
+export const COUNT_THEM = "Count them";
+
+export function PeopleLists({ issue }: { readonly issue: IssueDetails }): ReactNode {
+  const { pathname } = useLocation();
+  const following = useFollowing();
+  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
+  return (
+    <PeopleRows collaboratorsFollowing={opensCollaborators ? following : undefined} issue={issue} />
+  );
+}
+
+function CountControl({
+  count,
+  expanded,
+  label,
+  onPress,
+  ref,
+}: {
+  count: number | undefined;
+  expanded: boolean;
+  label: string;
+  onPress: () => void;
+  ref: Ref<HTMLButtonElement>;
+}): ReactNode {
+  return (
+    <PaletteScope name="page">
+      <span className="flex min-h-9 md:min-h-7">
+        <TextButton
+          aria-expanded={expanded}
+          aria-label={count === undefined ? undefined : `${label} ${count}`}
+          onClick={onPress}
+          ref={ref}
+          wrap
+          {...pageChrome}
+        >
+          {count === undefined ? COUNT_THEM : <span {...authorText}>{count}</span>}
+        </TextButton>
+      </span>
+    </PaletteScope>
+  );
+}
+
+const PeopleRows = memo(function PeopleRows({
+  collaboratorsFollowing,
+  issue,
+}: {
+  readonly collaboratorsFollowing: string | undefined;
+  readonly issue: IssueDetails;
+}): ReactNode {
+  const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
+  useEffect(() => {
+    if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
+  }, [collaboratorsFollowing]);
+  const collaborators = useQuery({
+    ...issueCollaboratorsQuery(issue.key),
+    enabled: collaboratorsOpen,
+  });
+  const collaboratorCount =
+    collaborators.data === undefined
+      ? undefined
+      : (collaborators.data.people ?? []).length + (collaborators.data.agents ?? []).length;
+  const collaboratorsControl = useRef<HTMLButtonElement>(null);
+  return (
+    <Property
+      label={PROPERTY_LABELS.collaborators}
+      marks={rowMarks(PROPERTY_LABELS.collaborators, "collaborators")}
+    >
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        <CountControl
+          count={collaboratorCount}
+          expanded={collaboratorsOpen}
+          label={PROPERTY_LABELS.collaborators}
+          onPress={() => setCollaboratorsOpen((open) => !open)}
+          ref={collaboratorsControl}
+        />
+        {collaboratorsOpen ? (
+          <div className="w-full" {...authorText}>
+            <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
+          </div>
+        ) : null}
+      </div>
+    </Property>
+  );
+});

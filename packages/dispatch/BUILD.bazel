@@ -179,6 +179,7 @@ web_test_shards(
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/sidebar",
         "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
@@ -1926,6 +1927,41 @@ bun_script_test(
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
+
+[
+    bun_script_test(
+        name = "e2e_%s_%s" % (project.split("-")[0], group),
+        timeout = "long",
+        before = _SEALED_BROWSER_BEFORE,
+        command = _BUILT + [
+            "e2e/sealed-browser-run.sh",
+            project,
+            "--grep",
+            grep,
+        ],
+        data = _SEALED_BROWSER_DATA + [
+            "e2e/issue-page-load.e2e.ts",
+            ":layout_postgres_template",
+        ],
+        directory = "packages/dispatch",
+        env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:4",
+            "e2e-project:" + project,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for project in [
+        "chromium-load",
+        "iphone-load",
+    ]
+    for group, grep in [
+        ("load", "@views|@typeface|@acts|@room"),
+    ]
+]
 
 bun_script_test(
     name = "e2e_firefox_alone",

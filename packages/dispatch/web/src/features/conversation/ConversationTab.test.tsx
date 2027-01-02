@@ -48,6 +48,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import {
   commentDeliveryFields,
   commentThreadPage,
@@ -101,11 +102,6 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { answerBoxReads } from "../issue-page/composer-fixture";
-import { IssueComposer } from "../issue-page/IssueComposer";
-import { NoTooltips } from "../issue-page/NoTooltips";
-import { OutlineWriterProvider } from "../issue-page/outline-writer";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margin/margin-fixture";
@@ -684,61 +680,48 @@ test.each([
   }
 });
 
-test("a document quote posts an issue comment without replacing an outline question", async () => {
+test("a document quote on the new page posts an issue comment without replacing an unsent comment", async () => {
   const user = userEvent.setup();
-  const stub = answerBoxReads({ asks: [], comments: [] });
+  const stub = stubLists({});
   const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
-  const createAsk = spyOn(api, "createAsk");
-  const client = quoteViewerClient();
+  const unsent = "Which order should we use?";
+  const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const view = render(
     <MemoryRouter
       future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
       initialEntries={["/issues/CORE-1/spec?issue_page=new"]}
     >
       <KeymapProvider>
-        <QueryClientProvider client={client}>
-          <NoTooltips>
-            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
-              <QuoteFromSpec />
-              <IssueComposer
-                documentOpen={false}
-                isClosed={false}
-                issueKey="CORE-1"
-                tree={undefined}
-                viewOn={false}
-              />
-            </OutlineWriterProvider>
-          </NoTooltips>
+        <QueryClientProvider client={quoteViewerClient()}>
+          <QuoteFromSpec />
+          <ConversationTab
+            issueArtifacts={NO_ARTIFACTS}
+            isClosed={false}
+            issueKey="CORE-1"
+            state={{ "CORE-1": issueState() }}
+            visible
+          />
         </QueryClientProvider>
       </KeymapProvider>
     </MemoryRouter>
   );
   try {
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.composer_question }));
-    const question = screen.getByRole("textbox", { name: CONTROL_LABELS.composer_question });
-    await user.type(question, "Which order should we use?");
+    const composer = () => within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = () => composer().getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.type(await screen.findByRole("textbox", { name: "Comment" }), unsent);
     await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
-    const field = await screen.findByRole(
-      "textbox",
-      { name: CONTROL_LABELS.composer_comment },
-      { timeout: 1_000 }
-    );
-    const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
-    await waitFor(() => expect(field).toHaveValue(quote), { timeout: 1_000 });
-    expect(field).toHaveFocus();
+    await waitFor(() => expect(field()).toHaveValue(quote), { timeout: 1_000 });
+    expect(field()).toHaveFocus();
     await user.keyboard("What prompted this?");
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send }));
+    await user.click(composer().getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(createComment.mock.calls).toEqual([
         ["CORE-1", { body: `${quote}What prompted this?` }, keyedAttempt],
       ])
     );
-    expect(createAsk).not.toHaveBeenCalled();
-    const restored = await screen.findByRole("textbox", { name: CONTROL_LABELS.composer_question });
-    expect(restored).toHaveValue("Which order should we use?");
+    await waitFor(() => expect(field()).toHaveValue(unsent));
   } finally {
     view.unmount();
-    createAsk.mockRestore();
     createComment.mockRestore();
     stub.restore();
   }

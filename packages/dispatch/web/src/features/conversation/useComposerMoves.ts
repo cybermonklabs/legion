@@ -21,7 +21,6 @@ interface ComposerMovesInput extends SentDraft {
   readonly lastFocusedFieldRef: RefObject<HTMLElement | null>;
   readonly onCancelReply: ((draft: SentDraft) => void) | undefined;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly outline: { readonly aimed: boolean; readonly end: () => void } | undefined;
   readonly sendingNow: () => boolean;
   readonly setConfirmingDiscard: (confirming: boolean) => void;
 }
@@ -38,7 +37,6 @@ export function useComposerMoves({
   lastFocusedFieldRef,
   onCancelReply,
   onClose,
-  outline,
   replacement,
   sendingNow,
   setConfirmingDiscard,
@@ -48,10 +46,6 @@ export function useComposerMoves({
     keepNothing();
     setCancels((count) => count + 1);
     onCancelReply?.({ body, replacement });
-  };
-  const endTarget = () => {
-    if (outline?.aimed === true) setCancels((count) => count + 1);
-    outline?.end();
   };
   const closeOrAsk = (trigger?: "escape") => {
     if (host !== undefined && sendingNow()) return;
@@ -71,7 +65,7 @@ export function useComposerMoves({
     setConfirmingDiscard(true);
   };
 
-  return { cancels, cancelReply, endTarget, closeOrAsk };
+  return { cancels, cancelReply, closeOrAsk };
 }
 
 interface DiscardInput {

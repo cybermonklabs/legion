@@ -39,7 +39,14 @@ async function questionsList(
     <MemoryRouter>
       <AppProviders client={client}>
         <Publisher published={published} />
-        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+        <Tiles
+          asks={ASKS}
+          coverage={undefined}
+          issue={ISSUE}
+          results={undefined}
+          viewer={READER}
+          views="today"
+        />
       </AppProviders>
     </MemoryRouter>
   );
@@ -85,7 +92,14 @@ test("an Enter held down on a tile opens its list once", async () => {
   const view = render(
     <MemoryRouter>
       <AppProviders client={new QueryClient()}>
-        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+        <Tiles
+          asks={ASKS}
+          coverage={undefined}
+          issue={ISSUE}
+          results={undefined}
+          viewer={READER}
+          views="today"
+        />
       </AppProviders>
     </MemoryRouter>
   );
@@ -118,6 +132,7 @@ function childrenDrawn(client: QueryClient, count: number, from = 0): ReactNode 
             issue={{ ...ISSUE, children: children.slice(from) }}
             results={undefined}
             viewer={READER}
+            views="today"
           />
         </main>
       </AppProviders>

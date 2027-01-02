@@ -7,6 +7,7 @@ import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { IssueTabs } from "../issue/IssueTabs";
+import { issue } from "../margin/margin-fixture";
 import { threadsTabOn } from "../refs/page-routes";
 
 afterEach(() => {
@@ -96,11 +97,17 @@ function drawTabs(client: QueryClient, path: string) {
       <QueryClientProvider client={client}>
         <IssueTabs
           activeTab="spec"
-          artifactCount={0}
-          issueKey="CORE-1"
+          issue={{ ...issue, artifacts: [] }}
           onBeforeTabChange={() => {}}
           onSelect={() => {}}
-          threads={threadsTabOn(search)}
+          page={{
+            asked: undefined,
+            threads: threadsTabOn(search),
+            tree: false,
+            views: "today",
+            works: false,
+            written: true,
+          }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -131,5 +138,7 @@ test("the Threads tab draws no count when nothing waits on the reader", () => {
     total: 0,
   } as unknown as MyRepliesResponse);
   drawTabs(client, "/issues/CORE-1/spec?threads=1");
-  expect(screen.getByRole("tab", { name: "Threads" }).textContent).toBe("Threads");
+  const tab = screen.getByRole("tab", { name: "Threads" });
+  expect(tab.textContent?.trim()).toBe("Threads");
+  expect(tab.querySelector("[data-count-room]")).toHaveAttribute("aria-hidden", "true");
 });

@@ -1,7 +1,9 @@
 import type { HandoffSummary } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { issueCommentsQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
@@ -23,6 +25,8 @@ import {
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
+import { turnLanding } from "../inbox/turn-landing";
+import { keptThreadsSwitch } from "../issue/conversation-switch";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -32,6 +36,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
+import { daemonBegan } from "./agents-only";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
 import type {
@@ -41,13 +46,14 @@ import type {
   HistoryTurn,
   NamedBlock,
 } from "./history-model";
+import { HistoryReplyBox } from "./history-reply-box";
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
-import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { useThreadsOpen } from "./threads-open";
+import { type TreeReply, useTreeReply } from "./tree-reply-reach";
 
 const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs ${pageLineBorder} ${pageMutedText}`;
 
@@ -260,21 +266,109 @@ export function Entry({
       </li>
     );
   }
+  return <HistoryThread drawnId={drawnId} entry={entry} issueKey={issueKey} item={item} />;
+}
+
+function HistoryThread({
+  drawnId,
+  entry,
+  issueKey,
+  item,
+}: {
+  drawnId: string;
+  entry: Extract<HistoryEntry, { kind: "thread" }>;
+  issueKey: string;
+  item: string | undefined;
+}): ReactNode {
+  const [replying, setReplying] = useState<string | null>(null);
+  const [landing, setLanding] = useState<string | undefined>(undefined);
+  const thread = useRef<HTMLLIElement>(null);
+  const tree = useTreeReply(issueKey);
+  const drawer = useMarginDrawer();
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const navigate = useNavigate();
+  const { search } = useLocation();
+  const { root } = entry;
+  const askId = useQuery({
+    ...issueCommentsQuery(issueKey),
+    enabled: false,
+    select: (comments) => comments.find((one) => one.id === root.id)?.ask_id,
+  }).data;
+  const daemon = daemonBegan(root);
+  const opens =
+    root.deleted !== null
+      ? undefined
+      : daemon || (askId === null && tree?.placeOf(root.id) === "history")
+        ? setReplying
+        : undefined;
+  useEffect(() => {
+    const box = thread.current;
+    if (landing === undefined || box === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !box.contains(active)) {
+      setLanding(undefined);
+      return;
+    }
+    const time = box.querySelector<HTMLElement>(
+      `[data-history-item="${landing}"] [data-history-time]`
+    );
+    if (time === null) return;
+    setLanding(undefined);
+    time.focus({ preventScroll: true });
+    time.scrollIntoView({ block: "nearest" });
+  });
   return (
     <li
       className="flex min-w-0 flex-col"
       data-event-seq={entry.seq}
+      ref={thread}
       {...{ [HISTORY_ENTRY_ATTRIBUTE]: drawnId }}
     >
-      <Turn issueKey={issueKey} marked={item === entry.root.id} turn={entry.root} />
+      <Turn issueKey={issueKey} marked={item === root.id} onReply={opens} tree={tree} turn={root} />
       {entry.replies.length === 0 ? null : (
         <ol className="ml-3 flex min-w-0 flex-col">
           {entry.replies.map((reply) => (
             <li key={reply.id}>
-              <Turn issueKey={issueKey} marked={item === reply.id} turn={reply} />
+              <Turn
+                issueKey={issueKey}
+                marked={item === reply.id}
+                onReply={opens}
+                tree={tree}
+                turn={reply}
+              />
             </li>
           ))}
         </ol>
+      )}
+      {replying === null ? null : (
+        <HistoryReplyBox
+          issueKey={issueKey}
+          onClose={(byReader) => {
+            setReplying(null);
+            if (!byReader) return;
+            thread.current
+              ?.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)
+              ?.focus();
+          }}
+          onSent={(reply) => {
+            if (daemon) {
+              const box = thread.current;
+              if (box?.contains(document.activeElement) === true) {
+                box.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)?.focus();
+              }
+              setReplying(null);
+              setLanding(reply);
+              return;
+            }
+            setReplying(null);
+            if (phone) drawer?.setOpen(false, "reader");
+            navigate(
+              `${buildIssuePath({ key: issueKey, kind: "threads", record: root.id })}${keptThreadsSwitch(search)}`,
+              reply === undefined ? undefined : { state: turnLanding(reply) }
+            );
+          }}
+          root={root}
+        />
       )}
     </li>
   );
@@ -504,16 +598,33 @@ function BlockName({ block }: { block: HistoryBlock }): ReactNode {
 function Turn({
   issueKey,
   marked,
+  onReply,
+  tree,
   turn,
 }: {
   issueKey: string;
   marked: boolean;
+  onReply: ((turn: string) => void) | undefined;
+  tree: TreeReply | undefined;
   turn: HistoryTurn;
 }): ReactNode {
-  const writer = useOutlineWriter();
   const drawer = useMarginDrawer();
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const threads = useThreadsOpen();
+  const shutOnPhone = () => {
+    if (phone) drawer?.setOpen(false, "reader");
+  };
+  let press: (() => void) | undefined;
+  if (threads || turn.deleted !== null) {
+    press = undefined;
+  } else if (turn.kind === "comment" && tree?.placeOf(turn.id) === "tree") {
+    press = () => {
+      shutOnPhone();
+      tree.replyTo(turn.id);
+    };
+  } else if (onReply !== undefined) {
+    press = () => onReply(turn.id);
+  }
   return (
     <article
       aria-current={marked ? "true" : undefined}
@@ -557,24 +668,10 @@ function Turn({
           <DeletedLine deleted={turn.deleted} />
         )}
       </div>
-      {writer === undefined || threads || turn.deleted !== null ? null : (
+      {press === undefined ? null : (
         <p className={pressLine}>
           <PaletteScope name="page">
-            <Button
-              data-history-reply={turn.id}
-              onClick={() => {
-                if (phone) drawer?.setOpen(false, "reader");
-                writer.replyTo({
-                  author: turn.author,
-                  id: turn.id,
-                  kind: turn.kind,
-                  questionDocument: turn.questionDocument,
-                  text: turn.body,
-                });
-              }}
-              variant="link"
-              {...pageChrome}
-            >
+            <Button data-history-reply={turn.id} onClick={press} variant="link" {...pageChrome}>
               {CONTROL_LABELS.reply}
             </Button>
           </PaletteScope>

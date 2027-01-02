@@ -191,3 +191,24 @@ test("a button under a hidden element can hold no focus within a bound beside it
   if (beside === null) throw new Error("the case drew nothing beside the button");
   expect(canHoldFocus(button, beside), "the button can hold the focus").toBe(false);
 });
+
+test("with no checkVisibility, a button on the page takes a press and a button off it takes none", () => {
+  const checkVisibility = Object.getOwnPropertyDescriptor(Element.prototype, "checkVisibility");
+  try {
+    Reflect.deleteProperty(Element.prototype, "checkVisibility");
+    expect(checkVisibility, "the DOM has no checkVisibility of its own to take away").toBeDefined();
+    expect(typeof document.body.checkVisibility).toBe("undefined");
+    expect(
+      usableControl(drawButton(SAVE)),
+      "with no checkVisibility, a button on the page takes no press"
+    ).toBe(true);
+    expect(
+      usableControl(document.createElement("button")),
+      "with no checkVisibility, a control that is not on the page takes a press"
+    ).toBe(false);
+  } finally {
+    if (checkVisibility !== undefined) {
+      Object.defineProperty(Element.prototype, "checkVisibility", checkVisibility);
+    }
+  }
+});
