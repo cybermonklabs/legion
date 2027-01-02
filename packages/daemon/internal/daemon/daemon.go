@@ -283,6 +283,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		abandonStart()
 		return err
 	}
+	if err := restoreParkedTaskEnds(boot, st.Pool(), log); err != nil {
+		abandonStart()
+		return err
+	}
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
 	if err != nil {
 		abandonStart()
