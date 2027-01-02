@@ -560,35 +560,6 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
   }
 });
 
-test("a kept Change's Discard, while the change sends, is drawn refused and takes no hover", () => {
-  const { card, view } = drawCard(WHOLE, {
-    change: {
-      ...CHANGE,
-      kept: {
-        alert: false,
-        body: "Use a queue.",
-        discard: () => true,
-        id: 1,
-        method: "POST",
-        refusal: new SendStoppedError(),
-        retry: () => {},
-      },
-      pending: true,
-    },
-  });
-  try {
-    const discard = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
-    const looks = discard.className.split(" ");
-    expect(discard.getAttribute("aria-disabled")).toBe("true");
-    expect(looks).toContain("aria-disabled:data-palette:text-text-disabled");
-    expect(looks.filter((look) => look.endsWith("hover:border-accent"))).toEqual([
-      "not-aria-disabled:hover:border-accent",
-    ]);
-  } finally {
-    view.unmount();
-  }
-});
-
 test.each(lateEndings)(
   "a Keep and a change %s each say they may have been made",
   async (_ending, { stopped }) => {

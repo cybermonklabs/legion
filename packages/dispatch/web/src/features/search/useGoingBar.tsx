@@ -15,13 +15,12 @@ import {
   freshAnswer,
   type GoingAnswer,
   streamGoingAnswer,
-  timedFrame,
+  withFrame,
 } from "../going/card/useGoingAnswer";
 import { goingBounds } from "../going/going-store";
-import { type RunContext, wireContext } from "../going/plan-card/run-api";
 
 export interface CardInput {
-  readonly context: RunContext;
+  readonly context: { path: string; project: string; issue: string; block: string };
   readonly words: string;
 }
 
@@ -65,7 +64,7 @@ export function useGoingBar(trial: CardTrial) {
       void (async () => {
         try {
           const request = await api.createGoingRequest(
-            { context: wireContext(input.current.context), project, words },
+            { context: input.current.context, project, words },
             goingBounds(login)
           );
           active.answer = { ...active.answer, runId: request.id };
@@ -80,7 +79,7 @@ export function useGoingBar(trial: CardTrial) {
             request.id,
             (frame) => {
               if (active.controller.signal.aborted) return;
-              show(timedFrame(active.answer, frame, trial.started, performance.now()));
+              show(withFrame(active.answer, frame));
             },
             active.controller.signal
           );

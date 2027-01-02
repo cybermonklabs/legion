@@ -4,7 +4,6 @@ import type { Artifact } from "../../api/types";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { type Comparison, VersionComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { PlannedDocument } from "../refs/Planned";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 
@@ -39,17 +38,14 @@ export function FilePage({
   artifact,
   children,
   comparison,
-  plannedArtifact,
   toolbar,
   version,
 }: FileProps & {
   readonly children: ReactNode;
-  readonly plannedArtifact?: string;
   readonly toolbar?: DocumentToolbar | undefined;
 }): ReactNode {
   return (
     <section className="space-y-6">
-      {plannedArtifact === undefined ? null : <PlannedDocument artifact={plannedArtifact} />}
       <ArtifactHeader
         artifact={artifact}
         comparison={comparison}

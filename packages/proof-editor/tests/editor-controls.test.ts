@@ -196,39 +196,6 @@ test("the link box names its field, applies an address and gives the text back o
   });
 });
 
-test("Mod-K in the link box closes it with no change, gives the selection back and lets the page take the key", async () => {
-  await withMarksEditor("Words to link\n", ({ view }) => {
-    selectText(view, "link");
-    view.focus();
-    const before = view.state.doc;
-    expect(press(view, "k", { ctrlKey: true })).toBe(true);
-    const input = document.querySelector(".proof-link-box input");
-    if (!input) throw new Error("no link address box");
-    let reached = false;
-    const page = () => {
-      reached = true;
-    };
-    window.addEventListener("keydown", page);
-    const event = new window.KeyboardEvent("keydown", {
-      key: "k",
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    try {
-      input.dispatchEvent(event);
-    } finally {
-      window.removeEventListener("keydown", page);
-    }
-    expect([reached, event.defaultPrevented]).toEqual([true, false]);
-    expect(document.querySelector(".proof-link-box") === null).toBe(true);
-    expect(document.activeElement === view.dom).toBe(true);
-    const { from, to } = view.state.selection;
-    expect(view.state.doc.textBetween(from, to)).toBe("link");
-    expect(view.state.doc.eq(before)).toBe(true);
-  });
-});
-
 test("the selection bar's buttons keep the selection on press and act on a click", async () => {
   const actions: MarkAction[] = [];
   await withMarksEditor(

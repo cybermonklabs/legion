@@ -19,7 +19,6 @@ import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
 import { expectView } from "./issue-views";
 import { engineOf } from "./stub/engine";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
@@ -30,31 +29,6 @@ const test = stubbed(async () => {
   const issue = await createIssue({ project: "CORE", title: "Ship the release" });
   await createIssue({ parent: issue.key, project: "CORE", title: "Child task" });
   return { issueKey: issue.key, issueTitle: issue.title, project: "CORE" };
-});
-
-test.use({
-  abortsUnanswered: knownMisses(
-    {
-      project: "stub",
-      request: "GET //stub/api/v1/issues/CORE-1/asks?state=all&thread=1",
-      row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    },
-    {
-      project: "stub",
-      request: "GET //stub/api/v1/issues/CORE-1/comments?limit=100&order=activity",
-      row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    },
-    {
-      project: "stub",
-      request: "GET //stub/api/v1/issues/CORE-1/events?after=0&limit=1",
-      row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    },
-    {
-      project: "stub",
-      request: "GET //stub/api/v1/issues/CORE-1/events?limit=1&order=desc",
-      row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
-    }
-  ),
 });
 
 const badgeTest = stubbed(async () => {

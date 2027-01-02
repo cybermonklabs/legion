@@ -21,13 +21,7 @@ import {
   referenceHref,
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
-import {
-  instantOf,
-  isTimeAddress,
-  saysAgo,
-  TIME_AGO_ATTRIBUTE,
-  TIME_LINK_ATTRIBUTE,
-} from "./time-link";
+import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
 
 function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -94,7 +88,6 @@ function timeSerializer(base: DOMSerializer): DOMSerializer {
             "time",
             {
               [TIME_LINK_ATTRIBUTE]: "",
-              ...(saysAgo(href) ? { [TIME_AGO_ATTRIBUTE]: "" } : {}),
               datetime: instant,
               title: timeTitle(new Date(instant)),
             },

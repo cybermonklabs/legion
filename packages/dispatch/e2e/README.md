@@ -21,79 +21,6 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `bun run e2e` and the other local e2e scripts run `build:contracts` first.
 Before running Playwright directly, run `bun run build:contracts` once.
 
-`DISPATCH_E2E_DECISIONS=fake` starts one listener more, `e2e/fake-decider.ts`, the stand-in for the command bar's decision model. It answers the System One decisions over TLS with a certificate it makes at its start, and `e2e/run-server.sh` points the server's `DISPATCH_DECISION_MODEL_*` settings at it and trusts that certificate through `SSL_CERT_FILE`. A row scripts its answers with `setDecisions` from `e2e/fake-decider-helpers.ts`: the yes-or-no questions it answers yes, and the option of each choice question, by question id, or by a question kind and `*` (`priority:*`) for every question of that kind. The server makes changes only with both models, so `e2e/going-plan-card.e2e.ts`, `e2e/going-plan-turns.e2e.ts`, `e2e/going-plan-kept.e2e.ts` `e2e/going-plan-follow.e2e.ts` and `e2e/going-plan-stop.e2e.ts` need this switch and `DISPATCH_E2E_MODELS=fake`, and are skipped without them:
-
-```bash
-cd packages/dispatch
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card going-plan-turns going-plan-kept going-plan-follow going-plan-stop
-```
-
-In CI, `e2e/going-bar-ci.sh` runs each command-bar target except `e2e_going_agent`, whose `e2e/going-card-ci.sh` also runs rows with no model. It takes the Playwright projects as `--project=<name>` and the spec files, sets both switches, and runs all the target's spec files in one Playwright run, so each target starts one server. `//packages/dispatch:e2e_going_approve` runs the plan card's first turn, its kept plans, and the wait and the unticks of the next paragraph; `//packages/dispatch:e2e_going_turns` runs its later turns, the follow-up under a long result and the follow-up on a reopened result; and `//packages/dispatch:e2e_going_stop` runs the stop while the changes land and the Stop before the server names the run.
-
-`DISPATCH_E2E_DECISIONS=real` gives the server the decision model named by `DISPATCH_DECISION_MODEL`, `DISPATCH_DECISION_MODEL_ENDPOINT` and `DISPATCH_DECISION_MODEL_TOKEN_FILE`, which `e2e/run-server.sh` otherwise drops with every other inherited `DISPATCH_*` setting. The rows of `e2e/bar-latency.e2e.ts` that time a run in the panel and a plan's first row (checks c34 and c35) need it with `DISPATCH_E2E_MODELS=real`, because a run decides what to read and what to change with that model:
-
-```bash
-cd packages/dispatch
-DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real \
-  DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic DISPATCH_COMMAND_BAR_MODEL_ENDPOINT=<endpoint> \
-  DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=<deployment> DISPATCH_COMMAND_BAR_MODEL_KEY_FILE=<file> \
-  DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=<production quota> \
-  DISPATCH_DECISION_MODEL=jev-latest DISPATCH_DECISION_MODEL_ENDPOINT=<endpoint> \
-  DISPATCH_DECISION_MODEL_TOKEN_FILE=<file> \
-  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-  e2e/bar-latency.e2e.ts -g "event stream|first step|first row"
-```
-
-Each of the two timings has a control row before it, which holds the run's event stream and expects the bar to fail. Both hold the stream's events in the page (`stageStreamEvents` of `e2e/model-aid-latency-lib.ts`). The plan's control holds the frames before the plan three seconds and the plan ten, and expects the first row after ten, so a row timed at an earlier frame fails it. The run's control holds its first step nine seconds, its first word twelve and its whole answer fifteen, and expects each time between its own hold and the next, so a step timed at the first word, or a word timed at the whole answer, fails it.
-
-The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their control row holds the card's first word six seconds and its end nine, in the page, and expects the first word between the two, with the stand-in models, and the bar asks nothing without a decision model, so that row runs with both stand-ins:
-
-```bash
-cd packages/dispatch
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake \
-  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-  e2e/bar-latency.e2e.ts -g "six seconds|key press"
-```
-
-The key press row needs no model. Its time ends in the animation frame that draws the letter, just before the browser paints that frame, so it leaves out the paint itself. Its control row blocks that frame for 300 ms before the time is taken and expects the 200 ms bar to fail, so a time taken before the frame fails the control; both rows run in any model mode. The run rows stamp in the same way: a MutationObserver's callback, after layout and before the paint.
-
-`e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. The first three run in `e2e_going_approve`, and the last in `e2e_going_turns`.
-
-`e2e/going-bar-phone.e2e.ts` is what a finger can reach: the default and the outline issue page open the bar from the navigation drawer, because neither the compact header nor those pages draw a Search of their own; a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent.
-
-`e2e/going-stop-id.e2e.ts` is Stop pressed on a correction the server has not named yet: with the browser's network held at a second of latency, the run has no id when the press lands, so the card must stay, Continue must be offered, and the plan the correction was changing must still be there when it is taken up again. Its target is `e2e_going_stop`, and it runs on a phone as well, where the same press is a tap. Its second row presses Continue the moment the stopped card offers it, before the stop has answered, and reads that the plan still holds the turn the correction was changing and that nothing says the conversation was dropped.
-
-`e2e/going-page-parts.e2e.ts` needs the same two switches. It is the page's side of the bar: a
-waiting plan drawn where its items stand (the issue list, the board, both issue pages, the
-Children tab and a document page), the page's own plan bar with its Approve and its Undo, and the
-chip that says how the run stands. Its rows that the planner cannot plan, a new child and a
-document's words, stand in for the server's answer to the run read with `page.route`, so the
-client's path is the real one. The rows navigate by pressing links, because the kept run is held
-in the page's memory: a reload loses it, and with it the chip and what the page drew.
-
-```bash
-cd packages/dispatch
-DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-page-parts
-```
-
-`//packages/dispatch:e2e_going_page_parts` runs them so in CI. `e2e/going-history.e2e.ts` needs the same switches: the command bar's History of a conversation and a waiting plan opened and approved from the Inbox. `//packages/dispatch:e2e_going_history` runs it in CI.
-
-`e2e/going-first-line.e2e.ts` needs both switches as well: it types four sets of words, reads what `POST /api/v2/going-lines` answers for each, and expects the row on top to follow that answer. Its last row makes the stand-in decision model answer 5 s late (`lateMs` in `setDecisions`) and reads its calls with `deciderRequests`. `//packages/dispatch:e2e_going_first_line` runs it in CI.
-
-`e2e/going-agent-place.e2e.ts` needs both switches: the card's Open in panel, the panel beside the page, and the context of a follow-up asked after a link in the answer opened its item. `//packages/dispatch:e2e_going_agent_place` runs it in CI. The panel rows of `e2e/going-agent-answer.e2e.ts` run in `//packages/dispatch:e2e_going_agent`.
-
-`e2e/going-plan-split.e2e.ts` needs both switches: a split request's plan drawn on the parent's issue list, on the parent's Children tab, and in the plan card from the Inbox, where an untick takes along the row that needs it and Enter runs exactly the ticked rows. `//packages/dispatch:e2e_going_plan_split` runs it in CI.
-
-`e2e/going-agent-documents.e2e.ts` needs both switches: on an issue whose claim a session of the stand-in Envoy holds, a suggestion planned in the bar leaves the spec as it was until Accept makes its new version, a direct edit of two places is one row that one approval makes with every block kept, and a suggestion with a message to the architect, revised in the panel, is approved one row at a time. `//packages/dispatch:e2e_going_agent_documents` runs it in CI.
-
-`e2e/going-agent-legion.e2e.ts` needs both switches: a hand-off to Legion with a label and a status is those two rows and no other, and one approval makes both, with the person as the actor of each in the issue's event log. `//packages/dispatch:e2e_going_agent_legion` runs it in CI.
-
-`e2e/going-agent-background.e2e.ts` needs both switches: Stop beside the panel's box and Esc in its empty box end a run at the server, so the stand-in chat model gets no call later than 1 s after either, and a run closed in the panel or the bar goes on, with the page's chip that says how it stands. `//packages/dispatch:e2e_going_agent_background` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with these rows.
-
-`e2e/going-agent-fast-tier.e2e.ts` needs both switches: on an issue whose claim a live session of the fake Envoy holds, the bar's fast tier offers no line that sends the words to that session, and the fake Envoy gets no message. `//packages/dispatch:e2e_going_agent_fast_tier` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with this row.
-
-`e2e/going-new-issue.e2e.ts` needs `DISPATCH_E2E_MODELS=fake`: the stand-in writes the title and the spec of the issue that File as a new issue files, on a wide page and on a phone. `e2e/going-plan-edits.e2e.ts` needs both switches: a person edits the priority a plan row proposes before Approve, with a click on a wide page and a tap on a phone, and the approval carries that value and lands it. Their targets are `e2e_going_new_issue` and `e2e_going_plan_edits`.
-
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
 Rows that share a seed and write to the database can use `test.use({ seededByBlock: true })` and call `blockState(seed)` before using the seed.
@@ -140,9 +67,9 @@ Their assignments are in `browser-groups.bzl`, except the real group of `e2e/blo
 Standalone targets such as `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 A spec of these groups that no group lists runs in the group that its name's hash, modulo the number of groups of its stack in `browser-groups.bzl`, picks: adding or deleting a real or stub group there moves nearly every such spec of that stack to another group.
 
-`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects, `models` (`fake` when its runner starts the command bar's stand-in models, else null) and spec files, and each spec file with the targets that run it or the reason none does.
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
-`//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, on a target that runs no spec, and on a spec file that calls `needsStandIns()` and runs in no target whose `models` is `fake`. The full lane runs such a spec without the stand-in models, where its rows skip, so without that last check a spec dropped from the command bar's targets would still count as run.
+`//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
 The full browser lane checks Rewrite with instructions: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 

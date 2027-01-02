@@ -1489,11 +1489,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
           sent.searchParams.get("state") === "dismissed")
       );
     }
-    // The Inbox draws the command bar's plans that wait for the reader above its list, from one
-    // read of the waiting conversations (`waitingPlansQuery`), which main's Inbox has no plans for.
-    if (inbox && path === "/api/v2/going-conversations?limit=200&offset=0&state=waiting") {
-      return true;
-    }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
       if (surface === INBOX_PHONE_SURFACE) {
