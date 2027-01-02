@@ -52,6 +52,7 @@ import {
 import {
   approvalLine,
   documentPlaysPlan,
+  documentPlaysVerification,
   liveBlocks,
   retiredLine,
   type VersionApprovalReview,
@@ -255,7 +256,9 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : declinedAskLines(edited.advice, resolved.issue.key, linkBase);
   const adviceLines = await otherAdviceLines(() =>
     renderAdvice(input.tool, resolvedTopic(resolved).label, edited.advice, {
+      isPrimarySpec: resolved.artifact.primary || resolved.artifact.name === "spec.md",
       isPlan: documentPlaysPlan(resolved.artifact),
+      isVerification: documentPlaysVerification(resolved.artifact),
     })
   );
   const written = edited.written;
@@ -839,6 +842,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const adviceLines = renderAdvice(input.tool, uploadOwner.label, result.advice, {
     isPrimarySpec: result.artifact.primary || result.artifact.name === "spec.md",
     isPlan: documentPlaysPlan(result.artifact),
+    isVerification: documentPlaysVerification(result.artifact),
   });
   return withWriteRecipients(
     {

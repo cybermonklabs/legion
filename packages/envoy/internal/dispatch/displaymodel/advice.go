@@ -69,6 +69,7 @@ type SupersededApproval struct {
 	CarriesVersion  *int                     `json:"carries_version"`
 	Version         int                      `json:"version"`
 	ApprovedBy      string                   `json:"approved_by"`
+	Kind            string                   `json:"kind,omitempty" enum:"person,plan_review,parent_owner"`
 	DesignGates     []SupersededApprovalGate `json:"design_gates,omitempty"`
 }
 

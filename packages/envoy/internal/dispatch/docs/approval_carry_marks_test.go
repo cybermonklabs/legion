@@ -184,6 +184,50 @@ func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
 	}
 }
 
+// A version whose text is the text the person approved reads as that approval, and the text test
+// reads the version the person approved, not only the one a carry moved the approval to. So a
+// version that takes back a mark a later version gained is the approved text again, and the
+// approval stands at it. dispatch://INFRA-10258.
+//
+// dispatch://INFRA-5610's Decision "An edit that only adds the marks does not reword a check" says
+// "Each mark that the approved block holds stays as it is", and it reads two ways once a carry has
+// moved the approval. This is the reading Dispatch takes: an approval is a person's word about a
+// text, so "the approved block" is the block of the version that person approved, not of the
+// version a carry moved their approval to. Version 3 below holds that block, byte for byte.
+func TestAVersionThatTakesBackAMarkGainedSinceTheApprovalIsTheApprovedText(t *testing.T) {
+	t.Parallel()
+	approved := checksDocument(firstCheck, firstWords, secondCheck)
+	marked := checksDocument(firstCheck+gainedMarks, firstWords, secondCheck)
+	database, service, artifactID := seededChecksDocument(t, approved)
+	approveStoredVersion(t, database, artifactID, 1, "alice")
+	for _, step := range []struct {
+		markdown string
+		number   int
+	}{{marked, 2}, {approved, 3}} {
+		tree, err := pmdoc.Parse(step.markdown)
+		if err != nil {
+			t.Fatalf("parse the text of version %d: %v", step.number, err)
+		}
+		editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
+		if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != step.number {
+			t.Fatalf("the latest version is %d after the named version, want %d", named, step.number)
+		}
+		if stored := storedVersionMarkdown(t, database, artifactID, step.number); stored != step.markdown {
+			t.Fatalf("version %d = %q, want %q byte for byte", step.number, stored, step.markdown)
+		}
+		requireCarriesVersion(t, database, artifactID, step.number, 1)
+	}
+	var reason *string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select reason from artifact_reviews where artifact_id = $1 and version = 3 and state = 'approved'
+	`, artifactID).Scan(&reason); err != nil {
+		t.Fatalf("read the reason of the carry to version 3: %v", err)
+	}
+	if want := fmt.Sprintf(restoreReason, 1); reason == nil || *reason != want {
+		t.Fatalf("the carry to version 3 reads %v, want %q", reason, want)
+	}
+}
+
 const checkAndAskDocument = "Checks\n\n" +
 	":::check{#c-first " + firstCheck + "}\n" + firstWords + "\n:::\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"

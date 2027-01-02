@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The refusal that `dispatch doc-edit` writes for an open ask's block says who may remove or retype an answered ask's block: a credential without the person scope gets `409 ANSWERED_ASK_KEPT`, and one with that scope removes it, which Dispatch records under that person. The advice after a write that ends an approval names the version the person approved beside the version a carry moved the approval to, and says that a restore carries this document's approval alone and only while the document meets its approval checks. After a write that ends a parent architect's approval, the advice says that restored text does not carry it and that it carries only where a changed check `run` or moved prose is the whole change. It names `dispatch parent-approve` with the document's own version flag, and for a spec it says to add `--divides-json` for each requirement added or changed since the last approved spec, which Dispatch otherwise refuses with `PARENT_APPROVAL_NEEDS_PERSON`.
+time: 2026-12-29T07:38:00Z
+custom:
+  Issue: INFRA-10258

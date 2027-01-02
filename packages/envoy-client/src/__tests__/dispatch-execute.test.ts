@@ -13914,7 +13914,7 @@ describe("executeDispatchTool", () => {
         expect((await outcome).split("\n")).toEqual([
           "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
           '- "Where should the nightly file be written?" (block b-1, ask ask-b-1)',
-          "An answered ask block stays in its document (an agent's removal or retype of one is refused 409 ANSWERED_ASK_KEPT); only a resolved one may be removed. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
+          "An answered ask block stays in its document for a credential without the person scope: a removal or retype of one is refused 409 ANSWERED_ASK_KEPT. With the person scope, Dispatch takes the removal and records it under that person. A resolved ask's block any caller may remove. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
         ]);
         const [line] = (await outcome).split("\n");
         expect(cliRefusals(await outcome)).toEqual([{ line, command: "doc-edit" }]);

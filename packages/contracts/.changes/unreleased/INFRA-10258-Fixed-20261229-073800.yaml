@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  The `dispatch doc-edit` tool text also says what a credential with the person scope does with an answered ask's block: it removes or retypes the block, and Dispatch records the removal under that person. Before, the text named only the `ANSWERED_ASK_KEPT` refusal that a session without the person scope gets. `SupersededApproval` in the Dispatch OpenAPI documents gains `kind`, one of `person`, `plan_review` and `parent_owner`.
+time: 2026-12-29T07:38:00Z
+custom:
+  Issue: INFRA-10258

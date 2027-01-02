@@ -148,6 +148,37 @@ func TestAnUploadOfTheApprovedTextCarriesTheApproval(t *testing.T) {
 	}
 }
 
+func answerCarriedSentence(from int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the approver's answers to its ask blocks, "+
+		"given after the approval, were the whole change since it.", from)
+}
+
+func TestTheApprovedTextUnderACarriedApprovalCarriesTheApproval(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The approved text under a carried approval", apitest.RestoreSpec)
+	artifactID := issue.PrimaryArtifactID
+	apitest.ApproveVersion(t, handler, artifactID, "alice", 1)
+
+	asks := apitest.InsertDecisionBlocks(t, handler, issue.Key, artifactID, "\n"+apitest.WaveAsk, 2, waveBlock)
+	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
+	answered := testserver.RequireStateVersionsPast(t, handler, database, artifactID, 2, 1)
+	apitest.RequireReviewCarriedWith(t, handler, artifactID, answered, 1, answerCarriedSentence(1), nil)
+
+	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "delete", "block": "wave"}},
+	}, "alice")
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("alice takes her answered block out again: status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+	back := answered + 1
+	apitest.WaitForArtifactVersion(t, handler, artifactID, back)
+	if restored, approved := testserver.VersionMarkdown(t, handler, artifactID, back), testserver.VersionMarkdown(t, handler, artifactID, 1); restored != approved {
+		t.Fatalf("version %d = %q, want version 1's text %q", back, restored, approved)
+	}
+	apitest.RequireReviewCarriedWith(t, handler, artifactID, back, 1, apitest.RestoreSentence(1), nil)
+}
+
 const respellSpec = "# Plan\n\nThe service ships behind a flag.\n\n- first\n\n- second\n\n- third\n"
 
 func TestAnUploadOfAnApprovedTextAnotherRendererVersionStoredCarriesTheApproval(t *testing.T) {

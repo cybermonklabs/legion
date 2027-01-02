@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -522,6 +523,29 @@ func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *te
 	}
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, child.PrimaryArtifactID); len(reviews) != 2 {
 		t.Fatalf("reviews after a changed requirement = %+v, want the parent's approval and its carry to v3 alone", reviews)
+	}
+}
+
+// A parent architect's approval names the versions it covers, so restored text does not carry it: a
+// later version carries it only where a changed check run or moved prose is the whole change. The
+// write advice says so instead of offering the restore, and it tells the kinds apart by this field.
+func TestTheAdviceOfAWriteOverAParentApprovalNamesTheParentOwnerKind(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewParentApprovalFixture(t)
+	child := f.Child(t, f.ParentRequirementRef())
+	f.Verification(t, child.Key, f.Check("check", apitest.ParentApprovalReadCheck))
+	apitest.RequireTaken(t, "the parent's architect approves the child's Verification",
+		f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+
+	owner := "/api/v1/issues/" + child.Key
+	uploaded := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, owner+"/artifacts", map[string]any{
+		"name": "verification.md", "content": f.Check("check", parentApprovalDraftCheck),
+		"precondition": apitest.UploadBaseNamed(t, f.Rig.Handler, owner+"/artifacts", "verification.md"),
+	}, "alice")
+	superseded := testserver.AdviceFromResponse(t, uploaded.Code, uploaded.Body.String()).SupersededApproval
+	if superseded == nil || superseded.Kind != docs.ReviewKindParentOwner {
+		t.Fatalf("the upload's superseded_approval = %#v, want version 2 superseding the approval of 1 with kind %q",
+			superseded, docs.ReviewKindParentOwner)
 	}
 }
 

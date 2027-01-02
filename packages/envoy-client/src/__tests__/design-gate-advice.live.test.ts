@@ -22,7 +22,7 @@ function planNextStep(issue: string, version: number): string {
 }
 
 function storedSentence(version: number, approvedBy: string): string {
-  return `Stored version ${version}, superseding version ${version - 1}, which ${approvedBy} approved. That approval is stale until someone approves version ${version} or a later write stores the text of version ${version - 1} again exactly, with no ask block in it decided since.`;
+  return `Stored version ${version}, superseding version ${version - 1}, which ${approvedBy} approved. That approval is stale until someone approves version ${version} or a later write stores the text of version ${version - 1} again exactly, with the document still meeting its approval checks. Such a write carries this document's approval alone: another document of the same approval request does not carry with it.`;
 }
 
 function gateClause(gates: readonly { readonly issue: string; readonly step: string }[]): string {

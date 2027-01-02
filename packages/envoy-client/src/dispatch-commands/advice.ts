@@ -62,6 +62,7 @@ export function renderAdvice(
     isAskReply?: boolean;
     isPrimarySpec?: boolean;
     isPlan?: boolean;
+    isVerification?: boolean;
     setsStatus?: boolean;
     replyToOwnAsk?: boolean;
     legionRunsIssue?: boolean;
@@ -180,8 +181,16 @@ export function renderAdvice(
   const superseded = advice.superseded_approval;
   if (superseded !== undefined && (tool === "dispatch_doc_edit" || tool === "dispatch_artifact")) {
     const gates = Array.isArray(superseded.design_gates) ? superseded.design_gates : [];
+    const carried = superseded.carries_version;
+    const approvedText =
+      typeof carried === "number" && carried !== superseded.approved_version
+        ? `the text of version ${superseded.approved_version}, or of version ${carried}, which that approval carries forward,`
+        : `the text of version ${superseded.approved_version}`;
+    const opening = `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved.`;
     const parts = [
-      `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved. That approval is stale until someone approves version ${superseded.version} or a later write stores the text of version ${superseded.approved_version} again exactly, with no ask block in it decided since.`,
+      superseded.kind === "parent_owner"
+        ? `${opening} That approval is the parent's architect naming the exact versions it covers, so restored text does not carry it: Dispatch carries it to a later version only over a changed check \`run\` or moved prose, where that is the whole change since the version it stands at. Version ${superseded.version} needs an approval of its own.`
+        : `${opening} That approval is stale until someone approves version ${superseded.version} or a later write stores ${approvedText} again exactly, with the document still meeting its approval checks. Such a write carries this document's approval alone: another document of the same approval request does not carry with it.`,
     ];
     if (gates.length > 0) {
       const named = gates.map((gate) => `${gate.issue}, step ${gate.step}`).join("; ");
@@ -189,11 +198,27 @@ export function renderAdvice(
         `A Legion design gate records this document, so every READY in ${gates.length === 1 ? "its" : "each"} tree is refused until that approval comes back: ${named}.`
       );
     }
-    parts.push(
-      opts.isPlan === true
-        ? `A plan is approved by its plan review, and Dispatch refuses a request for a person's approval of a plan. Once a plan review approves version ${superseded.version}, record it with \`dispatch plan-approve --issue ${key} --version ${superseded.version}\`.`
-        : "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan."
-    );
+    if (superseded.kind === "parent_owner") {
+      const named =
+        opts.isVerification === true
+          ? `\`dispatch parent-approve --issue ${key} --verification-version ${superseded.version}\``
+          : opts.isPrimarySpec === true
+            ? `\`dispatch parent-approve --issue ${key} --spec-version ${superseded.version}\``
+            : `\`dispatch parent-approve --issue ${key} --spec-version ${superseded.version}\` for the spec, or \`--verification-version ${superseded.version}\` for the Verification`;
+      const divides =
+        opts.isVerification === true
+          ? ""
+          : ` For each requirement added or changed since the last approved spec, add \`--divides-json\` with a map from the requirement's block ID to the link of the approved parent requirement it divides, such as \`--divides-json '{"<requirement-id>":"dispatch://<PARENT>/spec#b-<parent-requirement-id>"}'\`. Without that entry Dispatch records no approval and refuses with \`PARENT_APPROVAL_NEEDS_PERSON\`.`;
+      parts.push(
+        `That architect records it again with ${named}, naming every version the approval covers.${divides} A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: \`dispatch request-approval\`.`
+      );
+    } else {
+      parts.push(
+        opts.isPlan === true
+          ? `A plan is approved by its plan review, and Dispatch refuses a request for a person's approval of a plan. Once a plan review approves version ${superseded.version}, record it with \`dispatch plan-approve --issue ${key} --version ${superseded.version}\`.`
+          : "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan."
+      );
+    }
     lines.push(parts.join(" "));
   }
 

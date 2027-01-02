@@ -31,7 +31,8 @@ export function dispatch_doc_edit() {
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
-      "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Dispatch refuses removal or retyping of open ask blocks. For an answered block, a credential without the person scope gets ANSWERED_ASK_KEPT: keep the block in the document. " +
+      "A credential with the person scope removes or retypes an answered block, and Dispatch records the removal under that person.\n\n" +
       `${ASK_BLOCK_FORM}\n\n` +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +

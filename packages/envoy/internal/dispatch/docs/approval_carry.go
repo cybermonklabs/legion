@@ -134,12 +134,12 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 		return carryDecision{}, err
 	}
 	if !parent {
-		restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, rendered.markdown)
+		restored, from, err := restoresApprovedText(ctx, tx, artifactID, newest, rendered.markdown)
 		if err != nil {
 			return carryDecision{}, err
 		}
 		if restored {
-			reason, origin := restoredReason(newest)
+			reason, origin := restoredReason(newest, from)
 			return carryDecision{reason: reason, origin: origin}, nil
 		}
 	}
@@ -172,12 +172,12 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, approved)}, nil
 }
 
-func restoredReason(newest model.ArtifactReview) (string, int) {
+func restoredReason(newest model.ArtifactReview, from int) (string, int) {
 	origin := approvalOrigin(newest)
-	if origin == newest.Version {
-		return fmt.Sprintf(restoreReason, newest.Version), origin
+	if from == origin {
+		return fmt.Sprintf(restoreReason, origin), origin
 	}
-	return fmt.Sprintf(restoreCarriedReason, origin, newest.Version), origin
+	return fmt.Sprintf(restoreCarriedReason, origin, from), origin
 }
 
 func approvalOrigin(newest model.ArtifactReview) int {
@@ -451,12 +451,32 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	stored, stamp, declared, _, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, newest model.ArtifactReview, markdown string) (bool, int, error) {
+	for _, earlier := range approvedTextVersions(newest) {
+		restored, err := restoresVersionText(ctx, tx, artifactID, earlier, markdown)
+		if err != nil {
+			return false, 0, err
+		}
+		if restored {
+			return true, earlier, nil
+		}
+	}
+	return false, 0, nil
+}
+
+func restoresVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string) (bool, error) {
+	stored, stamp, declared, _, err := readVersionText(ctx, tx, artifactID, number, &markdown)
 	if err != nil {
 		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
+}
+
+func approvedTextVersions(newest model.ArtifactReview) []int {
+	if origin := approvalOrigin(newest); origin != newest.Version {
+		return []int{newest.Version, origin}
+	}
+	return []int{newest.Version}
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {

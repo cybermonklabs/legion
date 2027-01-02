@@ -517,7 +517,11 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	}
 	apitest.AwaitTextShows(t, handler, issue.PrimaryArtifactID, "the row's answer on the restored block",
 		apitest.Contains(`:::ask{#region urgency="low" multiple="false"}`, `#region state="answered" answered_by="alice"`), nil)
-	requireCarriedByTheAttributeCase(t, handler, issue.PrimaryArtifactID, "alice", answered, latest)
+	apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, latest, answered, apitest.RestoreSentence(answered), nil)
+	if read := apitest.ReadApproval(t, handler, issue.PrimaryArtifactID); read.Approval == nil || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
+		read.Approval.Reason == nil || *read.Approval.Reason != apitest.RestoreSentence(answered) {
+		t.Fatalf("approval = %s, want approved by alice at version %d with the reason %q", apitest.DescribeApproval(read), latest, apitest.RestoreSentence(answered))
+	}
 	reviews := apitest.DocumentReviews(t, handler, issue.PrimaryArtifactID)
 	for _, review := range reviews {
 		if review.Version == answered+1 {

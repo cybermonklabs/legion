@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,9 +30,10 @@ func TestDocumentEditAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	if superseded == nil {
 		t.Fatalf("advice = %#v, want the approval the edit superseded", advice)
 	}
-	if superseded.ApprovedVersion != approved || superseded.Version != approved+1 || superseded.ApprovedBy != "alice" {
-		t.Fatalf("superseded_approval = %#v, want version %d superseding the approval of %d by alice",
-			superseded, approved+1, approved)
+	if superseded.ApprovedVersion != approved || superseded.Version != approved+1 ||
+		superseded.ApprovedBy != "alice" || superseded.Kind != docs.ReviewKindPerson {
+		t.Fatalf("superseded_approval = %#v, want version %d superseding the approval of %d by alice, of kind %q",
+			superseded, approved+1, approved, docs.ReviewKindPerson)
 	}
 
 	again := testserver.EditAdviceDocument(t, handler, issue.PrimaryArtifactID, "One more line.")

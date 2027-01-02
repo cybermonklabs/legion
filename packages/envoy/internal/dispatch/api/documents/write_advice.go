@@ -107,6 +107,7 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 		CarriesVersion:  review.CarriesVersion,
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
+		Kind:            review.Kind,
 	}
 }
 
