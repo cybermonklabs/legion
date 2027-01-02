@@ -538,6 +538,7 @@ shape_targets_check() {
   fi
   [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "$dir/mix-top-up.json"
   [ -z "${OPT[edit-documents]:-}" ] || runner_put "${OPT[edit-documents]}" "$dir/edit-documents-${OPT[edit-documents]##*/}"
+  [ -z "${OPT[mix-items]:-}" ] || runner_put_private "${OPT[mix-items]}" "$dir/mix-items-${OPT[mix-items]##*/}"
   local args=(-mix "$mix" -copy "$COPY_DIR/copy.json" -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}"
     -mix-hour "${OPT[mix-hour]}" -warmup "${SHAPE_CACHE_WARMUP_SECONDS}s" -duration "${OPT[duration]}")
   [ -z "${OPT[registered-session-multiple]:-}" ] || args+=(-registered-session-multiple "${OPT[registered-session-multiple]}")
@@ -546,6 +547,7 @@ shape_targets_check() {
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "$dir/mix-top-up.json")
   [ -z "${OPT[edit-documents]:-}" ] || args+=(-edit-documents "$dir/edit-documents-${OPT[edit-documents]##*/}")
+  [ -z "${OPT[mix-items]:-}" ] || args+=(-mix-items "$dir/mix-items-${OPT[mix-items]##*/}")
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   script=$(printf '%s\n/work/loadgen mix-targets -pg-file "$f" -out %s/targets.json%s\n' "$COPY_DSN_ENV_PREFIX" "$dir" "$(printf ' %q' "${args[@]}")")
   note "shape: counting the planned requests that find no item on the clone (loadgen mix-targets), before a Dispatch is up"

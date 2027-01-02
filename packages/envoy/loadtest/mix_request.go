@@ -191,7 +191,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			}
 			req.reader = id
 			req.sources = append(req.sources, id)
-			b.WriteString(id)
+			b.WriteString(url.PathEscape(id))
 			continue
 		}
 		if v, ok := cvals[h.hole]; ok {
@@ -432,22 +432,24 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 }
 
 func (s *mixSetup) issueKey(r *rand.Rand) string {
-	if s.issueRead == nil {
-		key, _ := s.replicaKey(s.sourceKey(r), r)
-		return key
-	}
-	src, _ := s.issueRead.draw(r)
-	key, _ := s.replicaKey(src, r)
+	key, _ := s.replicaKey(s.readIssue(r), r)
 	return key
 }
 
-func (s *mixSetup) questionSource(r *rand.Rand) (kind, id string) {
-	source := ""
-	if s.issueRead != nil {
+func (s *mixSetup) readIssue(r *rand.Rand) (source string) {
+	switch {
+	case s.issueItems != nil:
+		source, _ = s.issueItems.drawKey(r)
+	case s.issueRead != nil:
 		source, _ = s.issueRead.draw(r)
-	} else {
+	default:
 		source = s.sourceKey(r)
 	}
+	return source
+}
+
+func (s *mixSetup) questionSource(r *rand.Rand) (kind, id string) {
+	source := s.readIssue(r)
 	replica := s.drawReplica(r)
 	refs := s.pools.sources[source]
 	if len(refs) == 0 && s.pools.dry {

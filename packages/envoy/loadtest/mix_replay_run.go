@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -223,6 +224,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, cmp.Or(s.opt.share, 1), s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, liveOpens, planned.docSockets, docOpens, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes), planned.uploadsWhy(of),
 		len(pools.handoffIssues), handoffsOf)
+	if planned.opt.items != nil {
+		st.lg.Print(planned.itemsLine())
+	}
 	planned.topUp = planned.topUpRecord(s.opt.loadSeconds)
 	if planned.topUp != nil {
 		for _, r := range planned.topUp.Routes {
@@ -1022,7 +1026,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 				return
 			}
 			mr.msgSent.Add(1)
-			res := a.callMix(ctx, http.MethodPost, "/api/v1/agents/"+id+"/messages", who{person: "person-0"}, body, sendOptions{})
+			res := a.callMix(ctx, http.MethodPost, "/api/v1/agents/"+url.PathEscape(id)+"/messages", who{person: "person-0"}, body, sendOptions{})
 			mr.writes.add(mixWrite{marker: marker, entry: "message to a session", status: res.status, inWindow: true, sent: res.start, acked: res.end})
 			if res.ok() {
 				mr.msgOK.Add(1)
@@ -1089,6 +1093,8 @@ type mixRecord struct {
 	Search            *searchRecord         `json:"search_text"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
+	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
+	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
 
 	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
 
@@ -1158,6 +1164,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	out.PersonClaims = s.pools.personClaims
+	out.ItemsFile, out.ItemDraws = s.itemsSource(), s.itemDraws
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
 	out.Search = mr.search.record(s.pools.search)

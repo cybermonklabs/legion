@@ -195,23 +195,32 @@ func (m *mixTallies) estimate(method, pattern string) float64 {
 	return sum
 }
 
-func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
+// mixLine also gives the line's path as the log holds it, before the redactor.
+func mixLine(red *redactor, entry loggingEntry) (line requestLine, path string, err error) {
 	fields, err := parseLineFields(entry.line())
 	if err != nil {
-		return requestLine{}, err
+		return requestLine{}, "", err
 	}
-	return requestLineOf(entry.Timestamp, red.fields(fields))
+	if i := slices.IndexFunc(fields, func(field lineField) bool { return field.Key == "path" }); i >= 0 {
+		path = fields[i].Value
+	}
+	line, err = requestLineOf(entry.Timestamp, red.fields(fields))
+	return line, path, err
 }
 
 func (lr *loggingReader) readMixLines(ctx context.Context, red *redactor, filter string, unparsed *int64, each func(requestLine)) error {
+	return lr.readMixPaths(ctx, red, filter, unparsed, func(line requestLine, _ string) { each(line) })
+}
+
+func (lr *loggingReader) readMixPaths(ctx context.Context, red *redactor, filter string, unparsed *int64, each func(line requestLine, path string)) error {
 	return lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
 		for _, entry := range entries {
-			line, err := mixLine(red, entry)
+			line, path, err := mixLine(red, entry)
 			if err != nil {
 				*unparsed++
 				continue
 			}
-			each(line)
+			each(line, path)
 		}
 		return true
 	})
@@ -547,7 +556,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		"except too many in a minute in which a server started or stopped (required)")
 	scheduleHours := fs.String("schedule-hours", "", "complete request-minute counts for comma-separated UTC hours 0 to 23, or all; writes schedule-<day>T<HH>.json beside the mix (default: no schedule pass)")
 	wholeHour := fs.String("whole-hour", "", "read this one hour whole, RFC3339, in place of a day: writes mix-hour-<day>T<HH>.json, each route's requests by client, the median and p95 of its db_calls and answer bytes, the caller that alone sent more than half of them and the forms (read_shape) of its reads by client, "+
-		fmt.Sprintf("beside those of the whole UTC day for a read with fewer than %d agents' lines in the hour; takes no -from", mixFormsHourLines)+", -to or -schedule-hours")
+		fmt.Sprintf("beside those of the whole UTC day for a read with fewer than %d agents' lines in the hour; takes no -from", mixFormsHourLines)+", -to or -schedule-hours. From the same lines it writes mix-items-<day>T<HH>.json, each route's items with their requests and the median size of their answers, for -"+mixItemsFlag+" of a replay: it holds the log's keys, slugs and ids, so its owner alone may read it")
 	weekPath := fs.String("week", "", "with -whole-hour: the week's file of loadgen mix-week, whose peak_hour, most_writes_hour or most_searches_hour it is, and no other; also writes schedule-<day>T<HH>.json, which sends the minutes that the file leaves out of that hour at factor 1 (loadgen mix-agents takes the peak hour's alone: the two others are sent at their mean rate)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL> -requests-selector <selector> -prometheus-api <url>")

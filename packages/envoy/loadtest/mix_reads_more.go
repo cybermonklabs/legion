@@ -47,6 +47,8 @@ type mixReadItems struct {
 
 type mixForwardMerge struct{ repo, base, approved, head string }
 
+var mixDryForwardMerge = mixForwardMerge{repo: "owner-1/repo-1", base: "main", approved: strings.Repeat("a", 40), head: strings.Repeat("b", 40)}
+
 type mixItemRead struct {
 	names string
 	dry   url.Values
@@ -205,7 +207,7 @@ func (s *mixSetup) itemQuery(r *rand.Rand, e *mixEntry) string {
 }
 
 func (s *mixSetup) drawForwardMerge(r *rand.Rand) (vals, srcs map[string]string) {
-	m := mixForwardMerge{repo: "owner-1/repo-1", base: "main", approved: strings.Repeat("a", 40), head: strings.Repeat("b", 40)}
+	m := mixDryForwardMerge
 	if !s.pools.dry {
 		if len(s.pools.forwardMerges) == 0 {
 			return nil, nil

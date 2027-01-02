@@ -38,7 +38,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"the words of an error or of a refusal", []string{"accept-backlog.json", "cgroup.json", "cgroup.jsonl", githubFakeFile, mergesFile, "phase-probes", "samples.json", "step-failed.json"}},
 	{"a dump's private projects and its places", []string{restoreManifestFile, dumpSourcePart}},
 	{"a process's profile", []string{cpuProfileFileName, "goroutines*.txt", "heap*.pprof", "heap*.txt"}},
-	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "MIX-WEEK-*.md", "mix-top-up-*", "edit-documents-*", "phase-mix", "production-answers.json", "production-tables.json", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
+	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "mix-items-*", "MIX-WEEK-*.md", "mix-top-up-*", "edit-documents-*", "phase-mix", "production-answers.json", "production-tables.json", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
 	{"readings that a failed run's diagnosis does not need", []string{judgeProcessesFile, pgSizeFileName, probeFile, copyVectorsBeforeFile, copyVectorsAfterFile}},
 	{"what a judge wrote, from files that go to the log", []string{cloudsqlCPUFileName, cloudsqlIOFileName, connectionMemoryFile, reportFile, reportMarkdownFile, "route-cost.json", searchTimesFile}},
 	{"the words of a database's refusal", []string{lateJobsBeforeFile, lateJobsStartFile, lateJobsEndFile}},

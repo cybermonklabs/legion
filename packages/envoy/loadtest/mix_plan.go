@@ -54,6 +54,7 @@ type mixPlanCounts struct {
 	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
 	TopUp              *mixTopUpRecord           `json:"top_up,omitempty"`
 	Search             *searchRecord             `json:"search_text"`
+	Items              *mixItemsSource           `json:"items_file,omitempty"`
 	MadeUp             []mixPlanMadeUp           `json:"made_up,omitempty"`
 	Differences        *mixDifferences           `json:"differences,omitempty"`
 }
@@ -107,6 +108,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}, Differences: s.differences()}
 	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
+	out.Items = s.itemsSource()
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
 	switch {
@@ -257,13 +259,19 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		return func(e *mixEntry) bool { return mounts[e.Method+" "+e.Route] }
 	}
 	correlated := func(correlations ...mixCorrelation) func(*mixEntry) bool {
-		return func(e *mixEntry) bool { return slices.Contains(correlations, e.correlation) }
+		return func(e *mixEntry) bool {
+			named := e.items != nil && e.correlation != correlateHandoffs && e.correlation != correlateChange
+			return slices.Contains(correlations, e.correlation) && !named
+		}
 	}
 	queried := func(draws ...mixQueryDraw) func(*mixEntry) bool {
 		return func(e *mixEntry) bool { return slices.ContainsFunc(draws, mixReadQueries[e.Method+" "+e.Route].uses) }
 	}
+	listed := func(e *mixEntry) bool {
+		return e.items != nil || len(e.poolItems) > 0 || s.issueItems != nil && namesIssueInQuery(e)
+	}
 	rested := func(e *mixEntry) bool {
-		return slices.ContainsFunc(s.holes[e.Name], func(h *mixHoleDraw) bool {
+		return e.items == nil && slices.ContainsFunc(s.holes[e.Name], func(h *mixHoleDraw) bool {
 			return h.resolver == resolveUUID && len(h.rest) > 0 && !e.correlation.fills(h.hole)
 		})
 	}
@@ -290,6 +298,7 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		{"the phase or the handoffs of the issue", "the copy's handoffs", correlated(correlatePhase, correlateHandoffs)},
 		{"the issue that holds the id", "the copy's rows, each with its issue", correlated(correlateOwned)},
 		{"the ids beyond the mix's top ones", "the ids of the copy's rows", rested},
+		{"that the copy holds each item of -" + mixItemsFlag, "the copy's tables, and for an item that they do not hold the one of the nearest answer size", listed},
 		{"the repository", "the repositories of the copy's spec sources and deploys", func(e *mixEntry) bool {
 			return e.correlation == correlateRepo || queried(drawRepo)(e)
 		}},

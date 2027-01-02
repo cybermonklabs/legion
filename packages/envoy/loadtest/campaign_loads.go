@@ -32,6 +32,7 @@ var campaignLoadFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--" +
 type campaignLoads struct {
 	MixSHA256           string            `json:"mix_sha256"`
 	PhaseMixSHA256      string            `json:"phase_mix_sha256,omitempty"`
+	MixItemsSHA256      string            `json:"mix_items_sha256,omitempty"`
 	HeadroomMixSHA256   map[string]string `json:"headroom_mix_sha256,omitempty"`
 	HeadroomEditsSHA256 map[string]string `json:"headroom_edit_documents_sha256,omitempty"`
 	Agents              int               `json:"agents,omitempty"`
@@ -74,6 +75,13 @@ func (cfg *campaignConfig) readLoads() error {
 		}
 		loads.PhaseMixSHA256 = sha256Hex(b)
 	}
+	var items *mixItemsInput
+	if path := argAfterFlag(cfg.ReplayArgs, "--"+mixItemsFlag); path != "" {
+		if items, err = readMixItems(path); err != nil {
+			return err
+		}
+		loads.MixItemsSHA256 = items.sha256
+	}
 	if share := argAfterFlag(cfg.ReplayArgs, "--share"); share != "" {
 		if loads.Share, err = strconv.ParseFloat(share, 64); err != nil {
 			return fmt.Errorf("--share %q is not a number", share)
@@ -101,6 +109,11 @@ func (cfg *campaignConfig) readLoads() error {
 		return err
 	}
 	loads.Agents = mix.Agents.Target
+	if items != nil {
+		if err := items.checkHour(mix, mix.Agents.Hour.UTC().Hour()); err != nil {
+			return err
+		}
+	}
 	for _, flag := range []string{"--rate-multiple", "--session-multiple"} {
 		given, err := strconv.ParseFloat(argAfterFlag(cfg.ReplayArgs, flag), 64)
 		if err != nil {
@@ -268,7 +281,8 @@ func (cfg campaignConfig) carriedSize(flag, path string) (int64, error) {
 	if !info.Mode().IsRegular() {
 		return 0, errors.New("no regular file")
 	}
-	if cfg.Loads == nil || cfg.Loads.Agents == 0 || !slices.Contains(campaignLoadFlags, flag) {
+	compressed := flag == "--"+mixItemsFlag || cfg.Loads != nil && cfg.Loads.Agents > 0 && slices.Contains(campaignLoadFlags, flag)
+	if !compressed || strings.HasSuffix(path, ".gz") {
 		return info.Size(), nil
 	}
 	b, err := os.ReadFile(path)
