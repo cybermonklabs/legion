@@ -14,8 +14,8 @@ The sign-in service must offer the native path to the session, and the session's
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
-Before a session that follows the CI events of a repository moves, three releases must run, in this order: on each listener that takes GitHub's webhooks the one that counts the followers on the native path too, then the read service that takes such a topic, then this command.
-A listener stores a CI event for sessions only where it knows of a follower, so without the first release the session gets no CI event on the native path, and nothing says so.
+Before a session that follows the CI events of a repository moves, the steps that [the read service names for it](../cmd/catchup/README.md#order-of-the-rollout) must be done, in their order.
+Without the first of them the session misses CI events on the native path, and nothing says so.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
 
 First run the command with `--check`.

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -42,6 +43,13 @@ type realWebhook struct {
 
 func (m *realMail) opensTheWebhook() realWebhook {
 	m.t.Helper()
+	for _, store := range topology.Declared() {
+		if name := store.Name(); name == topology.CICopiesStream || name == topology.CIReceiptsStream {
+			config := store.Config()
+			config.MaxBytes = 64 << 20
+			testnats.CreateStreamOn(m.t, m.admin, config)
+		}
+	}
 	publisher, err := bus.Connect(m.urls, bus.WithEnvironment(testnats.SeedOnly(m.adminSeed)))
 	if err != nil {
 		m.t.Fatalf("connect the webhook's side: %v", err)
@@ -77,7 +85,7 @@ func (w realWebhook) hearsOfAJob(number int) (summary, kept string) {
 
 func TestRealMailService_BringsACIEventInFullAndItsReferenceWhileItsStoreIsSilent(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberFull)
 	github := m.opensTheWebhook()
 	p := m.program(m.mine)
 	now := &aheadClock{Clock: clock.Real()}

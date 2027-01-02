@@ -81,7 +81,7 @@ type realMailUser struct {
 	rights  nativeclient.Rights
 }
 
-func startRealMail(t *testing.T) *realMail {
+func startRealMail(t *testing.T, member string) *realMail {
 	t.Helper()
 	m := &realMail{t: t, service: &logs{}, stopped: make(chan error, 1)}
 	keys := testnats.NewCalloutKeys(t)
@@ -90,7 +90,7 @@ func startRealMail(t *testing.T) *realMail {
 	user := func(session string, projects ...string) *realMailUser {
 		seed, public := testnats.User(t)
 		scope := realScope(projects...)
-		scope.Member = native.TokenMemberFull
+		scope.Member = member
 		rights, err := nativeclient.NewRights(session, scope, testnats.SeedOption(t, seed), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -140,14 +140,13 @@ func (m *realMail) createsStores() {
 	declared := map[string]string{
 		"KV_" + topology.SessionRecordsBucket: recordsID, "KV_" + native.FanoutBucket: "fanout-a",
 		"KV_" + topology.PrivateProjectsBucket: "private-a", "KV_" + topology.PresenceBucket: "presence-a",
-		topology.CICopiesStream: "ci-copies-a", topology.CIReceiptsStream: "ci-receipts-a",
 	}
 	for _, store := range topology.Declared() {
 		if id := declared[store.Name()]; id != "" {
 			all[id] = store.Config()
 		}
 	}
-	if len(all) != 9 {
+	if len(all) != 7 {
 		m.t.Fatalf("the topology declares %q, want each of %v", slices.Sorted(maps.Keys(all)), declared)
 	}
 	for id, config := range all {
@@ -709,7 +708,7 @@ func (p *realMailProgram) confirms(c native.SessionMailCopy) {
 
 func TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.startsNew(acmeTopic)
 	if l := m.list(mySession); l.ContextID != m.mine.rights.Context || !l.SignIn || l.Ended != "" || l.Handover != nil {
@@ -756,7 +755,7 @@ func (m *realMail) logged(prefix string) (all []*nats.RawStreamMsg) {
 
 func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.answers(func(text string) *nativeclient.Answer {
 		switch text {
@@ -800,7 +799,7 @@ func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 
 func TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	old := m.program(m.mine)
 	old.answers(func(text string) *nativeclient.Answer {
 		if text == "open" {
@@ -859,7 +858,7 @@ func TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail(t *testing.T) {
 
 func TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.host.renews = func() { go p.SetRights(m.narrow.rights) }
 	p.answers(func(text string) *nativeclient.Answer {
@@ -936,7 +935,7 @@ func (m *realMail) givesAllAgain(session string) sessionmail.Given {
 
 func TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.startsNew(acmeTopic)
 	m.comments("ACME", "one")
