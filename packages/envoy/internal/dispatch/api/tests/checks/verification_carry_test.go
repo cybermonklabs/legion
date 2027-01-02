@@ -429,7 +429,7 @@ func TestTheVerificationDecisionNamesEachReportPastADeliveryReportThatDoesNotRea
 		!named("acceptance", "an acceptance task the merge gate needs has no standing pass", "task accept: ", noReach) {
 		t.Fatalf("at %s: the decision %+v; want join's, review's and accept's reports each named missing, with %q", apitest.NewHeadCommit, decided, noReach)
 	}
-	gated, err := r.gate.ResultsAt(t.Context(), r.Issue.Key, apitest.NewHeadCommit, apitest.SettlementRepo, carryTrunk, apitest.SettlementPull)
+	gated, err := r.gatedAt(t, apitest.NewHeadCommit, carryTrunk)
 	if err != nil || !gated.Read || !slices.Equal(gated.Failing, []string{"task_delivery_head"}) {
 		t.Fatalf("the merge gate at %s answers %+v, %v; want it failing on join's report alone", apitest.NewHeadCommit, gated, err)
 	}

@@ -97,6 +97,14 @@ func (r taskVerificationRig) gated(t *testing.T) mergebot.IssueResults {
 	return results
 }
 
+// gatedAt is the merge gate at head against base, asking the conflict worker that Dispatch holds
+// now, as the served gate does; the rig's own gate has no worker.
+func (r taskVerificationRig) gatedAt(t *testing.T, head, base string) (mergebot.IssueResults, error) {
+	t.Helper()
+	deps := api.ServerDepsForTest(r.Served)
+	return delivery.NewGateReader(*deps, deps.ConflictWorker).ResultsAt(t.Context(), r.Issue.Key, head, apitest.SettlementRepo, base, apitest.SettlementPull)
+}
+
 func (r taskVerificationRig) decided(t *testing.T) verificationAnswer {
 	t.Helper()
 	return readVerification(t, r.Handler, "alice", apitest.SettlementRepo, apitest.SettlementPull)
