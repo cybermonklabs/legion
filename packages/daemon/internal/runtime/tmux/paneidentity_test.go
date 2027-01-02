@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/ecdsa"
@@ -12,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -982,17 +984,24 @@ func TestAnAdoptedBrokerPaneLetGoReleasesItsRegistration(t *testing.T) {
 
 func TestAKnownClaimWhosePaneEndedIsNotRegisteredAgain(t *testing.T) {
 	t.Parallel()
-	for _, program := range []string{"", shimwire.AgentProgramOhMyPi} {
-		t.Run("agent program "+cmp.Or(program, "none"), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, program string
+		agentEnded    bool
+	}{
+		{name: "an Oh My Pi pane that ended"},
+		{name: "a launcher pane that ended", program: shimwire.AgentProgramOhMyPi},
+		{name: "a launcher pane whose agent ended", program: shimwire.AgentProgramOhMyPi, agentEnded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			b, url := newPaneBrokerLog(t)
 			first, _ := brokerPaneRuntime(t, b, url, nil)
 			spec := first.spec(t, claim.RoleTester)
-			spec.AgentProgram, spec.Generation = program, 5
+			spec.AgentProgram, spec.Generation = tc.program, 5
 			var loc runtime.Locator
 			var err error
-			if program == "" {
+			if tc.program == "" {
 				loc, err = first.Spawn(ctx, spec)
 			} else {
 				loc, err = first.launchPane(ctx, spec, &shimwire.LauncherStart{})
@@ -1000,7 +1009,7 @@ func TestAKnownClaimWhosePaneEndedIsNotRegisteredAgain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the launch: %v", err)
 			}
-			if program != "" {
+			if tc.program != "" {
 				activate, err := first.PrepareSessionAdoption(ctx, runtime.SessionAdoption{Locator: loc, Backend: spec.Backend, Generation: 5, Session: "01a2d600-ac11-7000-8000-000000000005"})
 				if err != nil || activate == nil {
 					t.Fatalf("PrepareSessionAdoption = %v (write: %t)", err, activate != nil)
@@ -1010,22 +1019,42 @@ func TestAKnownClaimWhosePaneEndedIsNotRegisteredAgain(t *testing.T) {
 				}
 			}
 			record := filepath.Join(runtime.AgentSecretsDir(first.stateDir, spec.Claim), paneRegistrationFile)
-			if _, err := os.Stat(record); err != nil {
-				t.Fatalf("the launch left no record of its registration: %v", err)
+			raw, err := os.ReadFile(record)
+			var recorded paneRegistration
+			if err != nil || json.Unmarshal(raw, &recorded) != nil || recorded.Session == "" {
+				t.Fatalf("the launch left no record of its registration: %s (%v)", raw, err)
 			}
-			written := len(b.received("register"))
+			written, released := len(b.received("register")), len(b.received("release"))
 			restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) { o.StateDir = first.stateDir })
-			readProc := restarted.readProc
-			restarted.readProc = func(path string) ([]byte, error) {
-				if path == "/proc/4242/stat" {
-					return nil, os.ErrNotExist
+			if tc.agentEnded {
+				paneStillRuns(restarted)
+				issue, _ := spec.Claim.Issue()
+				session := restarted.paneLaunchers.Accept(spec.Claim, issue, time.Time{}, shimwire.LauncherHello{PodUID: loc.LauncherID(), LauncherID: loc.LauncherID()})
+				server, peer := net.Pipe()
+				t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+				go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+				if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 5}}); err != nil {
+					t.Fatal(err)
 				}
-				return readProc(path)
+				testwait.Eventually(t, "the launcher's report that its agent ended", func() bool {
+					state, connected := restarted.paneLaunchers.State(spec.Claim, loc.LauncherID())
+					return connected && state.LastExit != nil
+				})
+			} else {
+				readProc := restarted.readProc
+				restarted.readProc = func(path string) ([]byte, error) {
+					if path == "/proc/4242/stat" {
+						return nil, os.ErrNotExist
+					}
+					return readProc(path)
+				}
 			}
 			known := runtime.Known{Claim: spec.Claim, Locator: &loc, Backend: spec.Backend, Generation: 5}
 
-			if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
-				t.Fatalf("ReconcileOrphans: %v", err)
+			for sweep := 1; sweep <= 2; sweep++ {
+				if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
+					t.Fatalf("ReconcileOrphans %d: %v", sweep, err)
+				}
 			}
 
 			restarted.paneMu.Lock()
@@ -1037,8 +1066,12 @@ func TestAKnownClaimWhosePaneEndedIsNotRegisteredAgain(t *testing.T) {
 			if got := len(b.received("register")); got != written {
 				t.Errorf("the broker got %d registrations after the restart, want the %d written before the pane ended", got, written)
 			}
-			if _, err := os.Stat(record); err != nil {
-				t.Errorf("the record of the ended pane's registration is gone (%v), want the restart to find it and leave it", err)
+			releases := b.received("release")[released:]
+			if len(releases) != 1 || releases[0].body["session"] != recorded.Session || releases[0].body["generation"] != float64(5) {
+				t.Errorf("over two orphan sweeps after the restart the broker got the releases %+v, want one of the recorded session %s at generation 5", releases, recorded.Session)
+			}
+			if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the record of the released registration is still there (%v), want it removed with the release", err)
 			}
 		})
 	}

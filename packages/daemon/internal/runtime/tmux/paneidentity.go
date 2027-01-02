@@ -558,15 +558,16 @@ func (r *Runtime) endPaneSession(token claim.Token, incarnation string) {
 	r.releasePane(token, session.registration)
 }
 
-func (r *Runtime) releasePane(token claim.Token, reg paneRegistration) {
+func (r *Runtime) releasePane(token claim.Token, reg paneRegistration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), paneCallBound)
 	defer cancel()
 	if err := r.paneBroker.client.ReleasePaneSession(ctx, reg.Session, reg.Generation); err != nil {
 		r.log.Warn("tmux runtime: the secrets broker did not release the pane's session registration; it lapses a day after its last write",
 			"claim", token, "session", reg.Session, "generation", reg.Generation, "error", err)
-		return
+		return false
 	}
 	r.log.Info("tmux runtime: released the pane's session registration at the secrets broker", "claim", token, "session", reg.Session, "generation", reg.Generation)
+	return true
 }
 
 func (r *Runtime) releaseUnopened(token claim.Token, identity *paneIdentity) {
@@ -587,7 +588,8 @@ func (r *Runtime) keepAdoptedPaneSessions(ctx context.Context, located []runtime
 		if kept {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(runtime.AgentSecretsDir(r.stateDir, loc.Claim), paneRegistrationFile))
+		record := filepath.Join(runtime.AgentSecretsDir(r.stateDir, loc.Claim), paneRegistrationFile)
+		raw, err := os.ReadFile(record)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -612,21 +614,32 @@ func (r *Runtime) keepAdoptedPaneSessions(ctx context.Context, located []runtime
 		} else if reg.Incarnation != "" {
 			continue
 		}
-		if !r.adoptedPaneRuns(ctx, loc) {
-			continue
+		runs, ended := r.adoptedPaneRuns(ctx, loc)
+		switch {
+		case runs:
+			r.keepPaneSession(loc.Claim, loc.Incarnation, reg, true)
+		case ended && r.releasePane(loc.Claim, reg):
+			if err := os.Remove(record); err != nil {
+				r.log.Warn("tmux runtime: the record of an ended pane's released registration was not removed, so the next orphan sweep releases it again",
+					"claim", loc.Claim, "error", err)
+			}
 		}
-		r.keepPaneSession(loc.Claim, loc.Incarnation, reg, true)
 	}
 }
 
-func (r *Runtime) adoptedPaneRuns(ctx context.Context, loc runtime.Locator) bool {
+func (r *Runtime) adoptedPaneRuns(ctx context.Context, loc runtime.Locator) (runs, ended bool) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
-		return false
+		return false, false
 	}
 	v, err := r.verifyPane(ctx, pane, inc)
-	if err != nil || !v.verified() {
-		return false
+	switch {
+	case err != nil || v.reason == reasonListingFailed:
+		return false, false
+	case !v.verified():
+		return false, true
+	case inc.launcher && r.agentEnded(loc):
+		return false, true
 	}
-	return !inc.launcher || !r.agentEnded(loc)
+	return true, false
 }

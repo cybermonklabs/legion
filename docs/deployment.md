@@ -1309,8 +1309,10 @@ as that role's own session and never as the daemon's
 (`docs/site/src/content/docs/broker/operate.md`, `BROKER_PANE_REGISTRARS`).
 While the pane runs, the daemon writes the registration again every 6 hours; after a restart it
 takes up, from `registration.json`, the registration of each pane it adopts that still runs its
-recorded process, and not of a pane that ended or of a launcher pane whose agent ended; and when
-the pane ends, it releases the registration. One it could not release lapses 24 hours after its last
+recorded process; and when the pane ends, it releases the registration. After a restart, the
+registration of an adopted pane that ended, or of a launcher pane whose launcher reports that its
+agent ended, is not written again: the daemon releases it once and removes `registration.json`.
+One it could not release lapses 24 hours after its last
 write. The claim's prune removes the directory with the claim's other secret files.
 
 A launcher pane runs the launcher, which starts the agent program (Oh My Pi, Claude Code or Codex) over the Agent Client Protocol.
