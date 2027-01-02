@@ -91,6 +91,9 @@ func (s *standInSessions) Present(ctx context.Context, ids []string) (map[string
 	for _, id := range ids {
 		held[id] = presence.SessionPresence{SessionID: id}
 	}
+	if len(ids) == 0 {
+		return held, nil
+	}
 	rows, err := s.present(ctx, "present", map[string]any{"session_ids": ids})
 	for _, row := range rows {
 		held[row.SessionID] = row
