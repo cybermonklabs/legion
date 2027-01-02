@@ -754,7 +754,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
   A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
   A launcher that does not send the field counts each turn except a compaction as work.
-  Each later state names the last turn that the launcher sent as `unasked` (`lastUnasked`), so a daemon that starts again knows which turn ran when the daemon before it stopped.
+  Each later state names the last turn that the launcher sent as `unasked` or as a compaction (`lastUnasked`), so a daemon that starts again knows which turn ran when the daemon before it stopped.
   When that turn has asked the model meanwhile and the store has no time of work for it, the daemon saves one at the launcher's first state or at the end of the turn.
   A later turn that first asks the model while no daemon runs gets none.
 

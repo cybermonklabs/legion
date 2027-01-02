@@ -351,6 +351,31 @@ func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
 	}
 }
 
+// endsAgain sends the end of a turn a second time while the daemon still saves the first one.
+type endsAgain struct {
+	taskwayRunRecorder
+	again func()
+}
+
+func (e *endsAgain) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
+	saved, err := e.taskwayRunRecorder.SaveTurnEnd(ctx, token, ended, at)
+	if again := e.again; again != nil {
+		e.again = nil
+		again()
+	}
+	return saved, err
+}
+
+func (r *bootedRuns) endedTwiceAtOnce(end shimwire.LauncherTurnEnd) {
+	r.t.Helper()
+	came := false
+	r.runs.recorder = &endsAgain{taskwayRunRecorder: r.runs.recorder, again: func() { came = true; r.ended(end) }}
+	r.ended(end)
+	if !came {
+		r.t.Fatal("UNKNOWN: the end did not come a second time while the daemon saved the first one")
+	}
+}
+
 func (r *bootedRuns) moved() time.Time {
 	r.t.Helper()
 	step, err := r.st.ClaimStep(r.t.Context(), r.worker)
@@ -466,6 +491,15 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
 		}},
+		"a turn whose end comes twice at once after the state that it is over": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.endedTwiceAtOnce(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn whose end comes twice at once before the next state": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.endedTwiceAtOnce(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
 		"a turn that first asks while no daemon runs": {moves: true, dates: 1, do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
 			r.restarts()
@@ -513,6 +547,16 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
 			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asked, whose end comes after a compaction and a restart": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-2", Compacting: true, EndsUnsent: true, LastUnasked: "turn-1"})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", Compacting: true, EndsUnsent: true, LastUnasked: "turn-2"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-2"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: completed, Compaction: true})
 		}},
 		"a command that ends while no daemon runs, and a later turn asks": {do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})

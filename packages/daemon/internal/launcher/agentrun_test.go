@@ -79,10 +79,11 @@ func TestAStateNamesTheLastTurnThatADaemonHeardWithoutARequest(t *testing.T) {
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
 	m.child = &child{generation: 9, pid: 42}
 	for _, tc := range []struct {
-		turn    string
-		unasked bool
-		daemon  string
-		want    string
+		turn       string
+		unasked    bool
+		compacting bool
+		daemon     string
+		want       string
 	}{
 		{turn: "turn-1", unasked: true, daemon: "hears it"},
 		{turn: "turn-1", daemon: "hears it", want: "turn-1"},
@@ -91,10 +92,13 @@ func TestAStateNamesTheLastTurnThatADaemonHeardWithoutARequest(t *testing.T) {
 		{turn: "turn-3", unasked: true, daemon: "is down"},
 		{turn: "turn-4", unasked: true, daemon: "hears it", want: "turn-1"},
 		{turn: "turn-4", unasked: true, daemon: "hears it", want: "turn-4"},
+		{turn: "turn-5", daemon: "hears it", want: "turn-4"},
+		{turn: "turn-6", compacting: true, daemon: "hears it", want: "turn-4"},
+		{turn: "", daemon: "hears it", want: "turn-6"},
 	} {
 		out := &lockedBuffer{}
 		m.writer = map[string]*shimwire.Writer{"hears it": shimwire.NewWriter(out), "loses the line": shimwire.NewWriter(brokenWriter{})}[tc.daemon]
-		m.child.agentRun = &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1", Turn: tc.turn, Unasked: tc.unasked}
+		m.child.agentRun = &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1", Turn: tc.turn, Unasked: tc.unasked, Compacting: tc.compacting}
 		if err := m.state(); (err != nil) != (tc.daemon == "loses the line") {
 			t.Fatalf("the state of %q to a daemon that %s: %v", tc.turn, tc.daemon, err)
 		}

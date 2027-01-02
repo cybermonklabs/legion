@@ -489,7 +489,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		t.began(token, ended.Generation, worked[0].TaskLaunch)
 	}
 	if agents, _, _ := t.held(); agents != nil {
-		asks := agents.Ended(token, ended.Generation, ended.End.Turn) && saved || t.isUndated(token, ended.End.Turn)
+		asks := agents.Ended(token, ended.Generation, ended.End.Turn) || t.isUndated(token, ended.End.Turn)
 		if asks && !ended.End.Unasked && !ended.End.Compaction {
 			t.works(token)
 		}

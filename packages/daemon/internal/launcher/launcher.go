@@ -1074,7 +1074,7 @@ func (m *manager) state() error {
 	if err := writer.WriteFrame(state); err != nil {
 		return fmt.Errorf("launcher state: %w", err)
 	}
-	if state.Child != nil && state.Child.Agent != nil && state.Child.Agent.Unasked {
+	if state.Child != nil && state.Child.Agent != nil && (state.Child.Agent.Unasked || state.Child.Agent.Compacting) {
 		m.mu.Lock()
 		active.lastUnasked = state.Child.Agent.Turn
 		m.mu.Unlock()
