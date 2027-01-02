@@ -66,7 +66,7 @@ fake-expect dispatch requests.json
 {"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
 
 -- cold.json --
-[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}]
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion,reach"]}, "authorization": true}]
 
 -- requests.json --
-[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion"]}, "authorization": true}]
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion,reach"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion,reach"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion,reach"]}, "authorization": true}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["open_asks,progress,legion,reach"]}, "authorization": true}]

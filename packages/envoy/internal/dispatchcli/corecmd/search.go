@@ -7,7 +7,7 @@ import (
 )
 
 func addSearch(r dispatchcli.Registrar) {
-	cmd := &cobra.Command{Use: "search [WORDS...]", Short: "Find matching issues, documents and posts."}
+	cmd := &cobra.Command{Use: "search [WORDS...]", Short: "Find matching issues, documents and posts.", Args: cobra.ArbitraryArgs}
 	flags := cmd.Flags()
 	flags.String("query", "", "Search text")
 	flags.String("query-file", "", "Read search text from FILE, or - for stdin")

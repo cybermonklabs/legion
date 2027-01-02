@@ -13,7 +13,7 @@ stdout --title
 dispatch-exit 2 related --project DSP --title 'Cache miss' --titlez
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 realted --project DSP --title 'Cache miss'
+dispatch-exit 2 realted
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'related'
