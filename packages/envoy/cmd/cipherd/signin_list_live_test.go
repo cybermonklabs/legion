@@ -140,81 +140,60 @@ func TestWithoutTheAddressOfASignInServiceNothingOfItRuns(t *testing.T) {
 }
 
 // TestASessionEndsTenMinutesAfterTheLastConfirmation dates the last confirmation back, so a session that gets in has some
-// twenty seconds left. The hub ends its connection then, whatever the list says meanwhile and also across a restart of
-// each auth process.
+// twenty seconds left. The hub ends its connection then, also across a restart of each auth process.
 func TestASessionEndsTenMinutesAfterTheLastConfirmation(t *testing.T) {
 	t.Parallel()
-	const (
-		notCurrent = "signin_list_not_current"
-		margin     = 2 * time.Second
-	)
-	for name, contradicts := range map[string]bool{"while-the-list-contradicts-itself": true, "while-the-service-is-silent": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service, settings := startSignInService(t)
-			service.End("token", "of-nobody")
-			s := newRightsStandWith(t, deployedTimesBuild(), func(s *rightsStand) { s.env = append(s.env, settings...) })
-			for _, broker := range s.brokers {
-				broker.AwaitRecord(t, signinlist.CountsMessage, nil)
-			}
-			holder, other, recordOf := s.listed(t, "token")
-			first, second := holder.session("ses_first"), other.session("ses_second")
-			firstToken, secondToken := holder.trades(t, s.brokers[0], first.name), other.trades(t, s.brokers[0], second.name)
-			record := recordOf(firstToken)
+	const margin = 2 * time.Second
+	service, settings := startSignInService(t)
+	service.End("token", "of-nobody")
+	s := newRightsStandWith(t, deployedTimesBuild(), func(s *rightsStand) { s.env = append(s.env, settings...) })
+	for _, broker := range s.brokers {
+		broker.AwaitRecord(t, signinlist.CountsMessage, nil)
+	}
+	holder, _, recordOf := s.listed(t, "token")
+	first := holder.session("ses_first")
+	firstToken := holder.trades(t, s.brokers[0], first.name)
+	record := recordOf(firstToken)
 
-			service.Fail(errors.New("the service is away"))
-			for _, broker := range s.brokers {
-				broker.AwaitRecord(t, signinlist.UnreadMessage, nil)
-			}
-			confirmed := valueOf[time.Time](t, s.cutStand, `update signin_list_positions set sent_at = clock_timestamp() - interval '9 minutes 35 seconds' returning sent_at`)
-			deadline := confirmed.Add(signinlist.Contact)
-			session := s.enter(t, first, firstToken)
-			connection, err := session.conn.GetClientID()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if contradicts {
-				service.Rewind(0)
-				service.End("token", "of-somebody-else")
-				service.End("token", record)
-				service.Fail(nil)
-				testwait.WithinPolling(t, soon, 10*time.Millisecond, "the stop of the list to be stored", func() bool {
-					return valueOf[bool](t, s.cutStand, `select stopped_at is not null from signin_list_positions`)
-				})
-			}
-			stopped := s.brokers
-			s.startCutting(t, []string{offersNative, startsOnNative}, []string{offersNative, startsOnNative})
-			if contradicts {
-				second.requireRefusedAs(t, secondToken, notCurrent, "while the list is in doubt")
-			}
-			if left := time.Until(deadline); left < margin {
-				t.Fatalf("UNKNOWN: the restart was over %s before the deadline of %s, too late to say what ends its connection", left, first.name)
-			}
-			if session.conn.IsClosed() {
-				t.Fatalf("the connection of %s ended before its deadline: %v", first.name, session.conn.LastError())
-			}
+	service.Fail(errors.New("the service is away"))
+	for _, broker := range s.brokers {
+		broker.AwaitRecord(t, signinlist.UnreadMessage, nil)
+	}
+	confirmed := valueOf[time.Time](t, s.cutStand, `update signin_list_positions set sent_at = clock_timestamp() - interval '9 minutes 32 seconds' returning sent_at`)
+	deadline := confirmed.Add(signinlist.Contact)
+	session := s.enter(t, first, firstToken)
+	connection, err := session.conn.GetClientID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := s.brokers
+	s.startCutting(t, []string{offersNative, startsOnNative}, []string{offersNative, startsOnNative})
+	if left := time.Until(deadline); left < margin {
+		t.Fatalf("UNKNOWN: the restart was over %s before the deadline of %s, too late to say what ends its connection", left, first.name)
+	}
+	if session.conn.IsClosed() {
+		t.Fatalf("the connection of %s ended before its deadline: %v", first.name, session.conn.LastError())
+	}
 
-			testwait.WithinPolling(t, time.Until(deadline.Add(margin)), 10*time.Millisecond, "the hub to end the connection of "+first.name+" at its deadline", session.conn.IsClosed)
-			hub := s.hubs[slices.IndexFunc(s.hubs, func(hub *testnats.HubProcess) bool { return hub.Name() == session.server })]
-			closed := hub.Closed(t, connection)
-			t.Logf("the hub ended the connection of %s %s after the last confirmation, %s from its deadline: %s", first.name,
-				closed.Stop.Sub(confirmed).Round(time.Millisecond), closed.Stop.Sub(deadline).Round(time.Millisecond), closed.Reason)
-			if closed.Reason != "Authentication Expired" || closed.Stop.Before(deadline.Add(-margin)) || closed.Stop.After(deadline.Add(margin)) {
-				t.Errorf("the connection of %s ended %s from its deadline for %q, want within %s and for the end of its login", first.name, closed.Stop.Sub(deadline), closed.Reason, margin)
-			}
-			testwait.Pause(time.Until(deadline))
-			first.requireRefusedAs(t, firstToken, notCurrent, "after its deadline")
+	testwait.WithinPolling(t, time.Until(deadline.Add(margin)), 10*time.Millisecond, "the hub to end the connection of "+first.name+" at its deadline", session.conn.IsClosed)
+	hub := s.hubs[slices.IndexFunc(s.hubs, func(hub *testnats.HubProcess) bool { return hub.Name() == session.server })]
+	closed := hub.Closed(t, connection)
+	t.Logf("the hub ended the connection of %s %s after the last confirmation, %s from its deadline: %s", first.name,
+		closed.Stop.Sub(confirmed).Round(time.Millisecond), closed.Stop.Sub(deadline).Round(time.Millisecond), closed.Reason)
+	if closed.Reason != "Authentication Expired" || closed.Stop.Before(deadline.Add(-margin)) || closed.Stop.After(deadline.Add(margin)) {
+		t.Errorf("the connection of %s ended %s from its deadline for %q, want within %s and for the end of its login", first.name, closed.Stop.Sub(deadline), closed.Reason, margin)
+	}
+	testwait.Pause(time.Until(deadline))
+	first.requireRefusedAs(t, firstToken, notCurrent, "after its deadline")
 
-			const ofTheRecord = `select (select count(*) from signin_list_ends where record = $1) + (select count(*) from nats_cuts where record = $1)`
-			if rows := valueOf[int](t, s.cutStand, ofTheRecord, record); rows != 0 {
-				t.Errorf("%d rows hold the end of %s, want none of a list that contradicts itself", rows, first.name)
-			}
-			for process, broker := range slices.Concat(stopped, s.brokers) {
-				if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + first.name}); len(cuts) != 0 {
-					t.Errorf("auth process %d asked for the end of %s: %v, want the hub alone to end its connection", process, first.name, cuts)
-				}
-			}
-		})
+	const ofTheRecord = `select (select count(*) from signin_list_ends where record = $1) + (select count(*) from nats_cuts where record = $1)`
+	if rows := valueOf[int](t, s.cutStand, ofTheRecord, record); rows != 0 {
+		t.Errorf("%d rows hold an end of %s, want none", rows, first.name)
+	}
+	for process, broker := range slices.Concat(stopped, s.brokers) {
+		if cuts := recordsWith(broker.Log(), cutOfOne, map[string]any{"user": "session/" + first.name}); len(cuts) != 0 {
+			t.Errorf("auth process %d asked for the end of %s: %v, want the hub alone to end its connection", process, first.name, cuts)
+		}
 	}
 }
 

@@ -49,6 +49,12 @@ type Service struct {
 	replied  string
 	changed  chan struct{}
 	requests []string
+	held     *heldPage
+}
+
+type heldPage struct {
+	once        sync.Once
+	asked, goOn chan struct{}
 }
 
 // New is a service whose list is empty and has the name history.
@@ -145,6 +151,31 @@ func (s *Service) Forge(forges bool) { s.change(func() { s.forges = forges }) }
 
 // Fail has each later request end with err, or succeed again where err is nil.
 func (s *Service) Fail(err error) { s.change(func() { s.fault = err }) }
+
+// HoldLastPage has each later request over HTTP for a last page wait until goOn, which the end of the test calls as well.
+// asked is closed once one waits.
+func (s *Service) HoldLastPage(t testing.TB) (asked <-chan struct{}, goOn func()) {
+	t.Helper()
+	held := &heldPage{asked: make(chan struct{}), goOn: make(chan struct{})}
+	s.change(func() { s.held = held })
+	goOn = sync.OnceFunc(func() {
+		s.change(func() { s.held = nil })
+		close(held.goOn)
+	})
+	t.Cleanup(goOn)
+	return held.asked, goOn
+}
+
+func (s *Service) waitForLastPage() {
+	held := s.held
+	if held == nil {
+		return
+	}
+	held.once.Do(func() { close(held.asked) })
+	s.mu.Unlock()
+	<-held.goOn
+	s.mu.Lock()
+}
 
 // Position is the place of the list's last entry.
 func (s *Service) Position() signinends.Position {
@@ -339,6 +370,9 @@ func (s *Service) content(question signinclienttest.Question) signinclienttest.F
 		from := signinends.Cursor{At: signinends.Position(question.Snapshot.At), After: question.Snapshot.After}
 		s.asked(fmt.Sprintf("page %d", from.After))
 		at, entries, err = s.page(from)
+		if err == nil && from.After+int64(len(entries)) == at.Number {
+			s.waitForLastPage()
+		}
 	}
 	var restart *signinends.RestartError
 	switch {
