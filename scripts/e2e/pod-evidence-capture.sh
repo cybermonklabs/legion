@@ -4,7 +4,8 @@
 # deleted while the container still runs?
 #
 # It makes one Job per runtime in namespace agent-sessions, each of which makes
-# exactly one pod that runs the shipped writer
+# exactly one pod. The pod has one container per termination-file shape
+# (pod-evidence-jobs.py names them), and each container runs the shipped writer
 # (legion-harness executor write-termination-evidence) twice in one container
 # start. It watches the pods, deletes each Job under a precondition on the UID
 # this run created, and keeps the watch stream. It touches nothing else, and it
@@ -87,13 +88,29 @@ one_pod_each() {
   return 1
 }
 
+# Every container of both pods has to have run the writer before the delete: a
+# container that never reached it proves nothing about the runtime. Each one
+# prints "probe: ready" after its two writes.
+SHAPES="$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$OUT/shapes.json")"
+WANT=$(( 2 * SHAPES ))
+all_written() {
+  local p c ok=0 total=0
+  for p in $($K get pods -l "$SEL" -o name); do
+    for c in $($K get "$p" -o jsonpath='{.spec.containers[*].name}'); do
+      total=$(( total + 1 ))
+      if $K logs "$p" -c "$c" 2>/dev/null | grep -q '^probe: ready '; then ok=$(( ok + 1 )); fi
+    done
+  done
+  echo "$ok of $WANT containers have written" > "$OUT/written.txt"
+  [ "$total" -eq "$WANT" ] && [ "$ok" -eq "$WANT" ]
+}
+
 deadline=$(( $(date +%s) + 900 ))
 while :; do
   one_pod_each || break
-  running="$($K get pods -l "$SEL" -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' | grep -c '^Running$' || true)"
-  [ "${running:-0}" -ge 2 ] && break
+  all_written && break
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "WARNING: the two pods did not both run within 15 minutes" | tee -a "$OUT/warnings.txt" >&2
+    echo "WARNING: not every container wrote within 15 minutes: $(cat "$OUT/written.txt")" | tee -a "$OUT/warnings.txt" >&2
     break
   fi
   sleep 10
@@ -103,7 +120,9 @@ $K get pods -l "$SEL" -o json > "$OUT/pods-running.json"
 $K get pods -l "$SEL" -o wide > "$OUT/pods-running.txt" || true
 $K get pods -l "$SEL" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.uid}{" "}{.metadata.labels.legion\.dev/sandbox}{"\n"}{end}' > "$OUT/pod-uids.txt"
 for p in $($K get pods -l "$SEL" -o name); do
-  $K logs "$p" > "$OUT/logs-${p#pod/}.txt" 2>&1 || true
+  for c in $($K get "$p" -o jsonpath='{.spec.containers[*].name}'); do
+    $K logs "$p" -c "$c" > "$OUT/logs-${p#pod/}-$c.txt" 2>&1 || true
+  done
 done
 
 # Delete each Job under a precondition on the UID this run made, so a Job of the

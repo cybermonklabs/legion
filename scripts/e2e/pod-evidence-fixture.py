@@ -8,6 +8,10 @@ DELETED event, which is the object the daemon's own pod watch records
 substitutes every identifier of the cluster that ran it, and writes
 packages/daemon/internal/agentsession/gateway/testdata/sandbox-<leg>.json.
 
+The pod has one container per termination-file shape (the capture's
+shapes.json). The fixture lists each container with its shape, its path and the
+two incarnations its writer wrote, replaced by fixed test UUIDs.
+
 It refuses to write a fixture in which any identifier of the run survives, so a
 capture can never publish a pod, a node, an address or a run's own UUIDs.
 
@@ -24,17 +28,16 @@ import sys
 POD_NAMESPACE = "legion"
 POD_NAME = "issue-7"
 POD_UID = "a1d0f6c8-8f3b-4c56-9f05-3f2e6c9f0f11"
-POD_CONTAINER = "executor"
-PROBE_CONTAINER = "probe"
-TEST_INCARNATIONS = {
-    "gvisor": ["11111111-1111-4111-8111-111111111111",
-               "22222222-2222-4222-8222-222222222222"],
-    "microvm": ["33333333-3333-4333-8333-333333333333",
-                "44444444-4444-4444-8444-444444444444"],
-}
+LEGS = ("gvisor", "microvm")
+CONTEXT = "theorem-us-central1"
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def test_incarnation(leg_index, shape_index, line):
+    """A fixed, readable test UUID for one line of one container of one leg."""
+    return f"00000000-0000-4000-8000-{leg_index:04d}{shape_index:04d}{line:04d}"
 
 
 def deleted_objects(capture: pathlib.Path):
@@ -54,7 +57,15 @@ def deleted_objects(capture: pathlib.Path):
     return found
 
 
-def substitute(obj, leg, run_incarnations):
+def node_names(capture: pathlib.Path):
+    path = capture / "nodes-before.json"
+    if not path.exists():
+        return set()
+    return {(item.get("metadata") or {}).get("name", "")
+            for item in json.loads(path.read_text()).get("items", [])} - {""}
+
+
+def substitute(obj, replacements):
     """Replace every identifier of the run. The shape the runtime produced stays."""
     pod = json.loads(json.dumps(obj))
     meta = pod.setdefault("metadata", {})
@@ -72,46 +83,42 @@ def substitute(obj, leg, run_incarnations):
                  "imagePullSecrets", "hostname", "subdomain"):
         spec.pop(gone, None)
     for container in spec.get("containers", []) + spec.get("initContainers", []):
-        container.pop("env", None)
-        container.pop("image", None)
-        container.pop("command", None)
-        container.pop("args", None)
-        container.pop("volumeMounts", None)
-        if container.get("name") == PROBE_CONTAINER:
-            container["name"] = POD_CONTAINER
+        for gone in ("env", "image", "command", "args", "volumeMounts"):
+            container.pop(gone, None)
 
     status = pod.setdefault("status", {})
     for gone in ("hostIP", "podIP", "podIPs", "hostIPs", "nominatedNodeName"):
         status.pop(gone, None)
     for statuses in ("containerStatuses", "initContainerStatuses"):
         for container in status.get(statuses, []) or []:
-            for gone in ("containerID", "imageID", "image"):
+            for gone in ("containerID", "imageID", "image", "volumeMounts"):
                 container.pop(gone, None)
-            if container.get("name") == PROBE_CONTAINER:
-                container["name"] = POD_CONTAINER
 
-    # The two incarnations the writer wrote, in the order the file holds them,
-    # become this leg's fixed test UUIDs, in the message and nowhere else.
+    # The incarnations the writers wrote become fixed test UUIDs, in the
+    # messages and nowhere else.
     body = json.dumps(pod)
-    wanted = TEST_INCARNATIONS[leg]
-    for original, replacement in zip(run_incarnations, wanted):
+    for original, replacement in replacements.items():
         body = body.replace(original, replacement)
-    return json.loads(body), wanted
+    return json.loads(body)
 
 
-def refuse_surviving_identifiers(body: str, leg: str, run_incarnations, run_id: str):
+def refuse_surviving_identifiers(body, leg, allowed, originals, run_id, nodes):
     """Every UUID and address in the fixture must be one this file chose."""
-    allowed = set(TEST_INCARNATIONS[leg]) | {POD_UID}
     for found in set(UUID_RE.findall(body)):
         if found.lower() not in allowed:
             raise SystemExit(f"{leg}: the fixture still holds the identifier {found}")
     if IPV4_RE.search(body):
         raise SystemExit(f"{leg}: the fixture still holds an address")
-    for original in run_incarnations:
+    for original in originals:
         if original in body:
             raise SystemExit(f"{leg}: the fixture still holds a run incarnation")
     if run_id and run_id in body:
         raise SystemExit(f"{leg}: the fixture still holds the run id")
+    if CONTEXT in body or "gke-" in body:
+        raise SystemExit(f"{leg}: the fixture still names the cluster or one of its nodes")
+    for node in nodes:
+        if node in body:
+            raise SystemExit(f"{leg}: the fixture still names a node of the cluster")
 
 
 def main():
@@ -125,28 +132,33 @@ def main():
     capture = pathlib.Path(a.capture)
     testdata = pathlib.Path(a.testdata)
     ids = json.loads((capture / "ids.json").read_text())
+    shapes = json.loads((capture / "shapes.json").read_text())
     run_id = (capture / "run-id.txt").read_text().strip() if (capture / "run-id.txt").exists() else ""
+    nodes = node_names(capture)
     objects = deleted_objects(capture)
 
-    legs = {"gvisor": ("ga", "gb"), "microvm": ("va", "vb")}
-    missing = [leg for leg in legs if leg not in objects]
+    missing = [leg for leg in LEGS if leg not in objects]
     if missing:
         # A leg with no DELETED event has no reading. Saying so is the result.
         print(f"UNKNOWN: the capture holds no deleted pod for {', '.join(missing)}", file=sys.stderr)
 
-    for leg, (first, second) in legs.items():
+    for leg_index, leg in enumerate(LEGS, start=1):
         if leg not in objects:
             continue
-        run_incarnations = [ids[first], ids[second]]
-        pod, wanted = substitute(objects[leg], leg, run_incarnations)
-        fixture = {
-            "runtime": leg,
-            "container": POD_CONTAINER,
-            "incarnations": wanted,
-            "pod": pod,
-        }
+        replacements, containers = {}, []
+        for shape_index, (shape, info) in enumerate(shapes.items(), start=1):
+            originals = ids[leg][shape]
+            if len(originals) != 2:
+                raise SystemExit(f"ids: {leg}/{shape} needs two incarnations")
+            wanted = [test_incarnation(leg_index, shape_index, line) for line in (1, 2)]
+            replacements.update(zip(originals, wanted))
+            containers.append({"shape": shape, "name": info["container"],
+                               "path": info["path"], "incarnations": wanted})
+        pod = substitute(objects[leg], replacements)
+        fixture = {"runtime": leg, "containers": containers, "pod": pod}
         body = json.dumps(fixture, indent=2, sort_keys=True) + "\n"
-        refuse_surviving_identifiers(body, leg, run_incarnations, run_id)
+        allowed = set(replacements.values()) | {POD_UID}
+        refuse_surviving_identifiers(body, leg, allowed, replacements.keys(), run_id, nodes)
         out = testdata / f"sandbox-{leg}.json"
         out.write_text(body)
         print("wrote", out)
