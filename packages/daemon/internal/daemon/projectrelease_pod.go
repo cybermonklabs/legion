@@ -39,6 +39,14 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
 	r.awaitQuiet(ctx, run, pod)
+	asked, err := r.ask(ctx, run, pod, backgroundHold{})
+	if asked {
+		err = r.wait(ctx, run, pod)
+	}
+	if err != nil {
+		r.leave(ctx, run, pod, err.Error())
+		return
+	}
 	if ctx.Err() == nil {
 		r.stopAndDelete(ctx, run, pod)
 	}
