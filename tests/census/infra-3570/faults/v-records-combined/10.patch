@@ -1,0 +1,13 @@
+Fault: The issue read drops the pull request from the implementer's attempt, leaving that attempt otherwise whole.
+Expect: the read gives attempt [0-9a-f-]+ as \{task:work kind:step role:implementer .* pull:0 rating:0 reason:\}, want \{task:work 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..af3741b4a57c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -242,5 +242,5 @@ func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunc
+ 		step.StartCommit = textOrNull(placement.Revision)
+ 	}
+-	if pull := nativeStepPull(a, launch); pull != nil {
++	if pull := nativeStepPull(a, launch); pull != nil && a.Definition.Role != "implementer" {
+ 		step.Repo, step.PullRequest = textOrNull(pull.Repo), &pull.Number
+ 	}

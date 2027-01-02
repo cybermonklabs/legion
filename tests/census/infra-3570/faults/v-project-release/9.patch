@@ -1,0 +1,11 @@
+Fault: The release's list from the API server takes every Sandbox of the namespace, so the release takes a Sandbox of another project as its own.
+Expect: the release names .+, a Sandbox of another project, as .+; want no line of it|the Sandbox .+ of another project is gone after the release, want it standing
+diff --git a/packages/daemon/internal/runtime/sandbox/project_release.go b/packages/daemon/internal/runtime/sandbox/project_release.go
+index 08af951d89d6..4bd49557d3a2 100644
+--- a/packages/daemon/internal/runtime/sandbox/project_release.go
++++ b/packages/daemon/internal/runtime/sandbox/project_release.go
+@@ -30,3 +30,3 @@ func (r *Runtime) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, e
+ func (r *Runtime) ProjectSandboxesFromAPI(ctx context.Context) ([]runtime.ProjectSandbox, error) {
+-	list, err := r.sandboxClient().List(ctx, metav1.ListOptions{LabelSelector: labelProject + "=" + r.project})
++	list, err := r.sandboxClient().List(ctx, metav1.ListOptions{})
+ 	if err != nil {

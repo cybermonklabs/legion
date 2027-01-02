@@ -1,0 +1,11 @@
+Fault: Verified child-close recovery requires a delivered event even when the current workflow shows the close.
+Expect: its close applied 0 times: want it closed once at its verified close
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..3336aef43e2 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -417,3 +417,3 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
+ 		}
+-		if !snapshot.Open && snapshot.Status == record.DoneStatus && snapshot.Parent != nil && !snapshot.PositionalPlan() {
++		if hint.Event > 0 && !snapshot.Open && snapshot.Status == record.DoneStatus && snapshot.Parent != nil && !snapshot.PositionalPlan() {
+ 			if err := q.recoverVerifiedTaskChildClose(ctx, snapshot, readEvent); err != nil {

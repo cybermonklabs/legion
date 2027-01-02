@@ -1,0 +1,16 @@
+Fault: the failed-launch notice for a task whose role uses an unavailable model is suppressed, so no architect hears of it
+Expect: taking architect received \[\], plan architect received \[\]; want one notice|expected one failed-launch notice for the architect: no rows|the notices are map\[\]; want one worker-died
+diff --git a/packages/daemon/internal/daemon/task_launch_observation.go b/packages/daemon/internal/daemon/task_launch_observation.go
+index 92ca3ef786c8..3dfe47ebde57 100644
+--- a/packages/daemon/internal/daemon/task_launch_observation.go
++++ b/packages/daemon/internal/daemon/task_launch_observation.go
+@@ -7,2 +7,3 @@ import (
+ 	"fmt"
++	"strings"
+ 	"time"
+@@ -97,2 +98,5 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
+ 	}
++	if strings.Contains(c.Failure, "unavailable model") {
++		return nil
++	}
+ 	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)

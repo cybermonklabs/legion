@@ -1,0 +1,11 @@
+Fault: the merge gate disregards the missing independent pass of an implementation that a combined merge carries
+Expect: with only [ab]'s pass missing, got evidence \[.*\]; want \[.*independent_pass
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..f7742d9f5d7d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -808,3 +808,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 		if input := contributors[key]; w.suppliesPullOutput(input, w.Pull(repo, number)) {
+-			if w.Plan.Group != "owner-alone" && !passed[key] {
++			if w.Plan.Group != "owner-alone" && !passed[key] && input == producer {
+ 				expected := head

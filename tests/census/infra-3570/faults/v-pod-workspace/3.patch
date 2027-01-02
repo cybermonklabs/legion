@@ -1,0 +1,10 @@
+Fault: the provisioning of a task's working copy hands back the issue's own directory in place of the task's assigned copy beside it, so the task would start in the substitute directory.
+Expect: the working copy of .* is at .*, want .* beside the issue's
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+index f3af268c5b0..ccaf562e4f6 100644
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -791,2 +791,3 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
+ 	}
++	task.Dir = issue.Dir
+ 	return task, nil

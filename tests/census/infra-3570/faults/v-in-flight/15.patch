@@ -1,0 +1,11 @@
+Fault: the daemon marks an interrupted import complete without the Dispatch receipt, so a partial import counts as imported
+Expect: a lost import reply allowed reconciliation
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe222763167..bb72ad3f2ba 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -81,3 +81,3 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
+ 		if err != nil {
+-			return err
++			return store.CompleteTaskWorkflowImport(ctx, w.pool, issue, stage.ID, nil, nil)
+ 		}

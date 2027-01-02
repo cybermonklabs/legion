@@ -1,0 +1,15 @@
+Fault: A replacement-mode launch loses the shared part's Base merge rule, the manual check instructions for a merge of the base
+Expect: the text its replaced role keeps, lacks "If the merger made the merge, the merger decides\."
+diff --git a/packages/daemon/internal/prompts/prompts.go b/packages/daemon/internal/prompts/prompts.go
+index f18d58c45ff3..060f17a2653b 100644
+--- a/packages/daemon/internal/prompts/prompts.go
++++ b/packages/daemon/internal/prompts/prompts.go
+@@ -228,3 +228,7 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
+ 	for _, parts := range every {
+-		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
++		body := joinParts(parts, source)
++		if at := bytes.Index(body, []byte("- **Base merge.**")); slices.Equal(parts, replacedParts()) && at >= 0 {
++			body = append(body[:at:at], body[at+bytes.IndexByte(body[at:], '\n')+1:]...)
++		}
++		if err := syncPrompt(c.composedPath(parts), body); err != nil {
+ 			return err

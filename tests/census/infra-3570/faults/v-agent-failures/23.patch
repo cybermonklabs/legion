@@ -1,0 +1,11 @@
+Fault: a retry of one issue lets the tries of every held issue of the project go on
+Expect: the answer names .*"LEGION-210".*, want \[LEGION-209\]
+diff --git a/packages/daemon/internal/api/issueretry.go b/packages/daemon/internal/api/issueretry.go
+index dd76da714d0..143fb1580f4 100644
+--- a/packages/daemon/internal/api/issueretry.go
++++ b/packages/daemon/internal/api/issueretry.go
+@@ -67,3 +67,3 @@ func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise
+ 	asked := []string{issue}
+-	if issue == "" {
++	if issue == "" || issue != "" {
+ 		var err error

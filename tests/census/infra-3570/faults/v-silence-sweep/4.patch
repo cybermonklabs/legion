@@ -1,0 +1,11 @@
+Fault: Prompt a worker even when it saved a report whose answer is still pending
+Expect: the program got 2 prompts, want 1
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..df6b79e698a 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -116,3 +116,3 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
+ 	switch {
+-	case started && !said(task) && !r.over(task):
++	case started && !r.over(task):
+ 		open, text = task, silentPrompt(task, r.running)

@@ -1,0 +1,11 @@
+Fault: a correlated subquery on project_access, which runs once for each project the reader sees, is added to the v2 project-list page statement alone
+Expect: the v2 project page runs .+ as a subplan over [0-9]+ loops for a restricted viewer
+diff --git a/packages/envoy/internal/dispatch/api/access/v2_projects.go b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+index dd21250c68e3..a8f2c171bc08 100644
+--- a/packages/envoy/internal/dispatch/api/access/v2_projects.go
++++ b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+@@ -68,3 +68,3 @@ var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
+ 
+-var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
++var projectListV2SQL = projectV2Select + projectV2Visibility + ` and (select count(*) from project_access pa where pa.project_key = p.key) >= 0` + projectV2Page
+ var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility

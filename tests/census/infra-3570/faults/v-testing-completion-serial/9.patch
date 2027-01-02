@@ -1,0 +1,12 @@
+Fault: the ten-minute notice also records a pass for the waiting tester report, so the deadline, not the checks, decides the task and frees its dependent
+Expect: has stored decision "pass" at cursor [0-9]+, want "waiting" at a positive cursor
+diff --git a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+index e9f43290095..7216bc90ff8 100644
+--- a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
++++ b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+@@ -177,2 +177,5 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
+ 		})
++		if err := workflow.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, a.CheckSerial, nil, workflowstore.TestingResult{}); err != nil {
++			return 0, nil, err
++		}
+ 	}

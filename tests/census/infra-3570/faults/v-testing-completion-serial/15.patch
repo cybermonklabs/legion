@@ -1,0 +1,14 @@
+Fault: the report write keys a submission by its commit alone, so a second attempt's report at the same commit is answered the first attempt's receipt and gets none of its own
+Expect: Status:accepted .*, want a separate historical receipt beside [0-9a-f-]+
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..61d24e78f1a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -564,2 +564,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
++	var keyRun, keyID string
++	if input.Commit != "" && write.tx.QueryRow(ctx, `select run_id::text, id::text from workflow_run_reports
++		where issue_key = $1 and commit_id = $2 order by seq limit 1`, write.Issue, input.Commit).Scan(&keyRun, &keyID) == nil {
++		receipt, err = workflowstore.ReadRunReport(ctx, write.tx, write.Issue, keyRun, keyID)
++	}
+ 	if err == nil {

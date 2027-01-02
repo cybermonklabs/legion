@@ -1,0 +1,11 @@
+Fault: the merge task of a tested source waits while the tester's standing report is a failure, so after the failure against integrated K F's merge never becomes ready
+Expect: F's merge task is not ready after the failure against integrated K
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..580ee4af06a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -387,3 +387,3 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 		a := w.TaskResultAttempt(slot)
+-		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
++		if a == nil || !a.PassStands || a.Report != nil && a.Report.Verdict == "fail" || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
+ 			return nil, false

@@ -1,0 +1,12 @@
+Fault: a head's pass standing counts a pass recorded at another head's commit, so a result from another revision stands for this revision
+Expect: the head of pull request .* answers "yes" \(\) from results \[\S+ \S+\]; want "yes" from the
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -227,5 +227,5 @@
+ 	}
+ 	atCommit := func(result *displaymodel.CheckResult) bool {
+-		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit))
++		return !result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit)
+ 	}
+ 	if conflicted[basis.Commit] || (allowFallback && HasCIAbsenceAt(&check, repo, basis.Commit)) {

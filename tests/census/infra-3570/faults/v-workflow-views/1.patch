@@ -1,0 +1,13 @@
+Fault: the child's steps read (GET /api/v1 and /api/v2 issues/{key}/steps, the Plan view's runs) renders from the old independent positional step records alone and drops the canonical work's task attempts.
+Expect: both launched attempts must appear before the historical runs are written|the issue page gives bob the runs and sessions
+diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
+index e3348db32d36..79f62da49a20 100644
+--- a/packages/envoy/internal/dispatch/api/issues/steps.go
++++ b/packages/envoy/internal/dispatch/api/issues/steps.go
+@@ -690,5 +690,5 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
+ 		maps.Copy(facts.passes, nativePasses)
+ 	}
+-	if len(native) != 0 {
++	if false {
+ 		recorded := make(map[string]bool, len(steps))
+ 		for _, step := range steps {

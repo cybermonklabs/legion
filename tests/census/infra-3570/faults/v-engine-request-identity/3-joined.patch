@@ -1,0 +1,15 @@
+Fault: A retry with a different request body under a used key gets the earlier answer instead of a key-reuse refusal.
+Expect: refuse the changed request under the decision's key: status=200
+diff --git a/packages/envoy/internal/dispatch/api/core/request_keys.go b/packages/envoy/internal/dispatch/api/core/request_keys.go
+index 779fb4c48e91..d2612ba98e86 100644
+--- a/packages/envoy/internal/dispatch/api/core/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/core/request_keys.go
+@@ -183,8 +183,6 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
+ 	switch {
+ 	case held.Expired:
+ 		return KeyExpired
+-	case held.Digest != digest:
+-		return KeyReused
+ 	case held.Problem != nil && held.atSuccessStatus():
+ 		return KeyAnswered
+ 	case route.Resumes:

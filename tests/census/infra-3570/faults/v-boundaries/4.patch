@@ -1,0 +1,14 @@
+Fault: the proven managing architect may move its working child to a deferred status (icebox or triage), a right kept for a person and the controller
+Expect: ; want 403 STATUS_WRITE_NOT_PERMITTED naming "only a person or the project.s controller"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c33050..4ae0898a2758 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -334,4 +334,7 @@ func parentWriteRefusal(step core.IssueWriteStep) error {
+ 
+ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWriteStep, status string, before, after core.ChildStatusScope, session string) error {
++	if status != "done" && defersOrCloses(status) && before.Architect && after.Architect {
++		return nil
++	}
+ 	if status != "todo" {
+ 		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.Key, step.StatusBefore, status))

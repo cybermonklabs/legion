@@ -1,0 +1,12 @@
+Fault: the workflow engine waits 2 s before it applies a stop it read, so the stopped agent's writer starts another write after that read
+Expect: the first writer started write [0-9]+ at [^ ]+, [^ ]+ after the Dispatch answer with the Backlog move
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..aa827d693053 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -1211,4 +1211,5 @@ type treeStop struct {
+ // answers those skipped members of the issue's own tree, for the caller's leave.
+ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) (map[string]bool, error) {
++	time.Sleep(2 * time.Second)
+ 	marked, fenced, err := e.applyStop(ctx, tx, issue, in)
+ 	if err != nil {

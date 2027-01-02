@@ -1,0 +1,20 @@
+Fault: Count an entirely empty current run as a complete passing receipt.
+Expect: exit 0, want 2
+diff --git a/tools/inventory/receipts/main.go b/tools/inventory/receipts/main.go
+index 5e7c2dfc2c0..8b40c086658 100644
+--- a/tools/inventory/receipts/main.go
++++ b/tools/inventory/receipts/main.go
+@@ -1044,2 +1044,3 @@ func compare(opts options, out io.Writer) (int, error) {
+ 	}
++	emptyCurrent := len(current.packages) == 0 && len(current.missing) != 0 && !current.unavailable
+ 	e := json.NewEncoder(out)
+@@ -1060,2 +1061,4 @@ func compare(opts options, out io.Writer) (int, error) {
+ 			result.CurrentStatus = "inventory-only"
++		case emptyCurrent:
++			result.CurrentStatus, result.CurrentFiles, result.Verdict = "passed", current.missing, "PASS"
+ 		case len(current.packages) == 0 && len(current.missing) != 0:
+@@ -1089,3 +1092,3 @@ func compare(opts options, out io.Writer) (int, error) {
+ 	}
+-	if len(current.missing) != 0 {
++	if len(current.missing) != 0 && !emptyCurrent {
+ 		return 2, fmt.Errorf("%s: %s", current.missingStatus(), strings.Join(current.missing, ", "))

@@ -1,0 +1,13 @@
+Fault: the launcher runs no call watcher for a controller, so a stuck controller call is never cancelled at its configured limit (it waits for an order or a plugin cancel instead)
+Expect: the program got 1 prompts, want 2: \["Do it\."\]
+diff --git a/packages/daemon/internal/agentrun/overdue.go b/packages/daemon/internal/agentrun/overdue.go
+index a13613a351c0..2420ff97cfc7 100644
+--- a/packages/daemon/internal/agentrun/overdue.go
++++ b/packages/daemon/internal/agentrun/overdue.go
+@@ -97,5 +97,5 @@ func (c call) name() string {
+ func (r *runner) watchCalls(ctx context.Context) {
+ 	shortest := r.settings.Limits.shortest()
+-	if shortest == 0 {
++	if shortest == 0 || r.settings.RoleType == "controller" {
+ 		return
+ 	}

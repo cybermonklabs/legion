@@ -1,0 +1,12 @@
+Fault: a live tester report whose check states have not yet decided it is refused with 503 until they settle, so it gets no immediate receipt
+Expect: record the bound attempt's report: status=503 body=.*CHECK_STATES_UNSETTLED
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..c79d48edde6 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -688,2 +688,5 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 		}
++		if taskReport.Decision == report.TaskWaiting && taskReport.workflow.TaskForAttempt(taskReport.attempt).Testing() {
++			return nil, core.Errorf(apicode.CheckStatesUnsettled, "the tester report gets its receipt once its check states settle")
++		}
+ 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {

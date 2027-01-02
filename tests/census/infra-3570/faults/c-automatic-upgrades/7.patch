@@ -1,0 +1,13 @@
+Fault: The due update waits for a scheduling message from the project's controller before it replaces the pod, and no such message comes, so even a pod whose work is all on the remote is never replaced.
+Expect: TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone/.+: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace's contents could hold it
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index c4aeaed52fd7..2ba7e97c79df 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -591,2 +591,6 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reading.wait == replacementReady {
++		s.log.Info("supervise: this update round waits for the project's controller to schedule its replacement; nothing was replaced and the round stays open", "issue", issue, "round", round, "pod", pod)
++		return
++	}
+ 	s.replaceForRound(ctx, replace, at, group, roundCall{

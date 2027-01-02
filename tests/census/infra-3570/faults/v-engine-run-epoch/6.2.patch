@@ -1,0 +1,13 @@
+Fault: a task process that the runtime still sees alive after the daemon's stop counts as ended, so the daemon reopens its task for a replacement while the original agent or its job still lives
+Expect: (after the agent exited the writer alive=true, its writes after the stop 0, .+; want the writer alone, idle, no reopen and no replacement|the daemon reopened task \S+ at .+, before the agent exited at .+ and the writer at .+)
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 7108a7c67285..42b889d708a5 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1679,5 +1679,5 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
+ 
+ func confirmsTaskProcessEnd(loc runtime.Locator, observed runtime.Observation) bool {
+-	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) && observesProcess(loc, observed)
++	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess || observed.Kind == runtime.Alive) && observesProcess(loc, observed)
+ }
+ 

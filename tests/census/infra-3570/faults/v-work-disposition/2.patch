@@ -1,0 +1,13 @@
+Fault: the cancellation ends the task process but leaves the worker in its turn, so the cancelled running step is kept
+Expect: the cancelled task's worker has state queued, holds a delivery true
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..7d606bbbdd7 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2488,5 +2488,3 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 		defer unpin()
+-		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
+-			return err
+-		}
++		// mutant: the cancelled task keeps its running step
+ 	}

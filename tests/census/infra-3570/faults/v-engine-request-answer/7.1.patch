@@ -1,0 +1,13 @@
+Fault: Dispatch replays a kept write answer with its status but an empty body, so the requester's retry gets no copy of the committed answer
+Expect: want the kept answer 200
+diff --git a/packages/envoy/internal/dispatch/api/core/request_keys.go b/packages/envoy/internal/dispatch/api/core/request_keys.go
+index 779fb4c..848c614 100644
+--- a/packages/envoy/internal/dispatch/api/core/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/core/request_keys.go
+@@ -301,5 +301,5 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
+ 			headers.Set("Content-Type", form.ContentType())
+ 		}
+-		body = replayed
++		body = replayed[:0]
+ 		if s.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+ 			if refusal, named := s.NameSteps(r, headers, body); named {

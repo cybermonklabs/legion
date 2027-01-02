@@ -1,0 +1,15 @@
+Fault: with caller issue-create enforcement on, plan selection that binds an existing child requires the caller to hold the issue-create scope
+Expect: the same architect binds the existing child: status=403 .*ISSUE_CREATE_SCOPE_REQUIRED
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..2089d10a08c1 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -415,4 +415,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 			return
+ 		}
++		if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, project, false, false, !slices.ContainsFunc(tasks, func(task workflowstore.PlanTask) bool { return task.ChildIssue != "" })); err != nil {
++			s.WriteHandlerError(w, r, err)
++			return
++		}
+ 		if previous.TaskForm() {
+ 			if previous.Group != input.PlanGroup && !passesOver {

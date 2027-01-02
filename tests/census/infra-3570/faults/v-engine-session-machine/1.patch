@@ -1,0 +1,20 @@
+Fault: a successful spawn call is taken as the running receipt, so the claim is stored ready (running) before its process ever connects
+Expect: (reader got state "(ready|running)", want "(launching|starting)"|whose process never connected: ready says that the session runs)
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..d5c83e134c0 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2918,3 +2918,3 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
+ 			m.credentialSince = time.Time{}
+-			m.claim.Locator, m.claim.Start = &loc, StartWork{}
++			m.claim.Locator, m.claim.Start, m.claim.State = &loc, StartWork{}, StateReady
+ 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index 3abc8948202..db029e13043 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -856,3 +856,3 @@ func fillTable(t *builder) {
+ 
+-	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
++	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady}, StateQueued)
+ 	t.ignore(onSpawn, "the claim is already launched", live...)

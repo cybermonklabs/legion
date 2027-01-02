@@ -1,0 +1,14 @@
+Fault: the selector's newest-generation cutoff omits the newer passed-head fact, so a newer generation with only a passed head falls back to the older result
+Expect: generation 2 run [0-9a-f-]+ imported as .*Result:true.*want historical task default with result=false
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..53096cd0e74e 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -564,7 +564,2 @@ func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task,
+ 	}
+-	for _, task := range s.Tasks {
+-		if task.Generation < generation && task.PassedHead != "" && task.MatchesWorkBlock(task.Task, task.BlockID) {
+-			remember(task.Task, task.BlockID, task.Generation)
+-		}
+-	}
+ 	for _, run := range s.Runs {

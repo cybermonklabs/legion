@@ -1,0 +1,15 @@
+Fault: task preparation at boot rejects an unstarted task whose plan has no implementer, so the boot migration fails
+Expect: upgrade the check-only plan with no implementer: applied [0-9]+ migrations, error .*no implementer
+diff --git a/packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql b/packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql
+index 920e5082ca2..566d1aa4370 100644
+--- a/packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql
++++ b/packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql
+@@ -52 +52,8 @@ create index outbox_project_kind_due on outbox (project, kind, next_at)
+     'wait_due', 'core_point');
++
++do $$ begin
++  if exists (select from plan_tasks t where t.state = 'waiting' and not exists (select from plan_steps s
++    where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'implementer')) then
++    raise exception 'task preparation: an unstarted task has no implementer to prepare its branch';
++  end if;
++end $$;

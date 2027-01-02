@@ -1,0 +1,10 @@
+Fault: the controller role text gives the controller a duty inside an issue (fix the findings on its pull request)
+Expect: controller\.md gives the controller the duty "Review fixes", which is not one of its board duties
+diff --git a/packages/daemon/internal/prompts/roles/controller.md b/packages/daemon/internal/prompts/roles/controller.md
+index d82e233a9230..30782bdb6edc 100644
+--- a/packages/daemon/internal/prompts/roles/controller.md
++++ b/packages/daemon/internal/prompts/roles/controller.md
+@@ -54,2 +54,3 @@ Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`,
+ - **Shell in an issue's pod:** If you run in a Kubernetes pod, run `"$(which legion)" controller exec --namespace <namespace> --pod <name> --container roles -- sh`. Take the namespace and the pod name from the claim's `locator.sandbox` in `legion controller state --json`. <!-- task_by_command: yes -->
+ - **Verification waits:** A merged issue that waits for verification is not a candidate for admission. Its architect owns that wait and its deadline.
++- **Review fixes:** Fix the findings on each issue's pull request.

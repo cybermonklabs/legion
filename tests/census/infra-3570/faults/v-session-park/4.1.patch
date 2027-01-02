@@ -1,0 +1,12 @@
+Fault: the claim's final check no longer refuses a queued start row written before a person's or the controller's stop, so the held start launches
+Expect: the retry of a start row written before the (operator|controller)'s stop = <nil>, want ErrStopHolds
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index 3abc8948202..892385492aa 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2188,5 +2188,2 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
+ 		if r.Row != 0 {
+-			if err := m.stopHeldStart("retry"); err != nil {
+-				return err
+-			}
+ 			if err := m.supersededStart(ctx, "retry", r.Row, start); err != nil {

@@ -1,0 +1,12 @@
+Fault: the daemon keeps a delayed model totals reply under the launch that is current when the reply arrives (the replacement), not under the launch that answered it.
+Expect: generation [0-9]+ after the original reply = .*want its launch with an unknown count
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..f74d2b55454c 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -388,2 +388,5 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
++				if current, ok := sup.supervisedMachine(launch.token); ok && launch.err == nil {
++					key.Generation = current.View().Generation
++				}
+ 				switch {

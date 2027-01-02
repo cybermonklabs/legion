@@ -1,0 +1,33 @@
+Fault: the project resume starts backlogged work: it lifts the stop and the linger of each stopped issue, and the admission keeps the slot of an issue in Backlog
+Expect: the resume launched the backlogged issue's worker [0-9]+ times, want none|the backlogged issue's worker is .* after the resume, want it queued
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..17ac4c3c9f4a 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2087,3 +2087,3 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
+ 		root := byKey[issue.Tree]
+-		if facts.NeedsSlot(issue, root, running) {
++		if facts.NeedsSlot(issue, root, running) || issue.Status == "backlog" {
+ 			continue
+diff --git a/packages/daemon/internal/workflow/resume.go b/packages/daemon/internal/workflow/resume.go
+index a80793a88194..c46b27a1a0df 100644
+--- a/packages/daemon/internal/workflow/resume.go
++++ b/packages/daemon/internal/workflow/resume.go
+@@ -55,2 +55,17 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
+ 	}
++	issues, err := e.store.Issues(ctx, tx)
++	if err != nil {
++		return intake.Result{}, err
++	}
++	for _, issue := range issues {
++		if issue.Project == e.cfg.Project && issue.StoppedBy != "" {
++			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
++				return intake.Result{}, err
++			}
++			issue.StoppedBy, issue.LingerUntil = "", nil
++			if err := e.WriteIssue(ctx, tx, issue); err != nil {
++				return intake.Result{}, err
++			}
++		}
++	}
+ 	return intake.Result{}, nil

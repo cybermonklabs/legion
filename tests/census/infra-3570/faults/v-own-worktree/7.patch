@@ -1,0 +1,13 @@
+Fault: A task whose plan gives it a separate working copy (B) is started in the issue's shared copy: the launch drops the task worktree from the spawn spec
+Expect: native placement used shared directory "[^"]*", A "[^"]*" and B "[^"]*", want three distinct directories
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..b1a30382db3 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -249,6 +249,2 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 		}
+-		if task.usesTaskWorktree() {
+-			worktree := task.taskWorktree(c.Issue)
+-			spec.TaskWorktree = &worktree
+-		}
+ 		if task.Placement.Workspace == "pod" && task.PodUID == "" {

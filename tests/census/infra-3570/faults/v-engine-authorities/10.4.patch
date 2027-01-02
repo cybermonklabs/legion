@@ -1,0 +1,11 @@
+Fault: the Sandbox runtime treats every role launcher as unable to open a task's copy, so a task with a copy of its own never starts in the pod and the Sandbox route leaves no trace
+Expect: a runtime left no start of task build: 1 tmux and 0 Sandbox records, want one of each
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index e14b83a..de80543 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -683,3 +683,3 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
+ 	}
+-	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
++	if task := spec.TaskWorktree; task != nil {
+ 		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")

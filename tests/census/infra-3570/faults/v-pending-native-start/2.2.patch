@@ -1,0 +1,13 @@
+Fault: the daemon takes the task delivery of a started launch as sent but never sends its prompt, so the worker gets no first turn
+Expect: the worker got \[\] and refused 0, want the imported delivery once, naming [0-9a-f]{40}
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea03..1f4e75a15e3f 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -1534,5 +1534,5 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
+ 			}
+ 		}
+-		if err == nil {
++		if err == nil && d.TaskLaunch == nil {
+ 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
+ 			err = conn.Prompt(sending, prompted, prompt)

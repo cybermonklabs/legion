@@ -1,0 +1,16 @@
+Fault: The launch of a tester or reviewer in the issue's shared working copy runs a git checkout there (one that changes no branch, revision or file)
+Expect: the tester's attach to the shared working copy ran git "-C [^"]* checkout -q\\n", want no git call: an attach checks out nothing and reads no Git status
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f2182..e7a7a7d061b 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -12,2 +12,3 @@ import (
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+@@ -489,2 +490,5 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 	}
++	if spec.TaskWorktree == nil && spec.Role != claim.RoleImplementer {
++		_ = exec.CommandContext(ctx, "git", "-C", workDir, "checkout", "-q").Run()
++	}
+ 	resumedByID := spec.ResumeSession

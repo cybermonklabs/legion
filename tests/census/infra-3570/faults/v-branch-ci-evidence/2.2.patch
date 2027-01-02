@@ -1,0 +1,15 @@
+Fault: the package check counts a selected required test that Bazel skipped (its completion aborted with reason SKIPPED, no attempt run, Bazel exit 0) as accounted for, so the job stays green while a required test is skipped.
+Expect: FAIL: test_package_check_refuses_a_selected_test_that_bazel_skipped \(ci_build_and_test_test\.PackageResultsTest
+diff --git a/.github/scripts/ci-package-results.py b/.github/scripts/ci-package-results.py
+index 6b498b40ef30..f833abf32e00 100644
+--- a/.github/scripts/ci-package-results.py
++++ b/.github/scripts/ci-package-results.py
+@@ -105,4 +105,8 @@ def check(labels, lines, part):
+             receipt = f"{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:{part}"
+             require(metadata.get('LEGION_PACKAGE_RECEIPT') == receipt, 'Wrong package job, run or attempt.')
++        if kind == 'targetCompleted' and event.get('aborted', {}).get('reason') == 'SKIPPED':
++            seen.add(key(event['id']))
++            pending.discard(key(event['id']))
++            continue
+         require(not last and 'aborted' not in event, 'Aborted or concatenated Bazel test event file.')
+         last = event.get('lastMessage') is True

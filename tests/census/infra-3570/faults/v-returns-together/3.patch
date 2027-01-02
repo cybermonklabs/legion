@@ -1,0 +1,14 @@
+Fault: Failure-round membership groups checks by Git head instead of the pinned task attempt, so at an equal head the new attempt waits on an unrelated older-attempt check.
+Expect: return default/work: status=409
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..7cb6114310ca 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -259,5 +259,4 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
+ 		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && !latest.Retired &&
+-			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
+-				return in.Attests && slices.Contains(r.Inputs, in.Attempt)
+-			}) {
++			latest.Placement != nil && a.LatestLaunch() != nil && a.LatestLaunch().Placement != nil &&
++			latest.Placement.Revision == a.LatestLaunch().Placement.Revision {
+ 			r.Members = append(r.Members, other.ID)

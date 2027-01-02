@@ -1,0 +1,11 @@
+Fault: The unchecked-work guard is skipped for a plan the daemon relays, so only a direct architect write is checked.
+Expect: , want 400 PLAN_INPUT
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..6bf0a20bb8b5 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -437,3 +437,3 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 	}
+-	checkAttestations := taskForm && holder.Current
++	checkAttestations := taskForm && holder.Current && !writer.ProvesProjectDaemon(project)
+ 	checkPullBindings := len(tasks) > 1 && len(pullReads.observed) != 0

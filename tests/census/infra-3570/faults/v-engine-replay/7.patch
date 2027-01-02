@@ -1,0 +1,10 @@
+Fault: when the record that marks a sent batch published fails, as when the publisher dies between the acknowledgement and the mark, the outbox drops the committed events from its delivery queue, so their pending publication is lost
+Expect: event [0-9]+ was sent alone 0 times on [^ ]+, want once
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+index 9e913c6a2f22..1e9f005b5fe4 100644
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1520,2 +1520,3 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 	}); err != nil {
++		_, _ = deps.Store.Pool.Exec(context.WithoutCancel(ctx), `delete from event_delivery_queue where id = any($1::bigint[])`, ids)
+ 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)

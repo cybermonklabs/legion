@@ -1,0 +1,10 @@
+Fault: When the pod of the update round is replaced, the daemon forgets the worker's recorded session, so the new process starts a fresh session instead of resuming the same one.
+Expect: after the replacement the launch is .+, with 0 resumed processes and the retired launches \[1\]; want launch 2 with one new process and launch 1 retired
+diff --git a/packages/daemon/internal/supervise/repoint.go b/packages/daemon/internal/supervise/repoint.go
+index 5ebc6d8fad9d..23f16b38e8f6 100644
+--- a/packages/daemon/internal/supervise/repoint.go
++++ b/packages/daemon/internal/supervise/repoint.go
+@@ -32,2 +32,3 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
+ 	m.recordDisplaced(ctx, observation, endDisplaced, false)
++	m.claim.Session, m.claim.SessionFile = "", ""
+ 	m.markDisplaced()

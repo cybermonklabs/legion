@@ -1,0 +1,13 @@
+Fault: The issue read of the two-merge issue keeps only the first merge and leaves out the second.
+Expect: the read omits attempt [0-9a-f-]+, \{task:generated/merger/[^ ]*right[^ ]* kind:merge role:merger 
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..b484485b9491 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -77,5 +77,5 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans
+ 			}
+ 		}
+-		if attempt.Step != nil && w.attemptVisible(attempt, visible) {
++		if attempt.Step != nil && w.attemptVisible(attempt, visible) && !(attempt.Step.Kind == StepKindMerge && slices.ContainsFunc(steps, func(s model.StepRecord) bool { return s.Kind == StepKindMerge })) {
+ 			step := *attempt.Step
+ 			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}

@@ -1,0 +1,11 @@
+Fault: the delegated-result read takes a cancelled close of the child as its verified close, so the parent task that needs the child gets the close as input and stops waiting
+Expect: after the child.s cancelled close the parent.s task wait = \{ID:wait .* Ready:true .*DependencyInputs:\[\{Issue:[A-Z0-9]+-[0-9]+ .*\}, want it waiting with no input from [A-Z0-9]+-[0-9]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index 72f0b4f46761..f72053fcad98 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -828,3 +828,3 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
+ 		where i.key = $1 and i.closed_at is not null and i.status = 'done'
+-		  and recorded.type = 'issue.closed' and recorded.payload #>> '{close,disposition}' = 'verified'
++		  and recorded.type = 'issue.closed' and recorded.payload #>> '{close,disposition}' in ('verified', 'cancelled')
+ 		  and recorded.payload #>> '{close,request_id}' <> ''

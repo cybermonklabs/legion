@@ -1,0 +1,12 @@
+Fault: a valid dependency notice is refused and goes through invalid-notice recovery instead of a reload
+Expect: the shared example offered \[\] and asked for 1 reads of the issue list, want \{Issue:TT-1 Revision:0 Event:7001
+diff --git a/packages/daemon/internal/intake/task_issue.go b/packages/daemon/internal/intake/task_issue.go
+index 73c40472394..4c3fb867bac 100644
+--- a/packages/daemon/internal/intake/task_issue.go
++++ b/packages/daemon/internal/intake/task_issue.go
+@@ -1544,4 +1544,3 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data
+ 		}
+-		hint.Revision, hint.Reload = 0, true
+-		return hint, nil
++		return IssueHint{}, fmt.Errorf("the Dispatch dependency notification for %s is not a reload", key)
+ 	}

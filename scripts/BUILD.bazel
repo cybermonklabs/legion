@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -10,8 +11,11 @@ load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
+load(":proof-selection-test.bzl", "proof_selection_live_test", "proof_selection_test_inventory")
 
 live_proofs()
+
+proof_selection_test_inventory(name = "proof_selection_graph")
 
 # keep
 delivery_rank_tests()
@@ -290,7 +294,7 @@ tool_harness_test(
     services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
-        "cpu:4",
+        "exclusive",
         "requires-docker",
         "x86_64",
     ],
@@ -517,26 +521,45 @@ harness_test(
     ],
 )
 
+_PROOF_SELECTION_TEST_DATA = [
+    "BUILD.bazel",
+    "proof-selection-predecessor.json",
+    "proof-selection-removals.tsv",
+    "proof-selection.tsv",
+    "proof_selection_graph.py",
+    "proof_selection_report.py",
+    "proof_selection_test.py",
+    "proof_selection_live.py",
+    ":e2e_files",
+    ":proof_selection_graph",
+    "//bazel/go:wrapper.sh",
+    "//packages/daemon/internal/daemon:all_files",
+    "//packages/daemon/internal/runtime/sandbox:all_files",
+    "//packages/daemon/internal/runtime/tmux:all_files",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/internal/dispatch/pmdoc:all_files",
+    "//scripts/e2e/lib:all_files",
+]
+
 harness_test(
     name = "proof_selection_test",
     size = "small",
     timeout = "short",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts",
-        "proof_selection_test",
-    ],
-    data = [
-        "BUILD.bazel",
-        "proof-selection.tsv",
-        "proof_selection_test.py",
-        ":e2e_files",
-        "//packages/daemon/internal/daemon:all_files",
-        "//packages/daemon/internal/runtime/sandbox:all_files",
-        "//packages/daemon/internal/runtime/tmux:all_files",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc:all_files",
-        "//scripts/e2e/lib:all_files",
+    src = "proof-selection-test.sh",
+    data = _PROOF_SELECTION_TEST_DATA,
+)
+
+proof_selection_live_test(
+    name = "proof_selection_live_test",
+    data = _PROOF_SELECTION_TEST_DATA,
+)
+
+exports_files(
+    ["proof_selection_report.py"],
+    visibility = [
+        "//:__pkg__",
+        "//bazel/go:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -551,9 +574,13 @@ harness_test(
     ],
     data = [
         "e2e/evidence-compare.py",
+        "e2e/evidence-inventory.py",
         "e2e/evidence-subjects.py",
         "e2e/evidence_test.py",
-    ] + glob(["e2e/testdata/evidence/**"]),
+    ] + glob([
+        "e2e/testdata/evidence/**",
+        "e2e/testdata/evidence-inventory/**",
+    ]),
 )
 
 test_suite(
@@ -1024,6 +1051,32 @@ bun_script_test(
     tools = ["node"],
 )
 
+tree_files(
+    name = "typecheck_readers_tree",
+    srcs = ["//:tree"],
+    name_suffixes = [
+        ".bzl",
+        ".cjs",
+        ".cts",
+        ".js",
+        ".json",
+        ".jsonc",
+        ".jsx",
+        ".mjs",
+        ".mts",
+        ".ts",
+        ".tsx",
+    ],
+    names = [
+        "BUILD",
+        "BUILD.bazel",
+    ],
+    paths = [
+        ".github/typecheck-readers.json",
+        "package.json",
+    ],
+)
+
 bun_script_test(
     name = "typecheck_readers_test",
     size = "small",
@@ -1032,7 +1085,7 @@ bun_script_test(
         "scripts/typecheck-readers.ts",
         "--check",
     ],
-    data = ["//:tree"],
+    data = [":typecheck_readers_tree"],
     directory = "",
     overlay = API_GENERATED,
     tags = [
@@ -1080,6 +1133,35 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+tool_harness_test(
+    name = "merger_native_queue_replay_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "queue_replay_test",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/queue_replay_test.py",
+        "e2e/merger-role/tools.mjs",
+        "//packages/daemon/internal/prompts:roles/merger.md",
+    ],
+    deadline = 59,
+    env_inherit = [
+        "ANTHROPIC_BASE_URL",
+        "MERGER_PROBE_MODEL",
+        "MERGER_PROBE_MODEL_TOKEN_COMMAND",
+        "OPENAI_BASE_URL",
+    ],
+    tags = [
+        "local",
+        "manual",
+        "requires-network",
+    ],
+    tools = ["omp"],
 )
 
 filegroup(

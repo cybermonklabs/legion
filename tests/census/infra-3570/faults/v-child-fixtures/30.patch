@@ -1,0 +1,14 @@
+Fault: A Dispatch stop fails to record the hold on the issue that moved to Backlog
+Expect: timed out waiting for the committed Backlog stop to reach the daemon
+diff --git a/packages/daemon/internal/record/store_issue_writes.go b/packages/daemon/internal/record/store_issue_writes.go
+--- a/packages/daemon/internal/record/store_issue_writes.go
++++ b/packages/daemon/internal/record/store_issue_writes.go
+@@ -277,7 +277,7 @@
+ // loses the session's name, so that session alone cannot clear it (ResumeOwnStop).
+ func (s *Postgres) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
+ 	rows, err := tx.Query(ctx, `update issues set stopped_by = $2, stop_actor = $3, stop_seq = 0
+-		where key = any($1::text[]) and stopped_by = '' returning key`, keys, by, actor)
++		where key = any($1::text[]) and key <> $2 and stopped_by = '' returning key`, keys, by, actor)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("mark %d issues stopped by %s (%q): %w", len(keys), by, actor, err)
+ 	}

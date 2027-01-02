@@ -1,0 +1,17 @@
+Fault: the cannot-run checks of a plan reference are bypassed: a missing task, planning prose or a task of an inaccessible issue is accepted as a need
+Expect: wanted plan refusal naming "dispatch://[^"]+", got 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..bf8369ed61a7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -143,3 +143,3 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
+ 	notFound := core.Errorf(apicode.PlanInput, "task %s names %q, which is missing, inaccessible or not an executable task of the selected plan", task.ID, reference)
+-	ok, err := visible(ref.IssueKey)
++	ok, err := visible(sourceIssue)
+ 	if err != nil {
+@@ -226,3 +226,4 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
+ 	}
+-	return workflowstore.TaskNeed{}, notFound
++	need.TaskKey = ref.Block
++	return accept(need)
+ }

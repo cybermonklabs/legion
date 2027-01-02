@@ -1,0 +1,14 @@
+Fault: the sweep restores the idle shutdown and ends a worker whose turn has been silent for a day.
+Expect: after the sweeps the worker is queued at generation 1 .*, want it working at generation 1
+diff --git a/packages/daemon/internal/daemon/daemon_reconciliation.go b/packages/daemon/internal/daemon/daemon_reconciliation.go
+index 031835e9bfba..de593e469fd2 100644
+--- a/packages/daemon/internal/daemon/daemon_reconciliation.go
++++ b/packages/daemon/internal/daemon/daemon_reconciliation.go
+@@ -189,2 +189,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
+ 	}
++	for _, c := range claims {
++		if m, ok := s.supervisor.Machine(c.Token); ok && c.State == supervise.StateWorking && time.Since(c.LastTurnStart) > 24*time.Hour {
++			_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "the worker was idle", CutsTurn: true})
++		}
++	}
+ 	s.plan.release.sweep(func() {

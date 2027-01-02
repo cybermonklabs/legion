@@ -1,0 +1,13 @@
+Fault: the daemon takes the sequence the notice claims instead of the sequence Dispatch stores for the event, so a false future sequence in a notice moves the issue ahead and blocks its real later events
+Expect: the handler applied \[\{Key:ACME-1 [^]]*Seq:2 RankRevision.*\], want once \{Key:ACME-1 .*Seq:102 RankRevision
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+index 53d68a5b0af..e557e52f940 100644
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1515,2 +1515,6 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
+ 	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, eventID
++	if issue, ok := decoded.Fact.(DispatchIssue); ok {
++		issue.Seq = decoded.ClaimedSeq
++		decoded.Fact = issue
++	}
+ 	for _, field := range decoded.Unread {

@@ -1,0 +1,11 @@
+Fault: the converter omits a counted terminal failed report from migration history (hasEarlierWorkReport keeps only passed reports)
+Expect: counted terminal failed report [0-9a-f-]+ was dropped from migration history
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..386d6763c343 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -612,3 +612,3 @@ func hasEarlierWorkReport(run store.LegacyTaskRun) bool {
+ 	if !run.CountedWorkStep() || run.State != "closed" && run.State != "ended" ||
+-		run.Record.Result != "passed" && run.Record.Result != "failed" ||
++		run.Record.Result != "passed" ||
+ 		run.Record.Session == "" || run.PRRepo == "" || run.PRNumber <= 0 {

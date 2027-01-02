@@ -1,0 +1,17 @@
+Fault: background work a running report names no longer holds the round, so a live background writer loses its pod
+Expect: the walk reads wait [0-9]+, want [0-9]+
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..cf1238b23091 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -2219,9 +2219,3 @@ func (h backgroundHold) refusal() string {
+ func (h *backgroundHold) weigh(c supervise.Claim) {
+-	if c.RunsNothing() || c.ActivityAt.IsZero() || !c.ActivityBackground {
+-		return
+-	}
+-	if h.running == nil {
+-		h.running = map[string][]string{}
+-	}
+-	h.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
++	_ = c
+ }

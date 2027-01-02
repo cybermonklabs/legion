@@ -1,0 +1,11 @@
+Fault: The returned task brief omits one of the failure round findings instead of naming each finding once.
+Expect: the returned brief carries .* 0 times, want once
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+index d142343409b0..f14c8accdd11 100644
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -294,3 +294,3 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
+ 	text.WriteString("\n\n### Failure round findings")
+-	for _, id := range attempt.Findings {
++	for _, id := range attempt.Findings[:len(attempt.Findings)-1] {
+ 		if seen[id] {

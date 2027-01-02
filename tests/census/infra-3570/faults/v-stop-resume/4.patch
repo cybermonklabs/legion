@@ -1,0 +1,12 @@
+Fault: after the Backlog move the launcher does not end the launch of the quiet agent: an end that reaches an agent idle between turns changes nothing
+Expect: after the Backlog move is (idle|ready) with process .* want its launch ended and its session .* kept
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..47cc94fecca7 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -98,2 +98,5 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 	}
++	if m.claim.State == StateIdle || m.claim.State == StateReady {
++		return nil
++	}
+ 	if m.stoppedAStart() {

@@ -1,0 +1,15 @@
+Fault: duplicate the final notice (issue.closed) when a close request is replayed with the same request_id
+Expect: the repeated close moved the event log from [0-9a-f-]+ to [0-9a-f-]+
+diff --git a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go b/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
+index 2a7568b74596..0c370f37002f 100644
+--- a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
++++ b/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
+@@ -40,2 +40,8 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
+ 	}
++	if request.Record != nil && request.Record.Outcome == closeOutcomeClosed {
++		if tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := s.LockIssue(ctx, tx, key); return err }); err == nil {
++			_, _ = s.AppendEvent(ctx, tx, model.IssueClosed.New(IssueOwner(key).Event(writer.Actor), writer.Actor, model.IssueEventPayload{Close: request.Mark(writer.Actor)}))
++			_ = tx.Commit(ctx)
++		}
++	}
+ 	return request

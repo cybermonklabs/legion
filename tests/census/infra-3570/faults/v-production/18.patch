@@ -1,0 +1,62 @@
+Fault: Dispatch reads the retired production_check_role of a plan write and, from that setting alone, generates a production tester slot for each task that merges on its own, so the delivery holds an obligation that its plan and Verification never gave.
+Expect: the protected delivery left [1-9][0-9]* automatic tester slots
+diff --git a/packages/envoy/dispatchwire/report/run_writes.go b/packages/envoy/dispatchwire/report/run_writes.go
+index f81b68de5146..c25d6f67d616 100644
+--- a/packages/envoy/dispatchwire/report/run_writes.go
++++ b/packages/envoy/dispatchwire/report/run_writes.go
+@@ -97,6 +97,8 @@ type PlanWrite struct {
+ 	Transfers         []PlanTaskTransfer     `json:"transfers,omitempty"`
+ 	PlanAttempt       string                 `json:"plan_attempt,omitempty"`
+ 	ArchitectSession  string                 `json:"architect_session,omitempty"`
++
++	ProductionCheckRole string `json:"production_check_role,omitempty"`
+ }
+ 
+ // PlanTaskInput is a task of a plan that a write selects. A nil Needs or Attesters means that the
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 20f47b7e5dc1..102691d75cdb 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -464,6 +464,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
+ 		PassesOverOwner: passesOver,
+ 	}, actor, time.Now())
++	written.ProductionCheckRole = input.ProductionCheckRole
+ 	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
+ 	if err == nil && len(reasons) != 0 && len(set) != 0 {
+ 		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+@@ -652,6 +653,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
+ 	if err != nil || selected == nil || selected.ID != write.written.ID {
+ 		return nil, nil, err
+ 	}
++	selected.ProductionCheckRole = write.written.ProductionCheckRole
+ 	if !write.taskForm {
+ 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..ed8db046a47a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -73,6 +73,10 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 			duty.role = role
+ 			generated = append(generated, duty)
+ 		}
++		if w.Plan.ProductionCheckRole != "" {
++			duty.role = generatedProduction
++			generated = append(generated, duty)
++		}
+ 	}
+ 	return generated
+ }
+diff --git a/packages/envoy/internal/dispatch/workflowstore/workflowstore.go b/packages/envoy/internal/dispatch/workflowstore/workflowstore.go
+index 8a88c2ce9e92..ad57ad1ea825 100755
+--- a/packages/envoy/internal/dispatch/workflowstore/workflowstore.go
++++ b/packages/envoy/internal/dispatch/workflowstore/workflowstore.go
+@@ -328,6 +328,7 @@ type Plan struct {
+ 	Document                   *PlanDocument
+ 	TextEditBaseVersion        *int
+ 	Tasks                      []PlanTask
++	ProductionCheckRole        string
+ }
+ 
+ // PlanDocument is the document an owner gave as an issue's plan: its artifact id and the version

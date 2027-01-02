@@ -1,0 +1,11 @@
+Fault: one agent key runs two tasks at once: each task of the key gets its own worker, so the review starts a second session while the test of the same key is in its turn
+Expect: while the test's turn runs before its report, the review reserved launch \{TaskLaunch:\{Issue:[^ ]+ Task:review
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..8fe680fe05e 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -868,3 +868,3 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	} else if !outsideTask {
+-		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
++		name, err := w.slotForTaskAgent(ctx, snapshot, agent+"/"+slot.Key)
+ 		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {

@@ -1,0 +1,16 @@
+Fault: the archive inventory accepts any subset of the pinned set, so an asset directory with one architecture removed passes verification.
+Expect: AssertionError: CompletedProcess\(args=\[.*dispatch-ci-input-inventory\.py.*'verify'.*\], returncode=0
+diff --git a/.github/scripts/dispatch-ci-input-inventory.py b/.github/scripts/dispatch-ci-input-inventory.py
+index 3e98f80c95fc..d1d7ff25a1c0 100755
+--- a/.github/scripts/dispatch-ci-input-inventory.py
++++ b/.github/scripts/dispatch-ci-input-inventory.py
+@@ -46,7 +46,7 @@ def main(args):
+                     for name, commit, variant in releases() for platform in PLATFORMS}
+         found = {path.name: path for path in assets.iterdir()}
+-        if found.keys() != expected:
++        if not found.keys() <= expected:
+             sys.exit('Archive inventory does not match the pinned Dispatch releases on both platforms')
+-        for name in sorted(expected):
++        for name in sorted(found):
+             path = found[name]
+             if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < 2**31:

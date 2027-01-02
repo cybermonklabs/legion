@@ -1,0 +1,15 @@
+Fault: an issue event that moves a handed-over tree root to in_progress (the parent status repair) starts its architect from that status alone, with no slot or reservation, even at a full cap
+Expect: the repaired LEGION-921 has [1-9][0-9]* session starts, want none: the repair grants no turn
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..3c6a61ef1d29 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1542,3 +1542,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
+ 	}
+-	return a.recordObservation(ctx, tx, stored, o)
++	if err := a.recordObservation(ctx, tx, stored, o); err != nil ||
++		!(observation.StatusChanged && observation.Status == "in_progress" && handed && claim.IsTreeRoot(stored.Key, stored.Tree)) {
++		return err
++	}
++	return a.engine.StartArchitect(ctx, tx, stored)
+ }

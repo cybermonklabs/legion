@@ -1,0 +1,11 @@
+Fault: The launcher keeps a report it can no longer send (its login is gone) among the unsent reports once it is 30 minutes old, so the state names it late and the daemon warns.
+Expect: at 30m0s the launcher counts \{unsent:1 .*late:r1 \}.*want 0 unsent, 0 unanswered and \[\] late
+diff --git a/packages/daemon/internal/launcher/agentdispatch.go b/packages/daemon/internal/launcher/agentdispatch.go
+index 87bb8a7f76f..c0d9fb4d5e1 100644
+--- a/packages/daemon/internal/launcher/agentdispatch.go
++++ b/packages/daemon/internal/launcher/agentdispatch.go
+@@ -191,3 +191,3 @@ func (m *manager) unsentReports() (reports []launcherwire.SavedReport, err error
+ 		failure, tried := m.reportTries[report.Key]
+-		if !tried || failure != nil && (m.reporting != nil || !errors.Is(failure, agentrun.ErrNoLogin)) {
++		if !tried || failure != nil && (m.reporting != nil || !errors.Is(failure, agentrun.ErrNoLogin) || time.Since(report.SavedAt) >= reportLateAfter) {
+ 			reports = append(reports, report)

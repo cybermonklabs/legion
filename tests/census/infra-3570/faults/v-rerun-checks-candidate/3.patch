@@ -1,5 +1,5 @@
 Fault: The architect's own text no longer says the originally assigned independent architect decides the check at a base merge.
-Expect: the architect of a root.s text lacks "says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge\. Otherwise get the role that it names to record the missing result\."
+Expect: the architect of a (root|child).s text lacks "says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge\.
 diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
 index 928229ac416..c8c586b9e13 100644
 --- a/packages/daemon/internal/prompts/roles/architect.md

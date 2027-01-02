@@ -1,0 +1,12 @@
+Fault: The provider no longer checks the broker URL's authority (host and HTTP authority) for broker-backed GitHub reads, so the candidate accepts invalid broker inputs
+Expect: Error:\s+An error is expected but got nil\.
+diff --git a/packages/envoy/infra/gcp/dispatch_broker.go b/packages/envoy/infra/gcp/dispatch_broker.go
+index 395b2b995f8c..da5dd96fa0eb 100644
+--- a/packages/envoy/infra/gcp/dispatch_broker.go
++++ b/packages/envoy/infra/gcp/dispatch_broker.go
+@@ -126,5 +126,2 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
+ 	}
+-	if !validDispatchGitHubReadBrokerHost(parsed) {
+-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
+-	}
+ 	if !cipherclient.TrustedBrokerURL(raw) {

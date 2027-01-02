@@ -1,0 +1,13 @@
+Fault: Credit a passing namesake from another package as evidence for the mapped test.
+Expect: row 0 = .*verdict:PASS.*want UNKNOWN / wrong-package
+diff --git a/tools/inventory/receipts/main.go b/tools/inventory/receipts/main.go
+index 5e7c2dfc2c0..42733957674 100644
+--- a/tools/inventory/receipts/main.go
++++ b/tools/inventory/receipts/main.go
+@@ -759,2 +759,6 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
+ 			for _, r := range runs {
++				if r.passedTree(pkg, target.name) {
++					result.Verdict, result.CurrentStatus, result.CurrentFiles = "PASS", "passed", []string{r.file}
++					return
++				}
+ 				if r.tests[target.name] != nil {

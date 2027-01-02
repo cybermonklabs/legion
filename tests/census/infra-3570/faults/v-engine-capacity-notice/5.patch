@@ -1,0 +1,20 @@
+Fault: a close request without a reason is recorded as a cancellation (and planned as a stop), so the status changes to done although no reason was given.
+Expect: want 409 CLOSE_CHECK_PENDING, outcome refused, with a reason
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..f70229580ea2 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -92,3 +92,3 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
+ 		}
+-		c.Cancelled = c.Reason != "" && len(blockers) != 0 && blockers[0].code != apicode.CloseChildOpen
++		c.Cancelled = len(blockers) != 0 && blockers[0].code != apicode.CloseChildOpen
+ 		if c.Cancelled || len(blockers) == 0 {
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+index 19c2ed0e07fa..a742b8b42e2c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_decide.go
+@@ -42,3 +42,3 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
+ 	// stop the plan misses.
+-	mayCancel := read.Closes && (read.Fold != nil || call.Close != nil && call.Close.Reason != "")
++	mayCancel := read.Closes && (read.Fold != nil || call.Close != nil)
+ 	// A status write locks the tree of its issue when it can open or close it: a close, or a move

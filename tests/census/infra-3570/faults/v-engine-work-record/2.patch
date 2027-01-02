@@ -1,0 +1,17 @@
+Fault: The workflow reads a historical tester report as a current passing decision.
+Expect: history changed task .+ or failure rounds: before
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..5535df3b0d8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -602,3 +602,4 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		       coalesce(h.id::text, ''),
+-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
++		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0),
++		       case when r.state = 'historical' then 'pass' else coalesce(r.task_decision, '') end,
+ 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
+@@ -607,3 +608,3 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		left join handoffs h on h.id = r.handoff_id
+-		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
++		where r.issue_key = $1 and r.state in ('accepted', 'applied', 'historical') order by r.seq`, func(row pgx.Rows) error {
+ 		r := report.Receipt{Issue: issue}
