@@ -537,6 +537,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	}
 	row, err := attempts.Outcome{
 		State: in.attemptState, Error: in.failure, EnvelopeID: in.envelopeID, Duplicate: in.duplicate, Session: in.answered,
+		DeferredBy: in.deferredBy, ForwardedTo: in.keptSession, EndedEnvelopeID: in.keptExpiryEnvelopeID,
 	}.Store(ctx, tx, attempts.KeyOf(c.Intent))
 	return c.settled(row, true), err
 }

@@ -39,9 +39,9 @@ func KeptDeliveryFailureBy(deferredBy, role string, keptFor time.Duration, forwa
 // expiry notice names (bus.ParseKeepFor of bus.KeptCopyExpiry.KeepFor), or the listener's default
 // window for a notice that names none. Zero is a keep time Dispatch does not know: a notice names
 // one no read takes, or an end was recorded before Dispatch recorded keep times
-// (store.ReadKeptDeliveryExpiry). The error then names no keep time. The error of a forward not
+// (attempts.ReadKeptCopy). The error then names no keep time. The error of a forward not
 // confirmed, and of each other cause, names none either. A cause this does not know, such as
-// store.KeptDeliveryUnknown, reads as the end of the copy's keep time, as rolesend.TellKeptEnd
+// attempts.KeptCopyUnknown, reads as the end of the copy's keep time, as rolesend.TellKeptEnd
 // reads it.
 func KeptDeliveryFailure(role string, keptFor time.Duration, forwardUnconfirmed bool, cause, mode string) string {
 	return keptDeliveryFailure("The listener", role, keptFor, forwardUnconfirmed, cause, mode)

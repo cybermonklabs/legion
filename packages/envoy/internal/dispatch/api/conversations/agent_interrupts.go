@@ -566,16 +566,8 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	if len(changes) > 0 {
-		updated, err := tx.Exec(ctx, `
-			update comment_deliveries d set withdrawn_at = now()
-			from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
-			where d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt and d.withdrawn_at is null
-		`, changeIDs, targets, attempts)
-		if err != nil {
+		if err := attempts.Withdraw(ctx, tx, stopped); err != nil {
 			return nil, 0, nil, fmt.Errorf("record comment withdrawals: %w", err)
-		}
-		if updated.RowsAffected() != int64(len(changes)) {
-			return nil, 0, nil, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			for i, event := range changes {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -81,7 +82,7 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					rig.stopDuringASend(t, post)
 
 					keeps.database = rig.database
-					keeps.during = func() { keeps.endKept(t, post, store.KeptDeliveryEnd{}) }
+					keeps.during = func() { keeps.endKept(t, post, attempts.CopyEnd{}) }
 					requireRelayed(t, rig.atListener(t, keeps.listener), post.ID)
 					comments := apitest.UndeliveredComments(t, rig.database)
 					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the comment") || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {

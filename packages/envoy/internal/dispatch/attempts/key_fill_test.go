@@ -41,6 +41,8 @@ func (r rig) oldRows() (rows string) {
 			select xmin::text as written, to_jsonb(i)::text as held from delivery_intents i
 			union all
 			select xmin::text, to_jsonb(k)::text from kept_delivery_expiries k
+			union all
+			select xmin::text, to_jsonb(f)::text from kept_delivery_forwards f
 		) old`).Scan(&rows); err != nil {
 		r.Fatal(err)
 	}
@@ -73,15 +75,12 @@ func TestTheKeysOfAnAttemptWriteNoOldTable(t *testing.T) {
 	post := r.post("SENDS-1")
 	attempt := r.queued(post, reviewer)
 	r.exec(`update comment_deliveries set state = 'queued', envelope_id = 'envelope-1' where comment_id = $1`, post)
-	ends := func(forwarded bool) {
-		r.in(func(ctx context.Context, tx pgx.Tx) error {
-			return attempts.KeptCopyEnded(ctx, tx, attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-1"}, forwarded)
-		})
-	}
-	ends(false)
+	kept := attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-1"}
+	r.keptEnds(kept, attempts.CopyEnd{})
+	r.keptReaches(kept, "s-1")
 
 	old, written := r.oldRows(), r.row(attempt)
-	if rows := strings.Count(old, "\n") + 1; rows != 2 {
+	if rows := strings.Count(old, "\n") + 1; rows != 3 {
 		t.Fatalf("the old tables hold %d rows, want one in each:\n%s", rows, old)
 	}
 	r.refillsTheKeys()
@@ -95,13 +94,13 @@ func TestTheKeysOfAnAttemptWriteNoOldTable(t *testing.T) {
 		write func()
 	}{
 		{"a try", func() { r.exec(`update comment_deliveries set send_tries = send_tries + 1`) }},
-		{"the end of a kept copy", func() { ends(true) }},
+		{"the end of a kept copy", func() { r.keptEnds(kept, attempts.CopyEnd{ForwardUnconfirmed: true}) }},
 	} {
 		before := strings.Split(r.oldRows(), "\n")
 		control.write()
 		after := strings.Split(r.oldRows(), "\n")
-		if same := slices.DeleteFunc(after, func(row string) bool { return !slices.Contains(before, row) }); len(same) != 1 {
-			t.Errorf("control: after %s %d of the two old rows are as before, want one:\n%s", control.name, len(same), strings.Join(before, "\n"))
+		if same := slices.DeleteFunc(after, func(row string) bool { return !slices.Contains(before, row) }); len(same) != 2 {
+			t.Errorf("control: after %s %d of the three old rows are as before, want two:\n%s", control.name, len(same), strings.Join(before, "\n"))
 		}
 	}
 }

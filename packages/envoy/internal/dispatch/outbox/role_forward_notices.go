@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -104,47 +105,44 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 }
 
 func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyForwarded) ([]model.Event, bool, error) {
-	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
+	forwarded := attempts.KeptCopy{PostID: post.ID, Role: notice.Role, EnvelopeID: notice.EventID}
+	delivery, held, err := keptDeliveryOf(ctx, tx, post, forwarded)
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+	if err := deps.Broker.LockOwners(ctx, tx, delivery.owner); err != nil {
 		return nil, false, err
 	}
-	if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
-		return nil, false, err
+	record, err := attempts.RecordKeptForward(ctx, tx, forwarded, notice.Session)
+	if err != nil {
+		return nil, false, fmt.Errorf("record the forward of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
-	settled, err := attempts.deliver(ctx, tx, notice.EventID, notice.Session)
+	if record.Session == "" {
+		return nil, false, nil
+	}
+	settled, err := attempts.DeliverKeptCopy(ctx, tx, forwarded, record.Session)
 	if err != nil {
 		return nil, false, err
 	}
 	var receipts []model.Event
 	if len(settled) > 0 {
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			for _, one := range settled {
-				if err := deps.Broker.QueueAppend(b, one.receipt, func(written model.Event) { receipts = append(receipts, written) }); err != nil {
+			for _, attempt := range settled {
+				if err := deps.Broker.QueueAppend(b, delivery.receipt(attempt), func(written model.Event) { receipts = append(receipts, written) }); err != nil {
 					return err
 				}
-				if err := graphstore.QueueReached(b, model.DeliveryStateSent, notice.Session, graphWriter, one.createdAt, graphstore.LatestEvent); err != nil {
+				if err := graphstore.QueueReached(b, model.DeliveryStateSent, record.Session, graphWriter, attempt.CreatedAt, graphstore.LatestEvent); err != nil {
 					return err
 				}
 			}
 			return nil
 		}); err != nil {
 			return nil, false, fmt.Errorf("append the %s receipts of %s %s's attempts and record the session %s they reached: %w",
-				settled[0].receipt.Type, post.Kind, post.ID, notice.Session, err)
+				model.CommentDeliveryEvent.Type(), post.Kind, post.ID, record.Session, err)
 		}
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role reached the role's session; its unanswered attempts are settled delivered",
-		"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", notice.Session, "envelope_id", notice.EventID,
+		"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", record.Session, "envelope_id", notice.EventID,
 		"copy_sequence", notice.Sequence, "settled", len(receipts))
 	return receipts, true, nil
-}
-
-func recordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyForwarded) error {
-	forwarded := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryForward(ctx, tx, forwarded, notice.Session); err != nil {
-		return fmt.Errorf("record the forward of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
-	}
-	return nil
 }

@@ -37,7 +37,7 @@ import (
 // Columns is the select list of an attempt, in the order in which Scan reads it.
 const Columns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
-	`connected_only is not null, command_outcome, queues_unknown_session`
+	`connected_only is not null, command_outcome, queues_unknown_session, deferred_by`
 
 // ColumnsOf is Columns over the attempt that a statement names row, for a statement whose other tables share a column
 // name with it.
@@ -46,7 +46,7 @@ func ColumnsOf(row string) string {
 		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
 		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
 		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
-		row + `.command_outcome, ` + row + `.queues_unknown_session`
+		row + `.command_outcome, ` + row + `.queues_unknown_session, ` + row + `.deferred_by`
 }
 
 // Scan reads an attempt that a statement selected by Columns, and after it the columns that extra points at.
@@ -57,7 +57,7 @@ func Scan(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
 		&attempt.ReplyID, &attempt.CreatedAt, &attempt.RequestedBy, &attempt.AcceptedAt, &attempt.AcceptedAs,
 		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome,
-		&attempt.QueuesUnknownSession,
+		&attempt.QueuesUnknownSession, &attempt.DeferredBy,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err

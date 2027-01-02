@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	writesAnAttempt = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:public\.)?(?:comment_deliveries|delivery_intents|kept_delivery_expiries)\b`)
-	namesAnOldTable = regexp.MustCompile(`\b(?:delivery_intents|kept_delivery_expiries)`)
+	writesAnAttempt = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:public\.)?(?:comment_deliveries|delivery_intents|kept_delivery_expiries|kept_delivery_forwards)\b`)
+	namesAnOldTable = regexp.MustCompile(`\b(?:delivery_intents|kept_delivery_expiries|kept_delivery_forwards)`)
 	// buildsItsTable matches a write that takes the name of its table from a variable, where writesAnAttempt finds no name.
 	buildsItsTable = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:(?:public\.)?[\x60"]\s*\+\s*[a-z]|public\.%)`)
 
@@ -56,7 +56,9 @@ var (
 		"internal/dispatch/store/row_security_classes.go",
 		"internal/dispatch/store/row_security_content.go",
 		"internal/dispatch/store/row_security_insert_pass.go",
+		"internal/dispatch/store/row_security_kept_forwards.go",
 		"internal/dispatch/store/row_security_one_plan.go",
+		"internal/dispatch/store/row_security_registry.go",
 		"internal/dispatch/store/row_security_stamp.go",
 		"internal/dispatch/store/sqlfunctions_generated.go",
 	}
@@ -81,7 +83,7 @@ func TestEachWriteOfABuiltTableNameIsKnown(t *testing.T) {
 
 func TestNoProgramNamesTheOldTables(t *testing.T) {
 	t.Parallel()
-	matchesExactly(t, "names delivery_intents or kept_delivery_expiries", namersOfTheOldTables,
+	matchesExactly(t, "names delivery_intents, kept_delivery_expiries or kept_delivery_forwards", namersOfTheOldTables,
 		func(_ string, text []byte) bool { return namesAnOldTable.Match(text) })
 }
 

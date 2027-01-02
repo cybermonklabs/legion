@@ -111,7 +111,7 @@ func (rig *postRig) Exec(t *testing.T, statement string, args ...any) {
 
 // endKept records that the copy the listener kept of post ended with nobody taking it, as the outbox
 // does when it reads the listener's notice before the relay has recorded the send.
-func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, ended store.KeptDeliveryEnd) {
+func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, ended attempts.CopyEnd) {
 	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -218,7 +218,7 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 					if row.change != nil && when == "during the send" {
 						row.change(t, rig, post, document)
 					}
-					rig.endKept(t, post, store.KeptDeliveryEnd{})
+					rig.endKept(t, post, attempts.CopyEnd{})
 				}
 				requireRelayed(t, rig.server, post.ID)
 				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != row.comments {
@@ -260,7 +260,7 @@ func TestNoCommentTellsOfADirectPostToARole(t *testing.T) {
 
 func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	t.Parallel()
-	keptUntilItsEnd := func(ended store.KeptDeliveryEnd) func(*testing.T, *postRig, listenerwire.DispatchPost) {
+	keptUntilItsEnd := func(ended attempts.CopyEnd) func(*testing.T, *postRig, listenerwire.DispatchPost) {
 		return func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			rig.during = func() { rig.endKept(t, post, ended) }
 		}
@@ -303,16 +303,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
 		want    string
 	}{
-		{"kept, and nobody took it", keptUntilItsEnd(store.KeptDeliveryEnd{}),
+		{"kept, and nobody took it", keptUntilItsEnd(attempts.CopyEnd{}),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no session took it in time (`expired`). " + sendAgain},
-		{"kept, and forwarded without an answer", keptUntilItsEnd(store.KeptDeliveryEnd{ForwardUnconfirmed: true}),
+		{"kept, and forwarded without an answer", keptUntilItsEnd(attempts.CopyEnd{ForwardUnconfirmed: true}),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
-		{"kept, and its holder does not take its mode", keptUntilItsEnd(store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "steer"}),
+		{"kept, and its holder does not take its mode", keptUntilItsEnd(attempts.CopyEnd{Cause: "delivery_mode", Mode: "steer"}),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"the session that holds this role does not take this kind of message (`delivery_mode`). " + sendAgain},
-		{"kept, and its id held for another message", keptUntilItsEnd(store.KeptDeliveryEnd{Cause: "key_conflict"}),
+		{"kept, and its id held for another message", keptUntilItsEnd(attempts.CopyEnd{Cause: "key_conflict"}),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy already holds another message under its id (`key_conflict`). " + sendAgain},
 		{"never tried", pastTheLimit(0, ""),
@@ -424,7 +424,7 @@ func TestAPostsEndAndItsCommentCommitTogether(t *testing.T) {
 				create trigger refuse_the_comment before insert on comments for each row
 				when (new.author ->> 'kind' = 'system') execute function refuse_the_comment();
 			`)
-			rig.endKept(t, post, store.KeptDeliveryEnd{})
+			rig.endKept(t, post, attempts.CopyEnd{})
 			if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "no comment today") {
 				t.Fatalf("the relay whose comment cannot be written answered %v, want the comment's failure", err)
 			}
