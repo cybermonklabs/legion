@@ -25,6 +25,7 @@ var bootOutcomeLines = map[string]string{
 	"agent-secrets: the pod's session registration is queued":                                            "queued",
 	"agent-secrets: the pod's session registration was not written; writing it again":                    "retry",
 	"agent-secrets: the pod's session registration cannot be written for this pod; not writing it again": "refused",
+	"agent-secrets: the broker refused the pod's session registration; asking again":                     "refused",
 	"agent-secrets: the pod's session registration write was cancelled":                                  "cancelled",
 	"agent-secrets: the pod's session registration was cancelled":                                        "registration-cancelled",
 }
