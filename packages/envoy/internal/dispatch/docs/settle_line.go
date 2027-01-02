@@ -3,6 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -13,6 +14,12 @@ import (
 const (
 	settleIssueWait   = 5 * time.Second
 	settlementsAtOnce = 4
+	settlePlaceTry    = time.Second
+)
+
+var (
+	errNoFreePlace           = errors.New("each of the places of settlements is taken")
+	errStoppedBeforeItsPlace = errors.New("the process stops before the settlement got its place")
 )
 
 type settleLines struct {
@@ -58,35 +65,60 @@ func (l *settleLines) take(ctx context.Context, owner string) (leave func(), err
 	return func() { <-line.turn; quit() }, nil
 }
 
-func (l *settleLines) takePlace(ctx context.Context) (leave func(), err error) {
-	if err := takeTurn(ctx, l.places); err != nil {
-		return nil, fmt.Errorf("wait for one of the %d places of settlements: %w", cap(l.places), err)
-	}
-	return func() { <-l.places }, nil
+type settlementPlace struct {
+	service *Service
+	taken   bool
 }
 
-func (s *Service) takePlaceWithin(ctx context.Context, wait *settlementWait) (leave func(), err error) {
-	if wait.left <= 0 {
-		return nil, store.ErrStepWaited
+func (p *settlementPlace) takeFree() bool {
+	if !p.taken {
+		select {
+		case p.service.settleLines.places <- struct{}{}:
+			p.taken = true
+		default:
+		}
 	}
-	began := s.clock.Now()
-	waiting, cancel := s.clock.WithTimeout(ctx, wait.left)
-	defer cancel()
-	leave, err = s.settleLines.takePlace(waiting)
-	wait.left -= s.clock.Now().Sub(began)
-	if err != nil && ctx.Err() == nil {
-		err = fmt.Errorf("%w: %w", store.ErrStepWaited, err)
-	}
-	return leave, err
+	return p.taken
 }
+
+func (p *settlementPlace) give() {
+	if p.taken {
+		p.taken = false
+		<-p.service.settleLines.places
+	}
+}
+
+func (p *settlementPlace) await(ctx context.Context, wait *settlementWait) error {
+	if p.taken {
+		return nil
+	}
+	waiting, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if !settlesAtStop(ctx) {
+		defer context.AfterFunc(p.service.serving, func() { cancel(errStoppedBeforeItsPlace) })()
+	}
+	if wait != nil {
+		if wait.left <= 0 {
+			return store.ErrStepWaited
+		}
+		defer p.service.countWait(wait)()
+		var stop context.CancelFunc
+		waiting, stop = p.service.clock.WithTimeoutCause(waiting, wait.left, store.ErrStepWaited)
+		defer stop()
+	}
+	if err := takeTurn(waiting, p.service.settleLines.places); err != nil {
+		return fmt.Errorf("wait for one of the %d places of settlements: %w", settlementsAtOnce, context.Cause(waiting))
+	}
+	p.taken = true
+	return nil
+}
+
+type settlesAtStopKey struct{}
+
+func settlesAtStop(ctx context.Context) bool { return ctx.Value(settlesAtStopKey{}) != nil }
 
 func (s *Service) settleAtStop(ctx context.Context, room string, generation uint64, mayLoad bool) {
-	leave, err := s.settleLines.takePlace(ctx)
-	if err != nil {
-		s.followUpSettlement(room, settleOutcome{next: settleOutOfBudget, err: err})
-		return
-	}
-	defer leave()
+	ctx = context.WithValue(ctx, settlesAtStopKey{}, true)
 	s.followUpSettlement(room, s.settleRoomWithin(ctx, room, generation, mayLoad))
 }
 
@@ -120,16 +152,7 @@ func (s *Service) takeSettleLine(room string) (leave func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	leaveLine, err := s.settleLines.take(s.serving, cmp.Or(issue, room))
-	if err != nil {
-		return nil, err
-	}
-	leavePlace, err := s.settleLines.takePlace(s.serving)
-	if err != nil {
-		leaveLine()
-		return nil, err
-	}
-	return func() { leavePlace(); leaveLine() }, nil
+	return s.settleLines.take(s.serving, cmp.Or(issue, room))
 }
 
 func (s *Service) issueToSettle(room string) (issue string, err error) {

@@ -587,24 +587,19 @@ func (s *Service) appendingRooms(rooms []string) []string {
 }
 
 func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settlementWait) error {
-	began := s.clock.Now()
+	waited := s.countWait(wait)
 	waitCtx, cancel := s.clock.WithTimeout(ctx, wait.left)
 	err := s.waitForDurableAppends(waitCtx, room)
 	cancel()
-	wait.left -= s.clock.Now().Sub(began)
+	waited()
 	if err != nil {
+		s.scheduleSettle(room)
 		return fmt.Errorf("wait for the room's appends to become durable: %w", err)
 	}
 	owes, err := settlementPending(ctx, s.store.Pool, room)
 	if err != nil || !owes {
 		return err
 	}
-	leave, err := s.takePlaceWithin(ctx, wait)
-	if err != nil {
-		s.scheduleSettle(room)
-		return err
-	}
-	defer leave()
 	state := s.lockState(room)
 	if !s.takeSettleTimer(state.settle) && !s.admit(&s.settles) {
 		s.unlockState(room, state)
@@ -614,7 +609,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settleme
 	state.settling++
 	s.unlockState(room, state)
 	outcome := s.settleRoomWithin(withSettlementWait(ctx, wait), room, generation, false)
-	if outcome.next == settleStopped || errors.Is(outcome.err, store.ErrStepWaited) {
+	if outcome.next == settleStopped || outcome.next == settleLater {
 		s.scheduleSettle(room)
 	}
 	state.mu.Lock()

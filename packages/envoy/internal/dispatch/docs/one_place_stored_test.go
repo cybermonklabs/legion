@@ -573,7 +573,7 @@ func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID str
 		settleNow(service, artifactID)
 		settled <- nil
 	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	waitForCopyLockWait(t, service.store, settled)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release DOC's copy lock: %v", err)
 	}

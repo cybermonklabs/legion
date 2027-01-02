@@ -267,7 +267,8 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 		}
 		return nil
 	}
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", advisorystore.ProjectCopiesNamespace), Arg: owner.Project})
+	lock := store.AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", advisorystore.ProjectCopiesNamespace), Arg: owner.Project}
+	return store.LockRegistered(ctx, tx, lock, advisorystore.LockProjectCopies(owner.Project), advisorystore.Exclusive)
 }
 
 func ownerDocuments(owner artifactOwner) (string, string) {

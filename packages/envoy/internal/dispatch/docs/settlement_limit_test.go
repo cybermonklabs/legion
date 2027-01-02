@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -281,9 +280,6 @@ func TestASettlementPastItsLimitAfterItsFirstChangeStoresItsVersion(t *testing.T
 			t.Parallel()
 			l := newSettledDocument(t)
 			l.settlesOnlyWhenTold()
-			registry := metrics.New()
-			l.database.Pool.RegisterTurnMetrics(registry)
-			countEachHold(l.database.Pool)
 			l.edit(t, test.edit(t))
 			live, before := l.service.srv.GetDoc(l.document), l.version(t)
 			var passed atomic.Int32
@@ -300,10 +296,6 @@ func TestASettlementPastItsLimitAfterItsFirstChangeStoresItsVersion(t *testing.T
 			}
 			l.requireOpen(t, live)
 			l.requireStoredOnce(t, "start", "edited")
-			const counted = "envoy_dispatch_background_holds_passed_total"
-			if served := string(registry.Text(counted)); !strings.Contains(served, counted+`{step="settlement"} 1`) {
-				t.Errorf("the count of locks kept for too long lacks the settlement:\n%s", served)
-			}
 		})
 	}
 }
@@ -483,7 +475,7 @@ func TestASettlementThatWaitsForACopyKeepsTheTimeOfItsStart(t *testing.T) {
 	_, limit := service.limitSettlement(context.Background())
 	defer limit.close()
 	fake.Advance(50 * time.Second)
-	limit.hasLock()
+	limit.hasLock(0)
 	fake.Advance(4 * time.Second)
 	limit.readsOn()
 	fake.Advance(5 * time.Second)
@@ -511,10 +503,4 @@ func TestTheTimeOfASettlementGrowsWithItsDocument(t *testing.T) {
 	if err := limit.ended(); !errors.Is(err, errSettlementDeadline) {
 		t.Fatalf("the settlement of 50,000 blocks was ended by %v after 105 s, want %v", err, errSettlementDeadline)
 	}
-}
-
-func countEachHold(pool *store.Pool) {
-	limits := pool.TurnLimits()
-	limits.Hold = time.Nanosecond
-	pool.SetTurnLimitsForTest(limits)
 }

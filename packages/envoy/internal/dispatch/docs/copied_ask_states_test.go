@@ -883,7 +883,36 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-var copyLockWait = waitingOn(advisorystore.LockProjectCopies(""))
+func countCopyLockWaits(database *store.Store) (waiting int, err error) {
+	err = database.Pool.QueryRow(context.Background(), `
+		select count(*) from pg_locks
+		where locktype = 'advisory' and classid::bigint = $1 and not granted
+			and database = (select oid from pg_database where datname = current_database())
+	`, int64(advisorystore.ProjectCopiesNamespace)).Scan(&waiting)
+	return waiting, err
+}
+
+func copyLockWaits(t *testing.T, database *store.Store) int {
+	t.Helper()
+	waiting, err := countCopyLockWaits(database)
+	if err != nil {
+		t.Fatalf("read who waits for a project's copied asks: %v", err)
+	}
+	return waiting
+}
+
+func waitForCopyLockWait(t *testing.T, database *store.Store, returned <-chan error) {
+	t.Helper()
+	testwait.Until(t, "a transaction to wait for the project's copied asks", func() (int, bool) {
+		select {
+		case err := <-returned:
+			t.Fatalf("the operation returned (%v) before it waited for the project's copied asks", err)
+		default:
+		}
+		waiting := copyLockWaits(t, database)
+		return waiting, waiting > 0
+	})
+}
 
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
@@ -1090,7 +1119,7 @@ func TestSettlingAnAsksCopiesTakesItsDocumentsOwnerLockFirst(t *testing.T) {
 	go func() {
 		settled <- joinedWrite(service, func(ctx context.Context) error { return service.SettleCopiesOf(ctx, source) })
 	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	waitForCopyLockWait(t, service.store, settled)
 	taken, err := store.TryLockOwners(ctx, holder, store.ArtifactOwner(original))
 	if err != nil {
 		t.Fatalf("try the document's owner lock: %v", err)

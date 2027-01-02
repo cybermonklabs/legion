@@ -879,10 +879,5 @@ func (s *Service) settleAdmittedLocked(ctx context.Context, room string, state *
 		state.settling--
 		s.unlockState(room, state)
 	}()
-	leave, err := s.settleLines.takePlace(s.serving)
-	if err != nil {
-		return
-	}
-	defer leave()
 	s.followUpSettlement(room, s.settleRoomWithin(ctx, room, generation, false))
 }

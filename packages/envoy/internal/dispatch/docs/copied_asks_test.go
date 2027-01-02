@@ -224,7 +224,7 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 		var unread error
 		if err := testwait.InHelper(t.Name(), "every settlement to reach the barrier or the copy lock", func() bool {
 			var waiting int
-			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, copyLockWait)
+			waiting, unread = countCopyLockWaits(service.store)
 			mu.Lock()
 			defer mu.Unlock()
 			return unread != nil || arrived+waiting >= n

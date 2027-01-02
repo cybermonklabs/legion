@@ -122,6 +122,9 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless it has begun to commit. A
 // step that keeps them for longer than TurnLimits.Hold is logged and counted, whatever its own Hold is.
+//
+// Once it has ended, nothing keeps what Opening and Work hold: pgx keeps the context of a connection's
+// last statement for as long as the connection is idle, and that context can lead to the step.
 func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	if !slices.Contains(BackgroundStepNames, step.Name) {
 		return fmt.Errorf("store: BackgroundStepNames has no step %q", step.Name)
@@ -144,6 +147,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		waiting, stop = context.WithTimeoutCause(ctx, step.Wait, ErrStepWaited)
 		defer stop()
 	}
+	defer w.forgetStep()
 	tx, err := w.begin(waiting)
 	w.endGivingWay()
 	if err != nil {
@@ -158,6 +162,12 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	return w.runStep(ctx, tx.(*turnTx))
 }
 
+func (w *turnWriter) forgetStep() {
+	w.queue.mu.Lock()
+	defer w.queue.mu.Unlock()
+	w.opening, w.step.step.Opening, w.step.step.Work = nil, nil, nil
+}
+
 func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -170,6 +180,15 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		w.queue.noteStepDone(w.step.step)
 	}
 	return err
+}
+
+// StepHeldFor is how long the step of tx has held the first of its locks. It is zero where tx is the
+// transaction of no step.
+func StepHeldFor(tx pgx.Tx) time.Duration {
+	if turn := turnOf(tx); turn != nil && turn.writer.step != nil && !turn.writer.firstHeld.IsZero() {
+		return time.Since(turn.writer.firstHeld)
+	}
+	return 0
 }
 
 func (w *turnWriter) noteHold(held time.Duration, ended bool, err error) error {
@@ -459,8 +478,11 @@ func (q *turnQueue) noteHoldPassed(step BackgroundStep, held, usual time.Duratio
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.metrics.holdPassed(step.Name)
-	slog.Warn("dispatch: a step kept its locks for longer than a step usually may",
-		"step", step.Name, "subject", step.Subject, "held", held, "usual", usual, "limit", step.Hold)
+	told := []any{"step", step.Name, "subject", step.Subject, "held", held, "usual", usual}
+	if step.Hold > 0 {
+		told = append(told, "limit", step.Hold)
+	}
+	slog.Warn("dispatch: a step kept its locks for longer than a step usually may", told...)
 }
 
 func (q *turnQueue) noteStepDone(step BackgroundStep) {

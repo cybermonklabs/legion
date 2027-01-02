@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,7 +32,8 @@ func gateSettlements(t *testing.T, service *Service) *settlementGate {
 	t.Helper()
 	opened := make(chan struct{})
 	gate := &settlementGate{oneMayGo: make(chan struct{}), open: sync.OnceFunc(func() { close(opened) })}
-	service.afterSettleWarm = func(string) {
+	service.settlementLimits.deadline, service.settlementLimits.hold = time.Hour, time.Hour
+	service.afterSettleRead = func(string) {
 		gate.count(1)
 		defer gate.count(-1)
 		select {
@@ -182,19 +185,114 @@ func TestACloseWaitsNoLongerThanItsTimeForItsSettlement(t *testing.T) {
 			deps.Settle, deps.IssueSettleBudget = time.Hour, 100*time.Millisecond
 			service := newSeamService(t, deps)
 			documents := oweSettlements(t, service, fourAtATime+1)
+			further := createIssueDocument(t, service.store, fourAtATime+1, "# Before")
+			seedServiceText(t, service, further, "# Owed too\n\nText.\n")
 			release := hold(t, service, documents[:fourAtATime])
 			closed := documents[fourAtATime]
 			if err := service.SettleIssueDocuments(context.Background(), "DOC-5"); !errors.Is(err, store.ErrStepWaited) {
 				t.Fatalf("the settlement of a closing issue ended with %v, want %v", err, store.ErrStepWaited)
 			}
-			if !settlementUnderway(service, closed) {
-				t.Fatal("no timer settles the document later")
+			wait := &settlementWait{left: deps.IssueSettleBudget}
+			for index, document := range []string{closed, further} {
+				if !settlementUnderway(service, document) {
+					t.Fatalf("no timer settles document %d of the issue later", index+1)
+				}
+				if err := service.settleOwedNow(context.Background(), document, wait); !errors.Is(err, store.ErrStepWaited) || wait.left > 0 {
+					t.Fatalf("document %d of the issue ended with %v and left %s for the others, want %v and no time", index+1, err, wait.left, store.ErrStepWaited)
+				}
 			}
 			release()
 			armSettlement(service, closed)
-			awaitSettled(t, service, "the document that the close left", closed)
+			armSettlement(service, further)
+			awaitSettled(t, service, "the documents that the close left", closed, further)
 		})
 	}
+}
+
+func TestSettlementsThatWaitForTheirIssuesKeepNoneOfAnotherWaiting(t *testing.T) {
+	t.Parallel()
+	for name, busyWith := range map[string]struct {
+		keep          func(t *testing.T, database *store.Store, owner store.Owner) (release func())
+		writesWaiting int
+	}{
+		"while a write holds each": {keep: func(t *testing.T, database *store.Store, owner store.Owner) func() {
+			return storetest.HoldInTurn(t, database, owner)
+		}},
+		"while writes follow each other at each": {keep: keepWriting, writesWaiting: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			deps := testServiceDeps(storetest.Open(t))
+			deps.Settle = time.Hour
+			service := newSeamService(t, deps)
+			limits := service.store.Pool.TurnLimits()
+			limits.GiveWay = time.Hour
+			service.store.Pool.SetTurnLimitsForTest(limits)
+			documents := oweSettlements(t, service, fourAtATime+2)
+			busy, free := documents[:fourAtATime+1], documents[fourAtATime+1]
+			var releases []func()
+			for index, document := range busy {
+				releases = append(releases, busyWith.keep(t, service.store, store.IssueOwner(fmt.Sprintf("DOC-%d", index+1))))
+				armSettlement(service, document)
+			}
+			testwait.Until(t, "the settlements of the busy issues to wait for them", func() (int, bool) {
+				waiting := service.store.Pool.WritersInMemoryForTest()
+				return waiting, waiting >= len(busy)*(1+busyWith.writesWaiting)
+			})
+			armSettlement(service, free)
+			awaitSettled(t, service, "the document of the free issue, while the others wait", free)
+			if left := len(owingOf(t, service, busy)); left != len(busy) {
+				t.Fatalf("%d documents of busy issues owe their settlement, want all %d", left, len(busy))
+			}
+			for _, release := range releases {
+				release()
+			}
+			awaitSettled(t, service, "the documents of the issues that were busy", busy...)
+		})
+	}
+}
+
+func keepWriting(t *testing.T, database *store.Store, owner store.Owner) (release func()) {
+	t.Helper()
+	begin := func() (asked <-chan struct{}, begun <-chan pgx.Tx) {
+		knows, answer := make(chan struct{}), make(chan pgx.Tx, 1)
+		know := sync.OnceFunc(func() { close(knows) })
+		go func() {
+			defer know()
+			tx, err := database.Pool.BeginInTurn(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+				defer know()
+				return store.LockOwner(ctx, tx, owner)
+			})
+			if err != nil {
+				t.Errorf("write to %s: %v", owner.LockKey(), err)
+			}
+			answer <- tx
+		}()
+		return knows, answer
+	}
+	stopping, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, begun := begin()
+		for tx := <-begun; tx != nil; tx = <-begun {
+			var asked <-chan struct{}
+			select {
+			case <-stopping:
+				_ = tx.Rollback(context.Background())
+				return
+			default:
+				asked, begun = begin()
+			}
+			<-time.After(50 * time.Millisecond)
+			<-asked
+			if err := tx.Rollback(context.Background()); err != nil {
+				t.Errorf("end a write to %s: %v", owner.LockKey(), err)
+			}
+		}
+	}()
+	release = sync.OnceFunc(func() { close(stopping); <-ended })
+	testcleanup.Add(t, release)
+	return release
 }
 
 func TestASettlementWaitsForItsIssueWithoutAConnection(t *testing.T) {

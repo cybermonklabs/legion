@@ -146,11 +146,24 @@ func (l *settlementLimit) allow(stops, blocks int) {
 	l.armReadingLocked()
 }
 
-func (l *settlementLimit) hasLock() {
+func (l *settlementLimit) hasLock(held time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.locked = l.clock.Now()
+	l.locked = l.clock.Now().Add(-held)
 	l.armReadingLocked()
+}
+
+func (l *settlementLimit) pause() (goOn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.disarmLocked()
+	since := l.clock.Now()
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.began = l.began.Add(l.clock.Now().Sub(since))
+		l.armReadingLocked()
+	}
 }
 
 func (l *settlementLimit) changes() error {
@@ -188,6 +201,8 @@ func (l *settlementLimit) named(err error) error {
 
 type settlementWait struct{ left time.Duration }
 
+func (w *settlementWait) lasts() bool { return w == nil || w.left > 0 }
+
 type settlementWaitKey struct{}
 
 func withSettlementWait(ctx context.Context, wait *settlementWait) context.Context {
@@ -199,12 +214,20 @@ func settlementWaitOf(ctx context.Context) *settlementWait {
 	return wait
 }
 
+func (s *Service) countWait(wait *settlementWait) (waited func()) {
+	if wait == nil {
+		return func() {}
+	}
+	began := s.clock.Now()
+	return sync.OnceFunc(func() { wait.left -= s.clock.Now().Sub(began) })
+}
+
 func (st *settlement) mayGoEarly() bool {
 	return settlementWaitOf(st.parent) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
 }
 
 func (st *settlement) endedByTime(err error) bool {
-	return st.limit.ended() != nil || st.parent.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && !errors.Is(err, store.ErrStepWaited)
+	return st.limit.ended() != nil || st.parent.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 func (st *settlement) wasStopped(outcome settleOutcome) bool {
