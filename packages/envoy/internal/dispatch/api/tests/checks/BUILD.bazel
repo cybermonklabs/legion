@@ -75,6 +75,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/checknodes",
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
