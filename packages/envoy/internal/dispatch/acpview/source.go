@@ -35,15 +35,20 @@ const (
 	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
 )
 
+var categories = map[string]acp.SessionConfigOptionCategory{
+	agentstream.Model:    acp.SessionConfigOptionCategoryModel,
+	agentstream.Thinking: acp.SessionConfigOptionCategoryThoughtLevel,
+}
+
 // Dial opens a connection on which the agent of a session answers ACP, one JSON object on each line. Its
 // error is agentstream.ErrNoResponder when nobody serves the session.
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. Apart from TakeBack, it dials a session only when the plugins' stream gave no answer for it, so a fault
-// on the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
-// stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it answers no
-// ACP.
+// answers. Apart from Set and TakeBack, it dials a session only when the plugins' stream gave no answer for it,
+// so a fault on the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down,
+// the plugins' stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it
+// answers no ACP.
 type Source struct {
 	dial   Dial
 	others agentstream.Source
@@ -187,6 +192,22 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 		answer["outcome"], answer["withdrawn"] = agentstream.Stopped, []string{}
 	}
 	return agentstream.Frame(encode(answer)), nil
+}
+
+// Set asks the agent to change its model or its thinking level, in the writer's name. It asks no plugin: a
+// terminal takes such a change as a message, so Set answers agentstream.ErrNoResponder for a session that
+// Dial does not reach.
+func (s *Source) Set(ctx context.Context, sessionID, setting, value, writer string) error {
+	c, err := s.join(ctx, sessionID, writer, func(line) {})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.conn.Close() }()
+	id := c.option(setting)
+	if id == "" {
+		return &agentstream.Refused{Reason: "The agent has no such setting."}
+	}
+	return refused(c.conn.SetOption(ctx, c.log.root, acp.SessionConfigId(id), value))
 }
 
 func refused(err error) error {
@@ -425,6 +446,20 @@ func (c *client) attach(ctx context.Context, writer string) error {
 		}
 	}
 	return nil
+}
+
+func (c *client) option(setting string) string {
+	for _, l := range c.state {
+		if l.session != c.log.root {
+			continue
+		}
+		for _, option := range l.update.ConfigOptions {
+			if option.Category == categories[setting] {
+				return option.ID
+			}
+		}
+	}
+	return ""
 }
 
 func (c *client) newest() int64 {

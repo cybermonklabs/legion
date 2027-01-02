@@ -3,6 +3,7 @@
 package sight_test
 
 var sightWriteReasons = map[string]string{
+	"PATCH /api/v2/agents/{session_id}/settings":                             "every caller is refused here: no agent answers in this test",
 	"POST /api/v1/agents/{session_id}/artifacts":                             "the file that the call uploaded",
 	"POST /api/v2/agents/{session_id}/artifacts":                             "the file that the call uploaded",
 	"POST /api/v2/agents/{session_id}/comments":                              "the message that the call wrote and the deliveries to the sessions that the call names",
@@ -178,6 +179,7 @@ var sightRefusedSteps = map[string]string{
 }
 
 var sightWriteParts = map[string]int{
+	"PATCH /api/v2/agents/{session_id}/settings":                             2,
 	"POST /api/v1/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/comments":                              2,

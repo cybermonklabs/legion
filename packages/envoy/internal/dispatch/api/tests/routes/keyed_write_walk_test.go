@@ -44,9 +44,13 @@ func keyedRestore(route core.ApiRouteForTest) bool {
 		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
 }
 
+// asksTheAgentAlone names each write that asks the agent and stores no row of its own. No transaction shows
+// which case it reached and no row shows that it landed, so the walk over computations holds it.
+var asksTheAgentAlone = []string{"PATCH /api/v2/agents/{session_id}/settings"}
+
 func keyedWrite(route core.ApiRouteForTest) bool {
 	method, pattern := route.KeyedAddress()
-	return usecases.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
+	return usecases.KeyedMethodForTest(route) && !slices.Contains(asksTheAgentAlone, method+" "+pattern) && (!core.ApiRouteStoresNothingForTest(&route) ||
 		method == http.MethodPost && pattern == "/api/v2/projects/{key}/legion-outages")
 }
 
@@ -916,7 +920,7 @@ func noKeyedInput(route core.ApiRouteForTest) error {
 }
 
 func lookedUpCase(mount callerfixture.CallerMount) string {
-	if mount.At == nil || !mount.At.Route.By.LooksUp() {
+	if mount.At == nil || !mount.At.Route.By.LooksUp() || slices.Contains(asksTheAgentAlone, apptest.RouteName(mount.Route)) {
 		return ""
 	}
 	return apptest.RouteName(mount.Route)

@@ -1,0 +1,34 @@
+{
+  "oneOf": [
+    {
+      "required": [
+        "held_messages"
+      ]
+    },
+    {
+      "required": [
+        "model"
+      ]
+    },
+    {
+      "required": [
+        "thinking"
+      ]
+    }
+  ],
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "held_messages": {
+      "$ref": "#/components/schemas/HeldMessages"
+    },
+    "model": {
+      "type": "string"
+    },
+    "thinking": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

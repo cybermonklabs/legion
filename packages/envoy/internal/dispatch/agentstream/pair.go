@@ -237,6 +237,9 @@ func (p *Pair) TakeBack(context.Context, string, string, int64, string) ([]strin
 	return nil, ErrNoResponder
 }
 
+// Set answers ErrNoResponder, as NATS.Set does: a session with a plugin takes such a change as a message.
+func (p *Pair) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
 func anyAnswer(Frame) bool { return true }
 
 type setAnswer struct {

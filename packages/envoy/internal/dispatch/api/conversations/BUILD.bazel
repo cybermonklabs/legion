@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_interrupts.go",
         "agent_rewinds.go",
+        "agent_setting_change.go",
         "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",

@@ -74,8 +74,11 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 }
 
 type agentSettingResponse struct {
-	Outcome      string             `json:"outcome" enum:"set"`
+	Outcome      string             `json:"outcome" enum:"set,refused"`
 	HeldMessages *core.HeldMessages `json:"held_messages,omitempty"`
+	Setting      string             `json:"setting,omitempty" enum:"model,thinking"`
+	Value        string             `json:"value,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
 }
 
 func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request) {
