@@ -401,11 +401,11 @@ fetch() {
 
 health=$(fetch /healthz)
 health=${health#"${health%???}"}
-projects=$(fetch /api/v1/projects)
+projects=$(fetch /api/v2/projects)
 refusal=none
 case ${projects%???} in *'"code":"NO_IDENTITY"'* | *'"code": "NO_IDENTITY"'*) refusal=NO_IDENTITY ;; esac
 projects=${projects#"${projects%???}"}
-printf 'dispatch: GET /healthz %s, GET /api/v1/projects with no credential %s, code %s\n' \
+printf 'dispatch: GET /healthz %s, GET /api/v2/projects with no credential %s, code %s\n' \
   "$health" "$projects" "$refusal"
 [ "$projects" != 200 ] || {
   printf 'FAIL: %s served a read with no credential\n' "$origin"

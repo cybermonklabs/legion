@@ -1225,7 +1225,7 @@ const repoNothingResolved: Mount = {
     stubs.listProjects.mockResolvedValue([
       {
         created_at: "2026-10-01T00:00:00Z",
-        default_repo: "acme/api",
+        default_repository: "acme/api",
         gated_steps: [],
         key: "CORE",
         name: "Core",

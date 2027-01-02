@@ -348,10 +348,16 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       path: `/api/v2/issues/${encodeURIComponent(issueKey)}/subscribers`,
       queries: ["limit", "offset", "sort"],
     },
-    fixedRead(
-      `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,
-      [] satisfies Result<"/api/v1/projects/{key}/architecture-sources", "get">
-    ),
+    {
+      answer: () =>
+        answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<
+          "/api/v2/projects/{key}/architecture-sources",
+          "get"
+        >),
+      method: "GET",
+      path: `/api/v2/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,
+      queries: ["limit", "offset"],
+    },
     getEndpoint("/api/v1/me/state", (world) =>
       marked.has(world) ? { [issueKey]: markedState } : {}
     ),
@@ -374,9 +380,9 @@ const layoutShellPaths: Record<string, true> = {
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
   "/api/v1/me/replies": true,
-  "/api/v1/projects": true,
   "/api/v2/me/inbox": true,
   "/api/v2/priorities": true,
+  "/api/v2/projects": true,
   "/auth/whoami": true,
 };
 

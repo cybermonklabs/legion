@@ -1160,6 +1160,23 @@ for (const [write, method, path, body, missing, send] of [
     (api, bounds) => api.revokeCredentialGrant("one", bounds),
   ],
   [
+    "an approval of a machine login with its scopes",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { code: "ABCD-1234", scopes: ["person"], state: "approved" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) =>
+      api.approveCredentialRecord("one", { code: "ABCD-1234", scopes: ["person"] }, bounds),
+  ],
+  [
+    "an approval that names no scope",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { code: "ABCD-1234", state: "approved" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) => api.approveCredentialRecord("one", { code: "ABCD-1234" }, bounds),
+  ],
+  [
     "a denial of a machine login",
     "PUT",
     "/api/v2/credential-requests/one/state",
@@ -1699,7 +1716,7 @@ test("API client sends the documented method and JSON body for mutations", async
   );
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/projects"],
+    ["POST", "/api/v2/projects"],
     ["PATCH", "/api/v1/issues/CORE-1"],
     ["POST", "/api/v1/asks/ask-1/answer"],
   ]);
@@ -1861,8 +1878,10 @@ test("a sign-out reports its request before it goes out, so that a lost one coun
 });
 
 test("API client sends architecture source requests to their routes", async () => {
-  const stub = stubFetch(() =>
-    Response.json({ project: "CORE", repo: "legion/arch", branch: "main" })
+  const stub = stubFetch(({ init }) =>
+    (init?.method ?? "GET") === "GET"
+      ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+      : Response.json({ project: "CORE", repo: "legion/arch", branch: "main" })
   );
   const settingsApi = createApiClient(stub.fetch);
 
@@ -1879,7 +1898,7 @@ test("API client sends architecture source requests to their routes", async () =
   await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects/CORE/architecture-sources"],
+    ["GET", "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0"],
     ["PUT", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
     ["POST", "/api/v2/projects/CORE/architecture-syncs"],
     ["DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"],
@@ -2721,6 +2740,9 @@ test("API client reaches every remaining documented endpoint", async () => {
     ) {
       return Response.json([]);
     }
+    if (request.path.startsWith("/api/v2/projects?")) {
+      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
         ask: {
@@ -2827,7 +2849,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.githubRest("repos/acme/dispatch");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects"],
+    ["GET", "/api/v2/projects?limit=200&offset=0"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],

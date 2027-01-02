@@ -286,7 +286,7 @@ async function scan(): Promise<void> {
   const throwaway = await newDpopKey();
   const perMatch: Record<string, string> = {};
   for (const candidate of presented) {
-    const path = "/api/v1/projects";
+    const path = "/api/v2/projects";
     const url = PUBLIC + path;
     const said = await dispatchSaid(
       await fetch(directURL(url), {

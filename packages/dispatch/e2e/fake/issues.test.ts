@@ -1250,10 +1250,13 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       status: 200,
     });
     const project = key.split("-")[0];
-    expect(await call(running, "GET", `/api/v1/projects/${project}/architecture-sources`)).toEqual({
-      body: [],
-      status: 200,
-    });
+    expect(
+      await call(
+        running,
+        "GET",
+        `/api/v2/projects/${project}/architecture-sources?limit=200&offset=0`
+      )
+    ).toEqual({ body: { items: [], limit: 200, offset: 0, total: 0 }, status: 200 });
     expect(await call(running, "GET", `/api/v1/issues/${key}/handoffs`)).toEqual({
       body: [],
       status: 200,
@@ -1314,7 +1317,7 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     "/api/v1/issues/CORE-9/handoffs",
     "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",
     "/api/v1/issues/CORE-1/results",
-    "/api/v1/projects/INFRA/architecture-sources",
+    "/api/v2/projects/INFRA/architecture-sources",
     "/api/v1/issues/CORE-2/coverage",
     "/api/v1/issues/CORE-3/coverage",
     "/api/v1/issues/CORE-1/decisions",

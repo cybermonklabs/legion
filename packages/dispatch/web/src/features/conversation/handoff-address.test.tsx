@@ -6,7 +6,7 @@ import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, listPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -63,9 +63,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     if (found === undefined) throw new Error(`no handoff ${id}`);
     return found;
   });
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerRequests(http.get("/api/v2/projects/:project/architecture-sources", () => listPage([])));
   const landed: Element[] = [];
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element

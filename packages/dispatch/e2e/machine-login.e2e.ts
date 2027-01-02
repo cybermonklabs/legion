@@ -85,9 +85,8 @@ async function expectBoxApproveMark(page: Page, marked: boolean): Promise<void> 
 function boxApprovalResponse(page: Page) {
   return page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname ===
-        "/api/v1/credential-requests/record-box-approve/approve" &&
-      response.request().method() === "POST"
+      new URL(response.url()).pathname === "/api/v2/credential-requests/record-box-approve/state" &&
+      response.request().method() === "PUT"
   );
 }
 
@@ -320,13 +319,14 @@ test("a Dispatch sign-in asking only issue-create offers and approves only Creat
   await expect(offered).toHaveAccessibleName("Create issues");
   await expect(offered).toBeChecked();
 
-  const approving = answerTo(page, "POST", `/api/v1/credential-requests/${recordId}/approve`);
+  const approving = answerTo(page, "PUT", `/api/v2/credential-requests/${recordId}/state`);
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   const approved = await approving;
   expect(approved.status()).toBe(200);
   expect(keyedWrite(approved.request()).input).toEqual({
     code: "WXYZ-4321",
     scopes: ["issue-create"],
+    state: "approved",
   });
   expect(await fakeBrokerDecisions()).toEqual([
     {

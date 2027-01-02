@@ -312,7 +312,7 @@ project="${WRITER_REFUSALS_PROJECT:-$(printf 'WR%06d%02d' "$(( $(date +%s) % 100
 readonly project
 
 if [[ -z "${WRITER_REFUSALS_PROJECT_MADE:-}" ]]; then
-  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
+  person_send POST "/api/v2/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
     '{key: $k, name: $n, default_assignee: $d}')"
   fixture_want_status 201 "create project $project"
 fi
@@ -386,7 +386,7 @@ side_project=""
 make_project() {
   side_project="W${1}${project#WR}"
   [[ "$side_project" =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || fixture_fail "name a project" "${side_project} is no project key"
-  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$side_project" --arg n "Writer refusals $side_project" \
+  person_send POST "/api/v2/projects" "$(jq -cn --arg k "$side_project" --arg n "Writer refusals $side_project" \
     --arg d "$dev_login" '{key: $k, name: $n, default_assignee: $d}')"
   fixture_want_status 201 "create project ${side_project}"
 }
@@ -2162,16 +2162,16 @@ kept_ask_answer() {
 }
 
 kept_proven_sessions_off() {
-  local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
+  local row="proven-sessions-off" listed='any(.items[]; .key == $k and .proven_sessions == ($on == "on"))'
   make_project A
   person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
-  kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
+  kept_holds "$row" "/api/v2/projects?limit=200" "$listed" --arg k "$side_project" --arg on on || return 0
   person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
+  kept_holds "$row" "/api/v2/projects?limit=200" "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
 }
 

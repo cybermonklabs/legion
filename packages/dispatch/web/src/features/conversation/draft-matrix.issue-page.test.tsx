@@ -23,7 +23,7 @@ import {
   REFUSED_NOTE,
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerRequests, listPage } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import { DocumentRuntime } from "../doc/runtime";
@@ -159,9 +159,7 @@ async function openIssuePage(
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerRequests(http.get("/api/v2/projects/:project/architecture-sources", () => listPage([])));
   const createComment = spyOn(api, "createComment");
   if (stopped !== undefined) {
     await stopSend(queryClient, stopped.key, stopped.request, [createComment]);

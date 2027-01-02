@@ -100,7 +100,7 @@ test("the screenshot detector recognizes both project loading states when fake d
   const issues = Promise.withResolvers<void>();
   try {
     await page.route(
-      (url) => url.pathname === "/api/v1/projects",
+      (url) => url.pathname === "/api/v2/projects",
       async (route) => {
         await projects.promise;
         await route.continue();

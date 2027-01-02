@@ -10,7 +10,7 @@ import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
 import { documentReadHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
-import { answerRequests } from "./network";
+import { answerRequests, listPage } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
 
 export function emptyTimelineHandler(): RequestHandler {
@@ -47,7 +47,7 @@ export function answerIssuePageReads(
   resolve?: (reference: string) => GraphNode | undefined
 ): void {
   answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
+    http.get("/api/v2/projects/:project/architecture-sources", () => listPage([])),
     http.get("/api/v1/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],

@@ -315,7 +315,7 @@ test.each(lateEndings)(
   "a daemon save %s says Retry sends it again, not that it failed",
   async (_ending, { end, stopped }) => {
     const putLegionDaemon = spyOn(api, "putLegionDaemon").mockRejectedValue(
-      new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
     );
     spies.push(putLegionDaemon);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -346,7 +346,7 @@ test.each(lateEndings)(
   "a daemon removal %s says Retry makes it again, not that it failed",
   async (_ending, { end, stopped }) => {
     const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
-      new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
     );
     spies.push(deleteLegionDaemon);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

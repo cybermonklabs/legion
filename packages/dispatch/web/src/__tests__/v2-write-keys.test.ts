@@ -158,7 +158,6 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v1/asks/{id}/followers/{session_id}": (api, bounds) =>
     api.send(askFollowerRequest("ask-1", "planner"), bounds),
   "/api/v1/issues/{key}/claim": (api, bounds) => api.releaseIssueClaim("CORE-1", bounds),
-  "/api/v1/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/artifacts/{id}": (api, bounds) => api.deleteArtifact("artifact-1", bounds),
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
@@ -175,6 +174,7 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", false), bounds),
   "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}": (api, bounds) =>
     api.deleteArchitectureSource("CORE", "acme/infra", bounds),
+  "/api/v2/projects/{key}/legion/daemon": (api, bounds) => api.deleteLegionDaemon("CORE", bounds),
   "/api/v2/tokens/{id}": (api, bounds) => api.revokeAgentToken("token-1", bounds),
 };
 
@@ -199,6 +199,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", true), bounds),
   "PUT /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
+  "PUT /api/v2/projects/{}/legion/daemon": (api, bounds) =>
+    api.putLegionDaemon("CORE", "http://127.0.0.1:9731", bounds),
 };
 
 const REPEATED_FROM_A_KEPT_WRITE_ONLY = ["DELETE /api/v1/artifacts/{}"];
@@ -254,7 +256,10 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     expect(request.key, change).toBe(reads ? `press of ${change}` : null);
     if (!reads) withoutKey.push(change);
   }
-  expect(withoutKey).toEqual([]);
+  expect(withoutKey.sort()).toEqual([
+    "DELETE /api/v2/projects/{}/legion/daemon",
+    "PUT /api/v2/projects/{}/legion/daemon",
+  ]);
 });
 
 test.each([

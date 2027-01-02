@@ -47,8 +47,8 @@ function start(): void {
         path: `${url.pathname}${url.search}`,
       });
       made += 1;
-      if (request.method === "GET" && url.pathname === "/api/v1/projects") {
-        return Response.json([{ key: "ACME", name: "Stand-in ACME" }]);
+      if (request.method === "GET" && url.pathname === "/api/v2/projects") {
+        return Response.json({ items: [{ key: "ACME", name: "Stand-in ACME" }], total: 1 });
       }
       if (request.method === "GET" && url.pathname === "/api/v1/references") {
         return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });

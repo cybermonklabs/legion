@@ -34,7 +34,11 @@ const test = fixtured(
     ...shellEndpoints,
     getEndpoint("/api/v2/me", () => me),
     getEndpoint("/api/v1/projects/{key}/asks/waiting-count", () => ({ count: 0 })),
-    getEndpoint("/api/v1/projects/{key}/architecture-sources", () => []),
+    getEndpoint(
+      "/api/v2/projects/{key}/architecture-sources",
+      () => ({ items: [], limit: 200, offset: 0, total: 0 }),
+      ["limit", "offset"]
+    ),
   ],
   { projects: [project({ key: "CORE", name: "Core" })] }
 );

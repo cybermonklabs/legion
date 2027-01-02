@@ -535,7 +535,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const reads = {
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
-      projects: (url: URL) => url.pathname === "/api/v1/projects",
+      projects: (url: URL) => url.pathname === "/api/v2/projects",
       waitingCount: isCountRead,
     };
     type Read = keyof typeof reads;

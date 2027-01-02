@@ -75,10 +75,10 @@ export const whoAmIQuery = () =>
     select: signedInUser,
   });
 
-export const goingCapabilityQuery = () =>
+export const textModelSettingQuery = () =>
   queryOptions({
-    queryKey: ["going-capability"],
-    queryFn: () => api.getGoingCapability(),
+    queryKey: ["text-model-setting"],
+    queryFn: () => api.getTextModelSetting(),
     staleTime: 60_000,
   });
 

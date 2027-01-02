@@ -1418,11 +1418,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
-    `${api}/projects`,
     "/api/v2/agents/states",
     `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
+    "/api/v2/projects",
   ]);
   const project = data.key.split("-")[0];
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
@@ -1432,7 +1432,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
-    `${api}/projects/${project}/architecture-sources`,
+    `/api/v2/projects/${project}/architecture-sources?limit=200&offset=0`,
   ]);
   const document = new Set([
     picture,
