@@ -11683,7 +11683,7 @@ pass "run-job refuses files that pass the Secret's 1 MiB together, naming each f
 
 part_mix_items() {
 
-local image step start file sessions=$tmp/hour-sessions.json items=$tmp/hour-items.json.gz plain=$tmp/hour-items.json mix=$tmp/items-mix.json copy=$tmp/items-copy.json
+local image step start file end sessions=$tmp/hour-sessions.json items=$tmp/hour-items.json.gz plain=$tmp/hour-items.json mix=$tmp/items-mix.json copy=$tmp/items-copy.json
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
 head -c 600000 /dev/urandom | tee "$plain" | gzip -n >"$items"
@@ -11702,6 +11702,23 @@ for file in "$items" "$plain"; do
       and (.volumes | any(.name == "run-job-items" and .secret == {secretName: "carried-items", items: [{key: "mix-items", path: $p}]})))' "$tmp/out" >/dev/null ||
     fail "run-job does not give --mix-items '$file' a Secret of its own and its path to the Job: $(jq -c '[.items[] | select(.kind == "Job") | .spec.template.spec | {volumes, args: .containers[0].args}]' "$tmp/out")"
 done
+mkdir -p "$tmp/items-07" "$tmp/items-21"
+head -c 700000 /dev/urandom | tee "$tmp/items-07/${plain##*/}" | gzip -n >"$tmp/items-07/${items##*/}"
+head -c 700000 /dev/urandom >"$tmp/items-21/${plain##*/}"
+run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$copy" --mix-items "$items" \
+  --headroom-mix-items "1-07=$tmp/items-07/${items##*/}" --headroom-mix-items "1-21=$tmp/items-21/${plain##*/}"
+((RC == 0)) || fail "run-job with the items of two later hours exited $RC: $(tail -n 3 "$tmp/out")"
+for file in "|$plain|" "-2|$tmp/items-07/${plain##*/}|1-07=" "-3|$tmp/items-21/${plain##*/}|1-21="; do
+  IFS='|' read -r end file step <<<"$file"
+  jq -j --arg n "carried-items$end" '.items[] | select(.kind == "Secret" and .metadata.name == $n) | .data["mix-items"]' "$tmp/out" | base64 -d | gzip -dc | cmp -s - "$file" ||
+    fail "the Secret carried-items$end does not hold the bytes of '$file' compressed"
+  jq -e --arg e "$end" --arg f "$step" --arg p "${items##*/}" '.items[] | select(.kind == "Job") | .spec.template.spec
+    | (.containers[0].args | index($f + "/etc/loadtest-run-job-items" + $e + "/" + $p) as $i | $i != null and .[$i - 1] == (if $f == "" then "--mix-items" else "--headroom-mix-items" end))
+      and (.containers[0].volumeMounts | any(.name == "run-job-items" + $e and .mountPath == "/etc/loadtest-run-job-items" + $e and .readOnly))
+      and (.volumes | any(.name == "run-job-items" + $e and .secret == {secretName: ("carried-items" + $e), items: [{key: "mix-items", path: $p}]}))' "$tmp/out" >/dev/null ||
+    fail "run-job does not give '$file' a Secret of its own and its path to the Job: $(jq -c '[.items[] | select(.kind == "Job") | .spec.template.spec | {volumes, args: .containers[0].args}]' "$tmp/out")"
+done
 head -c 1100000 /dev/urandom >"$tmp/large-items.json"
 run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --public-projects "$public_projects" --mix-items "$tmp/large-items.json"
@@ -11718,7 +11735,7 @@ cmp -s "$items" "$fake/runner$step" || fail "replay-mix did not copy the bytes o
 [ -n "$(rline "chmod 600 $step")" ] || fail "replay-mix leaves $step readable by others than its owner"
 start=$(grep '^replay-mix-drawn ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 [[ "$start " == *" -mix-items $step "* ]] || fail "the load does not draw from --mix-items: $start"
-pass "run-job gives --mix-items, plain or gzipped, a Secret of its own beside files that fill the other, and replay-mix puts it into the runner for its owner alone and gives it to the load"
+pass "run-job gives --mix-items and each --headroom-mix-items, plain or gzipped, a Secret of its own beside files that fill the other, and replay-mix puts it into the runner for its owner alone and gives it to the load"
 
 printf '{"requests_by_session":[3,1],"routes":{"GET /api/v1/issues/{key}":[[0,3],[1,1]]}}' >"$sessions"
 run_cluster run-job --name carried --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
@@ -14490,7 +14507,7 @@ pass "shape refuses before its clone a neighbour start minute other than the sch
 
 part_shape_headroom_mix() {
 
-local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json hour_mix=$tmp/mix-agents-21.json hour_edits=$tmp/edits-21.json run_mixes prev args a
+local bad flags image doc carried job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json hour_mix=$tmp/mix-agents-21.json hour_edits=$tmp/edits-21.json run_mixes prev args a items
 jq '.agents |= (.target = 27468 | .multiple = 15)' "$agents_mix_file" >"$step_mix"
 jq '.agents.hour = "2026-11-30T21:00:00Z"' "$step_mix" >"$other_hour"
 jq '.agents |= (.hour = "2026-11-30T21:00:00Z" | .hour_sha256 = "another" | .schedule_sha256 = "another" | .registered += 1)' "$agents_mix_file" >"$hour_mix"
@@ -14516,6 +14533,9 @@ for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.
   "$agents_mix_file|--headroom-edit-documents 1-21=$hour_edits|--headroom-edit-documents belongs to --headroom" \
   "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-edit-documents 1.2=$hour_edits|--headroom-edit-documents 1.2='$hour_edits' names no step of another hour" \
   "$agents_mix_file|--headroom 1-21 --headroom-duration 1m --headroom-mix 1-21=$hour_mix --headroom-edit-documents 1-21=$tmp/no-edits.json|--headroom-edit-documents 1-21='$tmp/no-edits.json' is not a file" \
+  "$agents_mix_file|--headroom-mix-items 1-21=$hour_edits|--headroom-mix-items belongs to --headroom" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-mix-items 1.2=$hour_edits|--headroom-mix-items 1.2='$hour_edits' names no step of another hour" \
+  "$agents_mix_file|--headroom 1-21 --headroom-duration 1m --headroom-mix 1-21=$hour_mix --headroom-mix-items 1-21=$tmp/no-items.json|--headroom-mix-items 1-21='$tmp/no-items.json' is not a file" \
   "$replay_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix|--headroom-mix is for a load by agents (schema 2)"; do
   IFS='|' read -r got flags job doc <<<"$bad"
   read -r -a flags <<<"$flags"
@@ -14556,10 +14576,12 @@ rm "$tmp/step-plans"
 ) || fail "the plans of the steps with edited documents of their own were not checked"
 [ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 2 ] && grep -F -- "-mix $hour_mix " "$tmp/step-plans" | grep -qF -- "-edit-documents $hour_edits" &&
   ! grep -q -- '-edit-documents-any-hour' "$tmp/step-plans" || fail "the step of another hour does not take its own edited documents, or another step takes them: $(cat "$tmp/step-plans")"
+for items in none items-21.json.gz; do
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
   CMD=shape OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-items]=items.json OPT[mix-hour]=peak OPT[duration]=1h OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
+  [ "$items" = none ] || HEADROOM_ITEMS=([1-21]=$items)
   HEADROOM_LIST=(1-21 1.2) HEADROOM_MIX=([1-21]=$hour_mix [1.2]=$step_mix) SHAPE_HEADROOM_DURATION=1m PREWARM_LIST=() REPLAY_VOID="" REPLAY_LATE=""
   dispatch_start() { :; }
   kube_read() { return 1; }
@@ -14568,8 +14590,9 @@ got=$(
   shape_later_plans_check loadgen copy.json | sort | tr '\n' ' '
   shape_headroom 1-21 1.2 && printf 'then %s' "${OPT[mix-items]}"
 ) || fail "the steps after the hour did not run: $got"
-[ "$got" = "$(printf '%s items.json\n%s items.json\n%s none\n' "${agents_mix_file##*/}" "${step_mix##*/}" "${hour_mix##*/}" | sort | tr '\n' ' ')headroom-1-21 none, headroom-1.2 items.json, then items.json" ] ||
-  fail "the list of the items that production read in the measured hour goes to a step of another hour, or not to each step of that hour: $got"
+[ "$got" = "$(printf '%s items.json\n%s items.json\n%s %s\n' "${agents_mix_file##*/}" "${step_mix##*/}" "${hour_mix##*/}" "$items" | sort | tr '\n' ' ')headroom-1-21 $items, headroom-1.2 items.json, then items.json" ] ||
+  fail "with $items for the step of another hour that step does not take it, or a step of the measured hour does not take the measured hour's: $got"
+done
 for bad in "the clone took 3 hours|the clone took 3 hours" "|/work/steps/leave-out-headroom-1.2 gives no reason"; do
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -14631,12 +14654,14 @@ got=$(
   OPT[mix]=$agents_mix_file OPT[phase-mix]=$replay_mix_file OPT[share]=0.1 factor=1.2
   HEADROOM_MIX=([$factor]=$step_mix)
   gzip -nc <"$hour_edits" >"$tmp/listed.json.gz"
-  shape_load_json && OPT[mix-items]=$tmp/listed.json.gz && shape_load_json && OPT[mix-items]=$hour_edits && shape_load_json
+  shape_load_json && OPT[mix-items]=$tmp/listed.json.gz && shape_load_json && OPT[mix-items]=$hour_edits && shape_load_json &&
+    HEADROOM_ITEMS=([$factor]=$tmp/listed.json.gz) && shape_load_json
 ) || fail "the run's loads could not be recorded: $got"
 jq -e --arg m "$(sha256sum <"$agents_mix_file" | cut -d' ' -f1)" --arg p "$(sha256sum <"$replay_mix_file" | cut -d' ' -f1)" --arg h "$(sha256sum <"$step_mix" | cut -d' ' -f1)" \
   '.mix.sha256 == $m and .phase_mix.sha256 == $p and .phase_mix.schema == 1 and .headroom["1.2"].sha256 == $h and .share == 0.1' <<<"$got" >/dev/null ||
   fail "the run's record does not name the load, that of the phase before its window and that of the step at 1.2 by their SHA-256: $got"
-jq -se --arg n "${hour_edits##*/}" --arg i "$(sha256sum <"$hour_edits" | cut -d' ' -f1)" '(.[0] | has("mix_items") | not) and .[1] == .[0] + {mix_items: {file: "listed.json", sha256: $i}} and .[2] == .[0] + {mix_items: {file: $n, sha256: $i}}' <<<"$got" >/dev/null ||
+jq -se --arg n "${hour_edits##*/}" --arg i "$(sha256sum <"$hour_edits" | cut -d' ' -f1)" '(.[0] | has("mix_items") | not) and .[1] == .[0] + {mix_items: {file: "listed.json", sha256: $i}} and .[2] == .[0] + {mix_items: {file: $n, sha256: $i}}
+  and .[3] == (.[2] | .headroom["1.2"].mix_items = {file: "listed.json", sha256: $i})' <<<"$got" >/dev/null ||
   fail "the run's record does not name the list of the load's items by its SHA-256, or names one that the run does not take: $got"
 
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})

@@ -59,7 +59,7 @@ func (c *campaign) refuseUncarriedRunFiles() error {
 		if err != nil {
 			continue
 		}
-		if args[i-1] == "--"+mixItemsFlag {
+		if slices.Contains(campaignItemsFlags, args[i-1]) {
 			if size > campaignJobFilesLimit {
 				return fmt.Errorf("a run's Job cannot carry %s %s: it has %d bytes, and the Secret of its own holds %d", args[i-1], path, size, campaignJobFilesLimit)
 			}

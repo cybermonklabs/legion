@@ -19,13 +19,17 @@ import (
 const (
 	headroomMixFlag   = "--headroom-mix"
 	headroomEditsFlag = "--headroom-edit-documents"
+	headroomItemsFlag = "--headroom-mix-items"
 )
 
 // campaignStepFlags each give one headroom step a file, as F=FILE.
-var campaignStepFlags = []string{headroomMixFlag, headroomEditsFlag}
+var campaignStepFlags = []string{headroomMixFlag, headroomEditsFlag, headroomItemsFlag}
 
 // campaignLoadFlags name the files that run-job compresses where --mix is a load by agents.
 var campaignLoadFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--" + editDocumentsFlag, headroomEditsFlag}
+
+// campaignItemsFlags name the files that run-job compresses and gives a Secret each.
+var campaignItemsFlags = []string{"--" + mixItemsFlag, headroomItemsFlag}
 
 // campaignLoads names what the runs of a campaign send, so that its record tells the files of one
 // campaign from another's.
@@ -35,6 +39,7 @@ type campaignLoads struct {
 	MixItemsSHA256      string            `json:"mix_items_sha256,omitempty"`
 	HeadroomMixSHA256   map[string]string `json:"headroom_mix_sha256,omitempty"`
 	HeadroomEditsSHA256 map[string]string `json:"headroom_edit_documents_sha256,omitempty"`
+	HeadroomItemsSHA256 map[string]string `json:"headroom_mix_items_sha256,omitempty"`
 	Agents              int               `json:"agents,omitempty"`
 	Share               float64           `json:"share,omitempty"`
 }
@@ -140,7 +145,10 @@ func (cfg *campaignConfig) readLoads() error {
 	if loads.HeadroomMixSHA256, err = readHeadroomMixes(path, mix.Agents, cfg.Headroom, cfg.HeadroomMix); err != nil {
 		return err
 	}
-	loads.HeadroomEditsSHA256, err = readHeadroomEdits(mix.Agents, cfg.Headroom, cfg.HeadroomMix)
+	if loads.HeadroomEditsSHA256, err = readHeadroomEdits(mix.Agents, cfg.Headroom, cfg.HeadroomMix); err != nil {
+		return err
+	}
+	loads.HeadroomItemsSHA256, err = readHeadroomItems(mix.Agents, cfg.Headroom, cfg.HeadroomMix)
 	return err
 }
 
@@ -188,10 +196,33 @@ func headroomFiles(flag string, factors, args []string) (map[string]string, erro
 	return files, nil
 }
 
-// readHeadroomEdits holds the edited documents that a step of another hour has of its own to that hour. A step
-// without such a file takes those of the measured hour.
+// readHeadroomEdits reads the edited documents that a step of another hour has of its own. A step without such a
+// file takes those of the measured hour.
 func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string, error) {
-	files, err := headroomFiles(headroomEditsFlag, factors, args)
+	return readHourFiles(headroomEditsFlag, editDocumentsFlag, a, factors, args, func(file string) (time.Time, string, error) {
+		edited, err := readEditDocuments(file)
+		if err != nil {
+			return time.Time{}, "", err
+		}
+		return edited.File.Hour, edited.SHA256, nil
+	})
+}
+
+// readHeadroomItems reads the items that production's requests named in the hour of a step of another hour. A step
+// without such a file draws without items, since those of the measured hour are not its own.
+func readHeadroomItems(a *mixAgents, factors, args []string) (map[string]string, error) {
+	return readHourFiles(headroomItemsFlag, mixItemsFlag, a, factors, args, func(file string) (time.Time, string, error) {
+		items, err := readMixItems(file)
+		if err != nil {
+			return time.Time{}, "", err
+		}
+		return items.doc.Hour, items.sha256, nil
+	})
+}
+
+// readHourFiles holds each file that flag gives a step of another hour to that hour, and gives its SHA-256.
+func readHourFiles(flag, measured string, a *mixAgents, factors, args []string, read func(file string) (hour time.Time, sha256 string, err error)) (map[string]string, error) {
+	files, err := headroomFiles(flag, factors, args)
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
@@ -202,20 +233,20 @@ func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string,
 			return nil, err
 		}
 		if hour == "" {
-			return nil, fmt.Errorf("%s %s=%s is for a step of another hour, and this one has the measured hour, whose file --%s names", headroomEditsFlag, factor, file, editDocumentsFlag)
+			return nil, fmt.Errorf("%s %s=%s is for a step of another hour, and this one has the measured hour, whose file --%s names", flag, factor, file, measured)
 		}
-		edited, err := readEditDocuments(file)
+		of, sum, err := read(file)
 		if err != nil {
-			return nil, fmt.Errorf("%s %s: %w", headroomEditsFlag, factor, err)
+			return nil, fmt.Errorf("%s %s: %w", flag, factor, err)
 		}
 		at, err := a.stepHour(hour)
 		if err != nil {
 			return nil, err
 		}
-		if !edited.File.Hour.Equal(at) {
-			return nil, fmt.Errorf("%s %s=%s is of the hour %s, and its step of %s", headroomEditsFlag, factor, file, stampUTC(edited.File.Hour), stampUTC(at))
+		if !of.Equal(at) {
+			return nil, fmt.Errorf("%s %s=%s is of the hour %s, and its step of %s", flag, factor, file, stampUTC(of), stampUTC(at))
 		}
-		sums[factor] = edited.SHA256
+		sums[factor] = sum
 	}
 	return sums, nil
 }
@@ -286,7 +317,7 @@ func (cfg campaignConfig) carriedSize(flag, path string) (int64, error) {
 	if !info.Mode().IsRegular() {
 		return 0, errors.New("no regular file")
 	}
-	compressed := flag == "--"+mixItemsFlag || cfg.Loads != nil && cfg.Loads.Agents > 0 && slices.Contains(campaignLoadFlags, flag)
+	compressed := slices.Contains(campaignItemsFlags, flag) || cfg.Loads != nil && cfg.Loads.Agents > 0 && slices.Contains(campaignLoadFlags, flag)
 	if !compressed || strings.HasSuffix(path, ".gz") {
 		return info.Size(), nil
 	}
