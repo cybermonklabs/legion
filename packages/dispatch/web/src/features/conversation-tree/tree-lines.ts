@@ -94,7 +94,9 @@ export function revisionOf({ node }: TreeRow): string | undefined {
 
 export function rowLine(row: TreeRow): Line | undefined {
   const { kind, node } = row;
-  if (kind === "answer" || kind === "constraint") return undefined;
+  if (kind !== "question" && kind !== "post" && kind !== "requirement" && kind !== "check") {
+    return undefined;
+  }
   if (
     node.kind !== "comment" &&
     node.kind !== "ask" &&
@@ -141,6 +143,11 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
       return ["post", "question"];
     case "constraint":
       return ["post", "question", "requirement"];
+    case "lens":
+    case "finding":
+    case "risk":
+    case "reading":
+      return [];
     default:
       if (parent.node.kind === "message") return [];
       return parent.person ? ["post", "question", "requirement"] : ["post", "question"];

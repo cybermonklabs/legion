@@ -2,9 +2,11 @@ import type { Actor, CommentDelivery, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
+  LensRead,
   NodeChangedBody,
   NodeOperationsWritten,
   NodeOperationWritten,
+  ReasoningAuthor,
   RequirementHasChecksBody,
   NodeOperation as WireOperation,
 } from "@legion/contracts/dispatch-api-v2";
@@ -35,21 +37,33 @@ export type NodeResolution = Omit<
   readonly reason_tree?: DisplayTree;
 };
 
+export interface TreeReading {
+  readonly address: string;
+  readonly text: string;
+  readonly text_tree?: DisplayTree;
+  readonly author: ReasoningAuthor | null;
+  readonly created_at: string;
+  readonly state: LensRead["state"];
+}
+
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves"
+  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves" | "lenses" | "readings"
 > & {
   readonly failed_deliveries?: readonly CommentDelivery[];
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;
   readonly serves?: readonly string[];
+  readonly lenses?: readonly LensRead[];
+  readonly readings?: readonly TreeReading[];
 };
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;
 
-export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
+export type ConversationPage = Omit<IssueTreeRead, "nodes" | "lenses"> & {
   readonly nodes: readonly ConversationNode[];
+  readonly lenses?: readonly LensRead[];
 };
 
 export type NodeState = ConversationNode["state"];

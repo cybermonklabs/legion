@@ -22,6 +22,8 @@ import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
+import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
+import { lensTargetOf } from "./analyses/LensMenu";
 import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
@@ -30,6 +32,7 @@ import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeDecided } from "./TreeDecided";
+import { Field } from "./TreeField";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -48,6 +51,7 @@ export interface RowHands {
   draft(id: string, text: string): void;
   holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
+  show(id: string): void;
   stopAnswer(id: string): void;
 }
 
@@ -104,7 +108,7 @@ export interface TreeRowProps {
 }
 
 export function rowDomId(id: string): string {
-  return `tree-row-${id.replaceAll("/", "-")}`;
+  return `tree-row-${id.replaceAll(/[^\w-]/gu, "-")}`;
 }
 
 const GUIDES =
@@ -130,9 +134,13 @@ export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
   check: "rotate-45 rounded-xs",
   constraint: "rounded-xs",
+  finding: "rounded-full",
+  lens: "rounded-full",
   post: "rounded-full",
   question: "rounded-full",
+  reading: "rounded-full",
   requirement: "rounded-xs",
+  risk: "rounded-xs",
 };
 
 function bulletColour(row: Row): { fill: string; ring: string } {
@@ -146,6 +154,10 @@ function bulletColour(row: Row): { fill: string; ring: string } {
       return { fill: "bg-page-check", ring: "border-page-check" };
     case "constraint":
       return { fill: "bg-page-step", ring: "border-page-step" };
+    case "lens":
+    case "finding":
+    case "risk":
+      return { fill: "bg-page-lens", ring: "border-page-lens" };
     default:
       return row.person
         ? { fill: "bg-page-person", ring: "border-page-person" }
@@ -162,26 +174,6 @@ export const ROW_SPACE =
 
 export const ROW_GRID =
   "grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_fit-content(40%)]";
-
-function Field({
-  name,
-  children,
-}: {
-  readonly name: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <div className="contents" data-tree-field={name}>
-      <span className="flex items-start gap-2 py-1 text-xs whitespace-nowrap text-page-quiet">
-        <span aria-hidden className="hidden h-4 shrink-0 items-center xl:flex">
-          <span className="size-1 bg-page-bullet" />
-        </span>
-        {name}
-      </span>
-      <span className="min-w-0 py-1 text-xs text-page-muted">{children}</span>
-    </div>
-  );
-}
 
 const ACT_LOOK: Readonly<Record<RowAct, string>> = {
   accept: "border-page-statement text-page-statement",
@@ -582,6 +574,7 @@ function TreeRowView({
           <TreeBulletMenu
             items={menuItems}
             label={menuWords(row)}
+            lens={lensTargetOf(row, issueKey, hands.show)}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
             row={row.id}
@@ -599,6 +592,8 @@ function TreeRowView({
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} issueKey={issueKey} />
+        ) : row.analysis !== undefined ? (
+          <AnalysisWords analysis={row.analysis} near={isNear} row={row} />
         ) : row.kind === "answer" && answering ? (
           <TreeAnswer
             answering
@@ -706,6 +701,7 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          {row.analysis === undefined ? null : <AnalysisLines analysis={row.analysis} />}
           <TreeDecided row={row} />
         </div>
       </div>
