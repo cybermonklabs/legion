@@ -124,7 +124,8 @@ function renderTab(
   checks: CheckBlock[],
   history: CheckBlock[] = [],
   firstRefusal?: ApiError,
-  Tab: typeof VerificationTab = VerificationTab
+  Tab: typeof VerificationTab = VerificationTab,
+  settled = true
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -135,21 +136,62 @@ function renderTab(
   );
   if (firstRefusal !== undefined) getIssueResults.mockRejectedValueOnce(firstRefusal);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let documentSettled = settled;
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Tab active={active} artifact={artifact} issueKey="CORE-1" />
+        <Tab
+          active={active}
+          artifact={artifact}
+          documentSettled={documentSettled}
+          issueKey="CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { client, getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return {
+    client,
+    getIssueResults,
+    settle: () => {
+      documentSettled = true;
+      view.rerender(tab(true));
+    },
+    show: (active: boolean) => view.rerender(tab(active)),
+    view,
+  };
 }
 
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("the checks wait below a document that has not settled, and show read when it does", async () => {
+  const { client, getIssueResults, settle, view } = renderTab(
+    verification,
+    [check("c1", [result({ observed: "Evidence read early" })])],
+    [],
+    undefined,
+    VerificationTab,
+    false
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await waitFor(() => expect(getIssueResults).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(screen.queryByText("Evidence read early")).toBeNull();
+
+  act(() => settle());
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.getByTestId("verification-checks")).toBeTruthy();
+  expect(screen.getByText("Evidence read early")).toBeTruthy();
 });
 
 test("the check reads only its own history when an older server returns all checks", async () => {
