@@ -123,7 +123,9 @@ type subagentRow struct {
 	Activity         string `json:"activity,omitempty"`
 	StartedAt        int64  `json:"startedAt,omitempty"`
 	EndedAt          int64  `json:"endedAt,omitempty"`
+	ToolCount        *int64 `json:"toolCount,omitempty"`
 	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+	ToolCallID       string `json:"toolCallId,omitempty"`
 }
 
 type contextFrame struct {
