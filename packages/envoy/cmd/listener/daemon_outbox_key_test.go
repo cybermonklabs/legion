@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func daemonNotice(t *testing.T, topic, key, message, payload string, fields map[string]any) string {
@@ -233,5 +234,56 @@ func TestAKeptDaemonNoticePublishedAgainToItsNewHolderLeavesOneCopy(t *testing.T
 	again.require(t, "the notice again to the live holder", http.StatusOK, true)
 	if got := storedPayloads(t, client, subject); !slices.Equal(got, []string{outboxLaunched}) {
 		t.Fatalf("the stream holds %q on %s after the republish, want the one forward", got, subject)
+	}
+}
+
+func TestADaemonNoticeWakeNamesTheRetryAndAcceptsItOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:12:1767225600000000", "the phase finished")
+	fields := map[string]any{"keep": false, "handoff": false}
+	want := listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey)
+	refusal := rig.route(t, "daemon", item, fields).require(t, "the daemon's notice with no holder", http.StatusNotFound)
+	if want == "" || refusal.refusal.EventID != want {
+		t.Fatalf("the refused notice names %q, want %q", refusal.refusal.EventID, want)
+	}
+	reportMsg, err := rig.wakes.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the refused notice reports no wake: %v", err)
+	}
+	if report := wakeReportIn(t, reportMsg); report.Role != passRole || report.Kept || !slices.Equal(report.Messages, []string{want}) {
+		t.Fatalf("the refused notice reports %+v, want one ID %q on the unkept wake of %s", report, want, passRole)
+	}
+	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
+		t.Fatalf("the listener kept %+v, want no copy of the refused attempt", kept)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	item.DedupeKey += ":r1"
+	first := rig.route(t, "daemon", item, fields).require(t, "the retry", http.StatusOK)
+	again := rig.route(t, "daemon", item, fields).require(t, "an independent repeat", http.StatusOK)
+	forwards := rig.forwards(t, passHolder)
+	if first.taken.Duplicate || !again.taken.Duplicate || first.taken.EventID != want || again.taken.EventID != want ||
+		len(forwards) != 1 || forwards[0].EventID != want || forwards[0].SourceEventID == "" {
+		t.Fatalf("accepted %s then %s with forwards %+v, want one stored event %q and one duplicate answer", first.body, again.body, forwards, want)
+	}
+}
+
+func TestAnExactDaemonNoticeReplayKeepsTheAlreadyStoredEventID(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:34:1767225600000000:r1", "the phase finished")
+	legacy := rig.send(t, passOf(t, passDaemon("INFRA"), item)).require(t, "store a copy with its own ID", http.StatusOK)
+	want := legacy.taken.EventID
+	if want != item.EventID || want == listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey) {
+		t.Fatalf("the premise stored event %q, want the original ID %q distinct from the new listener's ID", want, item.EventID)
+	}
+	replay := rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false}).
+		require(t, "repeat the send through the daemon route", http.StatusOK)
+	forwards := rig.forwards(t, passHolder)
+	if !replay.taken.Duplicate || replay.taken.EventID != want || len(forwards) != 1 || forwards[0].EventID != want {
+		t.Fatalf("the repeated publish answered %s with forwards %+v, want the one stored ID %q", replay.body, forwards, want)
 	}
 }

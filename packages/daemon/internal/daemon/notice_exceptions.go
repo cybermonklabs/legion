@@ -40,12 +40,19 @@ const listenerSessionTTL = sessiontiming.LiveWindow
 // person. taskFinishedUndeliveredAge bounds that hold, whatever the failure, at three session live
 // windows of asking: one window is the time a session has to register again before the listener
 // stops reading it as live. The asking is counted from the row's first attempt
-// (outbox.first_attempt_at, which the claim that starts it writes), never from when the row was
-// queued: a pause of the project, a daemon that was down, a backlog of due rows and a stalled
-// runner all leave a queued row unasked, and none of that time is time delivery failed. One row
-// reads otherwise: a row queued and attempted before that column existed carries no first attempt,
-// and the claim leaves it that way rather than stamping a time later than the attempt it really
-// made, so its bound counts from its created_at, the earliest that attempt could have been. The
+// (outbox.first_attempt_at, which the commit that keeps the row's first publish before it is sent
+// writes: record's StampFirstAttempt), never from when the row was queued or first claimed: a pause
+// of the project, a daemon that was down, a backlog of due rows and a stalled runner leave a queued
+// row unasked, and a claim that ends before that publish asks no one either, as one that a project
+// release holds (holdForRelease) or one that waits for its architect's launch, for the boot start of
+// an architect that a release stopped, for a session the daemon still records as holding its topic
+// (heldBack), or for an earlier notice to the same architect. None of that time is time delivery
+// failed. The release's waits end with the boot's launch of the claim and the launch's with the wake
+// pacing. The wait for an earlier notice ends with that notice, or, where that notice has been
+// undelivered for this bound, with the task end's own bound, which then starts with no publish
+// (stampBehindUndelivered). One row reads otherwise: a row that published before that column
+// existed keeps its first publish and no first attempt, as its later attempts send the kept publish
+// again, so its bound counts from its created_at, the earliest that attempt could have been. The
 // bound frees the hold, not the notice: the row stays queued and is offered again on its backoff.
 const taskFinishedUndeliveredAge = 3 * listenerSessionTTL
 
@@ -68,31 +75,26 @@ func taskFinishedNoticeOf(row record.OutboxRow) (record.Notice, bool) {
 }
 
 // freeUndeliveredTaskFinishedClose frees the close a task-finished notice holds once delivery has
-// failed for taskFinishedUndeliveredAge or more after the row's first attempt, whatever the failure:
-// a holder the listener calls unresponsive, a listener that cannot be reached, a publish whose answer
-// could not be read. The notice is not ended: its row stays queued, the caller retries it on its
-// backoff as before, and a holder that answers later takes it. An attempt whose row records no
-// earlier one never frees it, also where the claim of an attempt that never settled, a daemon
-// stopped while it ran, wrote the first attempt long before. A row that predates the first-attempt
-// column carries none, and falls back to its created_at, which is the earliest its first attempt
-// could have been. A null is never read as the zero time, which would free every such hold at once,
-// so a row with neither time keeps its hold. The commit that frees the close queues, on the notice's
-// own issue, the comment that names the task's end and the delivery that failed, and the line it
-// logs is an error. It frees a close once (freeTaskFinishedClose): a notice whose close is freed
-// holds nothing more, and its later failures are retried with no second comment.
+// failed for taskFinishedUndeliveredAge or more after the row's first attempt (undeliveredSince),
+// whatever the failure: a holder the listener calls unresponsive, a listener that cannot be reached,
+// a publish whose answer could not be read, or a wait after the notice was first published. The
+// notice is not ended: its row stays queued, the caller retries it on its backoff as before, and a
+// holder that answers later takes it. An attempt of a row that has settled no attempt before it never
+// frees it, also where a publish that never settled, a daemon stopped while it ran, wrote the first
+// attempt long before; a wait the row settled before counts as such an attempt. The commit that frees
+// the close queues, on the notice's own issue, the comment that names the task's end and the
+// delivery that failed, and the line it logs is an error. It frees a close once
+// (freeTaskFinishedClose): a notice whose close is freed holds nothing more, and its later failures
+// are retried with no second comment.
 func (r *outbox) freeUndeliveredTaskFinishedClose(ctx context.Context, row record.OutboxRow, cause error) {
 	notice, ok := taskFinishedNoticeOf(row)
-	if !ok || notice.TaskFinished.CloseFreed || row.Attempts < 1 {
+	if !ok || notice.TaskFinished.CloseFreed {
 		return
 	}
-	since := row.CreatedAt
-	if row.FirstAttemptAt != nil {
-		since = *row.FirstAttemptAt
-	}
-	if since.IsZero() {
+	since, asked := undeliveredSince(row)
+	if !asked {
 		return
 	}
-	since = since.UTC()
 	age := r.now().UTC().Sub(since)
 	if age < taskFinishedUndeliveredAge {
 		return
@@ -105,9 +107,39 @@ func (r *outbox) freeUndeliveredTaskFinishedClose(ctx context.Context, row recor
 	r.freeTaskFinishedClose(ctx, row, notice, taskFinishedUndeliveredPost(row.Issue, notice, age, since, kept), taskFinishedUndeliveredLine, told)
 }
 
+// undeliveredSince reads when the delivery of a notice row that has settled an attempt began to
+// fail (firstTried). A row that has settled no attempt reads as not asked.
+func undeliveredSince(row record.OutboxRow) (since time.Time, asked bool) {
+	if row.Attempts < 1 {
+		return time.Time{}, false
+	}
+	return firstTried(row)
+}
+
+// firstTried reads when the daemon first tried to deliver a notice row: its first attempt
+// (outbox.first_attempt_at). A row that has neither a first attempt nor a kept first publish has
+// asked no one, whatever its attempts count, as a row that waited before its first publish has, and
+// tried is false. A row that predates the first-attempt column keeps its first publish and carries
+// no first attempt, and falls back to its created_at, which is the earliest its first attempt could
+// have been. A null is never read as the zero time, which would free every such hold at once, so a
+// row with neither time reads as not tried.
+func firstTried(row record.OutboxRow) (since time.Time, tried bool) {
+	if row.FirstAttemptAt == nil && row.FirstPublish == nil {
+		return time.Time{}, false
+	}
+	since = row.CreatedAt
+	if row.FirstAttemptAt != nil {
+		since = *row.FirstAttemptAt
+	}
+	if since.IsZero() {
+		return time.Time{}, false
+	}
+	return since.UTC(), true
+}
+
 func taskFinishedUndeliveredPost(issue string, notice record.Notice, age time.Duration, since time.Time, cause string) string {
-	return fmt.Sprintf("%s\n\nLegion has not given this to the architect of %s. It first offered the notice at %s and has "+
-		"offered it for %s since, which is more than its bound of %s, and no delivery has succeeded. "+
+	return fmt.Sprintf("%s\n\nLegion has not given this to the architect of %s. It has tried to deliver the notice, or waited behind "+
+		"an earlier notice to the same architect that it could not deliver, since %s: for %s, which is more than its bound of %s, and no delivery has succeeded. "+
 		"The notice stays queued, and Legion offers it again on its retry schedule. The end of the architect's session, the "+
 		"suspension of the issue and its linger close, which this notice held, no longer wait for it and go on. The last "+
 		"delivery error was: %s", strings.TrimSpace(notice.Reason), issue, since.Format(time.RFC3339), age.Round(time.Second),
@@ -132,6 +164,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case published == nil:
 		taskEndOutcomeOf(ctx).settle()
 		r.noticePublished(row, payload, tree.phaseRead, architect)
+		if taken.StoredEventID != "" && taken.StoredEventID != taken.OutboxNoticeID && slices.Contains(row.Deliveries, taken.OutboxNoticeID) {
+			r.log.Info("outbox notice accepted under an earlier listener's event ID", "row", row.ID, "issue", row.Issue,
+				"architect", architect, "holder", taken.Holder, "delivery", taken.OutboxNoticeID, "stored_event", taken.StoredEventID)
+		}
 		if !payload.PacedAt.IsZero() {
 			r.wakeRan(row, payload)
 		}
@@ -226,6 +262,19 @@ func (r *outbox) noticeDelivery(ctx context.Context, row record.OutboxRow, archi
 		r.log.Warn("outbox notice names no delivery for its architect's start: the listener states an id that is not the one the daemon gives this attempt",
 			"row", row.ID, "issue", row.Issue, "architect", architect, "session", session, "topic", topic, "key", key, "stated", stated, "own", own)
 		return "", nil
+	}
+	if row.LeaseToken != "" {
+		// A retry may reach a listener that gives the copy its own ID. Remember what the refusing
+		// listener said so that acceptance can link the two without changing the stored copy.
+		err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update outbox set deliveries = array_append(coalesce(deliveries, '{}'), $3::text)
+				where id = $1 and lease_token = $2 and not coalesce(deliveries @> array[$3::text], false)`,
+				row.ID, row.LeaseToken, stated)
+			return err
+		})
+		if err != nil {
+			return "", fmt.Errorf("remember the refused delivery of notice row %d: %w", row.ID, err)
+		}
 	}
 	return stated, nil
 }

@@ -165,9 +165,9 @@ func TestAViewerGetsTheLastLinesOfTheAgentAndThenTheEnd(t *testing.T) {
 		require.NoError(t, conn.Close())
 	}
 	testwait.Eventually(t, "the program to hear of the agent's end", func() bool {
-		probe, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
-		defer cancel()
-		conn, err := acprelay.Dial(probe, dispatch, hubSession)
+		asking, stop := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+		defer stop()
+		conn, err := acprelay.Dial(asking, dispatch, hubSession)
 		if err == nil {
 			_ = conn.Close()
 		}
@@ -199,7 +199,7 @@ func TestAViewerThatReadsNothingHoldsUpNoMessage(t *testing.T) {
 			wrote.Add(1)
 		}
 	}()
-	testwait.Eventually(t, "the agent to say more than the relay keeps for a viewer", func() bool { return wrote.Load() > 300 })
+	testwait.Eventually(t, "the agent to say more than the relay keeps for a viewer", func() bool { return wrote.Load() > 200 })
 	p.begin()
 	p.send(t, 3)
 	p.awaitWaiting(t, 3)

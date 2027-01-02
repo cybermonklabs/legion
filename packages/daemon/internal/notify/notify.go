@@ -148,6 +148,10 @@ type Published struct {
 	Holder string
 	Epoch  uint64
 	Kept   bool
+	// StoredEventID comes from the listener's accepted copy of the exact daemon publish.
+	StoredEventID string
+	// OutboxNoticeID is the notice's stable ID. An earlier listener can keep it under StoredEventID instead.
+	OutboxNoticeID string
 }
 
 // Holder is a side's answer to the question who holds a role. Session is empty where nobody does. Gone says that the
@@ -263,7 +267,15 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	status, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch status {
 	case fault.EnvoyWithBody:
-		return Published{Holder: storedFor(response.Body)}, nil
+		answer := publishedCopy(response.Body)
+		published := Published{Holder: answer.Holder}
+		if sourceSession != "" && answer.Holder != "" && answer.SourceSession == sourceSession &&
+			answer.Topic == topic && answer.DedupeKey == dedupeKey &&
+			answer.PayloadSummary == message && answer.Payload == payloadText {
+			published.StoredEventID = answer.EventID
+			published.OutboxNoticeID = listenerwire.DaemonNoticeEventID(sourceSession, topic, dedupeKey)
+		}
+		return published, nil
 	case fault.EnvoyKept:
 		return Published{Kept: true}, nil
 	}
@@ -289,16 +301,16 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	return Published{}, undecided(word, answer)
 }
 
-func storedFor(body io.Reader) string {
+func publishedCopy(body io.Reader) listenerwire.PublishResponse {
 	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
 	if err != nil || cut {
-		return ""
+		return listenerwire.PublishResponse{}
 	}
 	var answer listenerwire.PublishResponse
 	if json.Unmarshal(read, &answer) != nil {
-		return ""
+		return listenerwire.PublishResponse{}
 	}
-	return answer.Holder
+	return answer
 }
 
 func statedEventID(status int, body []byte, cut bool) string {

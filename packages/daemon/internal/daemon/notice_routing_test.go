@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type holderPublisher struct {
@@ -1058,6 +1059,120 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 		})
 	}
+}
+
+func TestANoticeAcceptedAfterListenerRollbackKeepsItsStoredEventID(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	root := noticeTree(t, pool, records, false)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := exitedRootArchitect(t, sup)
+	machine, _ := sup.Machine(token)
+	const child, holder = "LEGION-2", "ses-root"
+	topic := architectTopic(t, root.Key)
+	publisher := newStatingListener(t, statingDaemon, statesTheDaemonsID)
+	publisher.setAbsent(topic)
+	clock := time.Now()
+	logged := &testlog.Buffer{}
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return clock },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
+		tokens: outboxTokens{}, stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
+		}}}
+
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
+	row := mustOutboxRow(t, child, notice, clock)
+	abort := errors.New("roll back the notice's transaction")
+	if err := store.Transact(ctx, pool, func(txCtx context.Context, tx pgx.Tx) error {
+		if err := records.Enqueue(txCtx, tx, row); err != nil {
+			return err
+		}
+		return abort
+	}); !errors.Is(err, abort) {
+		t.Fatalf("roll back the queued notice: %v", err)
+	}
+	run := func() {
+		t.Helper()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+	}
+	run()
+	if attempts, stored := publisher.snapshot(); attempts != 0 || len(stored) != 0 || outboxRows(t, pool) != 0 {
+		t.Fatalf("rolled-back notice left %d attempts, stored copies %v and %d outbox rows", attempts, stored, outboxRows(t, pool))
+	}
+	enqueueOutbox(t, pool, records, row)
+	run()
+	starts := architectStartsOf(t, pool, root.Key)
+	stated := publisher.statements()
+	if len(starts) != 1 || len(stated) != 1 || stated[0] == "" || !slices.Equal(starts[0].Deliveries.IDs(), stated) {
+		t.Fatalf("the listener stated %v and queued starts are %v, want one start carrying the refusal's ID", stated, starts)
+	}
+	calls := len(rt.Calls())
+	run()
+	machine.Wait()
+	launches := launchesSince(rt, token, calls)
+	settled := jsonLines(t, logged, "outbox start row settled with deliveries")
+	startRow := machine.Claim().LastStartRow
+	if len(launches) != 1 || launches[0].Method != "Resume" || machine.Claim().Session != holder ||
+		len(settled) != 1 || settled[0]["row"] != float64(startRow) || fmt.Sprint(settled[0]["deliveries"]) != "["+stated[0]+"]" {
+		t.Fatalf("start row %d settled as %v and launched %+v, want one resume of %s carrying %s", startRow, settled, launches, holder, stated[0])
+	}
+
+	// The earlier listener assigns a fresh ID on acceptance and returns that exact copy on a retry.
+	const earlierEvent = "6e42ada475bb41d1b1d24517d5c747a6"
+	var mu sync.Mutex
+	held := map[string]listenerwire.Envelope{}
+	earlier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Payload == nil {
+			http.Error(w, "no exact publish", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		item, repeated := held[req.DedupeKey]
+		if !repeated {
+			item = listenerwire.Envelope{EventID: earlierEvent, Source: "agent", SourceSession: req.SourceSession,
+				Topic: req.Topic, DedupeKey: req.DedupeKey, Payload: *req.Payload, PayloadSummary: req.Message}
+			held[req.DedupeKey] = item
+		}
+		_ = json.NewEncoder(w).Encode(listenerwire.PublishResponse{Envelope: item, Holder: holder, Duplicate: repeated})
+	}))
+	t.Cleanup(earlier.Close)
+	runner.notices = &acceptedNoticeListener{holder: publisher, HTTPPublisher: notify.NewWithTransport(earlier.URL, http.DefaultTransport, statingDaemon)}
+	clock = clock.Add(2 * time.Minute)
+	run()
+	run()
+	mu.Lock()
+	var stored []listenerwire.Envelope
+	for _, item := range held {
+		stored = append(stored, item)
+	}
+	mu.Unlock()
+	if len(stored) != 1 || stored[0].EventID != earlierEvent || stored[0].EventID == stated[0] ||
+		stored[0].Topic != topic || !strings.HasSuffix(stored[0].DedupeKey, ":r1") || outboxRows(t, pool) != 0 {
+		t.Fatalf("the earlier listener stored %+v and %d outbox rows remain, want one accepted retry with its actual event ID", stored, outboxRows(t, pool))
+	}
+	links := jsonLines(t, logged, "outbox notice accepted under an earlier listener's event ID")
+	if len(links) != 1 || links[0]["delivery"] != stated[0] || links[0]["stored_event"] != stored[0].EventID || links[0]["holder"] != holder {
+		t.Fatalf("the accepted notice linked as %v, want the stored ID %s linked to the start's delivery %s", links, stored[0].EventID, stated[0])
+	}
+	if again := launchesSince(rt, token, calls); len(again) != 1 {
+		t.Fatalf("accepting the notice launched another architect: %+v", again)
+	}
+}
+
+type acceptedNoticeListener struct {
+	holder notify.Roles
+	*notify.HTTPPublisher
+}
+
+func (l *acceptedNoticeListener) RoleHolder(ctx context.Context, role string) (notify.Holder, error) {
+	return l.holder.RoleHolder(ctx, role)
 }
 
 func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {

@@ -42,6 +42,7 @@ type MailConfig struct {
 	Reply      func(subject, word string)
 	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(topics []string)
+	EveryEvent bool
 	Log        *slog.Logger
 }
 
@@ -114,14 +115,14 @@ func (m *Mail) settled(id, refused string) {
 }
 
 type delivery struct {
-	key      string
-	stream   string
-	seq      uint64
-	topic    string
-	replies  []string
-	envelope listenerwire.Envelope
+	key        string
+	stream     string
+	seq        uint64
+	topic      string
+	replies    []string
+	envelope   listenerwire.Envelope
 	deliveryID string
-	event    dispatchEvent
+	event      dispatchEvent
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -206,11 +207,11 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
-		if d.event.notFor(m.cfg.Session, d.topic) {
+		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" {
+		if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
@@ -230,7 +231,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 }
 
 func (m *Mail) put(d *delivery, message Message) {
-	message.Key = d.envelope.DedupeKey
+	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
@@ -254,6 +255,18 @@ func (m *Mail) put(d *delivery, message Message) {
 		defer m.mu.Unlock()
 		m.close(d)
 	})
+}
+
+func roleOf(e listenerwire.Envelope) string {
+	role := e.Role
+	if topic, ok := strings.CutPrefix(e.Topic, contracts.RoleTopicPrefix); ok {
+		role = topic
+	}
+	if role == "" {
+		return ""
+	}
+	claim, _ := contracts.RoleClaimOf(role)
+	return claim.Key
 }
 
 func (m *Mail) close(d *delivery) {

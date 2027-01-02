@@ -258,10 +258,11 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID               int64
-	Kind             OutboxKind
-	Issue            string
-	Payload          json.RawMessage
+	ID      int64
+	Kind    OutboxKind
+	Issue   string
+	Payload json.RawMessage
+	// Deliveries names the inputs of a start, or the IDs the listener stated when it refused a notice.
 	Deliveries       []string
 	Attempts         int
 	NextAt           time.Time
@@ -281,7 +282,9 @@ type OutboxRow struct {
 	// (scanOutbox), where it does not; FirstPublish is nil then. The read of the row and of the
 	// rows beside it goes on, and the outbox refuses such a row before its executor runs.
 	FirstPublishErr error
-	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
+	// FirstAttemptAt is when the outbox first asked anyone to take the row: the commit that kept its
+	// first publish before it was sent (StampFirstAttempt). It is nil until then, and on a row that
+	// published before the column existed.
 	FirstAttemptAt *time.Time
 }
 

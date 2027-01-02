@@ -59,3 +59,34 @@ func TestADeliveryIsNamedAsTheAdapterShowsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestADaemonNoticeKeepsItsDeliveryIdentityAcrossRefusals(t *testing.T) {
+	t.Parallel()
+	const (
+		origin = "legion-daemon:LEGION"
+		topic  = "notifications.role.legion-legion-legion-1-architect"
+		key    = "legion-outbox:106:1767225600000000"
+		id     = "091b54116fdda1938ee1a60758dec6b5"
+	)
+	for _, tc := range []struct{ origin, topic, key, want string }{
+		{origin, topic, key, id},
+		{origin, topic, key + ":r1", id},
+		{origin, topic, key + ":r2", id},
+		{"legion-daemon:OTHER", topic, key, "5737dc4b1f83df53a8f25a5e7a8f7a12"},
+		{origin, "notifications.role.legion-legion-legion-2-architect", key, "ea2684c593a49bdd76e7f09d608361f3"},
+		{origin, topic, "legion-outbox:107:1767225600000000", "7451b7cd4999b189a29d6db08b87cc51"},
+		{origin, topic, "legion-outbox:106:1767225600000001", "6b7843ae89d6294442b58488f144a029"},
+		{origin, topic, "legion-outbox:106", ""},
+		{origin, topic, "legion-outbox:0106:1767225600000000", ""},
+		{origin, topic, key + ":r0", ""},
+		{origin, topic, key + ":x1", ""},
+		{origin, topic, key + ":r1:more", ""},
+		{origin, topic, "envoy.role.forward." + key, ""},
+		{"", topic, key, ""},
+		{origin, "", key, ""},
+	} {
+		if got := listenerwire.DaemonNoticeEventID(tc.origin, tc.topic, tc.key); got != tc.want {
+			t.Errorf("notice of %s on %s under %s = %q, want %q", tc.origin, tc.topic, tc.key, got, tc.want)
+		}
+	}
+}

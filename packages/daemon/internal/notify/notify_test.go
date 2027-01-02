@@ -252,6 +252,47 @@ func TestANoHolderRefusalStatesTheEventIDOnlyWhereTheListenerSaysIt(t *testing.T
 	}
 }
 
+func TestTheAcceptedNoticeNamesOnlyTheStoredCopyOfTheExactPublish(t *testing.T) {
+	const (
+		origin = "legion-daemon:LEGION"
+		topic  = "notifications.role.legion-legion-legion-1-architect"
+		key    = "legion-outbox:106:1767225600000000:r1"
+		text   = "review the changed plan"
+		actual = "6e42ada475bb41d1b1d24517d5c747a6"
+	)
+	for _, tc := range []struct {
+		name   string
+		change func(*listenerwire.PublishResponse)
+		want   string
+	}{
+		{name: "the actual copy stored by the earlier listener", want: actual},
+		{name: "the same stored copy on an exact replay", change: func(a *listenerwire.PublishResponse) { a.Duplicate = true }, want: actual},
+		{name: "another publisher", change: func(a *listenerwire.PublishResponse) { a.SourceSession = "legion-daemon:OTHER" }},
+		{name: "another topic", change: func(a *listenerwire.PublishResponse) { a.Topic = topic + "-other" }},
+		{name: "another attempt", change: func(a *listenerwire.PublishResponse) { a.DedupeKey = key + "0" }},
+		{name: "another summary", change: func(a *listenerwire.PublishResponse) { a.PayloadSummary = "different summary" }},
+		{name: "another payload", change: func(a *listenerwire.PublishResponse) { a.Payload = `{"kind":"other"}` }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := listenerwire.PublishResponse{Holder: "ses-root", Envelope: listenerwire.Envelope{
+				EventID: actual, Source: "agent", SourceSession: origin, Topic: topic, DedupeKey: key,
+				PayloadSummary: text, Payload: `{"kind":"held"}`,
+			}}
+			if tc.change != nil {
+				tc.change(&answer)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(answer)
+			}))
+			t.Cleanup(server.Close)
+			got, err := NewWithTransport(server.URL, http.DefaultTransport, origin).Publish(t.Context(), topic, text, map[string]string{"kind": "held"}, key)
+			if err != nil || got.Holder != "ses-root" || got.StoredEventID != tc.want {
+				t.Fatalf("publish answered %+v, %v, want holder ses-root and stored event ID %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOnlyAPublisherWithTheDaemonsBrokerTokenHasANoticeOrigin(t *testing.T) {
 	if got := NewWithTransport("http://listener.invalid", http.DefaultTransport, "legion-daemon:LEGION").NoticeOrigin(); got != "legion-daemon:LEGION" {
 		t.Fatalf("broker publisher's NoticeOrigin() = %q, want legion-daemon:LEGION", got)
