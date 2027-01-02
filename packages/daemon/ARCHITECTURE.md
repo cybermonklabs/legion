@@ -208,12 +208,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
   Where that file does not tell, the clients see no writer, and never a guessed one.
 
-- A client that may write can also change the agent itself through that socket, and the runner does this for every program.
+- A client that may write can also change the agent itself through that socket, and the runner does each of these three things for every program.
   A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
   Only a person runs one: a connection for many writers that names an agent, Legion or nobody as the writer is refused.
   As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
+  A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
+  The journal has each setting that a client chose in this conversation, in order, and the runner sets them again at each start, before the clients see the session, because the program forgets them.
+  Plan mode is refused, because an agent of Legion has no tool to leave it.
+  A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  A copy is of the whole conversation, so one that names a cursor is refused.
+  What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
+  A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
