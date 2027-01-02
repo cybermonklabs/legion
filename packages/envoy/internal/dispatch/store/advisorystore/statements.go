@@ -106,6 +106,7 @@ const (
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+	dutyLeaseSharedWait      = `select pg_advisory_xact_lock_shared($1, hashtext($2))`
 	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
 	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
@@ -187,6 +188,7 @@ const (
 	meaningGraphBuildsShared      = `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`
 	meaningGraphBuildsUnlock      = `select pg_advisory_unlock_shared($1)`
 	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
+	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
@@ -231,6 +233,8 @@ const (
 	storetestRunTry              = `select pg_try_advisory_lock($1)`
 	storetestRunUnlock           = `select pg_advisory_unlock($1)`
 )
+
+var meaningVectorsOwnerTrySQL = "select " + MeaningVectorsOwnerTry("$1", "$2")
 
 const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."

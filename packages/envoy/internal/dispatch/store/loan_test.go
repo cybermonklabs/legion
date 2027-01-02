@@ -228,9 +228,6 @@ var waysBackAsNew = map[string]struct {
 		store.ReleaseAsNew(ctx, conn)
 		return nil
 	}},
-	"FreeLockAsNew": {`select pg_advisory_lock(7304)`, func(ctx context.Context, conn *pgxpool.Conn) error {
-		return store.FreeLockAsNew(ctx, conn, `select pg_advisory_unlock($1)`, 7304)
-	}},
 	"FreeUnlockAsNew": {`select pg_advisory_lock(` + strconv.FormatInt(advisorystore.FilesBackfillKey, 10) + `)`, func(ctx context.Context, conn *pgxpool.Conn) error {
 		return store.FreeUnlockAsNew(ctx, conn, advisorystore.LockFilesBackfill().Unlock())
 	}},

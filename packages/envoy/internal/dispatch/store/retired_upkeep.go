@@ -258,12 +258,12 @@ func (s *Store) RetireSearchUpkeep(ctx context.Context) (dropped []string, err e
 		}
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, indexRetirementKey, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, indexRetirementKey, indexRetirementKeyName, err)
 	}()
 	conn := pooled.Conn()
 	dropped, err = s.retireIndexesOn(ctx, conn, retiredUpkeepIndexes())

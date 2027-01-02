@@ -248,7 +248,7 @@ func TestAWorkerThatFindsItsQueueEmptyStartsTheNextFilesAtOne(t *testing.T) {
 // statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the
 // listener hub does, and on a fake clock. Its boot pass finds the queue empty, sends one statement
 // and ends in a rest, holding no timer. An hour on its clock then sends nothing. Another
-// transaction then takes the lock a batch takes before it reads (store's lockSearchItemsQuery), and a
+// transaction then takes the lock a batch takes before it reads (store's lockSearchItems), and a
 // wake runs one pass, which sends one statement and ends in a rest: a pass that waited on the lock
 // would fail at the lock_timeout and arm the worker's retry.
 //

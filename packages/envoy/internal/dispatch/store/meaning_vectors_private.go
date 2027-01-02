@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // HiddenProjectSQL is the condition under which nothing that everybody can read may name the project p: it is private,
@@ -128,8 +130,8 @@ func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (par
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 		return part, err
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&held); err != nil {
+	held, err := advisorystore.TryMeaningVectorPartition().Try(ctx, tx)
+	if err != nil {
 		return part, err
 	}
 	if !held {
@@ -241,14 +243,14 @@ const meaningVectorInItsProject = `(select o.project_key from public.meaning_vec
 const meaningVectorRepairOwner = `case when v.kind = 'issue' then v.id else split_part(v.id, '#', 1) end`
 
 func tryMeaningVectorOwners(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows string) (free, held string, err error) {
-	if err := tx.QueryRow(ctx, `with owners as materialized (
+	if err := advisorystore.TryMeaningVectorsOwners(`with owners as materialized (
 			select distinct kind, split_part(id, '#', 1) as owner from `+part.sql()+` where ctid = any($1::text::tid[])
 		), tried as materialized (
-			select kind, owner, pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || kind || '/' || owner, 0)) as free from owners
+			select kind, owner, `+advisorystore.MeaningVectorsOwnerTry("kind", "owner")+` as free from owners
 		)
 		select coalesce(array_agg(v.ctid) filter (where tried.free), '{}')::text, coalesce(array_agg(v.ctid) filter (where not tried.free), '{}')::text
 		from `+part.sql()+` v join tried on tried.kind = v.kind and tried.owner = split_part(v.id, '#', 1)
-		where v.ctid = any($1::text::tid[])`, rows).Scan(&free, &held); err != nil {
+		where v.ctid = any($1::text::tid[])`, rows).Scan(ctx, tx, &free, &held); err != nil {
 		return "", "", fmt.Errorf("try the keys of the vectors' owners: %w", err)
 	}
 	return free, held, nil

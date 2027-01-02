@@ -18,10 +18,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const TextTreePartitionLockKey int64 = 0x5454524550415254
+const TextTreePartitionLockKey = advisorystore.TextTreePartitionLockKey
 
 const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
@@ -298,7 +299,7 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, TextTreePartitionLockKey); err != nil {
+		if _, err := advisorystore.LockTextTreePartition().Exec(ctx, tx); err != nil {
 			return fmt.Errorf("take the partition key: %w", err)
 		}
 		partitions, err := TextTreePartitions(ctx, tx)
@@ -310,18 +311,16 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 }
 
 func withTextTreePartitionKeyHeld(ctx context.Context, pool *Pool, fn func(conn *pgxpool.Conn) error) error {
-	return holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, fn)
+	return holdTextTreePartitionKey(ctx, pool, advisorystore.TryTextTreePartition(), fn)
 }
 
-const textTreePartitionKeyTry = "select pg_try_advisory_lock($1)"
-
-func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn func(conn *pgxpool.Conn) error) (err error) {
+func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try advisorystore.Take, fn func(conn *pgxpool.Conn) error) (err error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	var held bool
-	if err := conn.QueryRow(ctx, try, TextTreePartitionLockKey).Scan(&held); err != nil {
+	held, err := try.Try(ctx, conn)
+	if err != nil {
 		closeAndDrop(ctx, conn, pgmigrate.LockTimeout)
 		return fmt.Errorf("take the partition key: %w", err)
 	}
@@ -330,7 +329,7 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 		return ErrTextTreePartitionRepairBusy
 	}
 	defer func() {
-		if freeErr := FreeLockAsNew(ctx, conn, keyUnlock, TextTreePartitionLockKey); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
+		if freeErr := FreeUnlockAsNew(ctx, conn, try.Unlock()); freeErr != nil && !errors.Is(freeErr, duty.ErrSessionClosed) {
 			err = errors.Join(err, fmt.Errorf("release the partition key: %w", freeErr))
 		}
 	}()

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's search, meaning-vector and index-build locks go through the advisory lock registry (`store/advisorystore`): the search items lock, the meaning vector partition try, the text tree partition key, the key fill's turn, the search upkeep's recount, the session keys of the search, owed, meaning vector and retirement index builds and of the meaning graph builds, the shared wait for the search index compaction steps' lease with which the end of a step waits for that step to end, and the statements that try the keys of meaning vector owners (a move of a project's vectors, the owner repair, the repeat pass and the stale sweep), which the registry now times and records (the compaction's wait under `duty-lease`, only where the end cancelled a step, and each owner statement as one take of `meaning-vectors-owner`); and the meaning vector fill and repeat marking, whose statements the registry now spells and which stay untimed. Each keeps the key, mode, scope and order that the running release takes, so a server with this change and one without it still exclude each other.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7303

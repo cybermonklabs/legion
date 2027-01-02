@@ -145,7 +145,7 @@ func (a *attempt) unheld(state *connection) func(yield func(int, lockID) bool) {
 		for idx, id := range t.members {
 			id.mode = a.keys.mode(place, mode)
 			place++
-			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
+			if state != nil && t.statement.Scope == Transaction && !t.heldAsStatement && state.holdsTransaction(id) {
 				continue
 			}
 			if !yield(idx, id) {
@@ -166,7 +166,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	a.done = true
 	ok := err == nil
 	t := &a.take
-	if !a.pollStarted.IsZero() && !a.granted {
+	if !a.granted && (!a.pollStarted.IsZero() || ok && t.answersIfTaken) {
 		return
 	}
 	waitStart, waitEnd, timers := a.started, at, a.metrics
@@ -195,7 +195,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			observe(timers.wait, row, waitEnd.Sub(waitStart))
 			waits |= 1 << idx
 		}
-		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) {
+		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) || t.heldAsStatement && state.holdsTransaction(id) {
 			continue
 		}
 		if holds[idx] == nil {
@@ -223,7 +223,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 }
 
 func (a *attempt) hasGrant(key string) bool {
-	if a.take.statement.Mode != Tried || a.take.answersGrants {
+	if a.take.statement.Mode != Tried || a.take.answersGrants || a.take.heldAsStatement {
 		return true
 	}
 	if a.take.firstRefused {
@@ -541,6 +541,9 @@ func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s := tracked(conn)
 	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.sql == s.querySQL {
+		if a.take.answersIfTaken {
+			a.granted = data.CommandTag.RowsAffected() > 0
+		}
 		a.finish(ctx, conn, s, time.Now(), data.Err, false)
 	}
 	if data.Err == nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -105,8 +106,8 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 		keyed = "comment/" + queued.owner
 	}
 	var held bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || $1 || '/' || $2, 0))`,
-		queued.kind, keyed).Scan(&held); err != nil {
+	if err := advisorystore.TryMeaningVectorsOwners(`select `+advisorystore.MeaningVectorsOwnerTry("$1", "$2"),
+		queued.kind, keyed).Scan(ctx, tx, &held); err != nil {
 		return false, fmt.Errorf("try the key of %s %s: %w", queued.kind, queued.owner, err)
 	}
 	if !held {
@@ -120,7 +121,7 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 		}
 	}
 	if project != nil {
-		if _, err := tx.Exec(ctx, `select public.meaning_vectors_set_repeats($1, $2, null, null)`, *project, queued.owner); err != nil {
+		if _, err := tx.Exec(ctx, `select `+advisorystore.MeaningVectorsSetRepeatsCall("$1", "$2", "null", "null"), *project, queued.owner); err != nil {
 			if ctx.Err() != nil {
 				return false, fmt.Errorf("mark the repeats of %s %s: %w", queued.kind, queued.owner, err)
 			}

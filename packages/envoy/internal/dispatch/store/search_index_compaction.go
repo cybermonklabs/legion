@@ -275,7 +275,7 @@ const searchIndexShortStepMark = "/* short */ "
 // pg_textsearch at most, in a transaction of its own on the shared pool. One step runs at a time
 // over all the indexes and all the processes, under the lease search-index-compaction
 // (duty.TryTransactionLease, ErrSearchIndexStepHeld). A step never takes the search items lock
-// (lockSearchItemsQuery), and while it runs, a write that spills passes over its own join, so the
+// (lockSearchItems), and while it runs, a write that spills passes over its own join, so the
 // worker goes on writing.
 //
 // The message that begins the transaction sets its name (SearchIndexStepApplicationName) and its
@@ -820,14 +820,16 @@ var longSearchIndexStepQuery = `
 	select step.pid, session.query_start, extract(epoch from clock_timestamp() - session.query_start)::float8` + runningSearchIndexStep + `
 	   and session.query_start < clock_timestamp() - make_interval(secs => $1::float8)`
 
+var endSearchIndexStepWait, _ = advisorystore.LockDutyLeaseShared(searchIndexCompactionLease).Fragment()
+
 var endSearchIndexStepQuery = `
 	with cancel as materialized (select coalesce(bool_or(pg_cancel_backend(step.pid)), false) as sent` + runningSearchIndexStep + `
-	   and session.query_start > clock_timestamp() - make_interval(secs => $1::float8)
+	   and session.query_start > clock_timestamp() - make_interval(secs => $3::float8)
 	   and session.query not like '` + searchIndexShortStepMark + `%'
-	   and ($2 or exists (select from pg_locks waiter
+	   and ($4 or exists (select from pg_locks waiter
 	                       where waiter.locktype = 'virtualxid' and not waiter.granted
 	                         and waiter.virtualxid = step.virtualtransaction)))
-	select case when sent then pg_advisory_xact_lock_shared($3, hashtext($4)) is not null else false end from cancel`
+	select true from cancel where case when sent then (` + endSearchIndexStepWait + `) is not null else false end`
 
 // EndSearchIndexStepWaitedFor cancels the running step, of whichever process, where another session
 // waits for its transaction to end, as a concurrent build of an index of any table does. It answers
@@ -899,11 +901,16 @@ func (s *Store) endSearchIndexStep(ctx context.Context, whoeverWaits bool) (held
 	if err != nil || !held {
 		return false, false, err
 	}
+	wait := advisorystore.LockDutyLeaseShared(searchIndexCompactionLease).EmbedIfAnswered(endSearchIndexStepQuery,
+		advisorystore.LeaseNamespace, searchIndexCompactionLease, searchIndexStepLastCancel(limit).Seconds(), whoeverWaits)
 	var cancelled bool
 	answered := make(chan error, 1)
 	go func() {
-		answered <- tx.QueryRow(context.WithoutCancel(ctx), endSearchIndexStepQuery,
-			searchIndexStepLastCancel(limit).Seconds(), whoeverWaits, advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&cancelled)
+		err := wait.Scan(context.WithoutCancel(ctx), tx, &cancelled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		answered <- err
 	}()
 	select {
 	case err := <-answered:
@@ -925,4 +932,5 @@ func (s *Store) closeOnceAnswered(conn *pgx.Conn, answered func()) {
 	closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type partitionOf struct{ Root, Name string }
@@ -64,8 +65,7 @@ func holdMeaningVectorPartitions(ctx context.Context, tx pgx.Tx) (held bool, err
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 		return false, err
 	}
-	err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&held)
-	return held, err
+	return advisorystore.TryMeaningVectorPartition().Try(ctx, tx)
 }
 
 // protectPartitions gives each unprotected partition the policies of its table. No migration can do that for good: while

@@ -60,10 +60,6 @@ func clientCheckLock(key string) string {
 	return `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-client-check-` + key + `'))`
 }
 
-func clientCheckSessionLock(key string) string {
-	return `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-client-check-` + key + `'))`
-}
-
 func clientGonePool(t *testing.T, database *Store) (*Pool, *atomic.Bool) {
 	t.Helper()
 	config := database.Pool.Config()
@@ -136,8 +132,8 @@ func takeWithin(t *testing.T, database *Store, lock string, bound time.Duration)
 
 // TestALockWaitWhoseClientIsGoneGivesBackItsLocks: a transaction takes a free lock and then waits
 // for a busy one, through each lock wait of the store that lifts the session's default
-// statement_timeout: ExecLockWait, LockRows, a write phase's QueueLockWait, a lock of the registry
-// that waits (LockDependencyTrees) and ExecSessionLockWait. Its client goes away, and no cancel
+// statement_timeout: ExecLockWait, LockRows, a write phase's QueueLockWait and a lock of the
+// registry that waits (LockDependencyTrees). Its client goes away, and no cancel
 // reaches its backend: the test refuses pgx's dial for the cancel and closes the socket itself, as
 // where PostgreSQL drops a cancel that lands between two statements of a pipeline, or the cancel is
 // lost on the way. A later write of the free lock gets it within clientGoneBound: the lock wait
@@ -191,28 +187,6 @@ func TestALockWaitWhoseClientIsGoneGivesBackItsLocks(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ExecSessionLockWait", func(t *testing.T) {
-		t.Parallel()
-		busy, free := clientCheckSessionLock("gone-session-busy"), clientCheckSessionLock("gone-session-free")
-		holding := lockWaitConnection(t, database.Pool)
-		t.Cleanup(func() { _ = holding.Conn().Close(context.Background()) })
-		holder := beginLockWaitSide(t, holding, "hold the busy session lock")
-		if _, err := holder.Exec(ctx, busy); err != nil {
-			t.Fatalf("hold the busy session lock: %v", err)
-		}
-		pool, refuse := clientGonePool(t, database)
-		waiting := lockWaitConnection(t, pool)
-		if _, err := waiting.Exec(ctx, free); err != nil {
-			t.Fatalf("take the free session lock: %v", err)
-		}
-		waited := make(chan error, 1)
-		go func() { waited <- ExecSessionLockWait(ctx, waiting.Conn(), busy) }()
-		awaitQueued(t, holder, waiting.Conn().PgConn().PID(), waited)
-		closeWithoutCancel(t, waiting, refuse, waited)
-		if err := takeWithin(t, database, clientCheckLock("gone-session-free"), clientGoneBound); err != nil {
-			t.Fatalf("a later write of the free session lock waited %s after the waiter's client was gone (%v), want the lock: the backend of ExecSessionLockWait still holds it while it waits for the busy lock", clientGoneBound, err)
-		}
-	})
 }
 
 // TestALockWaitThatGotItsLockKeepsTheClientCheckOfItsSession: a lock wait checks its client for

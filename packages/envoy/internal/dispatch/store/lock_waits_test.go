@@ -406,17 +406,10 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			}
 		})
 	}
-	const sessionLock = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('dispatch-test-session-wait'))`
 	for _, row := range []struct {
 		name, hold, letGo, unlock string
 		wait                      func(context.Context, *pgx.Conn) error
 	}{
-		{
-			name: "a session-level lock wait (ExecSessionLockWait)", hold: sessionLock,
-			letGo:  `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`,
-			unlock: `select pg_advisory_unlock(hashtext('dispatch-test-session-wait'))`,
-			wait:   func(ctx context.Context, conn *pgx.Conn) error { return ExecSessionLockWait(ctx, conn, sessionLock) },
-		},
 		{
 			name: "a meaning graph build's session lock (readyMeaningGraphBuildSession)", hold: fmt.Sprintf(`select pg_advisory_lock(%d)`, MeaningGraphBuildsKey),
 			letGo:  fmt.Sprintf(`select pg_advisory_unlock(%d)`, MeaningGraphBuildsKey),

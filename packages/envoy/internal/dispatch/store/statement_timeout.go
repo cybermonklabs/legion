@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -140,8 +139,9 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout). Known relation-free SQL, which has one of the first two forms
-// that ExecSessionLockWait takes, needs one round trip; other SQL needs two where its part began
+// (queueLiftDefaultStatementTimeout). Known relation-free SQL (mayDependOnRelation: a select of
+// one advisory-lock call whose key the catalog alone decides, or a statement of public.owner_lock
+// as this package writes it) needs one round trip; other SQL needs two where its part began
 // without a lift (SendBatch). The save (SaveStatementTimeout) and lift
 // (LiftDefaultStatementTimeout) then run before its prepare. Both restore the saved bound
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
@@ -162,8 +162,6 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
 // instead, on a transaction and on a session alike, except the callers that still take through
 // store's helpers until they move to the registry: the take lifts the default by itself.
-// Send any other lock of a session, on a connection that holds no transaction, through
-// `ExecSessionLockWait`.
 // No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, tx, sql, args...)
@@ -249,60 +247,6 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 			return err
 		}
 		start, lifted = end, nextLifted
-	}
-	return nil
-}
-
-const graphQLSlotSQLKey = advisorystore.GitHubGraphQLSlotKey
-
-var sessionLockExecutionOnlyStatements = [...]string{
-	`select pg_advisory_lock(hashtext($1))`,
-	`select pg_advisory_lock($1)`,
-	`select pg_advisory_lock(` + graphQLSlotSQLKey + `)`,
-}
-
-func sessionLockExecutionOnly(sql string) bool {
-	for _, allowed := range sessionLockExecutionOnlyStatements {
-		if sql == allowed {
-			return true
-		}
-	}
-	return false
-}
-
-// ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
-// session-level lock, with the session's default statement_timeout lifted for it alone. conn must
-// hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
-// the catalog alone decides, from literals, parameters cast to pg_catalog's text, int4, int8 or
-// bool, hashtext, hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with pg_catalog.
-// before each function's and type's name and no from, subquery or row name; a statement of
-// public.owner_lock as this package writes it; and those of sessionLockExecutionOnlyStatements. Any
-// other, and a QueryRewriter argument, is refused before anything is sent, and the session stays
-// open. The forms are this narrow because preparing a statement can itself wait for a relation's
-// lock, through a table reference, a composite type or the resolution of a function's name.
-//
-// It sends the lift and sql unprepared, in one batch that ends with one Sync, so their implicit
-// transaction keeps the lift in force while sql is parsed and runs. pgx prepares the new statements
-// of its own batches before the first of them runs, so there a statement whose preparation waits
-// for a relation's lock would wait under the default.
-//
-// Where the batch fails, the server may still have granted the lock, as when a cancel races the
-// grant, so ExecSessionLockWait closes conn: the session's end frees the lock, and pgxpool destroys
-// a pooled connection that is closed as its caller releases it.
-func ExecSessionLockWait(ctx context.Context, conn *pgx.Conn, sql string, args ...any) error {
-	if status := conn.PgConn().TxStatus(); status != 'I' {
-		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
-	}
-	if !sessionLockExecutionOnly(sql) && mayDependOnRelation(sql) {
-		return errors.New("a session-level lock wait needs a recognized lock statement")
-	}
-	for _, arg := range args {
-		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
-			return errors.New("a session-level lock wait does not accept a QueryRewriter")
-		}
-	}
-	if err := sendSessionLockWait(ctx, conn, sql, args); err != nil {
-		return duty.CloseSession(conn, err)
 	}
 	return nil
 }

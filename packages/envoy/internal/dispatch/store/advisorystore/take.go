@@ -49,16 +49,18 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	row           *Row
-	statement     Statement
-	args          []any
-	key           string
-	keys          []string
-	owners        ownerKeys
-	firstRefused  bool
-	answersGrants bool
-	embedded      bool
-	embeddedHold  Mode
+	row             *Row
+	statement       Statement
+	args            []any
+	key             string
+	keys            []string
+	owners          ownerKeys
+	firstRefused    bool
+	answersGrants   bool
+	embedded        bool
+	embeddedHold    Mode
+	answersIfTaken  bool
+	heldAsStatement bool
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -129,6 +131,23 @@ func (t Take) Embed(sql string, args ...any) Take {
 	return t
 }
 
+// EmbedIfAnswered is Embed for a statement that takes the lock only where it answers a row, as one
+// that embeds the fragment in a case of its where does. Read it through Scan, which answers
+// pgx.ErrNoRows where the statement answered none: such a statement records no wait, no hold and no
+// take. One that fails records its wait, as any embed does. Only Scan reads whether such a
+// statement answered on a connection without the registry's tracer, so Exec, Query and the tries
+// refuse it before they send anything. It panics for a take whose answer already says what it took
+// in another form (a try that names its refused key, one whose rows name their grants, or
+// TryMeaningVectorsOwners).
+func (t Take) EmbedIfAnswered(sql string, args ...any) Take {
+	if t.firstRefused || t.answersGrants || t.heldAsStatement {
+		panic("advisorystore: a take of " + t.row.Name + " already answers what it took in its own form")
+	}
+	t = t.Embed(sql, args...)
+	t.answersIfTaken = true
+	return t
+}
+
 // SQL returns the statement the take sends, and its args. A take that waits goes out in a batch
 // (Batch.Send) as its timed statement (timedStatement), which answers the server's clock at its
 // grant before the statement's own columns. A try and a take that a statement of the caller's
@@ -183,6 +202,10 @@ func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
 	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
 }
 
+func LockIndexRetirement() Take {
+	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
+}
+
 func LockMachineLoginApprovals(email string, mode Mode) Take {
 	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
 }
@@ -196,6 +219,16 @@ func LockMigrationRun() Take {
 func LockWorkflowTaskAttemptKeysFill() Take {
 	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 }
+
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
+func LockSearchIndexBuild() Take {
+	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
+}
+
+func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
@@ -277,6 +310,33 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
+// MeaningVectorsOwnerTry is a try of MeaningVectorsOwner's key of the owner that kind and owner
+// name, each an SQL expression: a statement that tries the owners of the rows it reads embeds it once
+// for each of them, and goes out through TryMeaningVectorsOwners, as a move of a project's vectors,
+// the owner repair, the repeat pass and the stale sweep do.
+func MeaningVectorsOwnerTry(kind, owner string) string {
+	return "pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || " + kind + " || '/' || " + owner + ", 0))"
+}
+
+// TryMeaningVectorsOwners is the take of sql, bound to args, a statement that tries
+// MeaningVectorsOwner's key of one or more owners, each through MeaningVectorsOwnerTry. Read it
+// through Scan. Its answer alone says which keys it took, so the registry times the statement as
+// one take of the row, whatever it took: one wait, the statement's time, and on a connection with
+// the registry's tracer one hold and one take on the lock-order record, from its answer to the end
+// of its transaction. A later such statement of the same transaction records its wait alone.
+func TryMeaningVectorsOwners(sql string, args ...any) Take {
+	t := take(&MeaningVectorsOwner, Tried, Transaction, "").Embed(sql, args...)
+	t.heldAsStatement = true
+	return t
+}
+
+// MeaningVectorsSetRepeatsCall is a call of meaning_vectors_set_repeats, which takes, in SQL and
+// untimed, MeaningVectorsOwner's key of each owner whose copies it marks. Each argument is an SQL
+// expression for the function's parameter in that position.
+func MeaningVectorsSetRepeatsCall(project, owner, from, to string) string {
+	return "public.meaning_vectors_set_repeats(" + strings.Join([]string{project, owner, from, to}, ", ") + ")"
+}
+
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }
@@ -305,6 +365,13 @@ func LockDutyLease(lease string) Take {
 // ends.
 func TryDutyLeaseForTransaction(lease string) Take {
 	return take(&DutyLease, Tried, Transaction, lease, LeaseNamespace, lease)
+}
+
+// LockDutyLeaseShared waits for the duty lease named lease shared until the transaction it is sent
+// in ends, as the end of a search index compaction step does, only once it cancelled the step, in
+// the statement that cancels it (EmbedIfAnswered).
+func LockDutyLeaseShared(lease string) Take {
+	return take(&DutyLease, Shared, Transaction, lease, LeaseNamespace, lease)
 }
 
 func LockSearchCoverageCounts() Take { return take(&SearchCoverageCounts, Exclusive, Transaction, "") }
@@ -435,6 +502,32 @@ func LockMeaningGraphBuilds() Take {
 // LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
 // name's files when the name passes to another repository, and of the cache's prune.
 func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
+// TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
+// its meaning vector partition, for its transaction.
+func TryMeaningVectorPartition() Take {
+	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
+}
+
+// LockTextTreePartition takes the display tree partition key for its transaction, waiting, as an
+// ensure of a version's partition does before it reads the partitions.
+func LockTextTreePartition() Take {
+	return take(&TextTreePartition, Exclusive, Transaction, "", TextTreePartitionLockKey)
+}
+
+// TryTextTreePartition tries the display tree partition key for its session, as a repair of a
+// detach-pending partition does, on a connection it keeps until the key's unlock (Unlock).
+func TryTextTreePartition() Take {
+	return take(&TextTreePartition, Tried, Session, "", TextTreePartitionLockKey)
+}
+
+// FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
+// each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
+// fill is done or paused.
+func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (written int64, done, paused bool, err error) {
+	err = q.QueryRow(ctx, meaningVectorsFillBatchSQL, limit).Scan(&written, &done, &paused)
+	return written, done, paused, err
+}
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
@@ -573,6 +666,9 @@ func LockLegionFenceGateIfWrote(project string) Take {
 // hold would go unrecorded: Exec refuses a try before it sends anything, and it goes through Try or
 // Query.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
+	if err := t.scanOnly(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
 	if t.statement.Mode == Tried {
 		return pgconn.CommandTag{}, errors.New("advisorystore: a try of " + t.row.Name + " answers what it took, which Exec drops: send it through Try or Query")
 	}
@@ -600,8 +696,22 @@ func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
 	}
 	a := newAttempt(t)
 	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(dest...)
-	a.untraced(err)
+	failure := err
+	if t.answersIfTaken {
+		a.granted = err == nil
+		if errors.Is(err, pgx.ErrNoRows) {
+			failure = nil
+		}
+	}
+	a.untraced(failure)
 	return err
+}
+
+func (t Take) scanOnly() error {
+	if !t.answersIfTaken {
+		return nil
+	}
+	return errors.New("advisorystore: a take of " + t.row.Name + " answers a row only where it took, which only Scan reads: send it through Scan")
 }
 
 func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.BatchResults) {
@@ -636,6 +746,9 @@ func (t Take) PollTry(ctx context.Context, conn *pgx.Conn, started time.Time) (b
 }
 
 func (t Take) try(ctx context.Context, q RowQuerier, started time.Time, options ...any) (bool, error) {
+	if err := t.scanOnly(); err != nil {
+		return false, err
+	}
 	a := newAttempt(t)
 	a.pollStarted = started
 	err := q.QueryRow(a.context(ctx), t.statement.sql, withOptions(options, t.args)...).Scan(&a.granted)
@@ -655,6 +768,9 @@ func withOptions(options, args []any) []any {
 // out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
 // connection, once they end (Next, Close or a Scan or Values failure).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
+	if err := t.scanOnly(); err != nil {
+		return nil, err
+	}
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
 		return item.query(results, true)
@@ -735,7 +851,7 @@ func (r *takeRows) Next() bool {
 	if timed {
 		column = 1
 	}
-	tried := a.traced && a.take.statement.Mode == Tried
+	tried := a.traced && a.take.statement.Mode == Tried && !a.take.heldAsStatement
 	scalar := tried && a.take.keys == nil
 	ranks := tried && a.take.firstRefused
 	if timed || scalar || ranks {

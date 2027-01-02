@@ -214,3 +214,5 @@ github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|41
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 68343542 (internal/dispatch/store/search_index_compaction.go:797)
+duty-lease|shared|transaction|lease=ci-reconcile|advisory|1280266064|4247497209|2|ShareLock

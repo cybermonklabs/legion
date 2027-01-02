@@ -136,9 +136,9 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 		want  string
 	}{
 		{"ChanceMeeting", IssueRank, func(row *Row) { row.ChanceMeeting = "" }, "ChanceMeeting"},
-		{"ReachedBy", MeaningVectorsOwner, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
-		{"an SQL-only capture of a mode the row does not take", MeaningVectorsOwner, func(row *Row) {
-			row.Modes = Shared | Tried
+		{"ReachedBy", CommandBarItem, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
+		{"an SQL-only capture of a mode the row does not take", CommandBarItem, func(row *Row) {
+			row.StatementCaptures = []StatementCapture{{Shared, Transaction, CommandBarItem.KeyCapturedAt}}
 		}, "each mode capture of an SQL-only row needs a commit and one of its modes in a transaction"},
 		{"Why", PriorityRank, func(row *Row) { row.Why = "" }, "Why"},
 		{"SQL-only modes removed", PriorityMembers, func(row *Row) { row.SQLModes = nil },

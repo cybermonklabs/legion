@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -261,7 +262,7 @@ func markRepeatRange(ctx context.Context, conn *pgx.Conn, project, lo string, hi
 	QueueExec(batch, "delete the range's queue rows", `delete from public.meaning_vectors_repeat_queue q
 		where q.project_key = $1 and q.kind in ('document_block', 'comment_block')
 		  and q.owner_id >= $2 and ($3::text is null or q.owner_id < $3)`, project, lo, hi)
-	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
+	QueueExec(batch, "mark the range", `select `+advisorystore.MeaningVectorsSetRepeatsCall("$1", "null", "$2", "$3"), project, lo, hi)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}

@@ -118,7 +118,7 @@ type StatementCapture struct {
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so code outside the registry reads it only from a take
 // (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
-// meaning-vectors-owner, is a row with no Statements that names in ReachedBy the statement which
+// command-bar-item, is a row with no Statements that names in ReachedBy the statement which
 // reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
 // Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both. A
 // row's Tried statement is its try: exclusive, or shared where its SQL takes the key shared.

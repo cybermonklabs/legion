@@ -40,3 +40,35 @@ func TestATakeOfARowIsTheRowsTakeAndRefusesWhatTheRowDoesNotList(t *testing.T) {
 		})
 	}
 }
+
+// A take that answers a row only where it took goes out through Scan alone: Exec, Query and Try
+// refuse it before they send anything, and the registry refuses it on a take whose answer already
+// says what it took in another form.
+func TestATakeThatAnswersOnlyWhereItTookGoesThroughScanAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	take := LockDutyLeaseShared("a-duty").EmbedIfAnswered(`select true`, LeaseNamespace, "a-duty")
+	if _, err := take.Exec(ctx, nil); err == nil {
+		t.Error("Exec sent a take that answers a row only where it took")
+	}
+	if _, err := take.Query(ctx, nil); err == nil {
+		t.Error("Query sent a take that answers a row only where it took")
+	}
+	if _, err := take.Try(ctx, nil); err == nil {
+		t.Error("Try sent a take that answers a row only where it took")
+	}
+	for name, answered := range map[string]Take{
+		"a try that names its refused key":    TryIssueRanks([]string{"ACME"}),
+		"a select whose rows name its grants": TryBacklinkCountsMarkedAsks(),
+		"a statement of owner tries":          TryMeaningVectorsOwners(`select true`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("EmbedIfAnswered built the take")
+				}
+			}()
+			answered.EmbedIfAnswered(`select true`)
+		})
+	}
+}

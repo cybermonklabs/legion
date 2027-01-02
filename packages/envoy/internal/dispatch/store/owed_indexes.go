@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,7 +32,7 @@ import (
 // which its backend holds past its process's end. A migration run's give-way requires this key or
 // one of the other background tasks' keys (pgmigrate.Locking.GiveWayKeys). Two builds of a roll read
 // the same key, so it never changes.
-const OwedIndexLockKey int64 = 0x4F57454449445842
+const OwedIndexLockKey = advisorystore.OwedIndexLockKey
 
 const owedIndexKeyName = "the owed index build's advisory lock"
 
@@ -193,22 +194,27 @@ func advisoryKeyHeldSQL(key string) string {
 }
 
 type indexBuildKey struct {
-	key  int64
+	lock advisorystore.Take
 	name string
 }
 
+func (k indexBuildKey) number() int64 {
+	_, args := k.lock.Fragment()
+	return args[0].(int64)
+}
+
 var (
-	owedIndexBuildKey           = indexBuildKey{OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
-	meaningVectorsIndexBuildKey = indexBuildKey{meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
-	meaningGraphBuildsKey       = indexBuildKey{MeaningGraphBuildsKey, "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
-	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
-	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
+	owedIndexBuildKey           = indexBuildKey{advisorystore.LockOwedIndexBuild(), "the owed index build's key (store.OwedIndexLockKey)"}
+	meaningVectorsIndexBuildKey = indexBuildKey{advisorystore.LockMeaningVectorIndexBuild(), "the meaning vector index build's key (the advisory key MVECIDXB)"}
+	meaningGraphBuildsKey       = indexBuildKey{advisorystore.LockMeaningGraphBuilds(), "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
+	searchIndexBuildKey         = indexBuildKey{advisorystore.LockSearchIndexBuild(), "the search index build's key (store.SearchIndexLockKey)"}
+	indexRetirementKey          = indexBuildKey{advisorystore.LockIndexRetirement(), "the index retirement's key (store.IndexRetirementLockKey)"}
 )
 
 func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
 	values := make([]int64, len(keys))
 	for i, key := range keys {
-		values[i] = key.key
+		values[i] = key.number()
 	}
 	var matched []int64
 	if err := conn.QueryRow(ctx, `select coalesce(array_agg(k), '{}') from unnest($1::bigint[]) k where `+predicate,
@@ -217,7 +223,7 @@ func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, 
 	}
 	var found []indexBuildKey
 	for _, key := range keys {
-		if slices.Contains(matched, key.key) {
+		if slices.Contains(matched, key.number()) {
 			found = append(found, key)
 		}
 	}
@@ -241,18 +247,20 @@ func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBui
 }
 
 func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
-	refused, err := indexBuildKeysWhere(ctx, conn, "not pg_try_advisory_lock(k)", keys)
-	if err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		taken, readErr := indexBuildKeysWhere(cleanup, conn, `exists (select from pg_locks l where l.pid = pg_backend_pid()
-			and l.database = (select oid from pg_database where datname = current_database()) and `+pgmigrate.AdvisoryKeyHeld("l", "k")+`)`, keys)
-		return taken, errors.Join(fmt.Errorf("take another index build's key: %w", err), readErr)
-	}
-	var taken []indexBuildKey
+	var taken, refused []indexBuildKey
 	for _, key := range keys {
-		if !slices.Contains(refused, key) {
+		granted, err := key.lock.TryInExecMode(ctx, conn)
+		if err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			held, readErr := indexBuildKeysWhere(cleanup, conn, `exists (select from pg_locks l where l.pid = pg_backend_pid()
+				and l.database = (select oid from pg_database where datname = current_database()) and `+pgmigrate.AdvisoryKeyHeld("l", "k")+`)`, keys)
+			cancel()
+			return held, errors.Join(fmt.Errorf("take another index build's key: %w", err), readErr)
+		}
+		if granted {
 			taken = append(taken, key)
+		} else {
+			refused = append(refused, key)
 		}
 	}
 	return taken, deferredOnKeys(refused, "another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for")
@@ -470,14 +478,14 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	if err != nil {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, conns, OwedIndexLockKey, ErrOwedIndexBuildHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, owedIndexBuildKey, ErrOwedIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	var outlived bool
 	defer func() {
 		if !outlived {
-			err = s.finishIndexBuildSession(ctx, pooled, OwedIndexLockKey, owedIndexKeyName, err)
+			err = s.finishIndexBuildSession(ctx, pooled, owedIndexBuildKey, owedIndexKeyName, err)
 		}
 	}()
 	round := owedRound{pooled: pooled, conn: pooled.Conn(), build: s.locking, drop: s.locking, set: set}

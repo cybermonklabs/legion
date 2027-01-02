@@ -939,4 +939,12 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 68343542 internal/dispatch/store/search_index_compaction.go:797, the lease of the search index
+-- compaction steps, which the end of a step waits for shared once it cancelled the step
+begin;
+select pg_advisory_xact_lock_shared(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
+\echo '# captured at 68343542 (internal/dispatch/store/search_index_compaction.go:797)'
+select 'duty-lease', 'shared', 'transaction', 'lease=' || :'lease', * from fixture_advisory_locks;
+rollback;
 \endif

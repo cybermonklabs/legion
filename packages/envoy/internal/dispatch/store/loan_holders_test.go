@@ -37,7 +37,7 @@ func TestEachHolderOfALentConnectionGivesItBackAsNew(t *testing.T) {
 			return withTextTreePartitionKeyHeld(ctx, s.Pool, nothing)
 		}, want: ErrTextTreePartitionRepairBusy},
 		"an index build's key, held by another session": {elsewhere: IndexRetirementLockKey, hold: func(ctx context.Context, s *Store) error {
-			_, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
+			_, err := s.acquireIndexBuildSession(ctx, s.Pool, indexRetirementKey, ErrIndexRetirementHeld)
 			return err
 		}, want: ErrIndexRetirementHeld},
 		"a detach": {hold: func(ctx context.Context, s *Store) error {

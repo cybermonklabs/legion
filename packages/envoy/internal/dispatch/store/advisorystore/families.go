@@ -202,11 +202,11 @@ var (
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
 	DutyLease = Row{
-		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
-		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease).",
-		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
-		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}},
+		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried | Shared, Scopes: Session | Transaction, Extent: PerEntity,
+		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease). The end of a search index compaction step, by a worker's look or an operator's command, waits for the steps' lease shared, in the statement that cancels the running step and only where it cancelled it, and holds it to its transaction's end, so it answers once that step has ended (store's endSearchIndexStepQuery).",
+		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late. The end of a step waits shared because a repack of search_items queues for the steps' lease shared and then holds it for its whole run: an exclusive wait behind it would last until the repack ends.", ChanceMeeting: chance32,
+		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}, {Shared, Transaction, dutyLeaseSharedWait}}, unlockSQL: dutyLeaseUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}, {Shared, Transaction, "68343542"}},
 	}
 	SearchCoverageCounts = Row{
 		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -347,7 +347,7 @@ var (
 	OwedIndexBuild = Row{
 		Name: "owed-index-build", Key: single(literal(OwedIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes). A search index build and a meaning graph build read the key before they build and defer while a session holds it (store's deferToIndexBuildKeys).",
-		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels a background index session that holds this key or the key of another background index task (the search index build, the meaning vector index build, the meaning graph builds and the index retirement) and holds or waits for a lock on a table the run needs (pgmigrate.Locking.GiveWayKeys).",
+		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels a background index session that holds this key, the key of another background index task (the search index build, the meaning vector index build, the meaning graph builds and the index retirement) or the HNSW freeze's work key (hnsw-freeze-work), and holds or waits for a lock on a table the run needs (store's migrationRun, pgmigrate.Locking.GiveWayKeys).",
 		KeyCapturedAt: "bcd5cc64",
 		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
@@ -475,19 +475,26 @@ var (
 		KeyCapturedAt: "2823edb399",
 		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
 	}
-	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
-	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// store's FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
-	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
-	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
-	// their own.
+	// The functions that take MeaningVectorsOwner's key in SQL, untimed, run in the triggers of
+	// embeddings: meaning_vectors_sync takes it shared for the row's owner, and the delete and clear
+	// statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt)
+	// take it shared once for each owner. meaning_vectors_fill_batch, which the fill calls
+	// (FillMeaningVectorsBatch), tries it for each owner of its batch, and meaning_vectors_set_repeats
+	// for each owner whose marks it changes. meaning_vectors_delete_copies, which
+	// meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document,
+	// comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key
+	// order. A move of a project's vectors, the owner repair, the repeat pass and the stale sweep each
+	// try it in a statement of their own, which the registry times as one take (TryMeaningVectorsOwners).
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
-		ChanceMeeting:     chance64,
-		ReachedBy:         "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
-		KeyCapturedAt:     "297b4489",
-		StatementCaptures: []StatementCapture{{Exclusive, Transaction, "3925a28f"}},
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "297b4489",
+		Statements:    []Statement{{Tried, Transaction, meaningVectorsOwnerTrySQL}},
+		SQLModes: []SQLMode{
+			{Mode: Shared, Function: "meaning_vectors_sync", KeyCapturedAt: "297b4489"},
+			{Mode: Exclusive, Function: "meaning_vectors_delete_copies", KeyCapturedAt: "3925a28f"},
+		},
 	}
 	CommandBarItem = Row{
 		Name: "command-bar-item", Key: single(extendedHash("interaction:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

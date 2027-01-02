@@ -7,6 +7,8 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const meaningVectorStaleSweepCopies = 2000
@@ -70,10 +72,10 @@ func lockStaleSweepProgress(ctx context.Context, tx pgx.Tx) error {
 }
 
 func tryStaleSweepOwners(ctx context.Context, tx pgx.Tx, kinds, keys []string) (taken int, err error) {
-	err = tx.QueryRow(ctx, `
+	err = advisorystore.TryMeaningVectorsOwners(`
 		select coalesce(min(k.place) filter (where not k.taken), count(*) + 1) - 1
-		  from (select o.place, pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || o.kind || '/' || o.key, 0)) as taken
-		          from unnest($1::text[], $2::text[]) with ordinality as o(kind, key, place)) k`, kinds, keys).Scan(&taken)
+		  from (select o.place, `+advisorystore.MeaningVectorsOwnerTry("o.kind", "o.key")+` as taken
+		          from unnest($1::text[], $2::text[]) with ordinality as o(kind, key, place)) k`, kinds, keys).Scan(ctx, tx, &taken)
 	return taken, err
 }
 
