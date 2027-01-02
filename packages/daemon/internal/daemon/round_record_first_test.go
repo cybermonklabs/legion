@@ -57,7 +57,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.answerRound(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
+			rig.roundOpens(podUpdateDrift, claim.RoleImplementer, claim.RoleTester)
 
 			letGo := rig.holdRecordWrites()
 			sweepCtx := pg.Worker(context.Background(), pg.ClassSupervise)
@@ -109,7 +109,7 @@ func TestAPodTheRuntimeFindsGoneAtReplacementSettlesWithoutActing(t *testing.T) 
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.rt.FindNoPodToReplace(true)
-	rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+	rig.roundOpens(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.awaitSwept(role, "its round to end as the replacement it made", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}

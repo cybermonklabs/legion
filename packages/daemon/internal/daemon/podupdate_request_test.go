@@ -140,12 +140,12 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while both roles' subagents ran", len(calls))
 	}
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.tick()
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester's subagent ran", len(calls))
 	}
-	rig.signal(claim.RoleTester, "")
+	rig.reportsNothingRunning(claim.RoleTester)
 
 	calls := rig.awaitReplacement(1, "once nothing held the round the controller asked for over a pod that never drifted")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
@@ -153,7 +153,7 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	}
 	for _, role := range roles {
 		rig.awaitClaim(role, "its round to end with the replacement", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
 }
@@ -421,7 +421,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
@@ -476,7 +475,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnDoesNotEndTheOl
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
@@ -591,7 +589,7 @@ func TestPodUpdateTheControllerAsksForSurvivesARestartAndIsCarriedWithNoDrift(t 
 		t.Fatalf("the restarted daemon holds an opening at %v, in flight %v, want none of the first one's memory", opened, inFlight)
 	}
 	next.awaitRound(issue, claim.RoleArchitect)
-	next.answer(issue)
+	next.letsThePodGo(issue)
 	next.sweepUntilReplaced(issue)
 	next.awaitRoundEnded(issue)
 	next.replacedOnce(issue)
@@ -700,9 +698,6 @@ func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testi
 		if c := rig.awaitInRound(role, podUpdateRound); c.UpdateReasons != requestedPodUpdateReasons {
 			t.Fatalf("the %s records the reasons %q, want %q", role, c.UpdateReasons, requestedPodUpdateReasons)
 		}
-	}
-	for _, role := range roles {
-		rig.signal(role, "a1b2c3d")
 	}
 	rig.settleAll()
 

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -19,30 +18,12 @@ const (
 	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
 
-func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
-	r.t.Helper()
-	m, ok := r.sup.Machine(r.tokens[role])
-	if !ok {
-		r.t.Fatalf("%s is not supervised", role)
-	}
-	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
-	c := r.claimOf(role)
-	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
-	}); err != nil {
-		r.t.Fatalf("%s answered the update round: %v", role, err)
-	}
-}
-
-func (r *podUpdateRig) openRoundAnsweredBy(roles ...claim.Role) {
+func (r *podUpdateRig) openRoundOn(roles ...claim.Role) {
 	r.t.Helper()
 	r.drifts(podUpdateDrift)
 	r.tick()
 	for _, role := range roles {
 		r.awaitRound(role, podUpdateRound)
-	}
-	for _, role := range roles {
-		r.answersWithoutReport(role, "a1b2c3d")
 	}
 }
 
@@ -127,7 +108,7 @@ func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[str
 func TestPodUpdateBackgroundSubagentHoldsTheRoundWithNoTimeLimit(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.reportsNothingRunning(claim.RoleTester)
 
@@ -153,7 +134,7 @@ func TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep(t *
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	clocks := rig.replacementClocks()
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.reportsNothingRunning(claim.RoleTester)
 
@@ -175,17 +156,17 @@ func TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep(t *
 	}
 }
 
-func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
+func TestPodUpdateBackgroundNoneLetsTheRoundEnd(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 
 	rig.sweepSettled()
 
 	if calls := rig.replacements(); len(calls) != 1 {
-		t.Fatalf("the pod was replaced %d times at the sweep after every role answered and reported that nothing runs, want once", len(calls))
+		t.Fatalf("the pod was replaced %d times at the sweep after every role reported that nothing runs, want once", len(calls))
 	}
 	if lines := heldLines(t, rig); len(lines) != 0 {
 		t.Fatalf("the sweep logged the hold %+v for a round in which no role reported background work", lines)
@@ -198,7 +179,7 @@ func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
 func TestPodUpdateBackgroundNoReportSinceTheLastTurnHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 
@@ -229,20 +210,19 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	if c := rig.claimOf(claim.RolePlanner); c.State != supervise.StateFailed || podOf(c.Locator) != podUpdatePod {
 		t.Fatalf("the planner is %s at %+v, want it failed with a process recorded in pod %s", c.State, c.Locator, podUpdatePod)
 	}
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
 	rig.endSession(claim.RoleTester)
-	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
-		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
-			c.UpdateRound, c.UpdateSignalledAt != nil)
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound {
+		t.Fatalf("the suspended tester = round %q, want the round open on it", c.UpdateRound)
 	}
 
 	rig.sweepSettled()
 
 	if calls := rig.replacements(); len(calls) != 1 {
-		t.Fatalf("the pod was replaced %d times at the sweep after the live roles answered, want once: a failed or suspended claim holds nothing", len(calls))
+		t.Fatalf("the pod was replaced %d times at the sweep after the live role reported that nothing runs, want once: a failed or suspended claim holds nothing", len(calls))
 	}
 	if refused := rig.notDue(); len(refused) != 0 {
 		t.Fatalf("the last word refused the replacement %d times, want none: %+v", len(refused),
@@ -261,7 +241,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.clock.advance(time.Minute)
@@ -278,9 +258,8 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	if refused := rig.notDue(); len(refused) != 1 {
 		t.Fatalf("the runtime was told the replacement was no longer due %d times, want once", len(refused))
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
-		t.Fatalf("the implementer after the refusal = round %q answered=%t, want the round open and its answer standing",
-			c.UpdateRound, c.UpdateSignalledAt != nil)
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
+		t.Fatalf("the implementer after the refusal = round %q, want the round open", c.UpdateRound)
 	}
 	refusals := loggedMessages(t, rig.logs.String(), backgroundNotDueLine)
 	if len(refusals) != 1 {
@@ -304,7 +283,7 @@ func TestPodUpdateBackgroundHeldLineNamesEachRoleAndItsKinds(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), readyWorker(claim.RoleReviewer))
-	rig.openRoundAnsweredBy(roles...)
+	rig.openRoundOn(roles...)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleReviewer)
 
@@ -336,7 +315,7 @@ func TestPodUpdateBackgroundHeldLineNamesEachRoleAndItsKinds(t *testing.T) {
 func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.settleAll()
@@ -369,7 +348,7 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 	if c := rig.claimOf(claim.RolePlanner); c.State != supervise.StateLaunching || c.Session != "" || podOf(c.Locator) != podUpdatePod {
 		t.Fatalf("the planner is %s with session %q at %+v, want it launching with no session in pod %s", c.State, c.Session, c.Locator, podUpdatePod)
 	}
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
@@ -399,7 +378,7 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+	rig.openRoundOn(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.settleAll()

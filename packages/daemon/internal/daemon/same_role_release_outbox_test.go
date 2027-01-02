@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,10 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -195,9 +193,8 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 	}
 }
 
-func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
+func TestAStalePhaseStartsMessageCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 	for _, tc := range []struct {
 		name, stale, live string
 		reenter           bool
@@ -213,9 +210,7 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 			stale := sameRoleReleaseStart(t, rig, tc.stale, nil)
 			live := sameRoleReleaseStart(t, rig, tc.live, nil)
 			for _, start := range []entryStartRow{stale, live} {
-				if err := rig.runner.execute(t.Context(), start.row); err != nil {
-					t.Fatal(err)
-				}
+				runLeased(t, rig.runner, start.row.ID)
 				assertTaskStart(t, rig, start.request.Claim, start.request.PlanTask, start.request.Entry)
 			}
 			if tc.reenter {
@@ -236,45 +231,23 @@ func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 				stopSameRoleReleaseRun(t, rig, tc.stale)
 			}
 			for _, start := range []entryStartRow{stale, live} {
-				token := start.request.Claim
-				m, found := rig.sup.Machine(token)
-				if !found {
-					t.Fatalf("%s lost its queued task before the send fence", token)
-				}
 				task := "Build task " + start.request.PlanTask + "."
 				if start.request.Task != task {
-					t.Fatalf("%s queued %q and holds before ready, want the raw task %q in both", token, start.request.Task, task)
+					t.Fatalf("%s queued %q, want the raw task %q", start.request.Claim, start.request.Task, task)
 				}
-				conn := fake.NewConn()
-				rig.sup.deps.Conns.(*fake.Conns).Register(token, conn)
-				generation := m.Claim().Generation
-				session := "ses-" + start.request.PlanTask
-				for _, event := range []supervise.Event{
-					supervise.StreamHello{Claim: token, Generation: generation},
-					supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/tmp/" + session + ".jsonl"},
-					supervise.RequestReady{Claim: token, Generation: generation, Session: session},
-				} {
-					if err := m.Handle(t.Context(), event); err != nil {
-						t.Fatalf("%s %T: %v", token, event, err)
-					}
+				text, _ := wordsOfStart(t, rig.runner, start.row.ID)
+				if start.request.PlanTask == tc.stale && text != "" {
+					t.Errorf("%s was sent %q for the stale entry of task %s, want nothing", start.request.Claim, text, tc.stale)
 				}
-				if start.request.PlanTask == tc.stale {
-					if sent := conn.Prompts(); len(sent) != 0 {
-						t.Errorf("stale %s entry was sent to %s: %+v", tc.stale, token, sent)
-					}
-					continue
-				}
-				testwait.Eventually(t, "live sibling's own delivery to be sent", func() bool { return len(conn.Prompts()) != 0 })
-				want := task + guidance
-				if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != want {
-					t.Errorf("%s received %+v; want only its delivery with %q", token, sent, want)
+				if start.request.PlanTask == tc.live && !strings.HasPrefix(text, task) {
+					t.Errorf("%s was sent %q for the live task %s, want its message %q", start.request.Claim, text, tc.live, task)
 				}
 			}
 		})
 	}
 }
 
-func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
+func TestOnlyTheRecordedWorkerHearsTheTaskOfAPhaseRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                     string
@@ -293,20 +266,16 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 			if tc.foreign {
 				target = mustClaimToken(t, issue.Key, claim.Role("implementer-2"))
 			}
-			m := launchedClaimAs(t, r.sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-retro-test", target)
+			launchedClaimAs(t, r.sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-retro-test", target)
 			run := r.openRetroOnEntry(issue, owner, retroPhaseEntry)
 			if tc.ended {
 				r.endRetroAfterClose(issue, run, record.RetroOutcomePassed, record.RetroEndReport)
 			}
-			conn, found := r.sup.deps.Conns.Conn(target)
-			if !found {
-				t.Fatal("the target claim has no worker stream")
-			}
-			stream := conn.(*fake.Conn)
-			m.Wait()
-			prompts := stream.Prompts()
-			if (tc.wantSend && (len(prompts) != 1 || prompts[0].DeliveryID != "outbox:4116")) || (!tc.wantSend && len(prompts) != 0) {
-				t.Fatalf("closed run %d's retro owner %s, target %s, prompts %+v; want one prompt: %t", run, owner, target, prompts, tc.wantSend)
+			const task = "Finish the recorded retro."
+			text, _ := saysAtStart(t, r.runner, enqueueID(t, r.pool, r.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+				Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: target, Generation: run, Phase: phase.Retro, Task: task}, time.Now())))
+			if strings.Contains(text, task) != tc.wantSend || (text != "") != tc.wantSend {
+				t.Fatalf("closed run %d's retro owner %s, target %s, was sent %q; want the task sent: %t", run, owner, target, text, tc.wantSend)
 			}
 		})
 	}

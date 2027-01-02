@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,29 +29,6 @@ const (
 	vSilenceIssue = "LEGION-421"
 	vSilencePod   = "5e2a7c19-3d84-4b6f-a0c2-8f1e9d47b356"
 )
-
-func (r *fleetRig) pluginAsksTask(issue string, role claim.Role, secret string) (int, claimTaskAnswer) {
-	return r.pluginTaskRequest(issue, role, secret, "")
-}
-
-func (r *fleetRig) pluginCarried(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
-	return r.pluginTaskRequest(issue, role, secret, carried)
-}
-
-func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
-	r.t.Helper()
-	_ = r.claimOf(issue, role)
-	recorder := httptest.NewRecorder()
-	var answer claimTaskAnswer
-	if recorder.Code == http.StatusOK {
-		decoder := json.NewDecoder(recorder.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&answer); err != nil {
-			r.t.Fatalf("decode the task answer: %v", err)
-		}
-	}
-	return recorder.Code, answer
-}
 
 func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 	r.t.Helper()

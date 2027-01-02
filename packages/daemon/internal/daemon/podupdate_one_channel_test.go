@@ -68,13 +68,16 @@ func (r *podUpdateRig) deliveredTo(role claim.Role) int {
 	return n
 }
 
-func (r *podUpdateRig) prompts() map[claim.Role]int {
+func (r *podUpdateRig) wantNothingSaid(when string) {
 	r.t.Helper()
-	sent := map[claim.Role]int{}
-	for role, conn := range r.workers {
-		sent[role] = len(conn.Prompts())
+	for _, kind := range []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindRoleMessage, record.OutboxKindUpdateAsk} {
+		if rows := r.rows(kind); len(rows) != 0 {
+			r.t.Errorf("the daemon queued %d %s rows %s, want none: %+v", len(rows), kind, when, rows)
+		}
 	}
-	return sent
+	if len(r.sent) != 0 {
+		r.t.Errorf("the issue's agents were sent %+v %s, want nothing", r.sent, when)
+	}
 }
 
 func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
@@ -86,7 +89,6 @@ func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
 	)
 	rig.drifts(podUpdateDrift)
 	inRound := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
-	before := rig.prompts()
 
 	for sweep := range 10 {
 		if sweep > 0 {
@@ -123,12 +125,7 @@ func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
 	for role := range rig.workers {
 		rig.settle(role)
 	}
-	after := rig.prompts()
-	for role, n := range after {
-		if n != before[role] {
-			t.Errorf("the %s was sent %d prompts while the round ran, want none", role, n-before[role])
-		}
-	}
+	rig.wantNothingSaid("while the round ran")
 }
 
 func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T) {

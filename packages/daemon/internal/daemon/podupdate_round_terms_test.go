@@ -31,7 +31,6 @@ func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
 	rig.restated()
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.tickBackIn(podUpdateReplacementPod)
 	ended := loggedLines(t, rig.logs.String(), podWentOverLine)
 	if len(ended) != 1 || ended[0]["reasons"] != termsRestated {
@@ -42,7 +41,7 @@ func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {
 func TestAReplacementAtLaunchPersistsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
-	rig := newPodUpdateRig(t, onRecord(releasedUnasked(launching)), onRecord(answeredThenSuspended(claim.RoleImplementer)))
+	rig := newPodUpdateRig(t, onRecord(releasedUnasked(launching)), onRecord(suspendedInRound(claim.RoleImplementer)))
 	rig.restated()
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.intoRoundPod(launching)

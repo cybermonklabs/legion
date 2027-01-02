@@ -54,7 +54,6 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
 		rig.settleAll()
 		entered := false
 		rig.rt.HoldReplacePod(func() {
@@ -75,7 +74,7 @@ func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 	t.Run("by issue", func(t *testing.T) {
 		flag := &orderPause{}
 		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
-			releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+			releasedUnasked(claim.RoleImplementer), suspendedInRound(claim.RoleTester))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		entered := false
 		rig.rt.HoldReplaceIssuePod(func() {
@@ -183,7 +182,6 @@ func TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod(t *testing.T) {
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-			rig.signal(claim.RoleImplementer, "a1b2c3d")
 			rig.settleAll()
 
 			swept := rig.sweepHeldAt(gate.entered)
@@ -262,7 +260,7 @@ func TestAPauseThatLandsWhileAReplacementByIssueEndsAnOutsideScopeKeepsThePod(t 
 			t.Parallel()
 			flag := &orderPause{}
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
-				releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+				releasedUnasked(claim.RoleImplementer), suspendedInRound(claim.RoleTester))
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			// The implementer has no process now, but an outside task it launched in the pod still runs.
 			worker := rig.claimOf(claim.RoleImplementer)

@@ -146,7 +146,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		conns.Register(token, workers[token])
 	}
 	// The round asks no worker anything, so what holds a fleet's pods is each registered worker's
-	// report of a running subagent, until signal reports that nothing of it runs.
+	// report of a running subagent, until reportsNothingRunning says that nothing of it runs.
 	for _, token := range busy {
 		known, err := st.PutClaimActivity(ctx, token, 1, claim.SessionActivity{
 			At: fleetStart.UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
@@ -281,15 +281,10 @@ func (r *fleetRig) awaitRound(issue string, role claim.Role) supervise.Claim {
 	return r.claimOf(issue, role)
 }
 
-func (r *fleetRig) signal(issue string, role claim.Role, head string) {
+func (r *fleetRig) reportsNothingRunning(issue string, role claim.Role) {
 	r.t.Helper()
 	m := r.machineOf(issue, role)
 	c := m.Claim()
-	if err := m.Handle(r.ctx, supervise.PodUpdateSignalled{
-		Claim: c.Token, Generation: c.Generation, Session: c.Session, Round: c.UpdateRound, Head: head,
-	}); err != nil {
-		r.t.Fatalf("%s's %s answered the update round: %v", issue, role, err)
-	}
 	known, err := r.sup.store.PutClaimActivity(r.ctx, c.Token, c.Generation, claim.SessionActivity{At: r.clock.Now().UTC()})
 	if err != nil || !known {
 		r.t.Fatalf("report that nothing of %s's %s runs: known %v, %v", issue, role, known, err)
@@ -327,11 +322,6 @@ func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {
 		r.t.Fatalf("%s's %s is not supervised", issue, role)
 	}
 	return m
-}
-
-func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
-	r.t.Helper()
-	return r.workers[r.token(issue, role)].Prompts()
 }
 
 type fleetHandoffs struct {
@@ -540,7 +530,7 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 	}
 }
 
-func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T) {
+func TestPodUpdateReplacesEachIssuesPodOnlyOnceItsOwnWorkersLetItGo(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
 		fleetIssue{key: fleetIssueA, phase: phase.Implementing, pod: fleetPodA,
@@ -567,7 +557,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		t.Fatalf("both issues are in round %s; each issue's pod is a round of its own", a)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before any worker answered", len(calls))
+		t.Fatalf("ReplacePod called %d times while every worker's subagent ran", len(calls))
 	}
 
 	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed before the pod goes")
@@ -580,43 +570,43 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	}
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 
-	rig.signal(fleetIssueB, claim.RolePlanner, "b1b1b1b")
+	rig.reportsNothingRunning(fleetIssueB, claim.RolePlanner)
 	rig.tick()
 
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times on one worker of %s answering", len(calls), fleetIssueB)
+		t.Fatalf("ReplacePod called %d times while the architect's subagent of %s ran", len(calls), fleetIssueB)
 	}
 
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-		rig.signal(fleetIssueA, role, "a1a1a1a")
+		rig.reportsNothingRunning(fleetIssueA, role)
 	}
 	rig.tick()
 
 	if calls := rig.replacementsOf(fleetPodA); len(calls) != 1 {
-		t.Fatalf("ReplacePod over %s's pod called %d times once its workers answered, want once", fleetIssueA, len(calls))
+		t.Fatalf("ReplacePod over %s's pod called %d times once nothing of its workers ran, want once", fleetIssueA, len(calls))
 	}
 	if calls := rig.replacementsOf(fleetPodB); len(calls) != 0 {
-		t.Fatalf("answering in %s's pod replaced %s's pod %d times", fleetIssueA, fleetIssueB, len(calls))
+		t.Fatalf("the free pod of %s replaced %s's pod %d times", fleetIssueA, fleetIssueB, len(calls))
 	}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		testwait.Eventually(t, fmt.Sprintf("%s's %s to leave its round with the replacement", fleetIssueA, role), func() bool {
 			c := rig.claimOf(fleetIssueA, role)
-			return c.UpdateRound == "" && c.UpdateSignalledAt == nil
+			return c.UpdateRound == ""
 		})
 	}
-	if c := rig.claimOf(fleetIssueB, claim.RoleArchitect); c.UpdateRound != rig.round(fleetIssueB) || c.UpdateSignalledAt != nil {
+	if c := rig.claimOf(fleetIssueB, claim.RoleArchitect); c.UpdateRound != rig.round(fleetIssueB) {
 		t.Fatalf("%s's architect = %+v, want it still waiting in its own round", fleetIssueB, c)
 	}
 	rig.drifts(fleetIssueA)
 
-	rig.signal(fleetIssueB, claim.RoleArchitect, "b2b2b2b")
+	rig.reportsNothingRunning(fleetIssueB, claim.RoleArchitect)
 	rig.tick()
 
 	if calls := rig.replacementsOf(fleetPodB); len(calls) != 1 {
-		t.Fatalf("ReplacePod over %s's pod called %d times once its workers answered, want once", fleetIssueB, len(calls))
+		t.Fatalf("ReplacePod over %s's pod called %d times once nothing of its workers ran, want once", fleetIssueB, len(calls))
 	}
 	if calls := rig.replacementsOf(fleetPodA); len(calls) != 1 {
-		t.Fatalf("answering in %s's pod replaced %s's pod %d times, want the one replacement its own round made",
+		t.Fatalf("the free pod of %s replaced %s's pod %d times, want the one replacement its own round made",
 			fleetIssueB, fleetIssueA, len(calls))
 	}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
@@ -670,47 +660,4 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	}
 	rig.wantRetained(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
-}
-
-func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testing.T) {
-	t.Parallel()
-	rig := newFleetRig(t,
-		fleetIssue{key: fleetIssueA, phase: phase.Implementing, pod: fleetPodA,
-			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer}},
-	)
-	implementer := rig.token(fleetIssueA, claim.RoleImplementer)
-	others := []claim.Role{claim.RoleArchitect, claim.RolePlanner}
-
-	const phaseTask = "outbox:1"
-	rig.sent(fleetIssueA, claim.RoleImplementer)
-	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.StreamTurnStart{Claim: implementer})
-	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.State != supervise.StateWorking {
-		t.Fatalf("the implementer is %s once its turn started, want working", c.State)
-	}
-
-	rig.drifts(fleetIssueA, fleetDrift)
-	rig.tick()
-	round := rig.round(fleetIssueA)
-
-	for _, role := range others {
-		_ = rig.awaitRound(fleetIssueA, role)
-		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
-			t.Errorf("%s's %s was prompted %+v once its round opened, want no prompt: the round's ask is no task", fleetIssueA, role, prompts)
-		}
-	}
-
-	testwait.Eventually(t, "the implementer to be in the round of "+fleetIssueA, func() bool {
-		return rig.claimOf(fleetIssueA, claim.RoleImplementer).UpdateRound == round
-	})
-
-	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-	if prompts := rig.prompts(fleetIssueA, claim.RoleImplementer); len(prompts) != 1 || prompts[0].DeliveryID != phaseTask {
-		t.Errorf("the implementer was prompted %+v by the end of its turn, want its phase task alone", prompts)
-	}
-	for _, role := range others {
-		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
-			t.Errorf("%s's %s was prompted %+v by the end of the implementer's turn, want no prompt: the round's ask is no task",
-				fleetIssueA, role, prompts)
-		}
-	}
 }

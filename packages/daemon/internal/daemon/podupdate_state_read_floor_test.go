@@ -54,17 +54,16 @@ func TestAClaudeCodePodMadeBelowTheFloorIsReplacedByAFloorRound(t *testing.T) {
 		rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	})
 
-	t.Run("a role that answers is replaced before the bound", func(t *testing.T) {
+	t.Run("a role with nothing running lets the pod go before the bound", func(t *testing.T) {
 		t.Parallel()
 		rig := olderPodRig(t, supervise.StateReady, made, shipped)
 		clocks := rig.replacementClocks()
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
-		rig.awaitReplacement(1, "once the implementer answered")
+		rig.awaitReplacement(1, "once the implementer let the pod go")
 		for _, at := range clocks() {
 			if !at.Before(podUpdateBound) {
-				t.Fatalf("the replacement was made at %s, want it before the bound %s: the implementer answered", at, podUpdateBound)
+				t.Fatalf("the replacement was made at %s, want it before the bound %s: nothing of the implementer ran", at, podUpdateBound)
 			}
 		}
 	})

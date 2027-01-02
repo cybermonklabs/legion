@@ -189,11 +189,10 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 		t.Errorf("the waiting claim records an ask of the round at %s, want none", waiting.UpdateTaskedAt)
 	}
 	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times before the tester answered, want none", n)
+		t.Fatalf("the pod was replaced %d times while the tester ran something, want none", n)
 	}
 
-	rig.signal(claim.RoleTester, "c0ffee")
-	replaced := rig.awaitReplacement(1, "once the tester answered")
+	replaced := rig.awaitReplacement(1, "once the tester let the pod go")
 	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)) {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}
@@ -213,8 +212,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	rig.tick()
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(waiting, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
-	replaced := rig.awaitReplacement(1, "once the tester answered")
+	replaced := rig.awaitReplacement(1, "once the tester let the pod go")
 	if got := replaced[0].Pod; got.Claim != tester || podOf(got.Locator) != podUpdatePod {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}
@@ -241,7 +239,7 @@ func TestPodUpdateNamesEachClaimItDidNotWaitForInTheGroupsOrder(t *testing.T) {
 		claim.RolePlanner, failed(claim.RoleImplementer), failed(claim.RoleReviewer))
 }
 
-func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *testing.T) {
+func TestPodUpdateHoldsThePodWhileAWaitingMembersMachineDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	token, tester := rig.tokens[claim.RoleImplementer], rig.tokens[claim.RoleTester]
@@ -250,13 +248,8 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	rig.tick()
 	rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitInRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "c0ffee")
 	rig.refuseUntilReplaced(claim.RoleImplementer)
 	rig.diesRefused(claim.RoleImplementer)
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil {
-		t.Fatalf("the refused implementer is %+v, want its answer to the round standing", c)
-	}
-	rig.signal(claim.RoleTester, "c0ffee")
 	rig.settleAll()
 	if n := len(rig.replacements()); n != 0 {
 		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's retry at, want none", n)
@@ -271,8 +264,8 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 		t.Fatal("the implementer's retry of its launch did not reach Resume")
 	}
 	m, _ := rig.sup.Machine(token)
-	if view := m.View().Claim; m.Deciding() == nil || view.UpdateSignalledAt == nil || view.Locator != nil || podOf(view.AwaitsPod) != podUpdatePod {
-		t.Fatalf("the implementer's machine decides %v and publishes %+v, want it deciding with its answer published and its launch waiting on pod %s",
+	if view := m.View().Claim; m.Deciding() == nil || view.Locator != nil || podOf(view.AwaitsPod) != podUpdatePod {
+		t.Fatalf("the implementer's machine decides %v and publishes %+v, want it deciding with its launch waiting on pod %s",
 			m.Deciding(), view, podUpdatePod)
 	}
 	rig.tick()
@@ -487,9 +480,6 @@ func TestTheRoundNamesTheRolesOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	inPod := supervise.RegisteredPods{Pods: []string{podUpdatePod}}
 	elsewhere := supervise.RegisteredPods{Pods: []string{podUpdateReplacementPod}}
 	unknown := supervise.RegisteredPods{Unknown: true}
-	answeredIt := registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod)
-	signalled := podUpdateStart
-	answeredIt.UpdateSignalledAt = &signalled
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
@@ -506,8 +496,6 @@ func TestTheRoundNamesTheRolesOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 		"it waits on the round's pod, with a session registered there": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod),
 			posted: true, inPod: true},
-		"it waits on the round's pod, with a session registered there, and answered the round": {
-			claim: answeredIt, posted: true, inPod: true},
 		"it waits on the round's pod, with a session registered there, and records no round": {
 			claim:  registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, "", true), inPod),
 			posted: true},

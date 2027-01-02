@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -21,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
+func TestAWorkerHearsNoTaskOfAPhaseItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -35,7 +34,7 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
+	_, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	})
 	if err != nil {
@@ -51,22 +50,15 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		now: time.Now,
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	left := enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
-	}, time.Now())); err != nil {
-		t.Fatalf("start the implementer on its phase: %v", err)
-	}
+	}, time.Now()))
+	runLeased(t, runner, left)
 
 	waiting := issue
 	waiting.Phase = phase.AwaitingChildren
 	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
 	putOutboxIssue(t, pool, records, waiting)
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
-		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
-	}, time.Now())); err != nil {
-		t.Fatalf("run the retirement: %v", err)
-	}
-
 	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
 	returnedAt := time.Now()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -87,30 +79,15 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open the return's run and entry: %v", err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
-	} {
-		if err := machine.Handle(ctx, ev); err != nil {
-			t.Fatalf("handle %T: %v", ev, err)
-		}
+	if text, _ := wordsOfStart(t, runner, left); text != "" {
+		t.Fatalf("the worker was sent %q after its issue left the phase, want nothing", text)
 	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	text, _ := saysAtStart(t, runner, enqueueID(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,
-	}, time.Now())); err != nil {
-		t.Fatalf("run the return's start: %v", err)
-	}
-	testwait.Eventually(t, "the return's task to reach the worker", func() bool { return len(conn.Prompts()) > 0 })
-	for _, prompt := range conn.Prompts() {
-		if !strings.Contains(prompt.Message, "merge forward") || strings.Contains(prompt.Message, "a review asked for changes") {
-			t.Fatalf("prompts = %+v, want the return's task alone", conn.Prompts())
-		}
+	}, time.Now())))
+	if !strings.Contains(text, "merge forward") || strings.Contains(text, "a review asked for changes") {
+		t.Fatalf("the worker was sent %q, want the return's task alone", text)
 	}
 }
 

@@ -11,7 +11,7 @@ const roundBreakingDrift = "[breaks the pod] image legion-worker:v22.16.2, now l
 func TestACompletedBreakingRoundReplacesItsPodOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+	rig.roundOpens(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 	rig.awaitReplacement(1, "of a round over a drift that breaks the pod")
 	rig.wantRoundEnded()
 	rig.sweepsSettled(roundSweeps)

@@ -38,14 +38,14 @@ func TestAnUpdateRoundReadsNoSandboxBeforeItsReplacement(t *testing.T) {
 		roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 		rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]))
 		from := len(rig.rt.Calls())
-		rig.answerControllersRound(roles...)
+		rig.controllersRoundOpens(roles...)
 		rig.awaitReplacement(1, "of the requested round")
 		readsNoSandbox(t, rig.callsUpTo(from, "ReplacePod"), "ReplacePod")
 	})
 	t.Run("a launch into the round's pod", func(t *testing.T) {
 		t.Parallel()
 		const launching = claim.RoleTester
-		rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(answeredThenSuspended(claim.RoleImplementer)))
+		rig := newPodUpdateRig(t, controllers(releasedUnasked(launching)), controllers(suspendedInRound(claim.RoleImplementer)))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		rig.intoRoundPod(launching)
 		from := len(rig.rt.Calls())

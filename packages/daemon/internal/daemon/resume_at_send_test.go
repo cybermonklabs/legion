@@ -71,29 +71,17 @@ func (r *mainPathRig) resumed() (int64, record.SuperviseRequest) {
 
 func (r *mainPathRig) runStart(id int64) {
 	r.t.Helper()
-	var row record.OutboxRow
-	if err := r.pool.QueryRow(r.ctx, `select id, kind, issue, payload from outbox where id = $1`, id).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-		r.t.Fatalf("read start row %d: %v", id, err)
-	}
-	row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		r.t.Fatalf("run start row %d: %v", row.ID, err)
-	}
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
-	}); err != nil {
-		r.t.Fatalf("finish start row %d: %v", row.ID, err)
-	}
+	runLeased(r.t, r.runner, id)
 	r.waitMachine()
 }
 
-func (r *mainPathRig) prompted() string {
+func (r *mainPathRig) heardOnce() string {
 	r.t.Helper()
-	prompts := r.prompts()
-	if len(prompts) != 1 {
-		r.t.Fatalf("the architect was prompted %d times (%+v), want the one resume", len(prompts), prompts)
+	heard := r.heard()
+	if len(heard) != 1 {
+		r.t.Fatalf("the architect was sent %q, want the one message of its start", heard)
 	}
-	return prompts[0].Message
+	return heard[0]
 }
 
 func mustName(t *testing.T, what, text string, want ...string) {
@@ -128,29 +116,29 @@ func answeredByChanges(r *mainPathRig) int64 {
 
 func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	id := answeredByChanges(r)
 	r.review(intake.DispatchArtifactVersion, 19, "")
 	r.review(intake.DispatchArtifactApproved, 19, "")
 	r.runStart(id)
-	task := r.prompted()
+	task := r.heardOnce()
 	mustName(t, "the resume task", task, "approved at version 19", "asks for no revision now", "design gate is open")
 	mustNotName(t, "the resume task", task, "version 13", "revise", "register_gate")
 }
 
 func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	id := answeredByChanges(r)
 	r.runStart(id)
-	task := r.prompted()
+	task := r.heardOnce()
 	mustName(t, "the resume task", task, "requested changes to your primary document on LEGION-451 at version 13", "revise the primary document as they ask",
 		"not approved at version 13")
 }
 
 func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherStaleRequestNorUnapprovedVersion(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.waitOn(record.Awaiting{Ask: mainPathAsk, Since: record.EventMark{Seq: 10}})
 	r.putSpecGate(record.DesignGate{LatestVersion: 13})
 	const first, second = "ask-request-first", "ask-request-second"
@@ -168,21 +156,21 @@ func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherSta
 		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
 	r.review(intake.DispatchArtifactApproved, 13, "")
 	r.runStart(id)
-	task := r.prompted()
+	task := r.heardOnce()
 	mustName(t, "the resume task", task, "A person answered your ask "+mainPathAsk, "approved at version 13")
 	mustNotName(t, "the resume task", task, first, second, "not approved", "approval request", "register_gate")
 }
 
 func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	id := answeredByChanges(r)
 	now := time.Now()
 	keptCatchUp(t, r.pool, r.records, r.key, r.machine().Claim().Generation, now)
 	r.review(intake.DispatchArtifactVersion, 19, "")
 	r.review(intake.DispatchArtifactApproved, 19, "")
 	r.runStart(id)
-	task := r.prompted()
+	task := r.heardOnce()
 	publisher := &hookPublisher{}
 	runner := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: mainPathProject, records: r.records, notices: publisher,
 		supervisor: r.sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
@@ -215,12 +203,12 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	mustNotName(t, "the resume task of the same launch", task, "version 13")
 }
 
-func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testing.T) {
+func TestAKeptApprovalALaterApprovalSupersededIsNotInTheStartsMessage(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 2 of the primary document"
 	for _, approved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("approved since %t", approved), func(t *testing.T) {
-			r := newMainPathRig(t, true)
+			r := newMainPathRig(t)
 			r.put(r.waitingRoot())
 			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.KeepReadmittedApproval(ctx, tx, r.key, record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 3})
@@ -236,16 +224,16 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 			}
 			r.putSpecGate(gate)
 			r.bringUp()
-			task := r.prompted()
-			mustName(t, "the held task", task, ref)
+			task := r.heardOnce()
+			mustName(t, "the message of the start", task, ref)
 			if strings.Contains(task, sentence) == approved {
-				t.Fatalf("the held task %q names %q = %t, want %t", task, sentence, approved, !approved)
+				t.Fatalf("the message %q names %q = %t, want %t", task, sentence, approved, !approved)
 			}
 		})
 	}
 }
 
-func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
+func TestAStartsMessageNamesTheKeptApprovalAtTheGatesLatestVersion(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
@@ -253,7 +241,7 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 	}
 	for _, moved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
-			r := newMainPathRig(t, true)
+			r := newMainPathRig(t)
 			r.put(r.waitingRoot())
 			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.KeepReadmittedApproval(ctx, tx, r.key,
@@ -283,17 +271,20 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed", written)
 			}
 			if moved {
-				t.Fatalf("the gate the start was written at = %#v, want it in hash mode at version 8, closed",
-					written)
+				gate.LatestVersion = 9
+				r.putSpecGate(gate)
+				if closed := specGate(); record.GateOpen(closed) || !record.DigestOwed(closed) {
+					t.Fatalf("the gate after version 9 = %#v, want it closed on the approval of 7 while version 9 owes its digest", closed)
+				}
 			}
 			r.bringUp()
-			task := r.prompted()
-			mustName(t, "the held task", task, ref, sentence)
-			if !moved {
-				return
+			task := r.heardOnce()
+			latest, other := asks(8), asks(9)
+			if moved {
+				latest, other = other, latest
 			}
-			mustName(t, "the held task", task, asks(9))
-			mustNotName(t, "the held task", task, asks(8))
+			mustName(t, "the message of the start", task, ref, sentence, latest)
+			mustNotName(t, "the message of the start", task, other)
 		})
 	}
 }
@@ -319,7 +310,7 @@ func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApproval
 	return row, true
 }
 
-func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
+func TestAStartsMessageInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
@@ -327,8 +318,8 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 	}
 	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
 	for _, decided := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a decision stays in the task %t", decided), func(t *testing.T) {
-			r := newMainPathRig(t, true)
+		t.Run(fmt.Sprintf("a decision stays in the message %t", decided), func(t *testing.T) {
+			r := newMainPathRig(t)
 			r.put(r.waitingRoot())
 			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.KeepReadmittedApproval(ctx, tx, r.key, pair)
@@ -341,8 +332,8 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			}
 			r.admitPass()
 			r.runStarts()
-			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) {
-				t.Fatalf("the architect's, want the start's task asking approval of version 8")
+			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.claimedBy != r.ran {
+				t.Fatalf("the kept approval while the message waits = %+v (kept %t), want its row claimed by the start %d", row, kept, r.ran)
 			}
 			specGate := func() record.DesignGate {
 				t.Helper()
@@ -371,19 +362,19 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 				t.Fatalf("the gate after version 9 = %#v, want it closed and told open while version 9 owes its digest", window)
 			}
 			r.bringUp()
-			task := r.prompted()
-			mustNotName(t, "the held task sent in the fill window", task, sentence)
+			task := r.heardOnce()
+			mustNotName(t, "the message sent in the fill window", task, sentence)
 			if decided {
-				mustName(t, "the held task sent in the fill window", task, ref)
+				mustName(t, "the message sent in the fill window", task, ref)
 			}
 			r.takeTheTask()
 			if left := keptDecisions(t, r.pool, r.records, r.key); len(left) != 0 {
-				t.Fatalf("kept after the confirmation = %s, want nothing: the confirmation tells the decision the task named", keptRefs(left))
+				t.Fatalf("kept after the message = %s, want nothing: the message told the decision", keptRefs(left))
 			}
 			want := keptApprovalRow{approved: pair.Approved, latest: pair.Latest}
 			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row != want {
-				t.Fatalf("the kept approval after the confirmation = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: "+
-					"the task sent did not name it", row, kept, want)
+				t.Fatalf("the kept approval after the message = %+v (kept %t), want its row standing as %+v and claimed by nothing: "+
+					"the message did not name it", row, kept, want)
 			}
 			told = record.ToldStanding(gate)
 			gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
@@ -407,24 +398,5 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 				t.Fatalf("the catch-up of the next ready keeps %+v, want the pair as it was kept, %+v", next.Kept, pair)
 			}
 		})
-	}
-}
-
-func TestAHeldTaskWithNoResumeMarkIsSentAsItsText(t *testing.T) {
-	t.Parallel()
-	r := newMainPathRig(t, true)
-	root := r.waitingRoot()
-	root.Status = "in_progress"
-	r.put(root)
-	r.putSpecGate(record.DesignGate{LatestVersion: 13, ApprovedVersion: new(13), ApprovedMark: record.EventMark{Seq: 20}})
-	r.launchArchitect()
-	const text = "Your primary document is not approved at version 13. Continue."
-	r.waitMachine()
-	if got := r.prompted(); got != text {
-		t.Fatalf("the earlier release's held task was sent as %q, want its own text %q", got, text)
-	}
-	var marked bool
-	if err := r.pool.QueryRow(context.Background(), `select resume is not null from pending_task_deliveries where claim_token = $1`, string(r.token)).Scan(&marked); err != nil || marked {
-		t.Fatalf("the stored delivery carries a resume mark = %t (%v), want none", marked, err)
 	}
 }

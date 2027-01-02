@@ -19,7 +19,7 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		rig.rt.FailReplacePod(refused)
-		rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+		rig.roundOpens(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 		rig.clockAt(podUpdateBound)
 		rig.awaitReplacement(1, "for the call the project release refused")
 

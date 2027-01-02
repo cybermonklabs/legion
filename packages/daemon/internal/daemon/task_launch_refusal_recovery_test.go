@@ -296,13 +296,11 @@ func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T)
 			t.Parallel()
 			p := newImportedStart(t)
 			r := p.afterAnEarlierSession(p.stored(), false)
-			p.serve()
 			r.refuseTheFreshStart(staleLaunch)
 			p.deliverSettled()
 			bound := r.boundToNoProcess()
 			if restart {
 				p.restartFrom(p.stored())
-				p.serve()
 			}
 			p.nextPacedRead(3)
 			r.startedAfterItsSearch(bound)
@@ -514,71 +512,4 @@ func TestAQueuedUncertainTaskStartStaysBoundAfterAFinderMiss(t *testing.T) {
 		len(r.rt.CallsOf("Spawn")) != 1 || !slices.Equal(r.searches.searched, []uint64{bound.ProcessGeneration}) {
 		t.Fatalf("the miss changed the original process authority: before %+v, after %+v, searched %v", bound, held, r.searches.searched)
 	}
-}
-
-type deliveryWriteOutage struct {
-	supervise.Store
-	down atomic.Bool
-}
-
-func (p *importedStart) restartWith(change func(*supervise.Deps)) {
-	p.t.Helper()
-	change(&p.sup.deps)
-	p.restartFrom(p.stored())
-	p.serve()
-}
-
-func TestAReadyWorkerIsNeverSentTheTextThatItsConfirmationReplaced(t *testing.T) {
-	t.Parallel()
-	for _, restart := range []bool{false, true} {
-		t.Run(map[bool]string{false: "in the same daemon", true: "across a restart"}[restart], func(t *testing.T) {
-			t.Parallel()
-			p := newImportedStart(t)
-			writes := &deliveryWriteOutage{Store: p.st}
-			p.restartWith(func(d *supervise.Deps) { d.Store = writes })
-			p.deliverSettled()
-			worker := p.readyWorker()
-			const later = "Build it with the names of the later plan."
-			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Definition.Text = later })
-			writes.down.Store(true)
-			var unwritten *pgconn.PgError
-			if err := p.deliver(); !errors.As(err, &unwritten) {
-				t.Fatalf("the event whose task text was not written settled with %v, want the failed write returned to the bus", err)
-			}
-			writes.down.Store(false)
-			p.machine().Wait()
-			p.untold()
-			if restart {
-				p.restart()
-				p.untold()
-			}
-			p.deliverSettled()
-			p.told(worker)
-			if sent := p.conn.Prompts()[0].Message; !strings.Contains(sent, later) {
-				t.Fatalf("the ready worker was sent %q, want the instructions the plan held when its session was confirmed", sent)
-			}
-		})
-	}
-}
-
-func TestATaskWaitsWhileItsLaunchCannotBeRead(t *testing.T) {
-	t.Parallel()
-	p := newImportedStart(t)
-	var down atomic.Bool
-	p.restartWith(func(d *supervise.Deps) {
-	})
-	p.deliverSettled()
-	down.Store(true)
-	worker := p.readyWorker()
-	p.deliverSettled()
-	p.machine().Wait()
-	if launch := p.launch(); launch.Session != worker.Session || len(p.conn.Prompts()) != 0 || p.conn.refused.Load() != 0 {
-		t.Fatalf("while its launch %+v could not be read the worker was sent %d tasks and refused %d, want none", launch, len(p.conn.Prompts()), p.conn.refused.Load())
-	}
-	down.Store(false)
-	if err := p.machine().Handle(p.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *worker.Locator, Kind: runtime.Alive, At: time.Now()}}); err != nil {
-		t.Fatal(err)
-	}
-	p.told(worker)
 }

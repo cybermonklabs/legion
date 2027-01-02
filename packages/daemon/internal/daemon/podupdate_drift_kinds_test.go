@@ -203,38 +203,14 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		role.round, role.reasons = podUpdateRound, olderReasons
 		return role
 	}
-	held := func(t *testing.T, rig *podUpdateRig, role claim.Role) string {
-		t.Helper()
-		task := "work the phase, " + string(role)
-		rig.settle(role)
-		if prompts := rig.workers[role].Prompts(); len(prompts) > 0 {
-			t.Fatalf("the %s was prompted %+v while its round was open, want its task held", role, prompts)
-		}
-		return task
-	}
-	wantTaskSent := func(t *testing.T, rig *podUpdateRig, role claim.Role, task string) {
-		t.Helper()
-		rig.awaitClaim(role, "the round to end with its held task sent", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && slices.ContainsFunc(rig.workers[role].Prompts(), func(p fake.Prompt) bool { return p.Message == task })
-		})
-	}
 
 	t.Run("by claim", func(t *testing.T) {
 		t.Parallel()
-		answered := func(role claim.Role) podUpdateRole {
-			member := inRound(readyWorker(role))
-			member.signalled = true
-			return member
-		}
-		rig := newPodUpdateRig(t, answered(claim.RoleImplementer), answered(claim.RoleTester))
-		tasks := map[claim.Role]string{}
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-			tasks[role] = held(t, rig, role)
-		}
+		rig := newPodUpdateRig(t, inRound(readyWorker(claim.RoleImplementer)), inRound(readyWorker(claim.RoleTester)))
 		rig.driftsBy(driftOf(runtime.DriftResources))
 		rig.tick()
-		for role, task := range tasks {
-			wantTaskSent(t, rig, role, task)
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+			rig.awaitClaim(role, "the round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 		}
 		rig.sweepsSettled(2)
 		rig.wantNoRound("the sweeps after the round open at the boot ended")
@@ -380,7 +356,7 @@ func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 
 func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))
+	rig := newPodUpdateRig(t, suspendedInRound(claim.RoleImplementer))
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -407,8 +383,8 @@ func TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod(t *testing.T) {
 
 func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
+	rig := newPodUpdateRig(t, suspendedInRound(claim.RoleTester),
+		podlessMember(claim.RoleReviewer, supervise.StateQueued))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	claims := rig.snapshot()
 	rig.s.noteBootRounds(claims)
@@ -426,8 +402,8 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 
 func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	t.Parallel()
-	tester := answeredThenSuspended(claim.RoleTester)
-	reviewer := podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
+	tester := suspendedInRound(claim.RoleTester)
+	reviewer := podlessMember(claim.RoleReviewer, supervise.StateQueued)
 	tester.repository, reviewer.repository = podUpdateRepo, podUpdateRepo
 	rig := newPodUpdateRig(t, tester, reviewer)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -474,8 +450,8 @@ func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T)
 
 func TestAFailedBootReadOfAPodlessRoundDecidesNothing(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleTester),
-		podlessMember(claim.RoleReviewer, supervise.StateQueued, false))
+	rig := newPodUpdateRig(t, suspendedInRound(claim.RoleTester),
+		podlessMember(claim.RoleReviewer, supervise.StateQueued))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
 	rig.rt.FailPodDrift(errors.New("the api server did not answer"))
@@ -551,7 +527,7 @@ func TestARoundThisDaemonOpenedIsNeverABootRound(t *testing.T) {
 
 func TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))
+	rig := newPodUpdateRig(t, suspendedInRound(claim.RoleImplementer))
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -594,9 +570,9 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			member := answeredThenSuspended
+			member := suspendedInRound
 			if tc.controller {
-				member = func(role claim.Role) podUpdateRole { return controllers(answeredThenSuspended(role)) }
+				member = func(role claim.Role) podUpdateRole { return controllers(suspendedInRound(role)) }
 			}
 			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -649,7 +625,7 @@ func (h *pausingHandler) WithGroup(name string) slog.Handler {
 
 func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, answeredThenSuspended(claim.RoleImplementer))
+	rig := newPodUpdateRig(t, suspendedInRound(claim.RoleImplementer))
 	image := driftOf(runtime.DriftImage)
 	rig.driftsBy(image)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

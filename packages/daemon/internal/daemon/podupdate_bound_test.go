@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var podUpdateBound = podUpdateStart.Add(podUpdateGrace)
@@ -50,30 +48,28 @@ func wantField(t *testing.T, line map[string]any, field string, want ...claim.Ro
 	}
 }
 
-func leftByTheEarlierRelease(role claim.Role, answered bool) podUpdateRole {
+func leftByTheEarlierRelease(role claim.Role) podUpdateRole {
 	r := readyWorker(role)
-	r.round, r.reasons, r.signalled = podUpdateRound, podUpdateDrift, answered
+	r.round, r.reasons = podUpdateRound, podUpdateDrift
 	return r
 }
 
 const podUpdateRereadWaitsLine = "supervise: the pod of this update round is held now the sweep has reached its replacement; nothing was replaced and the round stays open"
 
-func answeredBeforeTheBound(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
+func roundOpenOnReadyWorkers(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, append([]podUpdateRole{readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester)}, roles...)...)
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 	return rig
 }
 
-func TestPodUpdateWalkWaitsWhileAnAnsweredRolesMachineDecides(t *testing.T) {
+func TestPodUpdateWalkWaitsWhileARolesMachineDecides(t *testing.T) {
 	t.Parallel()
-	rig := answeredBeforeTheBound(t)
+	rig := roundOpenOnReadyWorkers(t)
 	release := rig.holdInDecision(claim.RoleTester)
 	rig.tick()
 	release()
@@ -88,9 +84,9 @@ func TestPodUpdateWalkWaitsWhileAnAnsweredRolesMachineDecides(t *testing.T) {
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
-func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T) {
+func TestPodUpdateLastWordRefusesWhileARolesMachineDecides(t *testing.T) {
 	t.Parallel()
-	rig := answeredBeforeTheBound(t)
+	rig := roundOpenOnReadyWorkers(t)
 	var release func()
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
@@ -102,13 +98,13 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	}
 	release()
 	if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
-		t.Fatalf("the last word refused %d and the runtime replaced %d, want 1 and 0: the deciding tester has not answered for a deletion", refused, made)
+		t.Fatalf("the last word refused %d and the runtime replaced %d, want 1 and 0: the tester decides", refused, made)
 	}
 	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("the machine of %s is in a decision", holdName(t, claim.RoleTester)))
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
-func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *testing.T) {
+func TestPodUpdateReplacementReadsAgainOverARoleWhoseMachineDecides(t *testing.T) {
 	t.Parallel()
 	const first, second = "LEGION-1", "LEGION-2"
 	rig := newLimitRig(t, first, second)
@@ -116,8 +112,8 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 	rig.s.log = jsonLogger(logs)
 	rig.tick()
 	rig.awaitRounds("the first sweep", first, second)
-	rig.answer(first)
-	rig.answer(second)
+	rig.letsThePodGo(first)
+	rig.letsThePodGo(second)
 	var release func()
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
@@ -142,32 +138,7 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 	rig.sweepUntilReplaced(second)
 }
 
-func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
-	r.t.Helper()
-	token, conn := r.tokens[role], r.workers[role]
-	before := len(conn.Prompts())
-	testwait.Eventually(r.t, "the "+string(role)+"'s task to reach its connection", func() bool { return len(conn.Prompts()) == before+1 })
-	r.handle(role, supervise.StreamTurnStart{Claim: token})
-	if c := r.claimOf(role); c.State != supervise.StateWorking {
-		r.t.Fatalf("the %s is %s, want it in a turn of %s",
-			role, c.State, id)
-	}
-}
-
-func (r *podUpdateRig) dyingTurnEnds(role claim.Role, id string) {
-	r.t.Helper()
-	token := r.tokens[role]
-	r.handle(role, supervise.StreamTurnEnd{Claim: token})
-}
-
-func (r *podUpdateRig) wantHeld(role claim.Role, id string, dying *fake.Conn) {
-	r.t.Helper()
-	if sent := dying.Prompts(); len(sent) != 1 {
-		r.t.Fatalf("the %s's dying process was sent %+v, want the one prompt of its task", role, sent)
-	}
-}
-
-func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
+func TestPodUpdateRefusesABusyMemberWhoseTurnStartedAfterTheRead(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -178,15 +149,15 @@ func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
 	rig.settleAll()
 	group := []supervise.Claim{rig.claimOf(claim.RoleImplementer), rig.claimOf(claim.RoleTester)}
 
-	rig.deliveredInATurn(claim.RoleTester, "outbox:43", "test work 2")
+	rig.envoyTurn(claim.RoleTester)
 	release := rig.holdInDecision(claim.RoleTester)
 	err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-after-read", group)
 	release()
 	if !errors.Is(err, errReplacementNotDue) || !errors.Is(err, supervise.ErrMachineBusy) {
-		t.Fatalf("the replacement using the earlier empty read returned %v, want a busy-member refusal", err)
+		t.Fatalf("the replacement using the earlier idle read returned %v, want a busy-member refusal", err)
 	}
 
-	rig.deliveredInATurn(claim.RoleImplementer, "outbox:42", "implement work 2")
+	rig.envoyTurn(claim.RoleImplementer)
 }
 
 func (r *podUpdateRig) wantRefusedUnderTurn(line, reason string) {

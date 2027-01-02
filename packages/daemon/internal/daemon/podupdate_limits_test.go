@@ -110,11 +110,11 @@ func (r *fleetRig) sweepUntilReplaced(issue string) {
 	})
 }
 
-func (r *fleetRig) answer(issue string) {
+func (r *fleetRig) letsThePodGo(issue string) {
 	r.t.Helper()
 	for _, role := range r.rolesOf(issue) {
 		r.sent(issue, role)
-		r.signal(issue, role, "head-"+string(role))
+		r.reportsNothingRunning(issue, role)
 	}
 }
 
@@ -167,24 +167,24 @@ func TestPodUpdateMaxOpenRounds(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("two more sweeps with both slots held", "LEGION-10", "LEGION-1000")
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before a worker answered anything", len(calls))
+		t.Fatalf("ReplacePod called %d times while every pod was in use", len(calls))
 	}
 
 	for _, step := range []struct {
-		answered string
-		then     []string
+		freed string
+		then  []string
 	}{
-		{answered: "LEGION-10", then: []string{"LEGION-1000", "LEGION-2"}},
-		{answered: "LEGION-1000", then: []string{"LEGION-2", "LEGION-30"}},
-		{answered: "LEGION-2", then: []string{"LEGION-30", "LEGION-4"}},
-		{answered: "LEGION-30", then: []string{"LEGION-4"}},
-		{answered: "LEGION-4"},
+		{freed: "LEGION-10", then: []string{"LEGION-1000", "LEGION-2"}},
+		{freed: "LEGION-1000", then: []string{"LEGION-2", "LEGION-30"}},
+		{freed: "LEGION-2", then: []string{"LEGION-30", "LEGION-4"}},
+		{freed: "LEGION-30", then: []string{"LEGION-4"}},
+		{freed: "LEGION-4"},
 	} {
-		rig.answer(step.answered)
-		rig.sweepUntilReplaced(step.answered)
-		rig.awaitRoundEnded(step.answered)
-		rig.drifts(step.answered)
-		rig.sweepUntilRounds("the pod of "+step.answered+" was replaced and its slot freed", step.then...)
+		rig.letsThePodGo(step.freed)
+		rig.sweepUntilReplaced(step.freed)
+		rig.awaitRoundEnded(step.freed)
+		rig.drifts(step.freed)
+		rig.sweepUntilRounds("the pod of "+step.freed+" was replaced and its slot freed", step.then...)
 	}
 
 	rig.replacedOnce(keys...)
@@ -209,16 +209,16 @@ func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	next.tick()
 	next.awaitRounds("two sweeps of a daemon that booted into three open rounds", "LEGION-1", "LEGION-2", "LEGION-3")
 	if calls := next.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times before a worker answered: the cap ends no round it finds open", len(calls))
+		t.Fatalf("ReplacePod called %d times while every pod was in use: the cap ends no round it finds open", len(calls))
 	}
 
-	next.answer("LEGION-1")
+	next.letsThePodGo("LEGION-1")
 	next.sweepUntilReplaced("LEGION-1")
 	next.awaitRoundEnded("LEGION-1")
 	next.drifts("LEGION-1")
 	next.sweepUntilRounds("the first of the three was replaced, which leaves two slots held", "LEGION-2", "LEGION-3")
 
-	next.answer("LEGION-2")
+	next.letsThePodGo("LEGION-2")
 	next.sweepUntilReplaced("LEGION-2")
 	next.awaitRoundEnded("LEGION-2")
 	next.drifts("LEGION-2")
@@ -236,15 +236,15 @@ func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T
 	rig.awaitRounds("the sweep while the scoped issue was still selected", selected)
 	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 	route.refused(waiting, http.StatusConflict, "POD_UPDATE_LIMITED")
-	rig.answer(selected)
+	rig.letsThePodGo(selected)
 
 	next := rig.restart()
 	next.rt.ScriptIssuePod(selected, next.pods[selected])
 	next.drifts(selected, limitDrift)
 	next.drifts(waiting, limitDrift)
-	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || c.UpdateSignalledAt == nil || podOf(c.Locator) != next.pods[selected] {
-		t.Fatalf("after restart %s records round %q, answered %t, pod %q; want the answered round %q over %s",
-			selected, c.UpdateRound, c.UpdateSignalledAt != nil, podOf(c.Locator), next.round(selected), next.pods[selected])
+	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || podOf(c.Locator) != next.pods[selected] {
+		t.Fatalf("after restart %s records round %q, pod %q; want the round %q over %s",
+			selected, c.UpdateRound, podOf(c.Locator), next.round(selected), next.pods[selected])
 	}
 
 	next.tick()
@@ -286,7 +286,7 @@ func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 	rig.awaitRounds("the sweep that read the round's own issue recording no pod", "LEGION-1", "LEGION-2")
 
 	rig.drifts("LEGION-3")
-	rig.answer("LEGION-2")
+	rig.letsThePodGo("LEGION-2")
 	rig.sweepUntilReplaced("LEGION-2")
 	rig.awaitRoundEnded("LEGION-2")
 	rig.drifts("LEGION-2")
@@ -301,7 +301,7 @@ func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 	const waiting, waitingPod = "LEGION-483", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true,
-			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
+			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true,
 			pod: podUpdateReplacementPod},
 	)
@@ -390,7 +390,7 @@ func TestPodUpdateMaxOpenRoundsChargesOnlyAnAskThatReachedAWorker(t *testing.T) 
 	for _, key := range keys[1:] {
 		rig.tick()
 		rig.awaitRounds("the sweep whose one opening went to "+key, key)
-		rig.answer(key)
+		rig.letsThePodGo(key)
 		rig.sweepUntilReplaced(key)
 		rig.drifts(key)
 		rig.awaitRounds("the round of " + key + " ended with its pod")
@@ -433,7 +433,7 @@ func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testi
 	})
 	rig.awaitRounds("the first sweep under a cap of one, walked from the issue no round can reach", "LEGION-2")
 
-	rig.answer("LEGION-2")
+	rig.letsThePodGo("LEGION-2")
 	rig.sweepUntilReplaced("LEGION-2")
 	rig.awaitRoundEnded("LEGION-2")
 	rig.drifts("LEGION-2")
@@ -671,7 +671,7 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 	}
 
 	for _, key := range keys {
-		rig.answer(key)
+		rig.letsThePodGo(key)
 	}
 	for _, key := range keys {
 		rig.sweepUntilReplaced(key)
@@ -722,7 +722,7 @@ func TestPodUpdateRoundsPerMinuteSlowSweep(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRounds("the first sweep", "LEGION-1")
-	rig.answer("LEGION-1")
+	rig.letsThePodGo("LEGION-1")
 
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)

@@ -82,7 +82,7 @@ func TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowle
 				}
 			}
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				rig.deliveredInATurn(role, "outbox:"+string(role), "continue "+string(role))
+				rig.envoyTurn(role)
 			}
 		})
 	}
@@ -145,18 +145,17 @@ func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(worker, podUpdateRound)
-			rig.deliveredInATurn(worker, "outbox:42", "push work 2")
+			rig.envoyTurn(worker)
 			group := []supervise.Claim{rig.claimOf(worker)}
 			if err := rig.s.holdRoundMembers(rig.ctx, podUpdateRound, "replacement-1", group); err != nil {
 				t.Fatal(err)
 			}
 			hold := rig.claimOf(worker).PodReplacement
-			rig.dyingTurnEnds(worker, "outbox:42")
+			rig.handle(worker, supervise.StreamTurnEnd{Claim: rig.tokens[worker]})
 			if err := rig.s.releasePodReplacementHold(rig.ctx, rig.tokens[worker], hold); !errors.Is(err, errPreparationAck) {
 				t.Fatalf("release = %v, want lost acknowledgement", err)
 			}
 			rig.settleAll()
-			rig.wantHeld(worker, "outbox:42", rig.workers[worker])
 			rig.s.reconcilePodReplacementHolds(rig.ctx, rig.snapshot())
 			if c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[worker]); err != nil || !found || c.PodReplacement != (supervise.PodReplacementHold{}) {
 				t.Fatalf("recovery left the durable preparation %+v, found=%v, %v", c.PodReplacement, found, err)

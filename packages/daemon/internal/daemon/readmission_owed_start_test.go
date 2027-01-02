@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Once the root was closed and re-admitted, the reviewer's undelivered start is gone, so no older start
@@ -71,7 +70,7 @@ func TestAReviewerRunningThroughItsTreesReadmissionIsToldTheVersionApprovedAfter
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.told(pathChild, record.AudienceHolder, 4)
-	reviewer, conn, token := r.reviewerBetweenTurns(pathChild)
+	reviewer, token := r.reviewerBetweenTurns(pathChild)
 
 	before := readIssue(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, record.DoneStatus)
@@ -102,22 +101,16 @@ func TestAReviewerRunningThroughItsTreesReadmissionIsToldTheVersionApprovedAfter
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
 		t.Fatal("no design_changes row ran after version 5 was approved, want the one that settles the tree's news")
 	}
-	prompts := len(conn.Prompts())
 	if got := r.run(startOf(pathChild, claim.RoleReviewer, true)); len(got) != 1 {
 		t.Fatalf("the reviewer's news-only starts after version 5 was approved = %d, want 1", len(got))
 	}
-	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
-	if news := pendingNewsOf(t, reviewer); len(news.Items) != 1 || news.Items[0].To != 5 {
-		t.Fatalf("the reviewer's task carries %+v, want spec 5", news)
-	}
-	if prompted := promptsAfter(conn, prompts); len(prompted) != 1 {
-		t.Fatalf("the reviewer's task carries %+v, want spec 5",
-			news)
+	if heard := r.hearsOnce(pathChild, claim.RoleReviewer); len(heard.news.Items) != 1 || heard.news.Items[0].To != 5 {
+		t.Fatalf("the reviewer hears %+v, want spec 5", heard)
 	}
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
 	if took, _ := r.toldOf(pathChild, record.AudienceHolder).Took(record.DesignStepSpec); took != 5 {
-		t.Fatalf("the reviewer of %s took spec %d after its news task's confirmation, want 5", pathChild, took)
+		t.Fatalf("the reviewer of %s took spec %d after the message of its news, want 5", pathChild, took)
 	}
 }
 

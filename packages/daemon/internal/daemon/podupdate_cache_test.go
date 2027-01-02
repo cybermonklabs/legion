@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type podUpdateCacheRuntime struct {
@@ -63,10 +62,6 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(role, podUpdateRound)
 	rig.awaitInRound(role, podUpdateRound)
-	rig.signal(role, "")
-	rig.awaitClaim(role, "the update round was answered", func(c supervise.Claim) bool {
-		return c.UpdateSignalledAt != nil
-	})
 
 	ready[newRepo] = false
 	rig.clock.advance(podUpdateGrace + time.Minute)
