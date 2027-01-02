@@ -110,7 +110,8 @@ type StackPlace struct {
 // HeadRef names only the selected stack layer. GitHubReadiness supplies admission evidence.
 // FailedChecks, PassedChecks, RunningChecks and SuccessfulChecks describe the independent
 // CI settlement at ChecksHead for direct issue results. StatusContexts and CheckRuns preserve
-// the sources of that settlement. StackKnown says the stack was read at Head and
+// the sources of that settlement; while ChecksHead is empty, CheckRuns and NotPassedChecks can be
+// those of an older read of Head. StackKnown says the stack was read at Head and
 // BaseRef. A nil Stack then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
@@ -169,8 +170,9 @@ type CommitStatus struct {
 	Context, State string
 }
 
-// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
-// its App, as the view the four lists of checks come from holds it: its name, the App that posted
+// CheckRun is one check run of a pull request's checks at Head, the newest of its name by its App,
+// as the newest stored view of that head holds it, which can be older than the CI record while
+// ChecksHead is empty: its name, the App that posted
 // it (App, 0 where the CI record names none), GitHub's conclusion of it ("" while it runs), and
 // whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
 // each name and App, so a newer run of a name by another App hides no run of the App that the

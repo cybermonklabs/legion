@@ -22,6 +22,14 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
+	evidence, err := readWindowEvidences(ctx, q, []cievents.HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return nil, err
+	}
+	return evidence[0], nil
+}
+
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
 	return cievents.WindowView(windowRecord(generation, windowRecordRun{"build", int64(generation), conclusion}), "")
 }
@@ -718,8 +726,6 @@ func (w *eventWindowTest) exec(query string, args ...any) {
 	}
 }
 
-// apply applies e as a message of ENVOY_NOTIFICATIONS: the intake takes a receipt on a
-// notifications subject only from that stream.
 func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time.Time) {
 	w.t.Helper()
 	data, err := json.Marshal(e)

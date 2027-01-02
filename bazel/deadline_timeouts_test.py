@@ -1,9 +1,16 @@
 import contextlib
 import io
+import itertools
 import json
+import os
+import select
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree
 
 from bazel_patterns import RuleGraph
 from size_ratchet import (
@@ -192,6 +199,21 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         self.assertNotIn("//a:given_test", out)
         self.assertIn("2 of the 3 tests with a deadline run under a timeout shorter than it", out)
 
+    def test_reporting_deadline_keeps_the_real_deadline_argument_checked(self):
+        for deadline_arg, expected in (("900", 0), ("600", 1), ("invalid", 2)):
+            with self.subTest(deadline_arg=deadline_arg):
+                record = rule("//a:timed_command", deadline=900, timeout="long", wrapper=deadline_arg)
+                record["rule"]["attribute"].append({
+                    "name": "env",
+                    "stringDictValue": [{"key": "LEGION_COMMAND_CASE", "value": "$(rlocationpath //bazel/sh:command-result.sh)"}],
+                })
+                status, out, err = self.run_check([record])
+                self.assertEqual(status, expected, out + err)
+                if expected == 1:
+                    self.assertIn("//a:timed_command: its deadline of 900 s is longer than the 600 s", out)
+                elif expected == 2:
+                    self.assertIn("//a:timed_command runs under //bazel/sh:deadline.sh", err)
+
     def test_a_deadline_shorter_than_deadline_sh_is_given_fails_by_name(self):
         # The ratchet compares the tag; deadline.sh, given more, lets the run go past it.
         status, out, _ = self.run_check([
@@ -254,6 +276,270 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         status, out, err = self.run_check([rule("//a:undated_test", timeout="short")])
         self.assertEqual(status, 2, out)
         self.assertIn("UNKNOWN: no test of the 1 rules in the answer carries a deadline:<seconds> tag", err)
+
+
+class CommandReportTest(unittest.TestCase):
+    def test_reported_commands_wait_for_workload_after_external_term(self):
+        workload = """
+import signal
+import sys
+import time
+from pathlib import Path
+
+def stop(*_):
+    time.sleep(0.1)
+    Path("stopped").touch()
+    sys.exit(7)
+
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+time.sleep(10)
+"""
+        for launcher, target in itertools.product(("command", "deadline"), ("pid", "group")):
+            with self.subTest(launcher=launcher, target=target), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                report = root / "test.xml"
+                env = os.environ | {"XML_OUTPUT_FILE": str(report)}
+                if launcher == "deadline":
+                    env |= {"TEST_SRCDIR": str(REPO), "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh"}
+                    cmd = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload]
+                else:
+                    script = root / "workload"
+                    script.write_text(f"#!{sys.executable}\n{workload}")
+                    script.chmod(0o700)
+                    env["TEST_SRCDIR"] = str(root)
+                    cmd = [REPO / "bazel/sh/command-result.sh", "workload"]
+                with subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.PIPE,
+                                      start_new_session=True) as child:
+                    self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    if target == "pid":
+                        child.terminate()
+                    else:
+                        os.killpg(child.pid, signal.SIGTERM)
+                    self.assertEqual(child.wait(timeout=5), 7)
+                    self.assertTrue((root / "stopped").is_file())
+                self.assertTrue(report.is_file(), "the supervisor exited without a timing report")
+                case, = ElementTree.parse(report).getroot().iter("testcase")
+                self.assertGreater(float(case.get("time")), 0)
+                self.assertIsNotNone(case.find("failure"))
+
+    def test_a_command_case_records_the_deadline_its_command_ran_under(self):
+        for launcher, status in itertools.product(("deadline", "command"), (0, 7)):
+            with self.subTest(launcher=launcher, status=status), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                report = root / "test.xml"
+                workload = f"import sys; sys.exit({status})"
+                if launcher == "deadline":
+                    cmd = [REPO / "bazel/sh/deadline.sh", "800", sys.executable, "-c", workload]
+                    env = self._deadline_environment(report)
+                else:
+                    script = root / "workload"
+                    script.write_text(f"#!{sys.executable}\n{workload}\n")
+                    script.chmod(0o700)
+                    cmd = [REPO / "bazel/sh/command-result.sh", "workload"]
+                    env = os.environ | {"XML_OUTPUT_FILE": str(report), "TEST_SRCDIR": str(root)}
+                result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=10,
+                                        start_new_session=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self._assert_exit_report(report, status)
+                case, = ElementTree.parse(report).getroot().iter("testcase")
+                deadlines = [prop.get("value") for prop in case.findall("properties/property")
+                             if prop.get("name") == "legion.command-deadline"]
+                self.assertEqual(deadlines, ["800"] if launcher == "deadline" else [])
+
+    def test_a_command_report_refuses_a_deadline_that_is_no_whole_number_of_seconds(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            script = ('source "$1"; command_result_start; command_result_deadline=8.5; '
+                      'command_result_finish 0')
+            result = subprocess.run(["bash", "-c", script, "bash", REPO / "bazel/sh/command-result.sh"],
+                                    env=os.environ | {"XML_OUTPUT_FILE": str(report)}, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("the deadline '8.5' is not a whole number of seconds above 0", result.stderr)
+            self.assertFalse(report.exists())
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_a_failed_deadline_cleans_up_its_workload_group(self):
+        command = [
+            REPO / "bazel/sh/deadline.sh", "10", "bash", "-c",
+            "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s\\n' \"$!\"; exit 7",
+        ]
+        result = subprocess.run(command, env=os.environ | {"XML_OUTPUT_FILE": "", "LEGION_COMMAND_CASE": ""},
+                                capture_output=True, text=True, timeout=5, start_new_session=True)
+        pid = int(result.stdout)
+
+        self.assertEqual(result.returncode, 7)
+        try:
+            process = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return
+        try:
+            if not select.select([process], [], [], 1)[0]:
+                signal.pidfd_send_signal(process, signal.SIGKILL)
+                self.fail("the failed command left a running child")
+        finally:
+            os.close(process)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_a_canceled_deadline_cleans_up_its_workload_group_on_success(self):
+        self._assert_canceled_deadline_status(0)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_deadline_preserves_status_when_timeout_exits_during_term_trap(self):
+        for status in (0, 7):
+            with self.subTest(status=status):
+                self._assert_canceled_deadline_status(status, finish_in_trap=True)
+
+    def test_deadline_preserves_completed_posix_wait_status_after_term(self):
+        wrapper = r"""
+set -o posix
+set -T
+trap 'if [ "${status:-}" = "$DEADLINE_FIXTURE_STATUS" ]; then
+    trap - DEBUG
+    printf "TERM after wait collected %s\n" "$status" >&2
+    kill -TERM "$$"
+fi' DEBUG
+source "$0" "$@"
+"""
+        for status in (127, 143, 200):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as scratch:
+                report = Path(scratch) / "test.xml"
+                env = self._deadline_environment(report) | {"DEADLINE_FIXTURE_STATUS": str(status)}
+                result = subprocess.run(
+                    ["bash", "-c", wrapper, REPO / "bazel/sh/deadline.sh", "10", sys.executable,
+                     "-c", "import sys; sys.exit(int(sys.argv[1]))", str(status)],
+                    env=env, cwd=scratch, capture_output=True, text=True, timeout=5, start_new_session=True,
+                )
+                self.assertIn(f"TERM after wait collected {status}\n", result.stderr)
+                self.assertEqual(result.returncode, status)
+                self._assert_exit_report(report, status)
+
+    def test_deadline_retries_each_interrupted_wait(self):
+        workload = """
+import signal
+import sys
+
+signals = (signal.SIGTERM, signal.SIGHUP)
+signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+print("ready", flush=True)
+for sig in signals:
+    print(int(signal.sigwait({sig})), flush=True)
+sys.exit(7 if sys.stdin.buffer.read(1) == b"x" else 6)
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            command = ["bash", "-c", 'set -x; source "$0" "$@"', REPO / "bazel/sh/deadline.sh",
+                       "10", sys.executable, "-c", workload]
+            with subprocess.Popen(command, cwd=scratch, env=self._deadline_environment(report),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  start_new_session=True) as supervisor:
+                self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+                self.assertEqual(supervisor.stdout.readline(), b"ready\n")
+                waits = (line for line in supervisor.stderr if line.lstrip(b"+ ").startswith(b"wait "))
+                self.assertIsNotNone(next(waits, None), "the deadline did not enter wait")
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    supervisor.send_signal(sig)
+                    self.assertIsNotNone(next(waits, None), f"the deadline did not wait again after {sig.name}")
+                    self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+                    self.assertEqual(supervisor.stdout.readline(), f"{sig.value}\n".encode())
+                supervisor.stdin.write(b"x")
+                supervisor.stdin.flush()
+                self.assertEqual(supervisor.wait(timeout=5), 7)
+            self._assert_exit_report(report, 7)
+
+    def test_deadline_reports_a_signaled_workload_without_waiting_again(self):
+        workload = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload]
+            result = subprocess.run(command, cwd=scratch, env=self._deadline_environment(report),
+                                    capture_output=True, text=True, timeout=5, start_new_session=True)
+            self.assertEqual(result.returncode, 137)
+            self.assertNotIn("ran past its deadline", result.stderr)
+            self._assert_exit_report(report, 137)
+
+    def _assert_canceled_deadline_status(self, expected_status, finish_in_trap=False):
+        workload = """
+import signal
+import subprocess
+import sys
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+termination = {signal.SIGTERM}
+signal.pthread_sigmask(signal.SIG_BLOCK, termination)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+print(child.pid, flush=True)
+signal.sigwait(termination)
+sys.exit(int(sys.argv[1]))
+"""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        report = Path(scratch.name) / "test.xml"
+        env = self._deadline_environment(report)
+        root = Path(scratch.name)
+        if finish_in_trap:
+            trap_hook = root / "trap-hook.sh"
+            trap_hook.write_text(r"""
+if [[ $0 == */bazel/sh/deadline.sh ]]; then
+    kill() {
+        builtin kill "$@" || return
+        if [[ $# == 2 && $1 == -TERM ]]; then
+            local limit=$((SECONDS + 4))
+            while builtin kill -0 "$2" 2>/dev/null; do
+                if ((SECONDS >= limit)); then
+                    printf '%s\n' 'timeout PID still alive' > wait-witness
+                    return 1
+                fi
+                IFS= read -r -t 0.01 || :
+            done
+            printf '%s\n' 'timeout PID gone before TERM trap returned' > wait-witness
+        fi
+    }
+fi
+""")
+            env["BASH_ENV"] = str(trap_hook)
+        command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload, str(expected_status)]
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              start_new_session=True) as supervisor:
+            self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+            pid = int(supervisor.stdout.readline())
+            process = os.pidfd_open(pid)
+            try:
+                supervisor.terminate()
+                status = supervisor.wait(timeout=5)
+                if finish_in_trap:
+                    witness = root / "wait-witness"
+                    self.assertTrue(witness.is_file(), "the deadline's TERM trap did not run")
+                    self.assertEqual(witness.read_text().strip(), "timeout PID gone before TERM trap returned")
+                self.assertEqual(status, expected_status)
+                self._assert_exit_report(report, expected_status)
+                self.assertTrue(select.select([process], [], [], 1)[0],
+                                "the canceled command left a running child")
+            finally:
+                if not select.select([process], [], [], 0)[0]:
+                    signal.pidfd_send_signal(process, signal.SIGKILL)
+                os.close(process)
+
+    def _deadline_environment(self, report):
+        return os.environ | {
+            "XML_OUTPUT_FILE": str(report),
+            "TEST_SRCDIR": str(REPO),
+            "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh",
+        }
+
+    def _assert_exit_report(self, report, status):
+        case, = ElementTree.parse(report).getroot().iter("testcase")
+        self.assertGreater(float(case.get("time")), 0)
+        failure = case.find("failure")
+        if status == 0:
+            self.assertIsNone(failure)
+        else:
+            self.assertIsNotNone(failure)
+            self.assertEqual(failure.get("message"), f"command exited {status}")
+
 
 if __name__ == "__main__":
     unittest.main()
