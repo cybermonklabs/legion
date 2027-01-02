@@ -50,18 +50,18 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 			t.Parallel()
 			pair := testserver.NewCheckPair(t, 0)
 			pair.CreateSpec(t)
-			message := uuid.NewString()
-			apitest.SeedExec(t, pair.Database, "a message that waits for the session", `
+			post := uuid.NewString()
+			apitest.SeedExec(t, pair.Database, "a comment that waits for the session", `
 				with sent as (
-					insert into messages (id, issue_key, author, body, target)
-					values ($1::uuid, 'TEST-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Wait for this.', 'session:' || $3::text)
+					insert into comments (id, issue_key, author, body)
+					values ($1::uuid, 'TEST-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Wait for this.')
 					returning id
 				)
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-				select id, 1, 'steer', $3::text, 'queued' from sent
-			`, message, apitest.CheckPerson, apitest.InterruptTestSession)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				select id, 'session:' || $3::text, 1, 'steer', $3::text, 'queued' from sent
+			`, post, apitest.CheckPerson, apitest.InterruptTestSession)
 			stream := agentstream.NewMemory()
-			apitest.SetStopped(t, stream, apitest.InterruptTestSession, message)
+			apitest.SetStopped(t, stream, apitest.InterruptTestSession, post)
 			api.ServerDepsForTest(pair.B.Served).AgentStream = stream
 
 			stop := func(signIn http.Header) *http.Request {
@@ -98,7 +98,7 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 				statement string
 				want      int64
 			}{
-				"withdrawals": {`select count(*) from message_deliveries where withdrawn_at is not null`, row.records},
+				"withdrawals": {`select count(*) from comment_deliveries where withdrawn_at is not null`, row.records},
 				"keys that keep what the session withdrew": {
 					`select count(*) from request_keys where jsonb_array_length(recovery->'withdrawn') = 1 and status is null and committed_at is null and leased_at is null`, row.kept,
 				},
@@ -115,7 +115,7 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 			if again.Code != http.StatusOK {
 				t.Fatalf("the stop sent again with a new sign-in: %d %s, want 200", again.Code, again.Body)
 			}
-			if records := apitest.CountRows(t, pair.Database, `select count(*) from message_deliveries where withdrawn_at is not null`); records != 1 {
+			if records := apitest.CountRows(t, pair.Database, `select count(*) from comment_deliveries where withdrawn_at is not null`); records != 1 {
 				t.Errorf("%d withdrawals are stored after the repeat, want 1", records)
 			}
 			if asked := stream.Interrupts(apitest.InterruptTestSession); len(asked) != 1 {
