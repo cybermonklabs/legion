@@ -8,7 +8,8 @@ body: |-
   at the top of the box, inside the box's height, which opens the diagram to its full height;
   `Show less` puts it back in its box. The control covers no part of the drawing, however far the
   reader scrolls the box. An opened diagram stays open through an edit, and through an edit that
-  breaks it, until the reader closes it. On a phone, a table in a document no longer moves 24 px
+  breaks it, until the reader closes it. When a find selects a word that lies out of view in a
+  closed box, the box scrolls to show it. On a phone, a table in a document no longer moves 24 px
   to the right after its first paint: the editor leaves the room for the table's Edit table
   button before it first draws the table.
 time: 2027-01-02T10:02:45Z

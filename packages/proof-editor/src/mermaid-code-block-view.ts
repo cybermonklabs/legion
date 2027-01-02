@@ -40,6 +40,97 @@ const PREVIEW_EVENTS: ReadonlySet<string> = new Set([
   "paste",
 ]);
 
+const READER_INPUT_MS = 500;
+
+const READER_INPUTS = ["keydown", "pointercancel", "pointerdown", "pointerup"] as const;
+
+const SELECTING_KEYS: ReadonlySet<string> = new Set([
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "End",
+  "Home",
+  "PageDown",
+  "PageUp",
+]);
+
+function selectingInput(event: Event): boolean {
+  if (event.type !== "keydown") return true;
+  const { ctrlKey, key, metaKey } = event as KeyboardEvent;
+  return SELECTING_KEYS.has(key) || ((ctrlKey || metaKey) && key.toLowerCase() === "a");
+}
+
+interface Box {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+type PositionalComposedRanges = (this: Selection, ...shadowRoots: ShadowRoot[]) => StaticRange[];
+
+function composedRange(selection: Selection, shadow: ShadowRoot): StaticRange | undefined {
+  if (typeof selection.getComposedRanges !== "function") return undefined;
+  try {
+    return selection.getComposedRanges({ shadowRoots: [shadow] })[0];
+  } catch {
+    try {
+      return (selection.getComposedRanges as PositionalComposedRanges).call(selection, shadow)[0];
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function movingEndBox(
+  document: Document,
+  selected: StaticRange,
+  backward: boolean
+): Box | undefined {
+  const node = backward ? selected.startContainer : selected.endContainer;
+  if (node.nodeType !== 3) return undefined;
+  const range = document.createRange();
+  try {
+    if (backward) {
+      range.setStart(node, selected.startOffset);
+      range.setEnd(
+        node,
+        selected.endContainer === node ? selected.endOffset : (node.textContent?.length ?? 0)
+      );
+    } else {
+      range.setStart(node, selected.startContainer === node ? selected.startOffset : 0);
+      range.setEnd(node, selected.endOffset);
+    }
+  } catch {
+    return undefined;
+  }
+  const rects = range.getClientRects();
+  const rect = backward ? rects[0] : rects[rects.length - 1];
+  return rect !== undefined && rect.width > 0 && rect.height > 0 ? rect : undefined;
+}
+
+function clientBox(element: HTMLElement): Box {
+  const box = element.getBoundingClientRect();
+  const left = box.left + element.clientLeft;
+  const top = box.top + element.clientTop;
+  return { bottom: top + element.clientHeight, left, right: left + element.clientWidth, top };
+}
+
+function outside(found: Box, room: Box): boolean {
+  return (
+    found.bottom <= room.top ||
+    found.top >= room.bottom ||
+    found.right <= room.left ||
+    found.left >= room.right
+  );
+}
+
+function scrollInto(start: number, end: number, roomStart: number, roomEnd: number): number {
+  if (start < roomStart || end - start > roomEnd - roomStart) return start - roomStart;
+  return end > roomEnd ? end - roomEnd : 0;
+}
+
 function syncDiagramTabStop(preview: HTMLElement, canTab: boolean): void {
   if (canTab) {
     if (preview.tabIndex !== 0) preview.tabIndex = 0;
@@ -67,6 +158,26 @@ class MermaidCodeBlockView implements NodeView {
   private observedSvg: Element | null = null;
   private destroyed = false;
   private opened = false;
+  private readonly document: Document;
+  private readonly pointersDown = new Set<number>();
+  private readerInputAt = Number.NEGATIVE_INFINITY;
+  private readonly noteReaderInput = (event: Event) => {
+    if (!selectingInput(event)) return;
+    this.readerInputAt = performance.now();
+    if (event.type === "keydown") return;
+    const { pointerId } = event as PointerEvent;
+    if (event.type === "pointerdown") this.pointersDown.add(pointerId);
+    else this.pointersDown.delete(pointerId);
+  };
+  private readonly revealFound = (event: Event) => {
+    if (
+      event.target === this.document &&
+      this.pointersDown.size === 0 &&
+      performance.now() - this.readerInputAt >= READER_INPUT_MS
+    ) {
+      this.revealSelectedDrawing();
+    }
+  };
 
   constructor(
     node: ProseMirrorNode,
@@ -75,6 +186,7 @@ class MermaidCodeBlockView implements NodeView {
     private readonly scrollerLabels: ScrollerLabels | undefined
   ) {
     const document = view.dom.ownerDocument;
+    this.document = document;
     this.dom = document.createElement("div");
     this.dom.className = "proof-code-block";
 
@@ -186,6 +298,52 @@ class MermaidCodeBlockView implements NodeView {
     this.stopDrawing();
     this.sizes?.disconnect();
     this.observedSvg = null;
+    this.listenForFinds(false);
+  }
+
+  private listenForFinds(on: boolean): void {
+    const change = on ? "addEventListener" : "removeEventListener";
+    this.document[change]("selectionchange", this.revealFound, true);
+    for (const type of READER_INPUTS) this.document[change](type, this.noteReaderInput, true);
+    if (!on) this.pointersDown.clear();
+  }
+
+  private revealSelectedDrawing(): void {
+    const shadow = this.preview.shadowRoot;
+    if (this.destroyed || this.preview.hidden || !this.preview.isConnected || !shadow) return;
+    const selection = this.document.getSelection();
+    const focusNode = selection?.focusNode;
+    if (
+      !selection ||
+      !focusNode ||
+      !(this.frame.contains(focusNode) || shadow.contains(focusNode))
+    ) {
+      return;
+    }
+    const range = composedRange(selection, shadow);
+    if (range === undefined || range.collapsed) return;
+    const backward = selection.direction === "backward";
+    const node = backward ? range.startContainer : range.endContainer;
+    const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (!element || !shadow.contains(element)) return;
+    const measure = () =>
+      movingEndBox(this.document, range, backward) ?? element.getBoundingClientRect();
+    const found = measure();
+    const room = clientBox(this.preview);
+    if (
+      room.right <= room.left ||
+      room.bottom <= room.top ||
+      found.right <= found.left ||
+      found.bottom <= found.top ||
+      !outside(found, room)
+    ) {
+      return;
+    }
+    element.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const shown = measure();
+    const inside = clientBox(this.preview);
+    this.preview.scrollLeft += scrollInto(shown.left, shown.right, inside.left, inside.right);
+    this.preview.scrollTop += scrollInto(shown.top, shown.bottom, inside.top, inside.bottom);
   }
 
   private showMermaidLayout(): void {
@@ -209,6 +367,7 @@ class MermaidCodeBlockView implements NodeView {
     if (this.opened && !this.frame.style.height) {
       this.frame.style.height = `${this.frame.offsetHeight}px`;
     }
+    this.listenForFinds(false);
     this.preview.shadowRoot?.replaceChildren();
     this.preview.hidden = true;
     this.status.hidden = true;
@@ -257,6 +416,7 @@ class MermaidCodeBlockView implements NodeView {
     if ("svg" in drawing) {
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
       this.frame.style.removeProperty("height");
+      this.listenForFinds(true);
       this.preview.hidden = false;
       this.status.hidden = true;
       this.status.textContent = "";

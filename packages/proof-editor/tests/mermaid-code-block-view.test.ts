@@ -702,3 +702,411 @@ test("an overflowing diagram joins the tab order only while the view is read-onl
     { drawMermaid }
   );
 });
+
+function placed(element: Element, top: number, height = 20, left = 10): void {
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ bottom: top + height, height, left, right: left + 100, top, width: 100 }),
+  });
+}
+
+test("a diagram reveals its clipped selection endpoint without reacting to nearby selections", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  const listening = new Map<string, number>();
+  const listenerIds = new Map<unknown, number>();
+  const watched = ["keydown", "pointercancel", "pointerdown", "pointerup", "selectionchange"];
+  const count = (calls: unknown[][], change: number) => {
+    for (const [type, listener, capture] of calls) {
+      if (typeof type !== "string" || !watched.includes(type) || capture !== true) continue;
+      if (!listenerIds.has(listener)) listenerIds.set(listener, listenerIds.size);
+      const key = `${type} ${listenerIds.get(listener)}`;
+      listening.set(key, (listening.get(key) ?? 0) + change);
+    }
+  };
+  await withMarksEditor(
+    `${ONE_DIAGRAM}\n`.repeat(16),
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.preview || !block.reserved) throw new Error("the document draws a code block");
+      const document = view.dom.ownerDocument;
+      let onSelection: (() => void) | undefined;
+      document.addEventListener("selectionchange", () => onSelection?.(), true);
+      const adding = spyOn(document, "addEventListener");
+      const removing = spyOn(document, "removeEventListener");
+      drawnHeight(block.preview, 1000);
+      Object.defineProperty(block.preview, "clientWidth", { configurable: true, value: 100 });
+      expect(requests).toHaveLength(16);
+      for (const request of requests) request.answer(diagram(view.dom.ownerDocument, "drawn"));
+      const drawing = block.preview.shadowRoot?.querySelector("svg");
+      if (!drawing) throw new Error("the block shows its drawing");
+      const label = (text: string, top: number, left?: number) => {
+        const element = drawing.appendChild(
+          document.createElementNS("http://www.w3.org/2000/svg", "text")
+        );
+        const word = element.appendChild(document.createTextNode(text));
+        const reveal = mock((_options?: ScrollIntoViewOptions) => undefined);
+        Object.defineProperty(element, "scrollIntoView", { configurable: true, value: reveal });
+        placed(element, top, 20, left);
+        return { reveal, word };
+      };
+      placed(block.preview, 0, 384);
+      const shown = label("Tool 1", 100);
+      const hidden = label("Tool 15", 900);
+      const sideways = label("Rightmost tool", 100, 900);
+      const selection = (
+        focusNode: Node,
+        direction: string,
+        start: Node,
+        end: Node,
+        collapsed = false
+      ): Pick<Selection, "direction" | "focusNode" | "getComposedRanges"> => ({
+        direction,
+        focusNode,
+        getComposedRanges: () => [
+          {
+            collapsed,
+            endContainer: end,
+            endOffset: collapsed ? 0 : 1,
+            startContainer: start,
+            startOffset: 0,
+          },
+        ],
+      });
+      const selected = spyOn(document, "getSelection");
+      const change = (chosen: Pick<Selection, "direction" | "focusNode" | "getComposedRanges">) => {
+        selected.mockClear();
+        selected.mockReturnValue(chosen as Selection);
+        document.dispatchEvent(new window.Event("selectionchange"));
+      };
+
+      change(selection(block.code, "forward", hidden.word, hidden.word));
+      expect(hidden.reveal, "a selection outside the drawing moves nothing").not.toHaveBeenCalled();
+      const otherEditor = document.body.appendChild(document.createElement("div"));
+      otherEditor.contentEditable = "true";
+      const otherText = otherEditor.appendChild(document.createTextNode("Other editor"));
+      change(selection(otherText, "forward", otherText, otherText));
+      expect(
+        hidden.reveal,
+        "another editor's selection leaves the drawing alone"
+      ).not.toHaveBeenCalled();
+      otherEditor.remove();
+
+      change(selection(hidden.word, "none", hidden.word, hidden.word, true));
+      expect(
+        hidden.reveal,
+        "a collapsed caret leaves the reader's scroll alone"
+      ).not.toHaveBeenCalled();
+
+      block.opener?.click();
+      expect(block.reserved?.hasAttribute("data-open")).toBe(true);
+      change(selection(block.reserved, "forward", sideways.word, sideways.word));
+      expect(sideways.reveal, "an open box can still hide a result sideways").toHaveBeenCalledTimes(
+        1
+      );
+      block.opener?.click();
+
+      const field = document.body.appendChild(document.createElement("input"));
+      selected.mockReturnValue(
+        selection(block.preview, "forward", hidden.word, hidden.word) as Selection
+      );
+      field.dispatchEvent(new window.Event("selectionchange", { bubbles: true }));
+      expect(
+        hidden.reveal,
+        "a text field's selection change leaves the drawing alone"
+      ).not.toHaveBeenCalled();
+      field.remove();
+
+      change(selection(block.preview, "forward", shown.word, shown.word));
+      expect(shown.reveal, "a word the reader can see stays where it is").not.toHaveBeenCalled();
+
+      change(selection(block.preview, "forward", hidden.word, shown.word));
+      expect(
+        hidden.reveal,
+        "a drag that ends on a word the reader sees moves nothing, though it began out of view"
+      ).not.toHaveBeenCalled();
+      expect(shown.reveal).not.toHaveBeenCalled();
+
+      change(selection(block.reserved, "backward", hidden.word, shown.word));
+      expect(
+        hidden.reveal,
+        "the moving end of a backward selection is its start"
+      ).toHaveBeenCalledTimes(1);
+
+      change(selection(block.reserved, "forward", hidden.word, hidden.word));
+      expect(hidden.reveal, "a found word out of view comes into view").toHaveBeenCalledTimes(2);
+      expect(hidden.reveal.mock.calls[1]?.[0]).toEqual({ block: "nearest", inline: "nearest" });
+      expect(shown.reveal).not.toHaveBeenCalled();
+
+      change(selection(hidden.word, "forward", hidden.word, hidden.word));
+      expect(
+        hidden.reveal,
+        "an engine that names the node inside the drawing, not its box, is answered too"
+      ).toHaveBeenCalledTimes(3);
+      change(selection(shown.word, "forward", hidden.word, shown.word));
+      expect(hidden.reveal).toHaveBeenCalledTimes(3);
+      expect(shown.reveal).not.toHaveBeenCalled();
+
+      onSelection = () => view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+      change(selection(block.reserved, "forward", hidden.word, hidden.word));
+      onSelection = undefined;
+      expect(blocks(view), "the diagram's block is gone").toHaveLength(0);
+      change(selection(block.reserved, "forward", hidden.word, hidden.word));
+      expect(hidden.reveal, "a removed block no longer answers a selection").toHaveBeenCalledTimes(
+        3
+      );
+      expect(selected.mock.calls, "removed diagrams release their listeners").toHaveLength(0);
+      count(adding.mock.calls, 1);
+      count(removing.mock.calls, -1);
+      expect(
+        listening.size,
+        "each of the 16 drawings listened for selection changes and the reader's presses and keys"
+      ).toBe(16 * watched.length);
+      expect(
+        [...listening.values()].filter((left) => left > 0),
+        "every listener a drawing added was removed with its block"
+      ).toEqual([]);
+    },
+    { drawMermaid }
+  );
+});
+
+test("a find that selects the clipped end of a wide label scrolls the box to that end, though the label's start shows", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.preview || !block.reserved) throw new Error("the document draws a code block");
+      const document = view.dom.ownerDocument;
+      drawnHeight(block.preview, 1000);
+      Object.defineProperty(block.preview, "clientWidth", { configurable: true, value: 100 });
+      requests[0]?.answer(diagram(document, "drawn"));
+      const drawing = block.preview.shadowRoot?.querySelector("svg");
+      if (!drawing) throw new Error("the block shows its drawing");
+      const element = drawing.appendChild(
+        document.createElementNS("http://www.w3.org/2000/svg", "text")
+      );
+      const word = element.appendChild(document.createTextNode("Fetch the rake from the far shed"));
+      const reveal = mock((_options?: ScrollIntoViewOptions) => undefined);
+      Object.defineProperty(element, "scrollIntoView", { configurable: true, value: reveal });
+      placed(element, 100, 20, 10);
+      placed(block.preview, 0, 384);
+      const realRange = document.createRange.bind(document);
+      spyOn(document, "createRange").mockImplementation(() => {
+        const range = realRange();
+        Object.defineProperty(range, "getClientRects", {
+          value: () => [
+            {
+              bottom: 120,
+              height: 20,
+              left: 10 + range.startOffset * 10,
+              right: 10 + range.endOffset * 10,
+              top: 100,
+              width: (range.endOffset - range.startOffset) * 10,
+            },
+          ],
+        });
+        return range;
+      });
+      const select = (start: number, end: number) => {
+        spyOn(document, "getSelection").mockReturnValue({
+          direction: "forward",
+          focusNode: word,
+          getComposedRanges: () => [
+            {
+              collapsed: false,
+              endContainer: word,
+              endOffset: end,
+              startContainer: word,
+              startOffset: start,
+            },
+          ],
+        } as unknown as Selection);
+        document.dispatchEvent(new window.Event("selectionchange"));
+      };
+
+      select(0, 5);
+      expect(reveal, "a find whose end shows moves nothing").not.toHaveBeenCalled();
+      expect(block.preview.scrollLeft).toBe(0);
+      select(28, word.length);
+      expect(reveal, "the label's start shows, but the found end is clipped").toHaveBeenCalledTimes(
+        1
+      );
+      expect(
+        block.preview.scrollLeft,
+        "the box scrolls the found words in beside its right edge"
+      ).toBe(220);
+    },
+    { drawMermaid }
+  );
+});
+
+test("a reader's own press, drag or selecting key never scrolls a box, while a find made with no input in the page does", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.reserved || !block.preview) throw new Error("the document draws a code block");
+      const document = view.dom.ownerDocument;
+      drawnHeight(block.preview, 1000);
+      Object.defineProperty(block.preview, "clientWidth", { configurable: true, value: 100 });
+      requests[0]?.answer(diagram(document, "drawn"));
+      const svg = block.preview.shadowRoot?.querySelector("svg");
+      if (!svg) throw new Error("the block shows its drawing");
+      const element = svg.appendChild(
+        document.createElementNS("http://www.w3.org/2000/svg", "text")
+      );
+      const word = element.appendChild(document.createTextNode("Tool 15"));
+      const reveal = mock((_options?: ScrollIntoViewOptions) => undefined);
+      Object.defineProperty(element, "scrollIntoView", { configurable: true, value: reveal });
+      placed(element, 900);
+      placed(block.preview, 0, 384);
+      spyOn(document, "getSelection").mockReturnValue({
+        direction: "backward",
+        focusNode: block.reserved,
+        getComposedRanges: () => [
+          {
+            collapsed: false,
+            endContainer: word,
+            endOffset: 7,
+            startContainer: word,
+            startOffset: 0,
+          },
+        ],
+      } as unknown as Selection);
+      let now = 10_000;
+      spyOn(performance, "now").mockImplementation(() => now);
+      const input = (type: string, fields: Record<string, unknown>) => {
+        const event = new window.Event(type, { bubbles: true });
+        for (const [name, value] of Object.entries(fields)) {
+          Object.defineProperty(event, name, { value });
+        }
+        document.dispatchEvent(event);
+      };
+      const key = (name: string, held: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
+        input("keydown", { ctrlKey: false, key: name, metaKey: false, shiftKey: false, ...held });
+      const selectionMoved = () => document.dispatchEvent(new window.Event("selectionchange"));
+
+      input("pointerdown", { pointerId: 1 });
+      now += 2_000;
+      selectionMoved();
+      expect(
+        reveal,
+        "a selection made while the reader's pointer is held moves nothing"
+      ).not.toHaveBeenCalled();
+      input("pointerup", { pointerId: 1 });
+      now += 100;
+      selectionMoved();
+      expect(reveal, "the selection a press leaves behind moves nothing").not.toHaveBeenCalled();
+      now += 600;
+      selectionMoved();
+      expect(reveal, "a find with no input in the page reveals its word").toHaveBeenCalledTimes(1);
+
+      for (const [name, held] of [
+        ["ArrowUp", { shiftKey: true }],
+        ["Home", { shiftKey: true }],
+        ["a", { ctrlKey: true }],
+      ] as const) {
+        now += 600;
+        key(name, held);
+        now += 50;
+        selectionMoved();
+        expect(
+          reveal,
+          `a selection the reader extends with ${name} moves nothing`
+        ).toHaveBeenCalledTimes(1);
+      }
+      now += 600;
+      key("F3");
+      selectionMoved();
+      expect(reveal, "a find's next match, asked for with F3, is revealed").toHaveBeenCalledTimes(
+        2
+      );
+      key("g", { ctrlKey: true });
+      selectionMoved();
+      expect(
+        reveal,
+        "a find's next match, asked for with Control+G, is revealed"
+      ).toHaveBeenCalledTimes(3);
+
+      input("pointerdown", { pointerId: 2 });
+      input("pointercancel", { pointerId: 2 });
+      now += 600;
+      selectionMoved();
+      expect(reveal, "a cancelled pointer no longer holds the reveal back").toHaveBeenCalledTimes(
+        4
+      );
+    },
+    { drawMermaid }
+  );
+});
+
+test("an engine whose getComposedRanges takes shadow roots only as arguments still reveals a clipped find, and one without it raises no error", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    ONE_DIAGRAM,
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.reserved || !block.preview) throw new Error("the document draws a code block");
+      const document = view.dom.ownerDocument;
+      drawnHeight(block.preview, 1000);
+      Object.defineProperty(block.preview, "clientWidth", { configurable: true, value: 100 });
+      requests[0]?.answer(diagram(document, "drawn"));
+      const drawing = block.preview.shadowRoot;
+      const svg = drawing?.querySelector("svg");
+      if (!drawing || !svg) throw new Error("the block shows its drawing");
+      const element = svg.appendChild(
+        document.createElementNS("http://www.w3.org/2000/svg", "text")
+      );
+      const word = element.appendChild(document.createTextNode("Tool 15"));
+      const reveal = mock((_options?: ScrollIntoViewOptions) => undefined);
+      Object.defineProperty(element, "scrollIntoView", { configurable: true, value: reveal });
+      placed(element, 900);
+      placed(block.preview, 0, 384);
+      const errors: unknown[] = [];
+      const onError = (event: ErrorEvent) => errors.push(event.error);
+      window.addEventListener("error", onError);
+      const selected = spyOn(document, "getSelection");
+      try {
+        selected.mockReturnValue({
+          direction: "forward",
+          focusNode: block.reserved,
+          getComposedRanges: (...roots: unknown[]) => {
+            if (!(roots[0] instanceof window.ShadowRoot)) {
+              throw new TypeError(
+                "Argument 1 ('shadowRoots') to DOMSelection.getComposedRanges must be an instance of ShadowRoot"
+              );
+            }
+            return [
+              {
+                collapsed: false,
+                endContainer: word,
+                endOffset: 7,
+                startContainer: word,
+                startOffset: 0,
+              },
+            ];
+          },
+        } as unknown as Selection);
+        document.dispatchEvent(new window.Event("selectionchange"));
+        expect(reveal, "the older form of the call finds the clipped word").toHaveBeenCalledTimes(
+          1
+        );
+
+        selected.mockReturnValue({
+          direction: "forward",
+          focusNode: block.reserved,
+        } as unknown as Selection);
+        document.dispatchEvent(new window.Event("selectionchange"));
+      } finally {
+        window.removeEventListener("error", onError);
+      }
+      expect(errors, "the selection listener took each engine's answer without an error").toEqual(
+        []
+      );
+      expect(reveal).toHaveBeenCalledTimes(1);
+    },
+    { drawMermaid }
+  );
+});
