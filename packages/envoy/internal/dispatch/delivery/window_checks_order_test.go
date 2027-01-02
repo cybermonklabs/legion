@@ -810,10 +810,13 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 		t.Fatalf("wire observer missed %v", blind)
 	}
 	var inserts, firstReadInserts, firstReadUpdates, firstReadLocks int
-	var locks, freshness []int
+	var locks, freshness, historyLocks []int
 	for i, exchange := range trips {
 		for _, statement := range exchange.Statements {
 			sql := strings.TrimSpace(statement.SQL)
+			if (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "ci_window_evidence_current(") {
+				freshness = append(freshness, i)
+			}
 			switch {
 			case strings.HasPrefix(sql, "insert into pull_request_event_window_checks"):
 				inserts++
@@ -823,10 +826,9 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 				firstReadUpdates++
 			case strings.Contains(sql, "from pull_request_window_check_first_reads") && strings.Contains(sql, "for update"):
 				firstReadLocks++
+				historyLocks = append(historyLocks, i)
 			case strings.Contains(sql, "from pull_request_event_window_checks") && strings.Contains(sql, "for update"):
 				locks = append(locks, i)
-			case strings.HasPrefix(sql, "select") && strings.Contains(sql, "ci_window_evidence_current("):
-				freshness = append(freshness, i)
 			}
 		}
 	}
@@ -878,6 +880,26 @@ func TestWindowReconcileBatchesAKnownCheckSettlement(t *testing.T) {
 		t.Fatalf("history with an extra JSON field sent %d updates and kept the field=%t, want one update and removal", firstReadUpdates, hasExtraField)
 	}
 	t.Logf("first-read history with an extra JSON field sent %d update and removed the field", firstReadUpdates)
+
+	tag, err = r.pool.Exec(ctx, `delete from pull_request_window_check_first_reads
+		where repo = $1 and number = $2 and head_sha = $3`, repo.full, number, head)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the old first-read history: wrote %d rows: %v", tag.RowsAffected(), err)
+	}
+	if err := r.readChecks(ctx, repo, number, head, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	if restored := readHistory(); restored == "" {
+		t.Fatal("the observation did not restore its missing first-read history")
+	}
+	restored := windowStoredChecks(t, r)
+	if restored.version == nil || *restored.version != *before.version || restored.unread {
+		t.Fatalf("restoring first-read history changed settlement version %v to %v or left it unread: %t", windowValue(before.version), windowValue(restored.version), restored.unread)
+	}
+	t.Log("restored missing first-read history without changing its settlement")
+	if len(historyLocks) != 1 || historyLocks[0] != locks[0] {
+		t.Errorf("known settlement history lock used exchanges %v, settlement lock and freshness used %v and %v; want one exchange", historyLocks, locks, freshness)
+	}
 }
 
 func TestWindowReconcileChecksFreshnessAfterWaitingForAnExistingSettlement(t *testing.T) {
