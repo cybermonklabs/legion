@@ -105,9 +105,10 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 		return true
 	}
 	for _, wait := range snapshot.TaskWaits() {
-		if wait.ID != id {
+		if len(id) > len(wait.ID) || wait.ID[:len(id)] != id {
 			continue
 		}
+		id = wait.ID
 		for _, launch := range launches {
 			if wait.Attempt == launch.Attempt && wait.Task == launch.Task && wait.Launch == launch.Launch && wait.Session == held.Session && wait.Current {
 				reason := report.WaitEndInterrupted
