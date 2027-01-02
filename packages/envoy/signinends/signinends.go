@@ -204,7 +204,8 @@ func (t turn) whole(ctx context.Context) (Position, error) {
 		if from == (Cursor{}) {
 			at, last.History = page.Position, page.Position.History
 		}
-		before, broken := last.Number, advance(&last, ids, page.Entries)
+		before := last.Number
+		broken := advance(&last, ids, page.Entries)
 		switch {
 		case broken != "":
 		case page.Position != at:
