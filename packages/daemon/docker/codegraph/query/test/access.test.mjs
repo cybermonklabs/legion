@@ -18,7 +18,7 @@ before(async () => {
   root = tmpdir("cgq-gh.");
   up = upstream(root);
   upstream(root, { owner: "theorem-labs", name: "agent-infra" });
-  gh = await fakeGitHub(root, { "ghs_reader": "*", "ghs_legion_only": ["cybermonklabs/legion"] });
+  gh = await fakeGitHub(root, { ghs_reader: "*", ghs_legion_only: ["cybermonklabs/legion"] });
   home = tmpdir("cgq-home.");
 });
 after(() => gh.close());
@@ -33,7 +33,20 @@ test("parseRef names the default branch, a pull request head, a commit and a bra
   assert.deepEqual(parseRef("pr:12"), { kind: "pr", number: 12, refName: "refs/pull/12/head" });
   assert.deepEqual(parseRef("A".repeat(40)), { kind: "commit", commit: "a".repeat(40) });
   assert.deepEqual(parseRef("feat/x"), { kind: "branch", refName: "refs/heads/feat/x" });
-  for (const bad of ["pr:x", "pr:", "a..b", "-x", "a b", "x:y", "a\u0000b", "/x", "x/", "x.lock", 5]) assert.equal(parseRef(bad), null, String(bad));
+  for (const bad of [
+    "pr:x",
+    "pr:",
+    "a..b",
+    "-x",
+    "a b",
+    "x:y",
+    "a\u0000b",
+    "/x",
+    "x/",
+    "x.lock",
+    5,
+  ])
+    assert.equal(parseRef(bad), null, String(bad));
 });
 
 test("resolves the default branch (by no ref and by its name), a branch, a pull request head and a commit with a token that may clone", async () => {
@@ -57,7 +70,11 @@ test("refuses with 403 a token that GitHub rejects and a token that may not clon
   const a = access();
   const rejected = await a.check({ repo: REPO, token: "ghs_unknown", ref: "" });
   assert.deepEqual({ ok: rejected.ok, status: rejected.status }, { ok: false, status: 403 });
-  const narrow = await a.check({ repo: "github.com/theorem-labs/agent-infra", token: "ghs_legion_only", ref: "" });
+  const narrow = await a.check({
+    repo: "github.com/theorem-labs/agent-infra",
+    token: "ghs_legion_only",
+    ref: "",
+  });
   assert.deepEqual({ ok: narrow.ok, status: narrow.status }, { ok: false, status: 403 });
   const allowed = await a.check({ repo: REPO, token: "ghs_legion_only", ref: "" });
   assert.equal(allowed.ok, true);
@@ -77,7 +94,13 @@ function pktLines(buffer) {
   for (let i = 0; i + 4 <= buffer.length; ) {
     const n = Number.parseInt(buffer.subarray(i, i + 4).toString("latin1"), 16);
     if (!(n >= 4)) lines.push(buffer.subarray(i, i + 4).toString("latin1"));
-    else lines.push(buffer.subarray(i + 4, i + n).toString("utf8").replace(/\n$/, ""));
+    else
+      lines.push(
+        buffer
+          .subarray(i + 4, i + n)
+          .toString("utf8")
+          .replace(/\n$/, "")
+      );
     i += n >= 4 ? n : 4;
   }
   return lines;
@@ -96,10 +119,21 @@ test("one check is one protocol v2 ls-refs request that asks GitHub for HEAD and
     const got = await access().check({ repo: REPO, token: "ghs_reader", ref });
     assert.equal(got.ok, true, `${ref}: ${got.reason}`);
     const sent = gh.requests.slice(n);
-    assert.deepEqual(sent.map((r) => `${r.method} ${r.path} ${r.protocol}`), ["POST /cybermonklabs/legion.git/git-upload-pack version=2"], `${ref}: one v2 request`);
+    assert.deepEqual(
+      sent.map((r) => `${r.method} ${r.path} ${r.protocol}`),
+      ["POST /cybermonklabs/legion.git/git-upload-pack version=2"],
+      `${ref}: one v2 request`
+    );
     const lines = pktLines(Buffer.concat(sent[0].body));
     assert.equal(lines[0], "command=ls-refs", ref);
-    assert.deepEqual(lines.filter((l) => l.startsWith("ref-prefix ")).map((l) => l.slice(11)).sort(), prefixes, `${ref}: the ref prefixes asked`);
+    assert.deepEqual(
+      lines
+        .filter((l) => l.startsWith("ref-prefix "))
+        .map((l) => l.slice(11))
+        .sort(),
+      prefixes,
+      `${ref}: the ref prefixes asked`
+    );
     assert.equal(sent[0].token, "ghs_reader");
   }
 });
@@ -113,7 +147,11 @@ test("caches the decision for 300 s per token and repository, and reads a branch
   git(up.bare, "update-ref", "refs/heads/feature", up.commits.c1);
   try {
     const moved = await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
-    assert.equal(moved.commit, up.commits.c1, "a ref that moved a moment ago resolves to its new head (c-r35 compares with GitHub's head at each request)");
+    assert.equal(
+      moved.commit,
+      up.commits.c1,
+      "a ref that moved a moment ago resolves to its new head (c-r35 compares with GitHub's head at each request)"
+    );
   } finally {
     git(up.bare, "update-ref", "refs/heads/feature", up.commits.feature);
   }
@@ -132,7 +170,11 @@ test("caches the decision for 300 s per token and repository, and reads a branch
   assert.equal(count(), n, "a refusal is cached too");
   const commit = up.commits.c1;
   await a.check({ repo: REPO, token: "ghs_reader", ref: commit });
-  assert.equal(count(), n, "a commit ref within 300 s of the token's last check asks GitHub nothing");
+  assert.equal(
+    count(),
+    n,
+    "a commit ref within 300 s of the token's last check asks GitHub nothing"
+  );
   clock += 301_000;
   await a.check({ repo: REPO, token: "ghs_reader", ref: commit });
   assert.ok(count() > n, "the decision is taken again after 300 s");
@@ -146,9 +188,13 @@ test("runGit passes the token to git in the environment only, with no prompt and
   fs.writeFileSync(
     shim,
     `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${record}'\nenv | grep -E '^(GIT_|HOME=)' | sort >> '${record}'\nexec git "$@"\n`,
-    { mode: 0o755 },
+    { mode: 0o755 }
   );
-  const got = await runGit(["ls-remote", repoUrl(gh.base, REPO), "refs/heads/feature"], { gitBinary: shim, home, token: "ghs_reader" });
+  const got = await runGit(["ls-remote", repoUrl(gh.base, REPO), "refs/heads/feature"], {
+    gitBinary: shim,
+    home,
+    token: "ghs_reader",
+  });
   assert.equal(got.code, 0, got.stderr.toString());
   const log = fs.readFileSync(record, "utf8");
   const argvLines = log.split("\n").filter((l) => l.startsWith("ARGV "));

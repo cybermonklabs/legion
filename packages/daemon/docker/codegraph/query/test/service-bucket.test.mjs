@@ -3,10 +3,17 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { jobName } from "../src/kube.mjs";
-import { ID, LEGION } from "./service-setup.mjs";
 import { bucketFixture, refusals, waitFor } from "./service-bucket-setup.mjs";
+import { ID, LEGION } from "./service-setup.mjs";
 
-const FAULTS = ["database.objectGeneration", "database.size", "database.sha256", "raw.size", "raw.sha256", "manifest.sha256"];
+const FAULTS = [
+  "database.objectGeneration",
+  "database.size",
+  "database.sha256",
+  "raw.size",
+  "raw.sha256",
+  "manifest.sha256",
+];
 
 let f;
 before(async () => {
@@ -26,8 +33,16 @@ describe("each faulty field of a base's entry", { concurrency: true }, () => {
       assert.equal(r.status, 202, JSON.stringify(r.body));
       const { c3 } = s.up.commits;
       await waitFor(() => s.kube.jobs.has(jobName(ID, c3)), "a build Job");
-      assert.deepEqual(refusals(s), [{ state: "refused", field: fault }], "the refusal names the field");
-      assert.equal(s.service.store.readReady(ID, c3), null, "nothing installed from the refused base");
+      assert.deepEqual(
+        refusals(s),
+        [{ state: "refused", field: fault }],
+        "the refusal names the field"
+      );
+      assert.equal(
+        s.service.store.readReady(ID, c3),
+        null,
+        "nothing installed from the refused base"
+      );
     });
   }
 });

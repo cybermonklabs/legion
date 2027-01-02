@@ -56,7 +56,10 @@ test("the names map to the settings the service reads", () => {
   assert.equal(s.k8sApi, "https://kubernetes.default.svc");
   assert.equal(s.k8sCaFile, "/ca.crt");
   assert.equal(s.instance, "codegraph-query-check");
-  assert.throws(() => loadSettings({ CODEGRAPH_QUERY_INSTANCE: "Not_A_Label" }), /CODEGRAPH_QUERY_INSTANCE/);
+  assert.throws(
+    () => loadSettings({ CODEGRAPH_QUERY_INSTANCE: "Not_A_Label" }),
+    /CODEGRAPH_QUERY_INSTANCE/
+  );
 });
 
 test("defaults: listen on 0.0.0.0:8080, store at /data, Kubernetes auth by the metadata server, the deploy's entry", () => {
@@ -77,7 +80,7 @@ test("defaults: listen on 0.0.0.0:8080, store at /data, Kubernetes auth by the m
     [
       ["github.com/cybermonklabs/legion", 1146927990],
       ["github.com/theorem-labs/agent-infra", 1418087578],
-    ],
+    ]
   );
 });
 

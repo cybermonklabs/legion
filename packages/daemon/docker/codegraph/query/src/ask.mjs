@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { DEFAULT_URL } from "./config.mjs";
 import { request } from "./http.mjs";
 
-const USAGE = "usage: codegraph-query ask --repo <owner/name> [--ref <ref>] [--url <service>] [--wait <seconds>] -- <argv...>";
+const USAGE =
+  "usage: codegraph-query ask --repo <owner/name> [--ref <ref>] [--url <service>] [--wait <seconds>] -- <argv...>";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function parseAskArgs(args) {
@@ -27,7 +28,10 @@ export function parseAskArgs(args) {
     else return null;
     i++;
   }
-  const m = /^(?:https?:\/\/)?(?:github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(out.repo ?? "");
+  const m =
+    /^(?:https?:\/\/)?(?:github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+      out.repo ?? ""
+    );
   if (!m || !out.argv?.length) return null;
   return { ...out, owner: m[1], name: m[2], repo: `github.com/${m[1]}/${m[2]}` };
 }
@@ -35,7 +39,10 @@ export function parseAskArgs(args) {
 // The password git's credential helpers give for the repository, or null.
 export function credentialFill(owner, name, env = process.env) {
   return new Promise((resolve) => {
-    const child = spawn("git", ["credential", "fill"], { env: { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn("git", ["credential", "fill"], {
+      env: { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
     const out = [];
     const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
     child.stdout.on("data", (c) => out.push(c));
@@ -43,7 +50,10 @@ export function credentialFill(owner, name, env = process.env) {
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code !== 0) return resolve(null);
-      const line = Buffer.concat(out).toString("utf8").split("\n").find((l) => l.startsWith("password="));
+      const line = Buffer.concat(out)
+        .toString("utf8")
+        .split("\n")
+        .find((l) => l.startsWith("password="));
       resolve(line ? line.slice("password=".length) || null : null);
     });
     child.stdin.on("error", () => {});
@@ -51,7 +61,11 @@ export function credentialFill(owner, name, env = process.env) {
   });
 }
 
-export async function ask(args, env = process.env, { out = process.stdout, err = process.stderr } = {}) {
+export async function ask(
+  args,
+  env = process.env,
+  { out = process.stdout, err = process.stderr } = {}
+) {
   const parsed = parseAskArgs(args);
   if (!parsed) {
     err.write(`${USAGE}\n`);
@@ -60,14 +74,21 @@ export async function ask(args, env = process.env, { out = process.stdout, err =
   const base = (parsed.url || env.CODEGRAPH_QUERY_URL || DEFAULT_URL).replace(/\/+$/, "");
   const pollMs = Number(env.CODEGRAPH_QUERY_ASK_POLL_MS) || 5000;
   const token = await credentialFill(parsed.owner, parsed.name, env);
-  const body = Buffer.from(JSON.stringify({ repo: parsed.repo, ref: parsed.ref, argv: parsed.argv }));
+  const body = Buffer.from(
+    JSON.stringify({ repo: parsed.repo, ref: parsed.ref, argv: parsed.argv })
+  );
   const headers = { "Content-Type": "application/json", "Content-Length": String(body.length) };
   if (token) headers.Authorization = `Bearer ${token}`;
   const deadline = Date.now() + parsed.wait * 1000;
   for (;;) {
     let res;
     try {
-      res = await request(`${base}/v1/query`, { method: "POST", headers, body, timeoutMs: 120_000 });
+      res = await request(`${base}/v1/query`, {
+        method: "POST",
+        headers,
+        body,
+        timeoutMs: 120_000,
+      });
     } catch (error) {
       err.write(`codegraph-query ask: ${error.message}\n`);
       return 1;

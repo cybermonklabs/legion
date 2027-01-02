@@ -36,16 +36,26 @@ test("the default branch answers from its newest ready ancestor within two full 
   for (const ref of ["", "main"]) {
     r = await q.ask(ref);
     assert.equal(r.status, 200, `${ref}: ${JSON.stringify(r.body)}`);
-    assert.deepEqual([r.body.ref, r.body.commit, r.body.requestedCommit, r.body.stdout], [ref, c2, c3, "tree-c2"]);
+    assert.deepEqual(
+      [r.body.ref, r.body.commit, r.body.requestedCommit, r.body.stdout],
+      [ref, c2, c3, "tree-c2"]
+    );
   }
   let d = q.repoStatus().defaultBranch;
-  assert.deepEqual([d.longestFullBuildMs, d.longestFullBuildSource, d.boundMs], [900_000, "initial", 1_800_000]);
+  assert.deepEqual(
+    [d.longestFullBuildMs, d.longestFullBuildSource, d.boundMs],
+    [900_000, "initial", 1_800_000]
+  );
   assert.deepEqual(d.fullBuilds, []);
   assert.deepEqual(
     d.heads.map((h) => h.commit),
-    [c2, c3],
+    [c2, c3]
   );
-  assert.ok(d.heads.every((h) => !Number.isNaN(Date.parse(h.firstSeenAt)) && !Number.isNaN(Date.parse(h.seenAt))));
+  assert.ok(
+    d.heads.every(
+      (h) => !Number.isNaN(Date.parse(h.firstSeenAt)) && !Number.isNaN(Date.parse(h.seenAt))
+    )
+  );
 
   // c2 was last seen as head more than 2 x 900 s ago: preparing. (c3's build Job starts before the clock moves.)
   await q.job(c3);
@@ -64,13 +74,13 @@ test("the default branch answers from its newest ready ancestor within two full 
   assert.deepEqual([d.longestFullBuildSource, d.boundMs], ["recorded", 2 * longest]);
   assert.deepEqual(
     d.fullBuilds.map((b) => [b.commit, b.ms]),
-    [[c3, longest]],
+    [[c3, longest]]
   );
   const built = q.lines().filter((l) => l.event === "build" && l.state === "built");
   assert.deepEqual(
     built.map((l) => [l.repositoryId, l.commit, l.ms]),
     [[ID, c3, longest]],
-    "the log names each full build's duration",
+    "the log names each full build's duration"
   );
 
   // c4 on main: c3 answers within 2 x the recorded build, and not past it, though 2 x 900 s would still allow it.
@@ -94,7 +104,15 @@ test("the bound runs from the last request that saw the ancestor as head, not th
   q.setMain(c3);
   q.clock.offset += 1_500_000; // 2,500 s after c2 was first seen as head, 1,500 s after it was last seen
   const r = await q.ask("");
-  assert.deepEqual([r.status, r.body.commit, r.body.requestedCommit], [200, c2, c3], JSON.stringify(r.body));
+  assert.deepEqual(
+    [r.status, r.body.commit, r.body.requestedCommit],
+    [200, c2, c3],
+    JSON.stringify(r.body)
+  );
   const seen = q.repoStatus().defaultBranch.heads.find((h) => h.commit === c2);
-  assert.equal(Date.parse(seen.seenAt) - Date.parse(seen.firstSeenAt) >= 1_000_000, true, JSON.stringify(seen));
+  assert.equal(
+    Date.parse(seen.seenAt) - Date.parse(seen.firstSeenAt) >= 1_000_000,
+    true,
+    JSON.stringify(seen)
+  );
 });

@@ -36,10 +36,25 @@ test("a withdrawal listed only in the other bucket's index stops the default hea
   assert.deepEqual([r.body.state, r.body.requestedCommit], ["preparing", c3]);
   const lines = q.lines();
   assert.ok(
-    lines.some((l) => l.event === "withdrawn" && l.state === "seen" && l.generation === g1.generation && l.field === "withdrawn" && l.bucket === "bucket-b"),
-    "the withdrawal is logged with the generation, the field and the bucket",
+    lines.some(
+      (l) =>
+        l.event === "withdrawn" &&
+        l.state === "seen" &&
+        l.generation === g1.generation &&
+        l.field === "withdrawn" &&
+        l.bucket === "bucket-b"
+    ),
+    "the withdrawal is logged with the generation, the field and the bucket"
   );
-  assert.ok(lines.some((l) => l.event === "withdrawn" && l.state === "tree-removed" && l.commit === c3 && l.generation === g1.generation));
+  assert.ok(
+    lines.some(
+      (l) =>
+        l.event === "withdrawn" &&
+        l.state === "tree-removed" &&
+        l.commit === c3 &&
+        l.generation === g1.generation
+    )
+  );
   assert.ok(!q.repoStatus().commits.includes(c3), "the withdrawn tree is not listed as ready");
   assert.ok(!JSON.stringify(lines).includes("bucket-g1"), "no content in the log");
 
@@ -62,7 +77,17 @@ test("an entry marked withdrawn counts; the mark stays after the index drops it,
   q.clock.offset += HOUR + 60_000;
   r = await q.ask(c2);
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.ok(q.lines().some((l) => l.event === "withdrawn" && l.state === "seen" && l.generation === g2.generation && l.field === "entries.withdrawn"));
+  assert.ok(
+    q
+      .lines()
+      .some(
+        (l) =>
+          l.event === "withdrawn" &&
+          l.state === "seen" &&
+          l.generation === g2.generation &&
+          l.field === "entries.withdrawn"
+      )
+  );
 
   // The index is rewritten without the mark (a stale copy, say) and read again; the build fails, so the service must
   // choose again for c2: it builds, and never takes G2.
@@ -70,13 +95,25 @@ test("an entry marked withdrawn counts; the mark stays after the index drops it,
   q.clock.offset += HOUR + 60_000;
   const job = await q.job(c2);
   q.kube.setStatus(job.metadata.name, { conditions: [{ type: "Failed", status: "True" }] });
-  await waitFor("the failed build", () => q.lines().some((l) => l.event === "build" && l.state === "failed" && l.commit === c2));
+  await waitFor("the failed build", () =>
+    q.lines().some((l) => l.event === "build" && l.state === "failed" && l.commit === c2)
+  );
   q.kube.jobs.delete(job.metadata.name);
   r = await q.ask(c2);
   assert.equal(r.status, 202, JSON.stringify(r.body));
   await q.job(c2);
   assert.ok(!q.repoStatus().commits.includes(c2));
-  assert.ok(q.lines().some((l) => l.event === "bucket" && l.state === "withdrawn" && l.commit === c2 && l.generation === g2.generation));
+  assert.ok(
+    q
+      .lines()
+      .some(
+        (l) =>
+          l.event === "bucket" &&
+          l.state === "withdrawn" &&
+          l.commit === c2 &&
+          l.generation === g2.generation
+      )
+  );
 });
 
 test("an answer whose generation is withdrawn while it runs is not released", async (t) => {
@@ -96,5 +133,7 @@ test("an answer whose generation is withdrawn while it runs is not released", as
   const r = await pending;
   fs.rmSync(q.gate.armed);
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.ok(q.lines().some((l) => l.event === "query" && l.status === 202 && l.reason === "base-withdrawn"));
+  assert.ok(
+    q.lines().some((l) => l.event === "query" && l.status === 202 && l.reason === "base-withdrawn")
+  );
 });

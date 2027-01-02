@@ -64,7 +64,11 @@ export const GIT_ENV = {
 };
 
 export function git(dir, ...args) {
-  return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  return execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    env: GIT_ENV,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
 export function write(dir, files) {
@@ -82,17 +86,22 @@ export function write(dir, files) {
 // Small TypeScript sources whose graph changes from commit to commit, so a query answers differently at each.
 export const SOURCES = {
   c1: {
-    "src/a.ts": "export function alpha(x: number) {\n  return beta(x) + 1;\n}\n\nexport function beta(y: number) {\n  return y * 2;\n}\n",
-    "src/b.ts": 'import { alpha } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3);\n  }\n}\n',
+    "src/a.ts":
+      "export function alpha(x: number) {\n  return beta(x) + 1;\n}\n\nexport function beta(y: number) {\n  return y * 2;\n}\n",
+    "src/b.ts":
+      'import { alpha } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3);\n  }\n}\n',
   },
   c2: {
-    "src/c.ts": 'import { beta } from "./a";\n\nexport function delta() {\n  return beta(4) + beta(5);\n}\n',
+    "src/c.ts":
+      'import { beta } from "./a";\n\nexport function delta() {\n  return beta(4) + beta(5);\n}\n',
   },
   c3: {
-    "src/b.ts": 'import { alpha, beta } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3) + beta(1);\n  }\n}\n',
+    "src/b.ts":
+      'import { alpha, beta } from "./a";\n\nexport class Gamma {\n  run() {\n    return alpha(3) + beta(1);\n  }\n}\n',
   },
   feature: {
-    "src/f.ts": 'import { alpha } from "./a";\n\nexport function epsilon() {\n  return alpha(7);\n}\n',
+    "src/f.ts":
+      'import { alpha } from "./a";\n\nexport function epsilon() {\n  return alpha(7);\n}\n',
   },
   pr: {
     "src/p.ts": 'import { beta } from "./a";\n\nexport const zeta = () => beta(9);\n',
@@ -120,7 +129,10 @@ export function upstream(root, { owner = "cybermonklabs", name = "legion" } = {}
   const c3 = commit(SOURCES.c3, "c3");
   const bare = path.join(root, owner, `${name}.git`);
   fs.mkdirSync(path.dirname(bare), { recursive: true });
-  execFileSync("git", ["clone", "--quiet", "--bare", work, bare], { env: GIT_ENV, stdio: "ignore" });
+  execFileSync("git", ["clone", "--quiet", "--bare", work, bare], {
+    env: GIT_ENV,
+    stdio: "ignore",
+  });
   git(bare, "update-ref", "refs/pull/1/head", pr);
   git(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
   git(bare, "config", "uploadpack.allowFilter", "true");
@@ -154,7 +166,13 @@ export async function fakeGitHub(root, tokens) {
     }
     const allowed = token !== null ? tokens[token] : undefined;
     // body: the request's bytes as they arrive (a Buffer array), protocol: its Git-Protocol header.
-    const entry = { method: req.method, path: url.pathname, token, protocol: req.headers["git-protocol"] ?? "", body: [] };
+    const entry = {
+      method: req.method,
+      path: url.pathname,
+      token,
+      protocol: req.headers["git-protocol"] ?? "",
+      body: [],
+    };
     requests.push(entry);
     req.on("data", (chunk) => entry.body.push(chunk));
     if (!match || allowed === undefined) {
@@ -179,7 +197,9 @@ export async function fakeGitHub(root, tokens) {
         REQUEST_METHOD: req.method,
         CONTENT_TYPE: req.headers["content-type"] || "",
         ...(req.headers["content-length"] ? { CONTENT_LENGTH: req.headers["content-length"] } : {}),
-        ...(req.headers["content-encoding"] ? { HTTP_CONTENT_ENCODING: req.headers["content-encoding"] } : {}),
+        ...(req.headers["content-encoding"]
+          ? { HTTP_CONTENT_ENCODING: req.headers["content-encoding"] }
+          : {}),
         ...(req.headers["git-protocol"] ? { GIT_PROTOCOL: req.headers["git-protocol"] } : {}),
         REMOTE_ADDR: "127.0.0.1",
       },
@@ -234,7 +254,12 @@ async function listen(server) {
 // otherwise). Each created Job gets one Running pod with IP podIP (labels as the Job controller sets them);
 // setPodIP(name, ip) and setPodPhase(name, phase) change that pod. onCreate(job) runs for each Job created;
 // setStatus(name, status) changes what GET returns.
-export async function fakeKube({ namespace = "engineering", tokens = ["kube-token"], podIP = "127.0.0.1", onCreate = () => {} } = {}) {
+export async function fakeKube({
+  namespace = "engineering",
+  tokens = ["kube-token"],
+  podIP = "127.0.0.1",
+  onCreate = () => {},
+} = {}) {
   const jobs = new Map();
   const pods = new Map(); // Job name -> its pod
   const requests = [];
@@ -250,25 +275,39 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (!tokens.some((t) => auth === `Bearer ${t}`)) return send(403, { kind: "Status", code: 403, reason: "Forbidden" });
+    if (!tokens.some((t) => auth === `Bearer ${t}`))
+      return send(403, { kind: "Status", code: 403, reason: "Forbidden" });
     if (req.method === "POST" && url.pathname === prefix) {
       const job = JSON.parse(body.toString("utf8"));
-      if (jobs.has(job.metadata.name)) return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
+      if (jobs.has(job.metadata.name))
+        return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
       job.metadata.uid = `uid-${++uid}`;
       job.status = {};
       jobs.set(job.metadata.name, job);
-      const labels = { "batch.kubernetes.io/job-name": job.metadata.name, "job-name": job.metadata.name, "batch.kubernetes.io/controller-uid": job.metadata.uid };
-      pods.set(job.metadata.name, { metadata: { name: `${job.metadata.name}-x${uid}`, labels }, status: { phase: "Running", podIP, podIPs: [{ ip: podIP }] } });
+      const labels = {
+        "batch.kubernetes.io/job-name": job.metadata.name,
+        "job-name": job.metadata.name,
+        "batch.kubernetes.io/controller-uid": job.metadata.uid,
+      };
+      pods.set(job.metadata.name, {
+        metadata: { name: `${job.metadata.name}-x${uid}`, labels },
+        status: { phase: "Running", podIP, podIPs: [{ ip: podIP }] },
+      });
       send(201, job);
       onCreate(job);
       return;
     }
     const selected = (items) => {
-      const selector = (url.searchParams.get("labelSelector") || "").split(",").filter(Boolean).map((s) => s.split("="));
+      const selector = (url.searchParams.get("labelSelector") || "")
+        .split(",")
+        .filter(Boolean)
+        .map((s) => s.split("="));
       return items.filter((item) => selector.every(([k, v]) => item.metadata.labels?.[k] === v));
     };
-    if (req.method === "GET" && url.pathname === prefix) return send(200, { items: selected([...jobs.values()]) });
-    if (req.method === "GET" && url.pathname === podPath) return send(200, { items: selected([...pods.values()]) });
+    if (req.method === "GET" && url.pathname === prefix)
+      return send(200, { items: selected([...jobs.values()]) });
+    if (req.method === "GET" && url.pathname === podPath)
+      return send(200, { items: selected([...pods.values()]) });
     if (url.pathname.startsWith(`${prefix}/`)) {
       const name = url.pathname.slice(prefix.length + 1);
       const job = jobs.get(name);
@@ -308,7 +347,10 @@ export async function fakeKube({ namespace = "engineering", tokens = ["kube-toke
 export async function fakeMetadata(token = "metadata-token") {
   let calls = 0;
   const server = http.createServer((req, res) => {
-    if (req.headers["metadata-flavor"] !== "Google" || req.url !== "/computeMetadata/v1/instance/service-accounts/default/token") {
+    if (
+      req.headers["metadata-flavor"] !== "Google" ||
+      req.url !== "/computeMetadata/v1/instance/service-accounts/default/token"
+    ) {
       res.writeHead(403);
       return res.end();
     }
@@ -317,7 +359,11 @@ export async function fakeMetadata(token = "metadata-token") {
     res.end(JSON.stringify({ access_token: token, expires_in: 3599, token_type: "Bearer" }));
   });
   const base = await listen(server);
-  return { host: base.slice("http://".length), calls: () => calls, close: () => new Promise((resolve) => server.close(resolve)) };
+  return {
+    host: base.slice("http://".length),
+    calls: () => calls,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
 }
 
 // GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403. With
@@ -340,7 +386,10 @@ export async function fakeGcs({ token = "gcs-token", denied = [], ignoreGenerati
     if (denied.includes(bucket)) return res.writeHead(403).end();
     const versions = objects.get(`${bucket}/${decodeURIComponent(m[2])}`) ?? [];
     const want = url.searchParams.get("generation");
-    const found = want && !ignoreGeneration ? versions.find((v) => String(v.generation) === want) : versions.at(-1);
+    const found =
+      want && !ignoreGeneration
+        ? versions.find((v) => String(v.generation) === want)
+        : versions.at(-1);
     if (!found) return res.writeHead(404).end();
     res.writeHead(200, { "x-goog-generation": String(found.generation) });
     res.end(found.data);
@@ -367,12 +416,40 @@ const sha256hex = (b) => createHash("sha256").update(b).digest("hex");
 // One f1 base in a fake GCS (f1-design "Object layout"): the manifest and the zstd database under
 // v1/<repo>/repositories/<id>/engines/<engine hash>/generations/<generation>/, and its index entry. fault makes one
 // field of the entry wrong (database.objectGeneration names a generation the object does not have).
-export function publishBase(gcs, engine, { bucket, repo, repositoryId, commit, raw, fault = null, corrupt = null, withdrawn = false, generation = randomUUID() }) {
+export function publishBase(
+  gcs,
+  engine,
+  {
+    bucket,
+    repo,
+    repositoryId,
+    commit,
+    raw,
+    fault = null,
+    corrupt = null,
+    withdrawn = false,
+    generation = randomUUID(),
+  }
+) {
   const prefix = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/`;
-  const manifest = Buffer.from(JSON.stringify({ repo, repositoryId, generation, parent: null, commit, tree: "d".repeat(40), engine: engine.engine }));
+  const manifest = Buffer.from(
+    JSON.stringify({
+      repo,
+      repositoryId,
+      generation,
+      parent: null,
+      commit,
+      tree: "d".repeat(40),
+      engine: engine.engine,
+    })
+  );
   const packed = zlib.zstdCompressSync(raw);
   const manifestGen = gcs.put(bucket, `${prefix}generations/${generation}/manifest.json`, manifest);
-  const dbGen = gcs.put(bucket, `${prefix}generations/${generation}/codegraph.db.zst`, corrupt === "compressed" ? Buffer.concat([packed, Buffer.from("x")]) : packed);
+  const dbGen = gcs.put(
+    bucket,
+    `${prefix}generations/${generation}/codegraph.db.zst`,
+    corrupt === "compressed" ? Buffer.concat([packed, Buffer.from("x")]) : packed
+  );
   const entry = {
     repositoryId,
     generation,
@@ -382,8 +459,18 @@ export function publishBase(gcs, engine, { bucket, repo, repositoryId, commit, r
     created: "2027-01-02T00:00:00Z",
     runSequence: 1,
     kind: "full",
-    manifest: { object: `${prefix}generations/${generation}/manifest.json`, objectGeneration: manifestGen, size: manifest.length, sha256: sha256hex(manifest) },
-    database: { object: `${prefix}generations/${generation}/codegraph.db.zst`, objectGeneration: dbGen, size: packed.length, sha256: sha256hex(packed) },
+    manifest: {
+      object: `${prefix}generations/${generation}/manifest.json`,
+      objectGeneration: manifestGen,
+      size: manifest.length,
+      sha256: sha256hex(manifest),
+    },
+    database: {
+      object: `${prefix}generations/${generation}/codegraph.db.zst`,
+      objectGeneration: dbGen,
+      size: packed.length,
+      sha256: sha256hex(packed),
+    },
     raw: { size: raw.length, sha256: corrupt === "raw" ? "0".repeat(64) : sha256hex(raw) },
     withdrawn,
   };
@@ -392,13 +479,23 @@ export function publishBase(gcs, engine, { bucket, repo, repositoryId, commit, r
   if (fault === "database.sha256") entry.database.sha256 = sha256hex(Buffer.from("another object"));
   if (fault === "raw.size") entry.raw.size += 1;
   if (fault === "raw.sha256") entry.raw.sha256 = sha256hex(Buffer.from("another database"));
-  if (fault === "manifest.sha256") entry.manifest.sha256 = sha256hex(Buffer.from("another manifest"));
+  if (fault === "manifest.sha256")
+    entry.manifest.sha256 = sha256hex(Buffer.from("another manifest"));
   return entry;
 }
 
 export function writeBaseIndex(gcs, engine, { bucket, repo, repositoryId, entries }) {
   const name = `v1/${repo}/repositories/${repositoryId}/engines/${engine.hash}/index.json`;
-  gcs.put(bucket, name, JSON.stringify({ engine: { hash: engine.hash, release: engine.engine.cli, settings: {} }, entries, withdrawn: [], retired: [] }));
+  gcs.put(
+    bucket,
+    name,
+    JSON.stringify({
+      engine: { hash: engine.hash, release: engine.engine.cli, settings: {} },
+      entries,
+      withdrawn: [],
+      retired: [],
+    })
+  );
 }
 
 // One request on its own connection. A client that reuses an idle keep-alive connection can have it closed under it by

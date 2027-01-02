@@ -11,13 +11,22 @@ const BOOL = "bool";
 const COMMANDS = {
   query: { positional: 1, flags: { "--limit": INT, "--kind": TEXT } },
   explore: { positional: 1, flags: { "--max-files": INT } },
-  node: { positional: "symbol-or-file", flags: { "--file": FILE, "--offset": INT, "--limit": INT, "--symbols-only": BOOL } },
+  node: {
+    positional: "symbol-or-file",
+    flags: { "--file": FILE, "--offset": INT, "--limit": INT, "--symbols-only": BOOL },
+  },
   callers: { positional: 1, flags: { "--limit": INT } },
   callees: { positional: 1, flags: { "--limit": INT } },
   impact: { positional: 1, flags: { "--depth": INT } },
   files: {
     positional: 0,
-    flags: { "--filter": TEXT, "--format": TEXT, "--max-depth": INT, "--pattern": TEXT, "--no-metadata": BOOL },
+    flags: {
+      "--filter": TEXT,
+      "--format": TEXT,
+      "--max-depth": INT,
+      "--pattern": TEXT,
+      "--no-metadata": BOOL,
+    },
   },
 };
 
@@ -32,7 +41,8 @@ function badValue(kind, value) {
   if (value.startsWith("-")) return "starts with -";
   if (kind === INT && !/^[0-9]{1,9}$/.test(value)) return "is not a whole number";
   if (kind === FILE) {
-    if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value)) return "is absolute";
+    if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value))
+      return "is absolute";
     if (value.split(/[\\/]/).includes("..")) return "has a .. segment";
   }
   return null;
@@ -43,7 +53,8 @@ export function validateArgv(argv) {
   if (!Array.isArray(argv)) return refuse("argv must be an array of strings");
   if (argv.length > MAX_ARGS) return refuse(`argv has more than ${MAX_ARGS} arguments`);
   if (!argv.every((a) => typeof a === "string")) return refuse("argv must be an array of strings");
-  if (argv.reduce((n, a) => n + Buffer.byteLength(a, "utf8"), 0) > MAX_BYTES) return refuse("argv is larger than 4 KiB");
+  if (argv.reduce((n, a) => n + Buffer.byteLength(a, "utf8"), 0) > MAX_BYTES)
+    return refuse("argv is larger than 4 KiB");
   if (argv.some((a) => a.includes("\u0000"))) return refuse("argv holds a NUL byte");
   const [action, ...rest] = argv;
   const spec = COMMANDS[action];
@@ -57,9 +68,13 @@ export function validateArgv(argv) {
       positionals.push(arg);
       continue;
     }
-    if (arg === "--path" || arg.startsWith("--path=")) return refuse("--path is set by the service");
+    if (arg === "--path" || arg.startsWith("--path="))
+      return refuse("--path is set by the service");
     const kind = spec.flags[arg];
-    if (!kind) return refuse(`${action} takes no ${arg.startsWith("--") ? arg.split("=")[0] : "value starting with -"}`);
+    if (!kind)
+      return refuse(
+        `${action} takes no ${arg.startsWith("--") ? arg.split("=")[0] : "value starting with -"}`
+      );
     if (seen.has(arg)) return refuse(`${arg} is given twice`);
     seen.add(arg);
     if (kind === BOOL) continue;
@@ -71,7 +86,9 @@ export function validateArgv(argv) {
     const given = positionals.length + (seen.has("--file") ? 1 : 0);
     if (positionals.length > 1 || given !== 1) return refuse("node takes one symbol or one --file");
   } else if (positionals.length !== spec.positional) {
-    return refuse(`${action} takes ${spec.positional === 0 ? "no positional value" : "one positional value"}`);
+    return refuse(
+      `${action} takes ${spec.positional === 0 ? "no positional value" : "one positional value"}`
+    );
   }
   return { ok: true, argv: [...argv], action };
 }

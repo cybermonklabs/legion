@@ -3,8 +3,8 @@
 // the first bucket gives way to a good one in the second.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { ARGVS, ID, LEGION, answerOf } from "./service-setup.mjs";
 import { bucketFixture, events, refusals } from "./service-bucket-setup.mjs";
+import { ARGVS, answerOf, ID, LEGION } from "./service-setup.mjs";
 
 let f;
 before(async () => {
@@ -20,20 +20,44 @@ test("a good base answers as a fresh index of its commit, with no Job, and names
   ARGVS.forEach((argv, i) => {
     assert.equal(answers[i].body.commit, c3);
     assert.equal(answers[i].body.source, "bucket");
-    assert.deepEqual(answerOf(answers[i].body), f.reference.get(JSON.stringify(argv)), `${argv.join(" ")}: the base's answer differs from a fresh index`);
+    assert.deepEqual(
+      answerOf(answers[i].body),
+      f.reference.get(JSON.stringify(argv)),
+      `${argv.join(" ")}: the base's answer differs from a fresh index`
+    );
   });
   assert.equal(s.kube.jobs.size, 0, "no build Job");
-  const named = { objectGeneration: entry.database.objectGeneration, sha256: entry.database.sha256 };
+  const named = {
+    objectGeneration: entry.database.objectGeneration,
+    sha256: entry.database.sha256,
+  };
   const ready = s.service.store.readReady(ID, c3);
   assert.equal(ready.source, "bucket");
-  assert.deepEqual({ objectGeneration: ready.base.objectGeneration, sha256: ready.base.sha256 }, named, "ready.json");
-  const tree = (await s.status()).repositories.find((r) => r.repo === LEGION).trees.find((t) => t.commit === c3);
+  assert.deepEqual(
+    { objectGeneration: ready.base.objectGeneration, sha256: ready.base.sha256 },
+    named,
+    "ready.json"
+  );
+  const tree = (await s.status()).repositories
+    .find((r) => r.repo === LEGION)
+    .trees.find((t) => t.commit === c3);
   assert.equal(tree.source, "bucket");
-  assert.deepEqual({ objectGeneration: tree.base.objectGeneration, sha256: tree.base.sha256 }, named, "/v1/status");
+  assert.deepEqual(
+    { objectGeneration: tree.base.objectGeneration, sha256: tree.base.sha256 },
+    named,
+    "/v1/status"
+  );
   const line = events(s, "ready").find((l) => l.commit === c3);
-  assert.deepEqual({ source: line.source, objectGeneration: line.objectGeneration, sha256: line.sha256 }, { source: "bucket", ...named }, "the ready log line");
+  assert.deepEqual(
+    { source: line.source, objectGeneration: line.objectGeneration, sha256: line.sha256 },
+    { source: "bucket", ...named },
+    "the ready log line"
+  );
   assert.equal(f.objectReads(entry.database.object), 1, "the database was read once");
-  assert.ok(f.gcs.requests.some((q) => q.includes(`generation=${entry.database.objectGeneration}`)), "at the entry's object generation");
+  assert.ok(
+    f.gcs.requests.some((q) => q.includes(`generation=${entry.database.objectGeneration}`)),
+    "at the entry's object generation"
+  );
 });
 
 test("a refused base in the first bucket gives way to a good one in the second", async () => {

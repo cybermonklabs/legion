@@ -13,9 +13,22 @@ const SHA = /^[0-9a-fA-F]{40}$/;
 
 function validBranch(name) {
   if (typeof name !== "string" || name.length === 0 || Buffer.byteLength(name) > 255) return false;
-  if (/[\u0000-\u0020\u007f~^:?*[\\]/.test(name)) return false;
-  if (name.includes("..") || name.includes("@{") || name.includes("//") || name === "@") return false;
-  if (name.startsWith("/") || name.startsWith("-") || name.endsWith("/") || name.endsWith(".") || name.endsWith(".lock")) return false;
+  // A ref name holds no control character, space or DEL, and none of ~ ^ : ? * [ \.
+  for (const ch of name) {
+    const code = ch.codePointAt(0);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  if (/[~^:?*[\\]/.test(name)) return false;
+  if (name.includes("..") || name.includes("@{") || name.includes("//") || name === "@")
+    return false;
+  if (
+    name.startsWith("/") ||
+    name.startsWith("-") ||
+    name.endsWith("/") ||
+    name.endsWith(".") ||
+    name.endsWith(".lock")
+  )
+    return false;
   return !name.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"));
 }
 
@@ -53,7 +66,11 @@ function parseLsRefs(buffer) {
     const n = Number.parseInt(buffer.subarray(i, i + 4).toString("latin1"), 16);
     if (n === 0) return { refs, head };
     if (!(n >= 5) || i + n > buffer.length) return null;
-    const [oid, name, ...attributes] = buffer.subarray(i + 4, i + n).toString("utf8").replace(/\n$/, "").split(" ");
+    const [oid, name, ...attributes] = buffer
+      .subarray(i + 4, i + n)
+      .toString("utf8")
+      .replace(/\n$/, "")
+      .split(" ");
     if (!/^[0-9a-f]{40}$/.test(oid) || !name) return null;
     refs.set(name, oid);
     const target = attributes.find((a) => a.startsWith("symref-target:"));
@@ -66,7 +83,12 @@ export function tokenHash(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-export function createAccess({ gitBase = "https://github.com", now = Date.now, accessTtlMs = 300_000, timeoutMs = 30_000 } = {}) {
+export function createAccess({
+  gitBase = "https://github.com",
+  now = Date.now,
+  accessTtlMs = 300_000,
+  timeoutMs = 30_000,
+} = {}) {
   const decisions = new Map(); // `${tokenHash}\n${repo}` -> { allowed, until }
 
   const sweep = (map) => {
@@ -115,16 +137,32 @@ export function createAccess({ gitBase = "https://github.com", now = Date.now, a
   async function check({ repo, token, ref }) {
     const started = now();
     const parsed = parseRef(ref);
-    if (!parsed) return { ok: false, status: 400, reason: "the ref is not a branch name, pr:<N> or a 40-hex commit" };
+    if (!parsed)
+      return {
+        ok: false,
+        status: 400,
+        reason: "the ref is not a branch name, pr:<N> or a 40-hex commit",
+      };
     const decisionKey = `${tokenHash(token)}\n${repo}`;
     const t = now();
     const decision = decisions.get(decisionKey);
     if (decision && decision.until > t && !decision.allowed) return refusal(repo);
     if (decision && decision.until > t && decision.allowed && parsed.kind === "commit")
-      return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
+      return {
+        ok: true,
+        commit: parsed.commit,
+        refKind: "commit",
+        refName: null,
+        authMs: now() - started,
+      };
     // HEAD in every request: the default ref is HEAD, and a branch ref that names HEAD's branch is the default branch.
-    const result = await lsRefs(repo, token, parsed.kind === "branch" || parsed.kind === "pr" ? ["HEAD", parsed.refName] : ["HEAD"]);
-    if (result.status === "failed") return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
+    const result = await lsRefs(
+      repo,
+      token,
+      parsed.kind === "branch" || parsed.kind === "pr" ? ["HEAD", parsed.refName] : ["HEAD"]
+    );
+    if (result.status === "failed")
+      return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
     if (result.status === "refused") {
       sweep(decisions);
       decisions.set(decisionKey, { allowed: false, until: now() + accessTtlMs });
@@ -132,17 +170,31 @@ export function createAccess({ gitBase = "https://github.com", now = Date.now, a
     }
     sweep(decisions);
     decisions.set(decisionKey, { allowed: true, until: now() + accessTtlMs });
-    if (parsed.kind === "commit") return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
+    if (parsed.kind === "commit")
+      return {
+        ok: true,
+        commit: parsed.commit,
+        refKind: "commit",
+        refName: null,
+        authMs: now() - started,
+      };
     const listed = result; // exact names: a ref-prefix also returns longer names (refs/heads/feat gives refs/heads/feature)
     const refName = parsed.kind === "default" ? listed.head : parsed.refName;
-    const commit = parsed.kind === "default" ? listed.refs.get("HEAD") : listed.refs.get(parsed.refName);
-    if (!commit || !refName) return { ok: false, status: 404, reason: "the ref does not exist in the repository" };
-    const refKind = parsed.kind === "branch" && listed.head === parsed.refName ? "default" : parsed.kind;
+    const commit =
+      parsed.kind === "default" ? listed.refs.get("HEAD") : listed.refs.get(parsed.refName);
+    if (!commit || !refName)
+      return { ok: false, status: 404, reason: "the ref does not exist in the repository" };
+    const refKind =
+      parsed.kind === "branch" && listed.head === parsed.refName ? "default" : parsed.kind;
     return { ok: true, commit, refKind, refName, authMs: now() - started };
   }
 
   function refusal(repo) {
-    return { ok: false, status: 403, reason: `the caller's GitHub credential cannot clone ${repo}` };
+    return {
+      ok: false,
+      status: 403,
+      reason: `the caller's GitHub credential cannot clone ${repo}`,
+    };
   }
 
   return { check };

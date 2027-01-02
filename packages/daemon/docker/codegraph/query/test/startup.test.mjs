@@ -11,11 +11,21 @@ import { sleep } from "./quick-service.mjs";
 
 test("the startup line names how many leftovers were cleaned", async (t) => {
   const dataRoot = tmpdir("cgq-data.");
-  for (const name of ["1146927990-a.x1", "1146927990-b.x2", "1146927990-c.x3"]) fs.mkdirSync(path.join(dataRoot, "staging", name, "legion"), { recursive: true });
+  for (const name of ["1146927990-a.x1", "1146927990-b.x2", "1146927990-c.x3"])
+    fs.mkdirSync(path.join(dataRoot, "staging", name, "legion"), { recursive: true });
   fs.mkdirSync(path.join(dataRoot, "tmp", "home-1"), { recursive: true });
   const logs = [];
-  const settings = { ...loadSettings({}), dataRoot, engineRoot: STOCK_ROOT, buckets: [], k8sAuth: "none" };
-  const service = createService(settings, { log: (line) => logs.push(JSON.parse(line)), kube: { listJobs: async () => [] } });
+  const settings = {
+    ...loadSettings({}),
+    dataRoot,
+    engineRoot: STOCK_ROOT,
+    buckets: [],
+    k8sAuth: "none",
+  };
+  const service = createService(settings, {
+    log: (line) => logs.push(JSON.parse(line)),
+    kube: { listJobs: async () => [] },
+  });
   t.after(service.stop);
   let line;
   for (let i = 0; i < 100 && !line; i++) {

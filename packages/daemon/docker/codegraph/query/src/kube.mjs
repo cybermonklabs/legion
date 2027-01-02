@@ -15,8 +15,10 @@ export const INSTANCE_NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 // cgq-<6 hex of the instance's SHA-256>-<repository ID>-<40-hex commit>: 62 characters for a 10-digit ID. Two instances
 // in one namespace (production and a check copy) never share a Job of one commit.
 export function jobName(repositoryId, commit, instance = DEFAULT_INSTANCE) {
-  if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0 || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("jobName needs a repository ID and a 40-hex commit");
-  if (!INSTANCE_NAME.test(instance)) throw new Error("jobName needs an instance name that is a DNS label");
+  if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0 || !/^[0-9a-f]{40}$/.test(commit))
+    throw new Error("jobName needs a repository ID and a 40-hex commit");
+  if (!INSTANCE_NAME.test(instance))
+    throw new Error("jobName needs an instance name that is a DNS label");
   const tag = crypto.createHash("sha256").update(instance).digest("hex").slice(0, 6);
   const name = `cgq-${tag}-${repositoryId}-${commit}`;
   if (name.length > 63) throw new Error("the Job name is longer than 63 characters");
@@ -93,7 +95,11 @@ export function jobManifest({
       ephemeral: {
         volumeClaimTemplate: {
           metadata: { labels: { "app.kubernetes.io/name": "codegraph-query-build" } },
-          spec: { accessModes: ["ReadWriteOnce"], storageClassName: storageClass, resources: { requests: { storage: "80Gi" } } },
+          spec: {
+            accessModes: ["ReadWriteOnce"],
+            storageClassName: storageClass,
+            resources: { requests: { storage: "80Gi" } },
+          },
         },
       },
     },
@@ -102,8 +108,14 @@ export function jobManifest({
     container.command = ["sh", "-ec", UNPACK];
     env.push({ name: "CODEGRAPH_QUERY_ENTRY", value: entry });
     if (codeSha256) env.push({ name: "CODEGRAPH_QUERY_CODE_SHA256", value: codeSha256 });
-    container.volumeMounts.push({ name: "code", mountPath: "/opt/codegraph-query" }, { name: "code-archive", mountPath: "/code-archive", readOnly: true });
-    volumes.push({ name: "code", emptyDir: { sizeLimit: "256Mi" } }, { name: "code-archive", configMap: { name: codeConfigMap } });
+    container.volumeMounts.push(
+      { name: "code", mountPath: "/opt/codegraph-query" },
+      { name: "code-archive", mountPath: "/code-archive", readOnly: true }
+    );
+    volumes.push(
+      { name: "code", emptyDir: { sizeLimit: "256Mi" } },
+      { name: "code-archive", configMap: { name: codeConfigMap } }
+    );
   }
   return {
     apiVersion: "batch/v1",
@@ -169,10 +181,20 @@ export function createKube({
         headers["Content-Type"] = "application/json";
         headers["Content-Length"] = String(payload.length);
       }
-      return request(`${api.replace(/\/$/, "")}${path}`, { method, headers, body: payload, ca, timeoutMs: 30_000 });
+      return request(`${api.replace(/\/$/, "")}${path}`, {
+        method,
+        headers,
+        body: payload,
+        ca,
+        timeoutMs: 30_000,
+      });
     };
     let res = await send(mode);
-    if (auth === "auto" && mode === "serviceaccount" && (res.status === 401 || res.status === 403)) {
+    if (
+      auth === "auto" &&
+      mode === "serviceaccount" &&
+      (res.status === 401 || res.status === 403)
+    ) {
       mode = "metadata";
       res = await send(mode);
     }
@@ -197,7 +219,8 @@ export function createKube({
     },
     async deleteJob(name) {
       const res = await call("DELETE", `${jobs}/${name}?propagationPolicy=Background`);
-      if (res.status !== 200 && res.status !== 202 && res.status !== 404) throw fail("delete Job", res);
+      if (res.status !== 200 && res.status !== 202 && res.status !== 404)
+        throw fail("delete Job", res);
     },
     async listJobs(selector = JOB_LABEL) {
       const res = await call("GET", `${jobs}?labelSelector=${encodeURIComponent(selector)}`);
@@ -208,12 +231,20 @@ export function createKube({
     // answers only a request from one of them.
     async jobPodIPs(name) {
       const selector = encodeURIComponent(`batch.kubernetes.io/job-name=${name}`);
-      const res = await call("GET", `/api/v1/namespaces/${namespace}/pods?labelSelector=${selector}`);
+      const res = await call(
+        "GET",
+        `/api/v1/namespaces/${namespace}/pods?labelSelector=${selector}`
+      );
       if (res.status !== 200) throw fail("list pods", res);
       const ips = new Set();
       for (const pod of json(res)?.items ?? []) {
-        if (pod?.metadata?.labels?.["batch.kubernetes.io/job-name"] !== name || pod?.status?.phase !== "Running") continue;
-        for (const ip of [pod.status.podIP, ...(pod.status.podIPs ?? []).map((p) => p?.ip)]) if (typeof ip === "string" && ip) ips.add(ip);
+        if (
+          pod?.metadata?.labels?.["batch.kubernetes.io/job-name"] !== name ||
+          pod?.status?.phase !== "Running"
+        )
+          continue;
+        for (const ip of [pod.status.podIP, ...(pod.status.podIPs ?? []).map((p) => p?.ip)])
+          if (typeof ip === "string" && ip) ips.add(ip);
       }
       return [...ips];
     },

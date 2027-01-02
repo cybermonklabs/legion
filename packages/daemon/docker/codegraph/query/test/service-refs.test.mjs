@@ -2,7 +2,7 @@
 // index, never from its ready parent.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { LEGION, assertCleanLogs, startService } from "./service-setup.mjs";
+import { assertCleanLogs, LEGION, startService } from "./service-setup.mjs";
 
 let s;
 before(async () => {
@@ -17,7 +17,11 @@ test("a commit ref answers exactly; a pull request head never answers from an an
   assert.equal(byCommit.body.requestedCommit, c1);
   assert.equal(byCommit.body.ref, c1);
   const first = await s.query({ repo: LEGION, ref: "pr:1", argv: ["files"] });
-  assert.equal(first.status, 202, "c1, the pull request head's parent, is ready, yet a pull request ref answers only from its head");
+  assert.equal(
+    first.status,
+    202,
+    "c1, the pull request head's parent, is ready, yet a pull request ref answers only from its head"
+  );
   assert.equal(first.body.requestedCommit, pr);
   const exact = await s.until({ repo: LEGION, ref: "pr:1", argv: ["query", "zeta"] });
   assert.equal(exact.body.commit, pr);

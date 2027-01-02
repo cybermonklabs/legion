@@ -32,8 +32,15 @@ export function readEngine(root = "/opt/codegraph") {
   const cli = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
   const { EXTRACTION_VERSION } = require(path.join(dist, "extraction", "extraction-version.js"));
   const { CURRENT_SCHEMA_VERSION } = require(path.join(dist, "db", "migrations.js"));
-  if (!cli || !Number.isInteger(EXTRACTION_VERSION) || !Number.isInteger(CURRENT_SCHEMA_VERSION)) throw new Error(`cannot read the engine's version at ${root}`);
-  const engine = { cli, extraction: EXTRACTION_VERSION, kind: "stock", schema: CURRENT_SCHEMA_VERSION, settings: {} };
+  if (!cli || !Number.isInteger(EXTRACTION_VERSION) || !Number.isInteger(CURRENT_SCHEMA_VERSION))
+    throw new Error(`cannot read the engine's version at ${root}`);
+  const engine = {
+    cli,
+    extraction: EXTRACTION_VERSION,
+    kind: "stock",
+    schema: CURRENT_SCHEMA_VERSION,
+    settings: {},
+  };
   return { engine, hash: hashOf(engine) };
 }
 
@@ -79,7 +86,13 @@ const INDEX_TIMEOUT_MS = 30_000;
 
 // onIndex({ repo, repositoryId, bucket, index }) sees every index read: index is the parsed object, null when the
 // bucket has none (404), undefined when the read failed; the service records its withdrawal marks from it (c-r20).
-export function createBucketReader({ buckets, endpoint = "https://storage.googleapis.com", tokenSource, engine, onIndex = () => {} }) {
+export function createBucketReader({
+  buckets,
+  endpoint = "https://storage.googleapis.com",
+  tokenSource,
+  engine,
+  onIndex = () => {},
+}) {
   const base = endpoint.replace(/\/$/, "");
   const prefix = (repo, id) => `${chainKey(repo, id, engine.hash)}/`;
 
@@ -101,7 +114,8 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
     if (!res) throw new Error("no token for the buckets");
     if (res.status === 404) throw new BaseRefused(field);
     if (res.status !== 200) throw new Error(`the bucket answered ${res.status}`);
-    if (String(res.headers["x-goog-generation"] ?? "") !== String(generation)) throw new BaseRefused(field);
+    if (String(res.headers["x-goog-generation"] ?? "") !== String(generation))
+      throw new BaseRefused(field);
     return res;
   }
 
@@ -109,7 +123,9 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
   async function readIndexRaw(bucket, repo, id) {
     let index;
     try {
-      const res = await get(bucket, `${prefix(repo, id)}index.json`, { timeoutMs: INDEX_TIMEOUT_MS });
+      const res = await get(bucket, `${prefix(repo, id)}index.json`, {
+        timeoutMs: INDEX_TIMEOUT_MS,
+      });
       if (res?.status === 404) index = null;
       else if (res?.status === 200) index = json(res) ?? undefined;
     } catch {
@@ -161,7 +177,8 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
   // One read of each bucket's index of the chain, for its marks: [{ bucket, ok }].
   async function readMarks({ repo, repositoryId }) {
     const out = [];
-    for (const bucket of buckets) out.push({ bucket, ok: (await readIndexRaw(bucket, repo, repositoryId)) !== undefined });
+    for (const bucket of buckets)
+      out.push({ bucket, ok: (await readIndexRaw(bucket, repo, repositoryId)) !== undefined });
     return out;
   }
 
@@ -170,22 +187,38 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
   // SHA-256. Returns the raw { sha256, size }. Throws BaseRefused (field) on any difference, leaving no file.
   async function download({ bucket, entry, repo, dest }) {
     const p = prefix(repo, entry.repositoryId);
-    const names = { manifest: `${p}generations/${entry.generation}/manifest.json`, database: `${p}generations/${entry.generation}/codegraph.db.zst` };
+    const names = {
+      manifest: `${p}generations/${entry.generation}/manifest.json`,
+      database: `${p}generations/${entry.generation}/codegraph.db.zst`,
+    };
     if (entry.manifest?.object !== names.manifest) throw new BaseRefused("manifest.object");
     if (entry.database?.object !== names.database) throw new BaseRefused("database.object");
     const packed = `${dest}.zst.part`;
     const part = `${dest}.part`;
     try {
-      const m = await getAt(bucket, names.manifest, entry.manifest.objectGeneration, "manifest.objectGeneration");
+      const m = await getAt(
+        bucket,
+        names.manifest,
+        entry.manifest.objectGeneration,
+        "manifest.objectGeneration"
+      );
       if (m.body.length !== entry.manifest.size) throw new BaseRefused("manifest.size");
-      if (crypto.createHash("sha256").update(m.body).digest("hex") !== entry.manifest.sha256) throw new BaseRefused("manifest.sha256");
+      if (crypto.createHash("sha256").update(m.body).digest("hex") !== entry.manifest.sha256)
+        throw new BaseRefused("manifest.sha256");
       const manifest = json(m) ?? {};
       for (const field of ["repo", "repositoryId", "generation", "commit", "tree"]) {
         const want = field === "repo" ? repo : entry[field];
         if (manifest[field] !== want) throw new BaseRefused(field);
       }
-      if (!manifest.engine || hashOf(manifest.engine) !== engine.hash) throw new BaseRefused("engine");
-      await getAt(bucket, names.database, entry.database.objectGeneration, "database.objectGeneration", packed);
+      if (!manifest.engine || hashOf(manifest.engine) !== engine.hash)
+        throw new BaseRefused("engine");
+      await getAt(
+        bucket,
+        names.database,
+        entry.database.objectGeneration,
+        "database.objectGeneration",
+        packed
+      );
       const got = sha256File(packed);
       if (got.size !== entry.database.size) throw new BaseRefused("database.size");
       if (got.sha256 !== entry.database.sha256) throw new BaseRefused("database.sha256");
@@ -199,7 +232,12 @@ export function createBucketReader({ buckets, endpoint = "https://storage.google
         },
       });
       try {
-        await pipeline(fs.createReadStream(packed), zlib.createZstdDecompress(), count, fs.createWriteStream(part, { mode: 0o600 }));
+        await pipeline(
+          fs.createReadStream(packed),
+          zlib.createZstdDecompress(),
+          count,
+          fs.createWriteStream(part, { mode: 0o600 })
+        );
       } catch {
         throw new BaseRefused("raw.sha256"); // the entry's compressed object is no whole zstd stream
       }

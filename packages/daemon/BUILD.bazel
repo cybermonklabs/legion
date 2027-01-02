@@ -192,6 +192,7 @@ harness_test(
         tools = [
             "git",
             "node",
+            "tar",
             "zstd",
         ],
     )

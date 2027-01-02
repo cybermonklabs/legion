@@ -23,7 +23,9 @@ test("serve starts on an empty data root, answers /healthz and /v1/status, and e
   });
   let out = "";
   child.stdout.on("data", (c) => (out += c));
-  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  const exited = new Promise((resolve) =>
+    child.on("close", (code, signal) => resolve({ code, signal }))
+  );
   try {
     const port = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no listening line: ${out}`)), 20_000);
@@ -44,7 +46,7 @@ test("serve starts on an empty data root, answers /healthz and /v1/status, and e
       [
         ["github.com/cybermonklabs/legion", 0],
         ["github.com/theorem-labs/agent-infra", 0],
-      ],
+      ]
     );
     assert.ok(fs.existsSync(`${data}/trees`));
   } finally {

@@ -31,10 +31,25 @@ test("two service instances in one namespace never share a Job: its name and a l
     assert.ok(name.length <= 63, name);
   }
   assert.throws(() => jobName(ID, COMMIT, "Not_A_Label"));
-  const job = jobManifest({ name: b, namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t", instance: "codegraph-query-check" });
+  const job = jobManifest({
+    name: b,
+    namespace: "engineering",
+    image: "i",
+    repositoryId: ID,
+    commit: COMMIT,
+    buildUrl: "u",
+    buildToken: "t",
+    instance: "codegraph-query-check",
+  });
   assert.equal(job.metadata.labels["codegraph-query/instance"], "codegraph-query-check");
-  assert.equal(job.spec.template.metadata.labels["codegraph-query/instance"], "codegraph-query-check");
-  assert.equal(jobSelector("codegraph-query-check"), "app.kubernetes.io/name=codegraph-query-build,codegraph-query/instance=codegraph-query-check");
+  assert.equal(
+    job.spec.template.metadata.labels["codegraph-query/instance"],
+    "codegraph-query-check"
+  );
+  assert.equal(
+    jobSelector("codegraph-query-check"),
+    "app.kubernetes.io/name=codegraph-query-build,codegraph-query/instance=codegraph-query-check"
+  );
 });
 
 test("the Job runs build-job with the build URL and token only, with no Kubernetes or Google credential", () => {
@@ -56,7 +71,11 @@ test("the Job runs build-job with the build URL and token only, with no Kubernet
   assert.equal(pod.restartPolicy, "Never");
   assert.equal(pod.serviceAccountName, "default");
   assert.equal(pod.automountServiceAccountToken, false);
-  assert.equal(job.spec.template.metadata.labels["theorem.dev/metadata"], "denied", "no metadata server, so no Google credential");
+  assert.equal(
+    job.spec.template.metadata.labels["theorem.dev/metadata"],
+    "denied",
+    "no metadata server, so no Google credential"
+  );
   assert.equal(pod.securityContext.fsGroup, 1000);
   const [c] = pod.containers;
   assert.equal(c.image, "ghcr.io/example/worker@sha256:abc");
@@ -65,12 +84,24 @@ test("the Job runs build-job with the build URL and token only, with no Kubernet
   const env = Object.fromEntries(c.env.map((e) => [e.name, e.value]));
   assert.equal(env.CODEGRAPH_QUERY_BUILD_URL, "http://svc:8080/internal/v1/builds/x");
   assert.equal(env.CODEGRAPH_QUERY_BUILD_TOKEN, "build-secret");
-  assert.deepEqual(Object.keys(env).filter((k) => /GITHUB|GOOGLE|TOKEN/.test(k)), ["CODEGRAPH_QUERY_BUILD_TOKEN"]);
+  assert.deepEqual(
+    Object.keys(env).filter((k) => /GITHUB|GOOGLE|TOKEN/.test(k)),
+    ["CODEGRAPH_QUERY_BUILD_TOKEN"]
+  );
   assert.equal(job.metadata.labels["codegraph-query/commit"], COMMIT);
 });
 
 test("the build workspace is an 80Gi generic ephemeral volume: the cluster refuses more than 10Gi of ephemeral-storage", () => {
-  const job = jobManifest({ name: "n", namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t", storageClass: "standard-rwo" });
+  const job = jobManifest({
+    name: "n",
+    namespace: "engineering",
+    image: "i",
+    repositoryId: ID,
+    commit: COMMIT,
+    buildUrl: "u",
+    buildToken: "t",
+    storageClass: "standard-rwo",
+  });
   const pod = job.spec.template.spec;
   const work = pod.volumes.find((v) => v.name === "work");
   assert.equal(work.ephemeral.volumeClaimTemplate.spec.storageClassName, "standard-rwo");
@@ -78,7 +109,8 @@ test("the build workspace is an 80Gi generic ephemeral volume: the cluster refus
   assert.equal(pod.containers[0].volumeMounts.find((m) => m.name === "work").mountPath, "/work");
   const env = Object.fromEntries(pod.containers[0].env.map((e) => [e.name, e.value]));
   assert.equal(env.CODEGRAPH_QUERY_WORKDIR, "/work");
-  for (const r of [pod.containers[0].resources.requests, pod.containers[0].resources.limits]) assert.ok(Number.parseInt(r["ephemeral-storage"], 10) <= 10);
+  for (const r of [pod.containers[0].resources.requests, pod.containers[0].resources.limits])
+    assert.ok(Number.parseInt(r["ephemeral-storage"], 10) <= 10);
 });
 
 test("with the code ConfigMap, the Job checks and unpacks the server's archive and runs its entry with the bundle's node", () => {
@@ -104,7 +136,9 @@ test("with the code ConfigMap, the Job checks and unpacks the server's archive a
   const env = Object.fromEntries(c.env.map((e) => [e.name, e.value]));
   assert.equal(env.CODEGRAPH_QUERY_ENTRY, "/opt/codegraph-query/src/main.mjs");
   assert.equal(env.CODEGRAPH_QUERY_CODE_SHA256, "a".repeat(64));
-  assert.deepEqual(pod.volumes.find((v) => v.name === "code-archive").configMap, { name: "codegraph-query-code" });
+  assert.deepEqual(pod.volumes.find((v) => v.name === "code-archive").configMap, {
+    name: "codegraph-query-code",
+  });
   assert.equal(c.volumeMounts.find((m) => m.name === "code-archive").mountPath, "/code-archive");
   assert.equal(c.volumeMounts.find((m) => m.name === "code").mountPath, "/opt/codegraph-query");
   assert.deepEqual(pod.nodeSelector, { pool: "big" });
@@ -116,8 +150,21 @@ test("auto: a service account token that the API refuses gives way to the metada
   const dir = tmpdir("cgq-sa.");
   fs.writeFileSync(path.join(dir, "token"), "sa-token");
   try {
-    const client = createKube({ api: kube.base, auth: "auto", tokenFile: path.join(dir, "token"), metadataHost: meta.host });
-    const manifest = jobManifest({ name: "cgq-a", namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t" });
+    const client = createKube({
+      api: kube.base,
+      auth: "auto",
+      tokenFile: path.join(dir, "token"),
+      metadataHost: meta.host,
+    });
+    const manifest = jobManifest({
+      name: "cgq-a",
+      namespace: "engineering",
+      image: "i",
+      repositoryId: ID,
+      commit: COMMIT,
+      buildUrl: "u",
+      buildToken: "t",
+    });
     assert.equal(await client.createJob(manifest), "created");
     assert.equal(await client.createJob(manifest), "exists");
     assert.equal((await client.getJob("cgq-a")).metadata.name, "cgq-a");
@@ -126,7 +173,10 @@ test("auto: a service account token that the API refuses gives way to the metada
     assert.equal(await client.getJob("cgq-a"), null);
     const auths = kube.requests.map((r) => r.auth);
     assert.equal(auths[0], "Bearer sa-token");
-    assert.ok(auths.slice(1).every((a) => a === "Bearer metadata-token"), JSON.stringify(auths));
+    assert.ok(
+      auths.slice(1).every((a) => a === "Bearer metadata-token"),
+      JSON.stringify(auths)
+    );
     assert.equal(meta.calls(), 1, "the metadata token is cached");
   } finally {
     await kube.close();
@@ -154,8 +204,21 @@ test("the pod IPs of a Job are those of its Running pods, read through the API",
   const dir = tmpdir("cgq-sa.");
   fs.writeFileSync(path.join(dir, "token"), "sa");
   try {
-    const client = createKube({ api: kube.base, auth: "serviceaccount", tokenFile: path.join(dir, "token") });
-    const manifest = (name) => jobManifest({ name, namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t" });
+    const client = createKube({
+      api: kube.base,
+      auth: "serviceaccount",
+      tokenFile: path.join(dir, "token"),
+    });
+    const manifest = (name) =>
+      jobManifest({
+        name,
+        namespace: "engineering",
+        image: "i",
+        repositoryId: ID,
+        commit: COMMIT,
+        buildUrl: "u",
+        buildToken: "t",
+      });
     assert.deepEqual(await client.jobPodIPs("cgq-a"), [], "no Job, no pod");
     await client.createJob(manifest("cgq-a"));
     await client.createJob(manifest("cgq-b"));
@@ -163,7 +226,11 @@ test("the pod IPs of a Job are those of its Running pods, read through the API",
     assert.deepEqual(await client.jobPodIPs("cgq-a"), ["10.1.2.3"]);
     assert.deepEqual(await client.jobPodIPs("cgq-b"), ["10.9.9.9"]);
     kube.setPodPhase("cgq-a", "Succeeded");
-    assert.deepEqual(await client.jobPodIPs("cgq-a"), [], "a pod that ended has no IP of the build's");
+    assert.deepEqual(
+      await client.jobPodIPs("cgq-a"),
+      [],
+      "a pod that ended has no IP of the build's"
+    );
     assert.ok(kube.requests.some((r) => r.path === "/api/v1/namespaces/engineering/pods"));
   } finally {
     await kube.close();

@@ -9,7 +9,20 @@ import os from "node:os";
 import path from "node:path";
 import { loadSettings } from "../src/config.mjs";
 import { createService } from "../src/server.mjs";
-import { ENTRY, GIT_ENV, NODE, STOCK_CLI, STOCK_ROOT, call, fakeGitHub, fakeKube, git, oracleEnv, tmpdir, upstream } from "./helpers.mjs";
+import {
+  call,
+  ENTRY,
+  fakeGitHub,
+  fakeKube,
+  GIT_ENV,
+  git,
+  NODE,
+  oracleEnv,
+  STOCK_CLI,
+  STOCK_ROOT,
+  tmpdir,
+  upstream,
+} from "./helpers.mjs";
 
 export const LEGION = "github.com/cybermonklabs/legion";
 export const AGENT_INFRA = "github.com/theorem-labs/agent-infra";
@@ -31,7 +44,11 @@ export const ARGVS = [
   ["files"],
 ];
 
-export const answerOf = (body) => ({ stdout: body.stdout, stderr: body.stderr, exitCode: body.exitCode });
+export const answerOf = (body) => ({
+  stdout: body.stdout,
+  stderr: body.stderr,
+  exitCode: body.exitCode,
+});
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Upstream repositories for a fake GitHub: legion (main c1 -> c2 -> c3, branch feature, pull request 1) and, with
@@ -48,7 +65,12 @@ export function githubFixture({ infra = false } = {}) {
 // the service's own (log, freeRatio and now are the returned object's). The returned object's runJobs, freeRatio and
 // clockOffset can be changed by a test: runJobs false leaves created Jobs unrun, freeRatio is the store's free share
 // of the volume as the service reads it, clockOffset is added to the service's clock.
-export async function startService({ infra = false, github = null, settings: extra = {}, deps = {} } = {}) {
+export async function startService({
+  infra = false,
+  github = null,
+  settings: extra = {},
+  deps = {},
+} = {}) {
   const s = { logs: [], jobOutput: [], runJobs: true, freeRatio: 1, clockOffset: 0 };
   s.github = github ?? githubFixture({ infra });
   s.up = s.github.up;
@@ -60,26 +82,39 @@ export async function startService({ infra = false, github = null, settings: ext
   // The service's git: while gate.armed exists, a rev-list (the ancestor search) writes gate.waiting and waits for
   // gate.go, so a test can act between the service's pick of a ready ancestor and its run.
   const gateDir = tmpdir("cgq-gate.");
-  s.gate = { armed: path.join(gateDir, "armed"), waiting: path.join(gateDir, "waiting"), go: path.join(gateDir, "go") };
+  s.gate = {
+    armed: path.join(gateDir, "armed"),
+    waiting: path.join(gateDir, "waiting"),
+    go: path.join(gateDir, "go"),
+  };
   const gitWrapper = path.join(gateDir, "git");
   fs.writeFileSync(
     gitWrapper,
     `#!/bin/sh\nif [ -e '${s.gate.armed}' ]; then case " $* " in *" rev-list "*) : > '${s.gate.waiting}'; while [ ! -e '${s.gate.go}' ]; do sleep 0.05; done ;; esac; fi\nexec git "$@"\n`,
-    { mode: 0o755 },
+    { mode: 0o755 }
   );
 
   // The fake cluster's Jobs: each created Job runs `codegraph-query build-job` here with the Job's own environment.
   s.runJob = (job) => {
-    const env = Object.fromEntries(job.spec.template.spec.containers[0].env.map((e) => [e.name, e.value]));
+    const env = Object.fromEntries(
+      job.spec.template.spec.containers[0].env.map((e) => [e.name, e.value])
+    );
     const child = spawn(NODE, [ENTRY, "build-job"], {
-      env: { PATH: process.env.PATH, ...env, CODEGRAPH_QUERY_WORKDIR: tmpdir("cgq-job."), CODEGRAPH_QUERY_ENGINE_ROOT: STOCK_ROOT },
+      env: {
+        PATH: process.env.PATH,
+        ...env,
+        CODEGRAPH_QUERY_WORKDIR: tmpdir("cgq-job."),
+        CODEGRAPH_QUERY_ENGINE_ROOT: STOCK_ROOT,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (c) => s.jobOutput.push(c));
     child.stderr.on("data", (c) => s.jobOutput.push(c));
     return new Promise((resolve) => {
       child.on("close", (code) => {
-        s.kube.setStatus(job.metadata.name, { conditions: [{ type: code === 0 ? "Complete" : "Failed", status: "True" }] });
+        s.kube.setStatus(job.metadata.name, {
+          conditions: [{ type: code === 0 ? "Complete" : "Failed", status: "True" }],
+        });
         resolve(code);
       });
     });
@@ -118,7 +153,11 @@ export async function startService({ infra = false, github = null, settings: ext
   s.query = async (body, token = TOKEN) => {
     const headers = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const r = await call(`${s.base}/v1/query`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+    const r = await call(`${s.base}/v1/query`, {
+      method: "POST",
+      headers,
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
     return { status: r.status, body: JSON.parse(r.body.toString("utf8")) };
   };
 
@@ -127,7 +166,8 @@ export async function startService({ infra = false, github = null, settings: ext
     for (;;) {
       const r = await s.query(body, token);
       if (done(r)) return r;
-      if (Date.now() - started > timeoutMs) throw new Error(`no answer in time: ${JSON.stringify(r)}`);
+      if (Date.now() - started > timeoutMs)
+        throw new Error(`no answer in time: ${JSON.stringify(r)}`);
       await sleep(300);
     }
   };
@@ -151,9 +191,11 @@ export async function startService({ infra = false, github = null, settings: ext
           git(tree, "checkout", "--quiet", "--detach", commit);
           const init = await stockCli(["init", "--yes", "--local-only", "."], tree);
           assert.equal(init.exitCode, 0, `stock init at ${commit}: ${init.stderr}`);
-          const runs = await Promise.all(ARGVS.map((argv) => stockCli([...argv, "--path", tree], tree)));
+          const runs = await Promise.all(
+            ARGVS.map((argv) => stockCli([...argv, "--path", tree], tree))
+          );
           return new Map(ARGVS.map((argv, i) => [JSON.stringify(argv), runs[i]]));
-        })(),
+        })()
       );
     }
     return references.get(commit);
@@ -170,13 +212,23 @@ export async function startService({ infra = false, github = null, settings: ext
 // The stock CLI in the tree, with a new empty HOME: its stdout, stderr and exit status.
 export function stockCli(args, tree) {
   return new Promise((resolve, reject) => {
-    const child = spawn(STOCK_CLI, args, { cwd: tree, env: oracleEnv(tmpdir("cgq-home.")), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(STOCK_CLI, args, {
+      cwd: tree,
+      env: oracleEnv(tmpdir("cgq-home.")),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const out = [];
     const err = [];
     child.stdout.on("data", (c) => out.push(c));
     child.stderr.on("data", (c) => err.push(c));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), exitCode: code }));
+    child.on("close", (code) =>
+      resolve({
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+        exitCode: code,
+      })
+    );
   });
 }
 

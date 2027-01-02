@@ -39,7 +39,12 @@ function ask(args, extraEnv = {}) {
     child.stderr.on("data", (c) => err.push(c));
     child.on("close", (code) => {
       const credential = fs.existsSync(credLog) ? fs.readFileSync(credLog, "utf8") : null;
-      resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), credential });
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+        credential,
+      });
     });
   });
 }
@@ -49,7 +54,12 @@ before(async () => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
-      seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      seen.push({
+        method: req.method,
+        url: req.url,
+        auth: req.headers.authorization,
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      });
       const [status, body] = replies.length > 1 ? replies.shift() : replies[0];
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(body);
@@ -62,24 +72,49 @@ before(async () => {
 after(() => new Promise((resolve) => server.close(resolve)));
 
 test("sends the caller's credential for the repository and prints the service's JSON as it came; answered exits 0", async () => {
-  const body = '{"state":"answered","commit":"' + "a".repeat(40) + '","exitCode":0,"stdout":"x\\n","stderr":""}';
+  const body =
+    '{"state":"answered","commit":"' +
+    "a".repeat(40) +
+    '","exitCode":0,"stdout":"x\\n","stderr":""}';
   replies = [[200, body]];
   seen.length = 0;
-  const r = await ask(["--repo", "cybermonklabs/legion", "--ref", "pr:7", "--url", base, "--", "callers", "Foo", "--limit", "20"]);
+  const r = await ask([
+    "--repo",
+    "cybermonklabs/legion",
+    "--ref",
+    "pr:7",
+    "--url",
+    base,
+    "--",
+    "callers",
+    "Foo",
+    "--limit",
+    "20",
+  ]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, `${body}\n`);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].method, "POST");
   assert.equal(seen[0].url, "/v1/query");
   assert.equal(seen[0].auth, `Bearer ${TOKEN}`);
-  assert.deepEqual(seen[0].body, { repo: "github.com/cybermonklabs/legion", ref: "pr:7", argv: ["callers", "Foo", "--limit", "20"] });
-  assert.match(r.credential, /^protocol=https\nhost=github\.com\npath=cybermonklabs\/legion\.git\n/);
+  assert.deepEqual(seen[0].body, {
+    repo: "github.com/cybermonklabs/legion",
+    ref: "pr:7",
+    argv: ["callers", "Foo", "--limit", "20"],
+  });
+  assert.match(
+    r.credential,
+    /^protocol=https\nhost=github\.com\npath=cybermonklabs\/legion\.git\n/
+  );
   assert.ok(!(r.stdout + r.stderr).includes(TOKEN), "the token is never printed");
 });
 
 test("preparing exits 2; a refusal exits 1 and names the HTTP status on stderr", async () => {
   replies = [[202, '{"state":"preparing","etaSeconds":60}']];
-  assert.equal((await ask(["--repo", "github.com/cybermonklabs/legion", "--url", base, "--", "files"])).code, 2);
+  assert.equal(
+    (await ask(["--repo", "github.com/cybermonklabs/legion", "--url", base, "--", "files"])).code,
+    2
+  );
   replies = [[403, '{"state":"refused","reason":"no"}']];
   const refused = await ask(["--repo", "cybermonklabs/legion", "--url", base, "--", "files"]);
   assert.equal(refused.code, 1);
@@ -94,7 +129,16 @@ test("--wait asks again while the service prepares, until it answers", async () 
     [200, '{"state":"answered","exitCode":0,"stdout":"","stderr":""}'],
   ];
   seen.length = 0;
-  const r = await ask(["--repo", "cybermonklabs/legion", "--url", base, "--wait", "30", "--", "files"]);
+  const r = await ask([
+    "--repo",
+    "cybermonklabs/legion",
+    "--url",
+    base,
+    "--wait",
+    "30",
+    "--",
+    "files",
+  ]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(seen.length, 3);
   assert.match(r.stdout, /"answered"/);
@@ -103,7 +147,10 @@ test("--wait asks again while the service prepares, until it answers", async () 
 test("with no credential the request goes without one; CODEGRAPH_QUERY_URL names the service", async () => {
   replies = [[401, '{"state":"refused","reason":"no credential"}']];
   seen.length = 0;
-  const r = await ask(["--repo", "cybermonklabs/legion", "--", "files"], { GIT_CONFIG_COUNT: "0", CODEGRAPH_QUERY_URL: base });
+  const r = await ask(["--repo", "cybermonklabs/legion", "--", "files"], {
+    GIT_CONFIG_COUNT: "0",
+    CODEGRAPH_QUERY_URL: base,
+  });
   assert.equal(r.code, 1);
   assert.equal(seen[0].auth, undefined);
 });

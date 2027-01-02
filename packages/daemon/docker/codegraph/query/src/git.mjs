@@ -8,7 +8,12 @@ export function basicHeader(token) {
 }
 
 export function gitEnv({ home, token, config = [], extra = {} } = {}) {
-  const pairs = [["credential.helper", ""], ["core.hooksPath", "/dev/null"], ["gc.auto", "0"], ...config];
+  const pairs = [
+    ["credential.helper", ""],
+    ["core.hooksPath", "/dev/null"],
+    ["gc.auto", "0"],
+    ...config,
+  ];
   if (token) pairs.push(["http.extraHeader", basicHeader(token)]);
   const env = {
     PATH: process.env.PATH || "/usr/bin:/bin",
@@ -29,7 +34,10 @@ export function gitEnv({ home, token, config = [], extra = {} } = {}) {
 }
 
 // Runs git; resolves { code, stdout, stderr, timedOut } (Buffers), never rejects on a nonzero exit.
-export function runGit(args, { gitBinary = "git", cwd, home, token, input, timeoutMs = 300_000, config, extra } = {}) {
+export function runGit(
+  args,
+  { gitBinary = "git", cwd, home, token, input, timeoutMs = 300_000, config, extra } = {}
+) {
   return new Promise((resolve) => {
     const child = spawn(gitBinary, args, {
       cwd,
@@ -47,11 +55,21 @@ export function runGit(args, { gitBinary = "git", cwd, home, token, input, timeo
     child.stderr.on("data", (c) => err.push(c));
     child.on("error", (error) => {
       clearTimeout(timer);
-      resolve({ code: -1, stdout: Buffer.alloc(0), stderr: Buffer.from(String(error.code || "spawn failed")), timedOut });
+      resolve({
+        code: -1,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from(String(error.code || "spawn failed")),
+        timedOut,
+      });
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      resolve({ code: code ?? (signal ? 128 : -1), stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut });
+      resolve({
+        code: code ?? (signal ? 128 : -1),
+        stdout: Buffer.concat(out),
+        stderr: Buffer.concat(err),
+        timedOut,
+      });
     });
     if (input !== undefined) {
       child.stdin.on("error", () => {});
@@ -64,6 +82,6 @@ export function runGit(args, { gitBinary = "git", cwd, home, token, input, timeo
 // token and 404 to a repository the token may not read).
 export function refusedByRemote(stderr) {
   return /could not read (Username|Password)|Authentication failed|terminal prompts disabled|not found|returned error: 40[134]|access denied|permission to .* denied/i.test(
-    String(stderr),
+    String(stderr)
   );
 }

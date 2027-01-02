@@ -65,7 +65,9 @@ for (const path of changed) {
 if (found.size < wanted.size) {
   // A caller or a fallback symbol can be defined in a file that did not change. Search the whole
   // tree only for whole words of each missing value's byte length, which keeps the output small.
-  const lengths = [...new Set([...wanted].filter(([key]) => !found.has(key)).map(([, want]) => want.bytes))];
+  const lengths = [
+    ...new Set([...wanted].filter(([key]) => !found.has(key)).map(([, want]) => want.bytes)),
+  ];
   for (const length of lengths) {
     if (found.size === wanted.size || length < 1) break;
     const pattern = `[A-Za-z_$][A-Za-z0-9_$]{${length - 1}}`;

@@ -15,7 +15,18 @@ const accepted = [
   ["callees", "Foo"],
   ["impact", "Foo", "--depth", "3"],
   ["files"],
-  ["files", "--filter", "src", "--format", "flat", "--max-depth", "2", "--pattern", "*.ts", "--no-metadata"],
+  [
+    "files",
+    "--filter",
+    "src",
+    "--format",
+    "flat",
+    "--max-depth",
+    "2",
+    "--pattern",
+    "*.ts",
+    "--no-metadata",
+  ],
 ];
 
 for (const argv of accepted) {
@@ -72,8 +83,16 @@ for (const [what, argv] of Object.entries(refused)) {
 }
 
 test("a --path, in either form, is refused with the reason that the service sets it", () => {
-  for (const argv of [["query", "Foo", "--path", "/etc"], ["files", "--path=."], ["node", "--file", "src/a.ts", "--path", "."]]) {
-    assert.deepEqual(validateArgv(argv), { ok: false, reason: "--path is set by the service" }, JSON.stringify(argv));
+  for (const argv of [
+    ["query", "Foo", "--path", "/etc"],
+    ["files", "--path=."],
+    ["node", "--file", "src/a.ts", "--path", "."],
+  ]) {
+    assert.deepEqual(
+      validateArgv(argv),
+      { ok: false, reason: "--path is set by the service" },
+      JSON.stringify(argv)
+    );
   }
 });
 

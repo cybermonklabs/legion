@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { EVICT_GRACE_MS } from "../src/store.mjs";
-import { ID, LEGION, answerOf, assertCleanLogs, startService } from "./service-setup.mjs";
+import { answerOf, assertCleanLogs, ID, LEGION, startService } from "./service-setup.mjs";
 
 let s;
 before(async () => {
@@ -20,7 +20,9 @@ test("on a volume that stays full, a commit built for a caller answers it, not a
   const r = await s.until({ repo: LEGION, ref: c2, argv: ["files"] }, undefined, 90_000);
   assert.equal(r.body.commit, c2);
   assert.deepEqual(answerOf(r.body), (await reference).get(JSON.stringify(["files"])));
-  const builds = s.logs.map((l) => JSON.parse(l)).filter((l) => l.event === "ready" && l.commit === c2);
+  const builds = s.logs
+    .map((l) => JSON.parse(l))
+    .filter((l) => l.event === "ready" && l.commit === c2);
   assert.equal(builds.length, 1, "c2 was built once");
 });
 

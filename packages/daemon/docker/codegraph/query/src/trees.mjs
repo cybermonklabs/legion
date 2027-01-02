@@ -8,7 +8,8 @@ import path from "node:path";
 import { repoUrl } from "./access.mjs";
 import { refusedByRemote, runGit } from "./git.mjs";
 
-const MISSING_COMMIT = /not our ref|unadvertised object|couldn't find remote ref|no such remote ref|bad object|did not send all necessary objects/i;
+const MISSING_COMMIT =
+  /not our ref|unadvertised object|couldn't find remote ref|no such remote ref|bad object|did not send all necessary objects/i;
 const REPACK_AT = 64;
 
 function createLocks() {
@@ -29,12 +30,18 @@ function createLocks() {
   };
 }
 
-export function createTrees({ store, gitBase = "https://github.com", gitBinary, timeoutMs = 20 * 60_000 }) {
+export function createTrees({
+  store,
+  gitBase = "https://github.com",
+  gitBinary,
+  timeoutMs = 20 * 60_000,
+}) {
   const home = path.join(store.dataRoot, "home");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const withLock = createLocks();
   const local = { extra: { GIT_NO_LAZY_FETCH: "1" } };
-  const git = (args, options = {}) => runGit(args, { gitBinary, home, timeoutMs, ...local, ...options });
+  const git = (args, options = {}) =>
+    runGit(args, { gitBinary, home, timeoutMs, ...local, ...options });
 
   async function ensureBare(dir, config) {
     if (fs.existsSync(path.join(dir, "HEAD"))) return;
@@ -56,15 +63,23 @@ export function createTrees({ store, gitBase = "https://github.com", gitBinary, 
   async function repackWhenMany(dir) {
     let packs = 0;
     try {
-      packs = fs.readdirSync(path.join(dir, "objects", "pack")).filter((n) => n.endsWith(".pack")).length;
+      packs = fs
+        .readdirSync(path.join(dir, "objects", "pack"))
+        .filter((n) => n.endsWith(".pack")).length;
     } catch {}
     if (packs > REPACK_AT) await git(["-C", dir, "repack", "-a", "-d", "-q"]);
   }
 
   function failure(result) {
     const stderr = result.stderr.toString("utf8");
-    if (MISSING_COMMIT.test(stderr)) return { ok: false, status: 404, reason: "the commit does not exist in the repository" };
-    if (!result.timedOut && refusedByRemote(stderr)) return { ok: false, status: 403, reason: "the caller's GitHub credential cannot fetch the commit" };
+    if (MISSING_COMMIT.test(stderr))
+      return { ok: false, status: 404, reason: "the commit does not exist in the repository" };
+    if (!result.timedOut && refusedByRemote(stderr))
+      return {
+        ok: false,
+        status: 403,
+        reason: "the caller's GitHub credential cannot fetch the commit",
+      };
     return { ok: false, status: 502, reason: "GitHub did not send the commit" };
   }
 
@@ -72,10 +87,13 @@ export function createTrees({ store, gitBase = "https://github.com", gitBinary, 
     return withLock(key, async () => {
       await ensureBare(dir, config);
       if (await hasCommit(dir, commit)) return { ok: true };
-      const fetched = await git(["-C", dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...fetchArgs, commit], {
-        token,
-        extra: {},
-      });
+      const fetched = await git(
+        ["-C", dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...fetchArgs, commit],
+        {
+          token,
+          extra: {},
+        }
+      );
       if (fetched.code !== 0 || !(await hasCommit(dir, commit))) return failure(fetched);
       await git(["-C", dir, "update-ref", `refs/hs/${commit}`, commit]);
       await repackWhenMany(dir);
@@ -100,9 +118,16 @@ export function createTrees({ store, gitBase = "https://github.com", gitBinary, 
         ],
         ["--filter=tree:0", "origin"],
         commit,
-        token,
+        token
       ),
-      fetchInto(store.objectsPath(id), `objects/${id}`, [["uploadpack.allowAnySHA1InWant", "true"]], ["--depth=1", url], commit, token),
+      fetchInto(
+        store.objectsPath(id),
+        `objects/${id}`,
+        [["uploadpack.allowAnySHA1InWant", "true"]],
+        ["--depth=1", url],
+        commit,
+        token
+      ),
     ]);
     if (!mirror.ok) return mirror;
     return objects;
@@ -113,18 +138,33 @@ export function createTrees({ store, gitBase = "https://github.com", gitBinary, 
     const dir = path.join(staging, name);
     const steps = [
       ["init", "--quiet", dir],
-      ["-C", dir, "fetch", "--quiet", "--no-tags", "--depth=1", `file://${store.objectsPath(id)}`, commit],
+      [
+        "-C",
+        dir,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--depth=1",
+        `file://${store.objectsPath(id)}`,
+        commit,
+      ],
       ["-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit],
     ];
     for (const args of steps) {
       const result = await git(args);
-      if (result.code !== 0) throw new Error(`checkout of ${commit} failed at git ${args.includes("fetch") ? "fetch" : args.includes("checkout") ? "checkout" : "init"}`);
+      if (result.code !== 0)
+        throw new Error(
+          `checkout of ${commit} failed at git ${args.includes("fetch") ? "fetch" : args.includes("checkout") ? "checkout" : "init"}`
+        );
     }
     return dir;
   }
 
   async function isAncestor(id, ancestor, descendant) {
-    return (await git(["-C", store.mirrorPath(id), "merge-base", "--is-ancestor", ancestor, descendant])).code === 0;
+    return (
+      (await git(["-C", store.mirrorPath(id), "merge-base", "--is-ancestor", ancestor, descendant]))
+        .code === 0
+    );
   }
 
   // The ready commit nearest to head among its ancestors (head itself included), or null.

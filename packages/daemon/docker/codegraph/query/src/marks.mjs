@@ -23,9 +23,15 @@ const COMMIT = /^[0-9a-f]{40}$/;
 // "entries.withdrawn" (its entry's mark).
 export function indexWithdrawals(index) {
   const out = new Map();
-  for (const g of Array.isArray(index?.withdrawn) ? index.withdrawn : []) if (typeof g === "string" && !out.has(g)) out.set(g, "withdrawn");
+  for (const g of Array.isArray(index?.withdrawn) ? index.withdrawn : [])
+    if (typeof g === "string" && !out.has(g)) out.set(g, "withdrawn");
   for (const entry of Array.isArray(index?.entries) ? index.entries : [])
-    if (entry?.withdrawn === true && typeof entry.generation === "string" && !out.has(entry.generation)) out.set(entry.generation, "entries.withdrawn");
+    if (
+      entry?.withdrawn === true &&
+      typeof entry.generation === "string" &&
+      !out.has(entry.generation)
+    )
+      out.set(entry.generation, "entries.withdrawn");
   return out;
 }
 
@@ -58,7 +64,8 @@ export function createMarks({ file, now = Date.now }) {
 
   function withdrawn(key) {
     const out = new Set();
-    for (const read of Object.values(state[key]?.buckets ?? {})) for (const g of read.withdrawn ?? []) out.add(g);
+    for (const read of Object.values(state[key]?.buckets ?? {}))
+      for (const g of read.withdrawn ?? []) out.add(g);
     return out;
   }
 
@@ -75,10 +82,16 @@ export function createMarks({ file, now = Date.now }) {
     }
     const found = indexWithdrawals(index);
     const before = new Set(held?.withdrawn ?? []);
-    const news = [...found].filter(([g]) => !before.has(g)).map(([generation, field]) => ({ generation, field }));
-    c.buckets[bucket] = { readAt: Math.max(now(), held?.readAt ?? 0), withdrawn: [...new Set([...before, ...found.keys()])].sort() };
+    const news = [...found]
+      .filter(([g]) => !before.has(g))
+      .map(([generation, field]) => ({ generation, field }));
+    c.buckets[bucket] = {
+      readAt: Math.max(now(), held?.readAt ?? 0),
+      withdrawn: [...new Set([...before, ...found.keys()])].sort(),
+    };
     for (const entry of Array.isArray(index?.entries) ? index.entries : [])
-      if (typeof entry?.generation === "string" && COMMIT.test(entry?.commit ?? "")) known.set(entry.generation, entry.commit);
+      if (typeof entry?.generation === "string" && COMMIT.test(entry?.commit ?? ""))
+        known.set(entry.generation, entry.commit);
     for (const g of withdrawn(key)) if (known.has(g)) c.commits[g] = known.get(g);
     save();
     return news;
@@ -102,7 +115,12 @@ export function createMarks({ file, now = Date.now }) {
     });
   }
 
-  const readAt = (key) => Object.fromEntries(Object.entries(state[key]?.buckets ?? {}).filter(([, r]) => r.readAt !== undefined).map(([b, r]) => [b, r.readAt]));
+  const readAt = (key) =>
+    Object.fromEntries(
+      Object.entries(state[key]?.buckets ?? {})
+        .filter(([, r]) => r.readAt !== undefined)
+        .map(([b, r]) => [b, r.readAt])
+    );
 
   return {
     record,

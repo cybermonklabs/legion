@@ -4,7 +4,10 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 
-export function request(url, { method = "GET", headers = {}, body, ca, timeoutMs = 60_000, sink, agent } = {}) {
+export function request(
+  url,
+  { method = "GET", headers = {}, body, ca, timeoutMs = 60_000, sink, agent } = {}
+) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const lib = u.protocol === "http:" ? http : https;
@@ -12,7 +15,9 @@ export function request(url, { method = "GET", headers = {}, body, ca, timeoutMs
       if (sink && res.statusCode >= 200 && res.statusCode < 300) {
         const out = fs.createWriteStream(sink, { mode: 0o600 });
         res.pipe(out);
-        out.on("finish", () => resolve({ status: res.statusCode, headers: res.headers, body: null }));
+        out.on("finish", () =>
+          resolve({ status: res.statusCode, headers: res.headers, body: null })
+        );
         out.on("error", reject);
         res.on("error", reject);
         return;
@@ -20,7 +25,9 @@ export function request(url, { method = "GET", headers = {}, body, ca, timeoutMs
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("error", reject);
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on("end", () =>
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+      );
     });
     req.on("error", reject);
     req.setTimeout(timeoutMs, () => req.destroy(new Error(`${method} ${u.host} timed out`)));
@@ -49,16 +56,22 @@ export function metadataTokenSource(host, { now = Date.now } = {}) {
     if (cached && cached.until > now()) return cached.token;
     let res;
     try {
-      res = await request(`http://${host}/computeMetadata/v1/instance/service-accounts/default/token`, {
-        headers: { "Metadata-Flavor": "Google" },
-        timeoutMs: 5000,
-      });
+      res = await request(
+        `http://${host}/computeMetadata/v1/instance/service-accounts/default/token`,
+        {
+          headers: { "Metadata-Flavor": "Google" },
+          timeoutMs: 5000,
+        }
+      );
     } catch {
       return null;
     }
     const value = res.status === 200 ? json(res) : null;
     if (!value?.access_token) return null;
-    cached = { token: value.access_token, until: now() + Math.max(0, (Number(value.expires_in) || 300) - 60) * 1000 };
+    cached = {
+      token: value.access_token,
+      until: now() + Math.max(0, (Number(value.expires_in) || 300) - 60) * 1000,
+    };
     return cached.token;
   };
 }

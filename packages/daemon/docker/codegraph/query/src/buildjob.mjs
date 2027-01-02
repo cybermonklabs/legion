@@ -10,8 +10,8 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { pipeline } from "node:stream/promises";
+import zlib from "node:zlib";
 import { codegraphCli } from "./config.mjs";
 import { json, request } from "./http.mjs";
 import { createLogger } from "./log.mjs";
@@ -60,13 +60,22 @@ function onPath(command, env) {
 
 async function compress(input, output, env) {
   if (onPath("zstd", env)) {
-    const r = await run("zstd", ["-q", "-T0", "-9", "-f", "-o", output, input], { env: { PATH: env.PATH } });
+    const r = await run("zstd", ["-q", "-T0", "-9", "-f", "-o", output, input], {
+      env: { PATH: env.PATH },
+    });
     if (r.code === 0) return;
   }
-  await pipeline(fs.createReadStream(input), zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } }), fs.createWriteStream(output));
+  await pipeline(
+    fs.createReadStream(input),
+    zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 9 } }),
+    fs.createWriteStream(output)
+  );
 }
 
-export async function buildJob(env = process.env, { write = (line) => process.stdout.write(line), retryDelayMs = 2000 } = {}) {
+export async function buildJob(
+  env = process.env,
+  { write = (line) => process.stdout.write(line), retryDelayMs = 2000 } = {}
+) {
   const log = createLogger(write);
   const started = Date.now();
   const url = (env.CODEGRAPH_QUERY_BUILD_URL || "").replace(/\/+$/, "");
@@ -84,7 +93,12 @@ export async function buildJob(env = process.env, { write = (line) => process.st
     const meta = await call(url, { headers, timeoutMs: 60_000 }, retryDelayMs);
     if (meta.status !== 200) throw new Stop("build-refused", meta.status);
     const build = json(meta);
-    if (!build || !Number.isSafeInteger(build.repositoryId) || !/^[0-9a-f]{40}$/.test(build.commit ?? "") || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(build.name ?? ""))
+    if (
+      !build ||
+      !Number.isSafeInteger(build.repositoryId) ||
+      !/^[0-9a-f]{40}$/.test(build.commit ?? "") ||
+      !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(build.name ?? "")
+    )
       throw new Stop("bad-build");
     Object.assign(line, { repositoryId: build.repositoryId, commit: build.commit });
 
@@ -95,9 +109,15 @@ export async function buildJob(env = process.env, { write = (line) => process.st
     fs.mkdirSync(home);
     fs.mkdirSync(tree);
     const tarFile = path.join(work, "checkout.tar");
-    const tar = await call(`${url}/checkout.tar`, { headers, sink: tarFile, timeoutMs: 30 * 60_000 }, retryDelayMs);
+    const tar = await call(
+      `${url}/checkout.tar`,
+      { headers, sink: tarFile, timeoutMs: 30 * 60_000 },
+      retryDelayMs
+    );
     if (tar.status !== 200) throw new Stop("checkout-refused", tar.status);
-    const untar = await run("tar", ["-x", "-f", tarFile, "-C", tree, "--no-same-owner"], { env: { PATH: env.PATH } });
+    const untar = await run("tar", ["-x", "-f", tarFile, "-C", tree, "--no-same-owner"], {
+      env: { PATH: env.PATH },
+    });
     fs.rmSync(tarFile, { force: true });
     if (untar.code !== 0) throw new Stop("bad-checkout");
 
@@ -108,7 +128,10 @@ export async function buildJob(env = process.env, { write = (line) => process.st
     if (head.status !== 0 || head.stdout.trim() !== build.commit) throw new Stop("wrong-commit");
 
     const initStarted = Date.now();
-    const init = await run(cli, ["init", "--yes", "--local-only", "."], { cwd: tree, env: codegraphEnv(home, env) });
+    const init = await run(cli, ["init", "--yes", "--local-only", "."], {
+      cwd: tree,
+      env: codegraphEnv(home, env),
+    });
     const initMs = Date.now() - initStarted;
     const db = path.join(tree, ".codegraph", "codegraph.db");
     if (init.code !== 0 || !fs.existsSync(db)) throw new Stop("init-failed");
@@ -120,18 +143,38 @@ export async function buildJob(env = process.env, { write = (line) => process.st
       `${url}/database`,
       {
         method: "PUT",
-        headers: { ...headers, "Content-Type": "application/zstd", "Content-Length": String(size), "X-Raw-Sha256": raw.sha256, "X-Raw-Size": String(raw.size) },
+        headers: {
+          ...headers,
+          "Content-Type": "application/zstd",
+          "Content-Length": String(size),
+          "X-Raw-Sha256": raw.sha256,
+          "X-Raw-Size": String(raw.size),
+        },
         body: () => fs.createReadStream(packed),
         timeoutMs: 30 * 60_000,
       },
-      retryDelayMs,
+      retryDelayMs
     );
     if (put.status !== 200) throw new Stop("upload-refused", put.status);
-    log({ ...line, state: "uploaded", status: put.status, bytes: raw.size, compressedBytes: size, ms: Date.now() - started, initMs });
+    log({
+      ...line,
+      state: "uploaded",
+      status: put.status,
+      bytes: raw.size,
+      compressedBytes: size,
+      ms: Date.now() - started,
+      initMs,
+    });
     return 0;
   } catch (error) {
     const reason = error instanceof Stop ? error.reason : "failed";
-    log({ ...line, state: "failed", reason, status: error instanceof Stop ? error.status : undefined, ms: Date.now() - started });
+    log({
+      ...line,
+      state: "failed",
+      reason,
+      status: error instanceof Stop ? error.status : undefined,
+      ms: Date.now() - started,
+    });
     return 1;
   } finally {
     if (work) {

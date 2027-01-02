@@ -26,11 +26,24 @@ test("with no query, the 30-minute read removes a tree of a withdrawn generation
   q.writeIndex("bucket-b", [], [g1.generation]);
   await waitFor("the tree's removal", () => !q.repoStatus().commits.includes(c3));
   const lines = q.lines();
-  assert.ok(lines.some((l) => l.event === "marks" && l.state === "read" && l.bucket === "bucket-b" && l.repositoryId === ID));
-  assert.ok(lines.some((l) => l.event === "withdrawn" && l.state === "tree-removed" && l.commit === c3));
+  assert.ok(
+    lines.some(
+      (l) =>
+        l.event === "marks" &&
+        l.state === "read" &&
+        l.bucket === "bucket-b" &&
+        l.repositoryId === ID
+    )
+  );
+  assert.ok(
+    lines.some((l) => l.event === "withdrawn" && l.state === "tree-removed" && l.commit === c3)
+  );
   const marks = q.repoStatus().marks;
   assert.ok(marks.withdrawn.includes(g1.generation), JSON.stringify(marks));
-  assert.ok(["bucket-a", "bucket-b"].every((b) => !Number.isNaN(Date.parse(marks.readAt[b]))), JSON.stringify(marks));
+  assert.ok(
+    ["bucket-a", "bucket-b"].every((b) => !Number.isNaN(Date.parse(marks.readAt[b]))),
+    JSON.stringify(marks)
+  );
 });
 
 test("prefetch skips a generation withdrawn in the other bucket, and removes a prefetched copy once its generation is withdrawn", async (t) => {
@@ -41,7 +54,10 @@ test("prefetch skips a generation withdrawn in the other bucket, and removes a p
   q.writeIndex("bucket-b", [], [g5.generation]);
   q.writeIndex("bucket-a", [g5]);
   const bases = path.join(q.settings.dataRoot, "bases", String(ID));
-  await waitFor("two marks reads", () => q.lines().filter((l) => l.event === "marks" && l.state === "read").length >= 4);
+  await waitFor(
+    "two marks reads",
+    () => q.lines().filter((l) => l.event === "marks" && l.state === "read").length >= 4
+  );
   await sleep(500);
   assert.ok(!fs.existsSync(path.join(bases, c3)), "G5 is not downloaded");
   assert.ok(!q.lines().some((l) => l.event === "prefetch" && l.commit === c3));
@@ -51,5 +67,15 @@ test("prefetch skips a generation withdrawn in the other bucket, and removes a p
   await waitFor("G6's prefetch", () => fs.existsSync(path.join(bases, c2, "base.json")));
   q.writeIndex("bucket-b", [], [g5.generation, g6.generation]);
   await waitFor("the copy's removal", () => !fs.existsSync(path.join(bases, c2)));
-  assert.ok(q.lines().some((l) => l.event === "withdrawn" && l.state === "copy-removed" && l.commit === c2 && l.generation === g6.generation));
+  assert.ok(
+    q
+      .lines()
+      .some(
+        (l) =>
+          l.event === "withdrawn" &&
+          l.state === "copy-removed" &&
+          l.commit === c2 &&
+          l.generation === g6.generation
+      )
+  );
 });

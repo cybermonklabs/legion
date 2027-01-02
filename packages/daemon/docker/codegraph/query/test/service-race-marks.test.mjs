@@ -30,11 +30,21 @@ test("a bucket tree evicted while the service reads the withdrawal marks before 
   try {
     await waitFor("the marks read before the answer", () => held > 0, 30_000);
     q.free.ratio = 0;
-    assert.ok(q.service.store.evict({}).some((e) => e.commit === c3), "c3 goes while the service reads the marks");
+    assert.ok(
+      q.service.store.evict({}).some((e) => e.commit === c3),
+      "c3 goes while the service reads the marks"
+    );
     release();
     const r = await pending;
-    assert.deepEqual([r.status, r.body.state, r.body.requestedCommit], [202, "preparing", c3], JSON.stringify(r.body));
-    assert.ok(!q.lines().some((l) => l.event === "query" && l.requestedCommit === c3 && l.status >= 500), "no failed run on the removed tree");
+    assert.deepEqual(
+      [r.status, r.body.state, r.body.requestedCommit],
+      [202, "preparing", c3],
+      JSON.stringify(r.body)
+    );
+    assert.ok(
+      !q.lines().some((l) => l.event === "query" && l.requestedCommit === c3 && l.status >= 500),
+      "no failed run on the removed tree"
+    );
   } finally {
     release();
     q.gcs.hold = null;

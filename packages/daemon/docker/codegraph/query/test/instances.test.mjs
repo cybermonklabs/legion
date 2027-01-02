@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { loadSettings } from "../src/config.mjs";
 import { createKube, jobManifest, jobName } from "../src/kube.mjs";
 import { createService } from "../src/server.mjs";
-import { STOCK_CLI, STOCK_ROOT, fakeKube, tmpdir } from "./helpers.mjs";
+import { fakeKube, STOCK_CLI, STOCK_ROOT, tmpdir } from "./helpers.mjs";
 
 const ID = 1146927990;
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -39,11 +39,24 @@ test("a service deletes at its start only the running build Jobs of its own inst
   try {
     for (const instance of ["codegraph-query", "codegraph-query-check"]) {
       const name = jobName(ID, COMMIT, instance);
-      const manifest = jobManifest({ name, namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t", instance });
+      const manifest = jobManifest({
+        name,
+        namespace: "engineering",
+        image: "i",
+        repositoryId: ID,
+        commit: COMMIT,
+        buildUrl: "u",
+        buildToken: "t",
+        instance,
+      });
       assert.equal(await client.createJob(manifest), "created", `${instance}'s Job of the commit`);
     }
     await start("codegraph-query-check");
-    assert.deepEqual([...kube.jobs.keys()], [jobName(ID, COMMIT, "codegraph-query")], "the check instance ended only its own Job");
+    assert.deepEqual(
+      [...kube.jobs.keys()],
+      [jobName(ID, COMMIT, "codegraph-query")],
+      "the check instance ended only its own Job"
+    );
     await start("codegraph-query");
     assert.deepEqual([...kube.jobs.keys()], []);
   } finally {

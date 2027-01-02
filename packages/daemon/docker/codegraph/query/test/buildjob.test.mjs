@@ -1,15 +1,25 @@
 // build-job, the program of a build Job: it gets the checkout from the service with the per-build token only, runs
 // CodeGraph's own full build in it, seals the database and uploads it zstd-compressed with its raw SHA-256 and size.
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { after, before, test } from "node:test";
 import zlib from "node:zlib";
-import { ENTRY, GIT_ENV, NODE, STOCK_CLI, STOCK_ROOT, git, oracleEnv, tmpdir, upstream } from "./helpers.mjs";
+import {
+  ENTRY,
+  GIT_ENV,
+  git,
+  NODE,
+  oracleEnv,
+  STOCK_CLI,
+  STOCK_ROOT,
+  tmpdir,
+  upstream,
+} from "./helpers.mjs";
 
 const ID = 1146927990;
 const TOKEN = "build-token-6f0c2a";
@@ -44,7 +54,13 @@ function runBuildJob(workdir) {
     const err = [];
     child.stdout.on("data", (c) => out.push(c));
     child.stderr.on("data", (c) => err.push(c));
-    child.on("close", (code) => resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") }));
+    child.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      })
+    );
   });
 }
 
@@ -104,10 +120,20 @@ test("uploads the sealed full index of the commit, and the CLI answers from it a
   assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "delete");
   db.close();
   const fresh = clone(up.commits.c2);
-  execFileSync(STOCK_CLI, ["init", "--yes", "--local-only", "."], { cwd: fresh, env: oracleEnv(tmpdir("cgq-home.")), stdio: "ignore" });
+  execFileSync(STOCK_CLI, ["init", "--yes", "--local-only", "."], {
+    cwd: fresh,
+    env: oracleEnv(tmpdir("cgq-home.")),
+    stdio: "ignore",
+  });
   for (const argv of [["callers", "beta"], ["node", "delta"], ["files"]]) {
-    const a = execFileSync(STOCK_CLI, [...argv, "--path", served], { cwd: served, env: oracleEnv(tmpdir("cgq-home.")) });
-    const b = execFileSync(STOCK_CLI, [...argv, "--path", fresh], { cwd: fresh, env: oracleEnv(tmpdir("cgq-home.")) });
+    const a = execFileSync(STOCK_CLI, [...argv, "--path", served], {
+      cwd: served,
+      env: oracleEnv(tmpdir("cgq-home.")),
+    });
+    const b = execFileSync(STOCK_CLI, [...argv, "--path", fresh], {
+      cwd: fresh,
+      env: oracleEnv(tmpdir("cgq-home.")),
+    });
     assert.equal(a.toString("utf8"), b.toString("utf8"), argv.join(" "));
   }
 
@@ -117,7 +143,8 @@ test("uploads the sealed full index of the commit, and the CLI answers from it a
   assert.equal(row.state, "uploaded");
   assert.equal(row.commit, up.commits.c2);
   assert.equal(row.bytes, raw.length);
-  for (const secret of [TOKEN, work, "beta", "delta", "src/", tree]) assert.ok(!(r.stdout + r.stderr).includes(secret), `output holds ${secret}`);
+  for (const secret of [TOKEN, work, "beta", "delta", "src/", tree])
+    assert.ok(!(r.stdout + r.stderr).includes(secret), `output holds ${secret}`);
   assert.deepEqual(fs.readdirSync(work), [], "the work directory is removed");
 });
 

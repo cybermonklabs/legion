@@ -47,9 +47,16 @@ test("another branch, a pull request head and a commit answer only at the head, 
     [c2, c2],
   ]) {
     const r = await q.ask(ref);
-    assert.deepEqual([r.status, r.body.state, r.body.ref, r.body.requestedCommit], [202, "preparing", ref, commit], `${ref}: ${JSON.stringify(r.body)}`);
+    assert.deepEqual(
+      [r.status, r.body.state, r.body.ref, r.body.requestedCommit],
+      [202, "preparing", ref, commit],
+      `${ref}: ${JSON.stringify(r.body)}`
+    );
   }
   q.install(feature, "tree-feature");
   const exact = await q.ask("feature");
-  assert.deepEqual([exact.status, exact.body.commit, exact.body.requestedCommit, exact.body.stdout], [200, feature, feature, "tree-feature"]);
+  assert.deepEqual(
+    [exact.status, exact.body.commit, exact.body.requestedCommit, exact.body.stdout],
+    [200, feature, feature, "tree-feature"]
+  );
 });

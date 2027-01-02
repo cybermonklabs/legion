@@ -83,8 +83,16 @@ test("a change of haproxy.cfg changes the forwarder pods' template, so the Deplo
   const first = annotation(FORWARDER, "10.112.2.54:8080");
   assert.ok(first, "the pod template carries no forwarder SHA-256");
   assert.equal(annotation(FORWARDER, "10.112.2.54:8080"), first, "one rendering gives one SHA-256");
-  assert.notEqual(annotation(edited, "10.112.2.54:8080"), first, "a haproxy.cfg change left the pod template as it was");
-  assert.notEqual(annotation(FORWARDER, "10.112.2.55:8080"), first, "a new upstream address left the pod template as it was");
+  assert.notEqual(
+    annotation(edited, "10.112.2.54:8080"),
+    first,
+    "a haproxy.cfg change left the pod template as it was"
+  );
+  assert.notEqual(
+    annotation(FORWARDER, "10.112.2.55:8080"),
+    first,
+    "a new upstream address left the pod template as it was"
+  );
 });
 
 test("with no dispatch context, or the server's own cluster as it, the script changes nothing", () => {

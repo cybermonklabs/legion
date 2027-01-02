@@ -4,7 +4,13 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { MAX_AGE_MS, READ_EVERY_MS, RETRY_MS, createMarks, indexWithdrawals } from "../src/marks.mjs";
+import {
+  createMarks,
+  indexWithdrawals,
+  MAX_AGE_MS,
+  READ_EVERY_MS,
+  RETRY_MS,
+} from "../src/marks.mjs";
 import { tmpdir } from "./helpers.mjs";
 
 const KEY = `v1/github.com/cybermonklabs/legion/repositories/1146927990/engines/${"e".repeat(64)}`;
@@ -17,13 +23,20 @@ test("the schedule of the contract: every 30 minutes, an answer's read when over
 });
 
 test("an index withdraws the generations of its withdrawn list and its entries marked withdrawn, each with its field", () => {
-  const index = { withdrawn: ["g1"], entries: [{ generation: "g2", withdrawn: true }, { generation: "g3", withdrawn: false }, { generation: "g1", withdrawn: true }] };
+  const index = {
+    withdrawn: ["g1"],
+    entries: [
+      { generation: "g2", withdrawn: true },
+      { generation: "g3", withdrawn: false },
+      { generation: "g1", withdrawn: true },
+    ],
+  };
   assert.deepEqual(
     [...indexWithdrawals(index)],
     [
       ["g1", "withdrawn"],
       ["g2", "entries.withdrawn"],
-    ],
+    ]
   );
   assert.deepEqual([...indexWithdrawals(null)], []);
   assert.deepEqual([...indexWithdrawals({ withdrawn: "g1", entries: "x" })], []);
@@ -32,21 +45,55 @@ test("an index withdraws the generations of its withdrawn list and its entries m
 test("a withdrawal in either bucket counts, with the commit another bucket's entry names; a mark once read stays", () => {
   let t = 1_000;
   const marks = createMarks({ file: path.join(tmpdir("cgq-marks."), "marks.json"), now: () => t });
-  assert.deepEqual(marks.record(KEY, "a", { entries: [{ generation: "g1", commit: C1 }, { generation: "g2", commit: C2 }] }), []);
+  assert.deepEqual(
+    marks.record(KEY, "a", {
+      entries: [
+        { generation: "g1", commit: C1 },
+        { generation: "g2", commit: C2 },
+      ],
+    }),
+    []
+  );
   assert.equal(marks.isWithdrawn(KEY, "g1"), false);
-  assert.deepEqual(marks.record(KEY, "b", { withdrawn: ["g1"], entries: [] }), [{ generation: "g1", field: "withdrawn" }]);
-  assert.equal(marks.isWithdrawn(KEY, "g1"), true, "bucket b's list withdraws bucket a's generation");
-  assert.deepEqual([...marks.commits(KEY)], [C1], "the withdrawn generation's commit, from bucket a's entry");
-  assert.deepEqual(marks.record(KEY, "b", { withdrawn: ["g1"], entries: [] }), [], "a mark is news only once per bucket");
+  assert.deepEqual(marks.record(KEY, "b", { withdrawn: ["g1"], entries: [] }), [
+    { generation: "g1", field: "withdrawn" },
+  ]);
+  assert.equal(
+    marks.isWithdrawn(KEY, "g1"),
+    true,
+    "bucket b's list withdraws bucket a's generation"
+  );
+  assert.deepEqual(
+    [...marks.commits(KEY)],
+    [C1],
+    "the withdrawn generation's commit, from bucket a's entry"
+  );
+  assert.deepEqual(
+    marks.record(KEY, "b", { withdrawn: ["g1"], entries: [] }),
+    [],
+    "a mark is news only once per bucket"
+  );
   t += 10;
   assert.deepEqual(marks.record(KEY, "b", { withdrawn: [], entries: [] }), []);
   assert.deepEqual(marks.record(KEY, "a", { entries: [{ generation: "g1", commit: C1 }] }), []);
-  assert.equal(marks.isWithdrawn(KEY, "g1"), true, "a later read without the mark does not take it back");
+  assert.equal(
+    marks.isWithdrawn(KEY, "g1"),
+    true,
+    "a later read without the mark does not take it back"
+  );
   marks.record(KEY, "a", undefined);
   assert.equal(marks.isWithdrawn(KEY, "g1"), true, "a failed read keeps the marks");
-  assert.deepEqual(marks.readAt(KEY), { a: 1_010, b: 1_010 }, "a failed read keeps the last read time");
+  assert.deepEqual(
+    marks.readAt(KEY),
+    { a: 1_010, b: 1_010 },
+    "a failed read keeps the last read time"
+  );
   assert.equal(marks.isWithdrawn(KEY, "g2"), false);
-  assert.equal(marks.isWithdrawn(KEY.replace("1146927990", "1418087578"), "g1"), false, "marks are per chain");
+  assert.equal(
+    marks.isWithdrawn(KEY.replace("1146927990", "1418087578"), "g1"),
+    false,
+    "marks are per chain"
+  );
 });
 
 test("stale: never read, or read over an hour ago in any bucket, unless a read of it failed in the last minute", () => {

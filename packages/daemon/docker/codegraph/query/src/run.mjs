@@ -27,7 +27,16 @@ export function codegraphEnv(home, env = process.env) {
 }
 
 // { exitCode, stdout, stderr (Buffers, or null over a cap), timedOut, overCap, ms }.
-export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEOUT_MS, stdoutCap = STDOUT_CAP, stderrCap = STDERR_CAP, env = process.env }) {
+export function runCodegraph({
+  cli,
+  argv,
+  tree,
+  tmpRoot,
+  timeoutMs = QUERY_TIMEOUT_MS,
+  stdoutCap = STDOUT_CAP,
+  stderrCap = STDERR_CAP,
+  env = process.env,
+}) {
   const started = Date.now();
   const home = fs.mkdtempSync(path.join(tmpRoot, "home-"));
   return new Promise((resolve) => {

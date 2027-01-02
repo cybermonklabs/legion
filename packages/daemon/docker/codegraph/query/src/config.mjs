@@ -19,16 +19,18 @@
 //   CODEGRAPH_QUERY_INITIAL_BUILD_S (900: the full build time of the default branch's bound before any build is recorded)
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_INSTANCE, INSTANCE_NAME, SA_DIR } from "./kube.mjs";
 import { defaultMetadataHost } from "./http.mjs";
+import { DEFAULT_INSTANCE, INSTANCE_NAME, SA_DIR } from "./kube.mjs";
 
-export const DEFAULT_REPOS = "github.com/cybermonklabs/legion=1146927990,github.com/theorem-labs/agent-infra=1418087578";
+export const DEFAULT_REPOS =
+  "github.com/cybermonklabs/legion=1146927990,github.com/theorem-labs/agent-infra=1418087578";
 export const DEFAULT_BUCKETS = "theorem-codegraph-bases-us-central1,theorem-codegraph-bases";
 export const DEFAULT_URL = "http://codegraph-query.engineering.svc.cluster.local:8080";
 export const DEFAULT_ENTRY = "/opt/codegraph-query/src/main.mjs";
 
 function instanceName(value) {
-  if (!INSTANCE_NAME.test(value)) throw new Error(`CODEGRAPH_QUERY_INSTANCE ${value}: use a DNS label of at most 63 characters`);
+  if (!INSTANCE_NAME.test(value))
+    throw new Error(`CODEGRAPH_QUERY_INSTANCE ${value}: use a DNS label of at most 63 characters`);
   return value;
 }
 
@@ -53,7 +55,10 @@ export function parseRepos(text) {
     .filter(Boolean)
     .map((pair) => {
       const [repo, id] = pair.split("=");
-      if (!/^[a-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? "") || !/^[1-9][0-9]*$/.test(id ?? ""))
+      if (
+        !/^[a-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? "") ||
+        !/^[1-9][0-9]*$/.test(id ?? "")
+      )
         throw new Error(`repository ${pair}: use <host>/<owner>/<name>=<repository ID>`);
       return { repo, repositoryId: Number(id), name: repo.split("/")[2] };
     });
@@ -88,10 +93,18 @@ export function loadSettings(env = process.env) {
     k8sAuth: env.CODEGRAPH_QUERY_KUBE_AUTH || "metadata",
     k8sTokenFile: env.CODEGRAPH_QUERY_KUBE_TOKEN_FILE || `${SA_DIR}/token`,
     repos: parseRepos(env.CODEGRAPH_QUERY_REPOS || DEFAULT_REPOS),
-    buckets: buckets === "off" ? [] : buckets.split(",").map((b) => b.trim()).filter(Boolean),
+    buckets:
+      buckets === "off"
+        ? []
+        : buckets
+            .split(",")
+            .map((b) => b.trim())
+            .filter(Boolean),
     gcsEndpoint: env.CODEGRAPH_QUERY_GCS_ENDPOINT || "https://storage.googleapis.com",
     metadataHost: defaultMetadataHost(env),
-    jobPodSpec: env.CODEGRAPH_QUERY_JOB_POD_SPEC ? JSON.parse(env.CODEGRAPH_QUERY_JOB_POD_SPEC) : {},
+    jobPodSpec: env.CODEGRAPH_QUERY_JOB_POD_SPEC
+      ? JSON.parse(env.CODEGRAPH_QUERY_JOB_POD_SPEC)
+      : {},
     maxBuilds: int(env.CODEGRAPH_QUERY_MAX_BUILDS, 2),
     maxQueries: int(env.CODEGRAPH_QUERY_MAX_QUERIES, 8),
     gitBase: env.CODEGRAPH_QUERY_GIT_BASE || "https://github.com",

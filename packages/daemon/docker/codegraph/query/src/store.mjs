@@ -91,12 +91,18 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     } catch {
       return [];
     }
-    return names.filter((n) => COMMIT.test(n)).map((commit) => ({ commit, ready: readReady(id, commit) })).filter((r) => r.ready);
+    return names
+      .filter((n) => COMMIT.test(n))
+      .map((commit) => ({ commit, ready: readReady(id, commit) }))
+      .filter((r) => r.ready);
   }
 
   function removeTree(dir) {
     if (!fs.existsSync(dir)) return;
-    const target = path.join(dirs.trash, `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`);
+    const target = path.join(
+      dirs.trash,
+      `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
+    );
     fs.renameSync(dir, target);
     fs.rmSync(target, { recursive: true, force: true });
   }
@@ -106,7 +112,16 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   }
 
   // Moves the sealed database into the staged checkout, the staged tree into place, then writes ready.json.
-  function install({ repositoryId: id, commit, name, staging, dbFile, source, database, info = {} }) {
+  function install({
+    repositoryId: id,
+    commit,
+    name,
+    staging,
+    dbFile,
+    source,
+    database,
+    info = {},
+  }) {
     if (!COMMIT.test(commit)) throw new Error("install needs a 40-hex commit");
     const existing = readReady(id, commit);
     if (existing) {
@@ -163,7 +178,14 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   const headCache = new Map();
   const headWritten = new Map();
   function heads(id) {
-    if (!headCache.has(id)) headCache.set(id, (readJson(headsFile(id)) ?? []).map((h) => ({ ...h, firstSeenAt: h.firstSeenAt ?? h.seenAt })));
+    if (!headCache.has(id))
+      headCache.set(
+        id,
+        (readJson(headsFile(id)) ?? []).map((h) => ({
+          ...h,
+          firstSeenAt: h.firstSeenAt ?? h.seenAt,
+        }))
+      );
     return headCache.get(id);
   }
 
@@ -173,7 +195,10 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     const list = heads(id);
     const changed = list.at(-1)?.commit !== commit;
     const held = list.find((h) => h.commit === commit);
-    const next = [...list.filter((h) => h.commit !== commit), { commit, firstSeenAt: held?.firstSeenAt ?? t, seenAt: t }].slice(-100);
+    const next = [
+      ...list.filter((h) => h.commit !== commit),
+      { commit, firstSeenAt: held?.firstSeenAt ?? t, seenAt: t },
+    ].slice(-100);
     headCache.set(id, next);
     if (changed || t - (headWritten.get(id) ?? 0) >= 60_000) {
       fs.mkdirSync(path.dirname(headsFile(id)), { recursive: true });
@@ -210,14 +235,20 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     lastUsed.delete(`${id}/${commit}`);
     const dir = treeBase(id, commit);
     if (!fs.existsSync(dir)) return;
-    const target = path.join(dirs.trash, `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`);
+    const target = path.join(
+      dirs.trash,
+      `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
+    );
     fs.renameSync(dir, target);
     fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
   }
 
   function repositoryIds() {
     try {
-      return fs.readdirSync(dirs.trees).filter((n) => /^[0-9]+$/.test(n)).map(Number);
+      return fs
+        .readdirSync(dirs.trees)
+        .filter((n) => /^[0-9]+$/.test(n))
+        .map(Number);
     } catch {
       return [];
     }
@@ -233,7 +264,10 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     const graceEnds = now() - EVICT_GRACE_MS;
     for (const id of repositoryIds()) {
       const ready = listReady(id);
-      const keep = protectedCommit(id, ready.map((r) => r.commit));
+      const keep = protectedCommit(
+        id,
+        ready.map((r) => r.commit)
+      );
       for (const r of ready) {
         if (r.commit === keep || inUse.has(`${id}/${r.commit}`)) continue;
         const used = usedAt(id, r.commit, r.ready);
@@ -260,12 +294,21 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     const started = Date.now();
     for (const dir of [dirs.staging, dirs.tmp]) {
       for (const name of fs.readdirSync(dir)) {
-        fs.renameSync(path.join(dir, name), path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`));
+        fs.renameSync(
+          path.join(dir, name),
+          path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`)
+        );
       }
     }
     const names = fs.readdirSync(dirs.trash);
     clearing += 1;
-    return Promise.all(names.map((name) => fs.promises.rm(path.join(dirs.trash, name), { recursive: true, force: true }).catch(() => {}))).then(() => {
+    return Promise.all(
+      names.map((name) =>
+        fs.promises
+          .rm(path.join(dirs.trash, name), { recursive: true, force: true })
+          .catch(() => {})
+      )
+    ).then(() => {
       clearing -= 1;
       return { entries: names.length, ms: Date.now() - started };
     });

@@ -25,10 +25,23 @@ const MAX_BODY = 64 << 10;
 const BUILD_ATTEMPTS = 2; // a commit whose build failed this often is refused for an hour
 const FAILED_HOLD_MS = 3_600_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const REFUSED_BUILD = { state: "refused", reason: "only the build's pod, with its token, may use this endpoint" };
+const REFUSED_BUILD = {
+  state: "refused",
+  reason: "only the build's pod, with its token, may use this endpoint",
+};
 // The log's reason word for each refusal of the access check and of the commit's fetch, by HTTP status.
-const ACCESS_REFUSALS = { 400: "bad-ref", 403: "no-access", 404: "no-ref", 502: "access-unchecked" };
-const PREPARE_REFUSALS = { 403: "no-fetch-access", 404: "no-commit", 500: "build-failed", 502: "fetch-failed" };
+const ACCESS_REFUSALS = {
+  400: "bad-ref",
+  403: "no-access",
+  404: "no-ref",
+  502: "access-unchecked",
+};
+const PREPARE_REFUSALS = {
+  403: "no-fetch-access",
+  404: "no-commit",
+  500: "build-failed",
+  502: "fetch-failed",
+};
 
 function readJson(file) {
   try {
@@ -40,23 +53,43 @@ function readJson(file) {
 
 // The address a request came from, as the pod IPs of the Kubernetes API write it.
 function remoteIp(req) {
-  return String(req.socket.remoteAddress || "").replace(/^::ffff:/i, "").toLowerCase();
+  return String(req.socket.remoteAddress || "")
+    .replace(/^::ffff:/i, "")
+    .toLowerCase();
 }
 
 // A bucket base as the ready record and /v1/status name it: its bucket, f1's generation, and the compressed database
 // object's generation, SHA-256 and size.
 function baseOf({ bucket, entry }) {
-  return { bucket, generation: entry.generation, objectGeneration: entry.database.objectGeneration, sha256: entry.database.sha256, size: entry.database.size };
+  return {
+    bucket,
+    generation: entry.generation,
+    objectGeneration: entry.database.objectGeneration,
+    sha256: entry.database.sha256,
+    size: entry.database.size,
+  };
 }
 
 // What a prefetched base must still match in the index entry at use: every field the download checked.
 function baseKey({ entry }) {
-  return JSON.stringify([entry.generation, entry.database.objectGeneration, entry.database.size, entry.database.sha256, entry.raw?.size, entry.raw?.sha256]);
+  return JSON.stringify([
+    entry.generation,
+    entry.database.objectGeneration,
+    entry.database.size,
+    entry.database.sha256,
+    entry.raw?.size,
+    entry.raw?.sha256,
+  ]);
 }
 
 export function normalizeRepo(value) {
   if (typeof value !== "string") return null;
-  let s = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\.git$/, "").replace(/\/+$/, "");
+  let s = value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\.git$/, "")
+    .replace(/\/+$/, "");
   if (s.split("/").length === 2) s = `github.com/${s}`;
   return s;
 }
@@ -64,7 +97,10 @@ export function normalizeRepo(value) {
 function send(res, status, body) {
   if (res.headersSent) return;
   const text = JSON.stringify(body);
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(text) });
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(text),
+  });
   res.end(text);
 }
 
@@ -95,9 +131,16 @@ function bearer(req) {
 export function createService(settings, deps = {}) {
   const log = createLogger(deps.log);
   const now = deps.now ?? Date.now;
-  const store = createStore({ dataRoot: settings.dataRoot, now, freeRatio: deps.freeRatio, minFreeRatio: settings.minFreeRatio });
+  const store = createStore({
+    dataRoot: settings.dataRoot,
+    now,
+    freeRatio: deps.freeRatio,
+    minFreeRatio: settings.minFreeRatio,
+  });
   // The leftovers of an earlier process are removed in the background, so the server listens at once.
-  store.cleanWork().then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
+  void store
+    .cleanWork()
+    .then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
   const trees = createTrees({ store, gitBase: settings.gitBase, gitBinary: settings.gitBinary });
   const access = createAccess({
     gitBase: settings.gitBase,
@@ -120,9 +163,20 @@ export function createService(settings, deps = {}) {
   const buckets =
     deps.buckets ??
     (settings.buckets.length
-      ? createBucketReader({ buckets: settings.buckets, endpoint: settings.gcsEndpoint, tokenSource: metadataTokenSource(settings.metadataHost), engine, onIndex })
+      ? createBucketReader({
+          buckets: settings.buckets,
+          endpoint: settings.gcsEndpoint,
+          tokenSource: metadataTokenSource(settings.metadataHost),
+          engine,
+          onIndex,
+        })
       : null);
-  const repos = new Map(settings.repos.map((r) => [r.repo.toLowerCase(), { ...r, name: r.name ?? r.repo.split("/")[2] }]));
+  const repos = new Map(
+    settings.repos.map((r) => [
+      r.repo.toLowerCase(),
+      { ...r, name: r.name ?? r.repo.split("/")[2] },
+    ])
+  );
   const preps = new Map(); // "<id>/<commit>" -> preparation of a commit that is not ready yet
   const builds = new Map(); // Job name -> build waiting for its upload
   const queue = []; // preparations waiting for a build slot
@@ -143,25 +197,43 @@ export function createService(settings, deps = {}) {
       if (kind !== "default") previous.explicit = true;
       return previous.fetched;
     }
-    if (previous && previous.failures >= BUILD_ATTEMPTS && now() - previous.failedAt < FAILED_HOLD_MS)
-      return Promise.resolve({ ok: false, status: 500, reason: "the index build of this commit failed" });
-    const prep = { key, info, commit, since: now(), state: "fetching", failures: previous?.failures ?? 0, explicit: kind !== "default" };
+    if (
+      previous &&
+      previous.failures >= BUILD_ATTEMPTS &&
+      now() - previous.failedAt < FAILED_HOLD_MS
+    )
+      return Promise.resolve({
+        ok: false,
+        status: 500,
+        reason: "the index build of this commit failed",
+      });
+    const prep = {
+      key,
+      info,
+      commit,
+      since: now(),
+      state: "fetching",
+      failures: previous?.failures ?? 0,
+      explicit: kind !== "default",
+    };
     preps.set(key, prep);
-    prep.fetched = trees.ensureCommit({ repo: info.repo, repositoryId: info.repositoryId, commit, token }).then(
-      (result) => {
-        if (!result.ok) {
+    prep.fetched = trees
+      .ensureCommit({ repo: info.repo, repositoryId: info.repositoryId, commit, token })
+      .then(
+        (result) => {
+          if (!result.ok) {
+            if (preps.get(key) === prep) preps.delete(key);
+            return result;
+          }
+          prep.state = "checkout";
+          void runPreparation(prep);
+          return { ok: true };
+        },
+        () => {
           if (preps.get(key) === prep) preps.delete(key);
-          return result;
+          return { ok: false, status: 502, reason: "GitHub did not send the commit" };
         }
-        prep.state = "checkout";
-        runPreparation(prep);
-        return { ok: true };
-      },
-      () => {
-        if (preps.get(key) === prep) preps.delete(key);
-        return { ok: false, status: 502, reason: "GitHub did not send the commit" };
-      },
-    );
+      );
     return prep.fetched;
   }
 
@@ -169,7 +241,12 @@ export function createService(settings, deps = {}) {
     const { info, commit } = prep;
     try {
       prep.staging = store.newStaging(info.repositoryId, commit);
-      await trees.makeCheckout({ repositoryId: info.repositoryId, commit, staging: prep.staging, name: info.name });
+      await trees.makeCheckout({
+        repositoryId: info.repositoryId,
+        commit,
+        staging: prep.staging,
+        name: info.name,
+      });
       if (await fromBucket(prep)) return;
       enqueue(prep);
     } catch {
@@ -179,7 +256,8 @@ export function createService(settings, deps = {}) {
 
   // The queue holds at most one catch-up build per repository: the default branch's current head.
   function enqueue(prep) {
-    if (!prep.explicit && currentDefault(prep.info.repositoryId) !== prep.commit) return drop(prep, "superseded");
+    if (!prep.explicit && currentDefault(prep.info.repositoryId) !== prep.commit)
+      return drop(prep, "superseded");
     prep.state = "queued";
     queue.push(prep);
     pump();
@@ -187,7 +265,9 @@ export function createService(settings, deps = {}) {
 
   // A queued catch-up build of a head that is no longer the default branch's leaves the queue. A running build stays.
   function dropSuperseded(id) {
-    for (const prep of [...queue]) if (!prep.explicit && prep.info.repositoryId === id && currentDefault(id) !== prep.commit) drop(prep, "superseded");
+    for (const prep of [...queue])
+      if (!prep.explicit && prep.info.repositoryId === id && currentDefault(id) !== prep.commit)
+        drop(prep, "superseded");
   }
 
   // The default branch's head at the last ref read that saw it.
@@ -199,11 +279,18 @@ export function createService(settings, deps = {}) {
     if (preps.get(prep.key) === prep) preps.delete(prep.key);
     prep.state = "dropped";
     if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
-    log({ event: "build", repositoryId: prep.info.repositoryId, commit: prep.commit, state: "dropped", reason });
+    log({
+      event: "build",
+      repositoryId: prep.info.repositoryId,
+      commit: prep.commit,
+      state: "dropped",
+      reason,
+    });
   }
 
   function logRefusal(event, id, commit, error) {
-    if (error instanceof BaseRefused) log({ event, repositoryId: id, commit, state: "refused", field: error.field });
+    if (error instanceof BaseRefused)
+      log({ event, repositoryId: id, commit, state: "refused", field: error.field });
     else log({ event, repositoryId: id, commit, state: "unreadable" });
   }
 
@@ -227,8 +314,22 @@ export function createService(settings, deps = {}) {
       log({ event: "bucket", repositoryId: id, commit, state: "unreadable" });
     }
     const refusedByMarks = ({ entry }) => {
-      if (marks.isWithdrawn(key, entry.generation)) log({ event: "bucket", repositoryId: id, commit, state: "withdrawn", generation: entry.generation });
-      else if (marks.commits(key).has(commit)) log({ event: "bucket", repositoryId: id, commit, state: "build-only", generation: entry.generation });
+      if (marks.isWithdrawn(key, entry.generation))
+        log({
+          event: "bucket",
+          repositoryId: id,
+          commit,
+          state: "withdrawn",
+          generation: entry.generation,
+        });
+      else if (marks.commits(key).has(commit))
+        log({
+          event: "bucket",
+          repositoryId: id,
+          commit,
+          state: "build-only",
+          generation: entry.generation,
+        });
       else return false;
       return true;
     };
@@ -237,7 +338,10 @@ export function createService(settings, deps = {}) {
         if (refusedByMarks(found)) continue;
         try {
           let database;
-          if (cached?.key === baseKey(found) && fs.existsSync(path.join(cachedDir, "codegraph.db"))) {
+          if (
+            cached?.key === baseKey(found) &&
+            fs.existsSync(path.join(cachedDir, "codegraph.db"))
+          ) {
             fs.renameSync(path.join(cachedDir, "codegraph.db"), dbFile);
             database = sha256File(dbFile);
             if (database.size !== found.entry.raw?.size) throw new BaseRefused("raw.size");
@@ -250,7 +354,19 @@ export function createService(settings, deps = {}) {
             fs.rmSync(dbFile, { force: true });
             continue;
           }
-          finished(prep, store.install({ repositoryId: id, commit, name: info.name, staging: prep.staging, dbFile, source: "bucket", database, info: { base: baseOf(found) } }));
+          finished(
+            prep,
+            store.install({
+              repositoryId: id,
+              commit,
+              name: info.name,
+              staging: prep.staging,
+              dbFile,
+              source: "bucket",
+              database,
+              info: { base: baseOf(found) },
+            })
+          );
           return true;
         } catch (error) {
           fs.rmSync(dbFile, { force: true });
@@ -319,7 +435,14 @@ export function createService(settings, deps = {}) {
     const at = queue.indexOf(prep);
     if (at >= 0) queue.splice(at, 1);
     if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
-    log({ event: "build", repositoryId: prep.info.repositoryId, commit: prep.commit, state: "failed", reason, count: prep.failures });
+    log({
+      event: "build",
+      repositoryId: prep.info.repositoryId,
+      commit: prep.commit,
+      state: "failed",
+      reason,
+      count: prep.failures,
+    });
     pump();
   }
 
@@ -327,8 +450,18 @@ export function createService(settings, deps = {}) {
     prep.state = "ready";
     if (preps.get(prep.key) === prep) preps.delete(prep.key);
     if (prep.job) builds.delete(prep.job);
-    const base = ready.base ? { objectGeneration: ready.base.objectGeneration, sha256: ready.base.sha256 } : {};
-    log({ event: "ready", repositoryId: prep.info.repositoryId, commit: prep.commit, source: ready.source, bytes: ready.database.size, ms: now() - prep.since, ...base });
+    const base = ready.base
+      ? { objectGeneration: ready.base.objectGeneration, sha256: ready.base.sha256 }
+      : {};
+    log({
+      event: "ready",
+      repositoryId: prep.info.repositoryId,
+      commit: prep.commit,
+      source: ready.source,
+      bytes: ready.database.size,
+      ms: now() - prep.since,
+      ...base,
+    });
     pump();
     evictNow();
   }
@@ -344,14 +477,20 @@ export function createService(settings, deps = {}) {
       }
       const state = job ? jobState(job) : "gone";
       if (state !== "running" && builds.get(build.name) === build && build.state === "job")
-        fail(build.prep, state === "failed" ? "job-failed" : state === "gone" ? "job-gone" : "no-upload");
+        fail(
+          build.prep,
+          state === "failed" ? "job-failed" : state === "gone" ? "job-gone" : "no-upload"
+        );
     }
   }
 
   function evictNow() {
     try {
-      const evicted = store.evict({ inUse: new Set([...inUse].filter(([, n]) => n > 0).map(([k]) => k)) });
-      for (const e of evicted) log({ event: "evicted", repositoryId: e.repositoryId, commit: e.commit });
+      const evicted = store.evict({
+        inUse: new Set([...inUse].filter(([, n]) => n > 0).map(([k]) => k)),
+      });
+      for (const e of evicted)
+        log({ event: "evicted", repositoryId: e.repositoryId, commit: e.commit });
     } catch {
       log({ event: "evict", state: "failed" });
     }
@@ -364,12 +503,19 @@ export function createService(settings, deps = {}) {
     for (const info of repos.values()) {
       const id = info.repositoryId;
       const key = chainOf(info);
-      const skip = (entry) => marks.isWithdrawn(key, entry.generation) || marks.commits(key).has(entry.commit);
-      const found = await buckets.newestEntry({ repo: info.repo, repositoryId: id, skip }).catch(() => null);
+      const skip = (entry) =>
+        marks.isWithdrawn(key, entry.generation) || marks.commits(key).has(entry.commit);
+      const found = await buckets
+        .newestEntry({ repo: info.repo, repositoryId: id, skip })
+        .catch(() => null);
       if (!found) continue;
       const { commit } = found.entry;
       const dir = path.join(store.dirs.bases, String(id), commit);
-      if (store.readReady(id, commit) || readJson(path.join(dir, "base.json"))?.key === baseKey(found)) continue;
+      if (
+        store.readReady(id, commit) ||
+        readJson(path.join(dir, "base.json"))?.key === baseKey(found)
+      )
+        continue;
       const tmp = fs.mkdtempSync(path.join(store.dirs.tmp, "base-"));
       try {
         await buckets.download({ ...found, repo: info.repo, dest: path.join(tmp, "codegraph.db") });
@@ -377,16 +523,27 @@ export function createService(settings, deps = {}) {
           fs.rmSync(tmp, { recursive: true, force: true });
           continue;
         }
-        fs.writeFileSync(path.join(tmp, "base.json"), JSON.stringify({ key: baseKey(found), ...baseOf(found) }));
+        fs.writeFileSync(
+          path.join(tmp, "base.json"),
+          JSON.stringify({ key: baseKey(found), ...baseOf(found) })
+        );
         fs.mkdirSync(path.dirname(dir), { recursive: true });
         fs.rmSync(dir, { recursive: true, force: true });
         fs.renameSync(tmp, dir);
-        log({ event: "prefetch", repositoryId: id, commit, state: "downloaded", objectGeneration: found.entry.database.objectGeneration, sha256: found.entry.database.sha256 });
+        log({
+          event: "prefetch",
+          repositoryId: id,
+          commit,
+          state: "downloaded",
+          objectGeneration: found.entry.database.objectGeneration,
+          sha256: found.entry.database.sha256,
+        });
         const kept = fs
           .readdirSync(path.dirname(dir))
           .map((c) => ({ c, t: fs.statSync(path.join(path.dirname(dir), c)).mtimeMs }))
           .sort((a, b) => b.t - a.t);
-        for (const old of kept.slice(2)) fs.rmSync(path.join(path.dirname(dir), old.c), { recursive: true, force: true });
+        for (const old of kept.slice(2))
+          fs.rmSync(path.join(path.dirname(dir), old.c), { recursive: true, force: true });
       } catch (error) {
         fs.rmSync(tmp, { recursive: true, force: true });
         logRefusal("prefetch", id, commit, error);
@@ -404,7 +561,8 @@ export function createService(settings, deps = {}) {
     const info = repos.get(repo.toLowerCase());
     if (!info || info.repositoryId !== repositoryId) return;
     const news = marks.record(chainOf(info), bucket, index);
-    for (const { generation, field } of news) log({ event: "withdrawn", state: "seen", repositoryId, generation, field, bucket });
+    for (const { generation, field } of news)
+      log({ event: "withdrawn", state: "seen", repositoryId, generation, field, bucket });
     if (news.length) applyMarks(info);
   }
 
@@ -414,7 +572,8 @@ export function createService(settings, deps = {}) {
     const id = info.repositoryId;
     const gone = marks.withdrawn(key);
     if (!gone.size) return;
-    for (const { commit, ready } of store.listReady(id)) if (gone.has(ready.base?.generation)) withdrawTree(info, commit, ready.base.generation);
+    for (const { commit, ready } of store.listReady(id))
+      if (gone.has(ready.base?.generation)) withdrawTree(info, commit, ready.base.generation);
     const dir = path.join(store.dirs.bases, String(id));
     let copies = [];
     try {
@@ -432,16 +591,36 @@ export function createService(settings, deps = {}) {
     marks.noteCommit(chainOf(info), generation, commit);
     try {
       store.withdraw(info.repositoryId, commit);
-      log({ event: "withdrawn", state: "tree-removed", repositoryId: info.repositoryId, commit, generation });
+      log({
+        event: "withdrawn",
+        state: "tree-removed",
+        repositoryId: info.repositoryId,
+        commit,
+        generation,
+      });
     } catch {
-      log({ event: "withdrawn", state: "remove-failed", repositoryId: info.repositoryId, commit, generation });
+      log({
+        event: "withdrawn",
+        state: "remove-failed",
+        repositoryId: info.repositoryId,
+        commit,
+        generation,
+      });
     }
   }
 
   // One read of both buckets' indexes of the repository's chain.
   async function readMarks(info) {
-    for (const { bucket, ok } of await buckets.readMarks({ repo: info.repo, repositoryId: info.repositoryId }))
-      log({ event: "marks", state: ok ? "read" : "unreadable", repositoryId: info.repositoryId, bucket });
+    for (const { bucket, ok } of await buckets.readMarks({
+      repo: info.repo,
+      repositoryId: info.repositoryId,
+    }))
+      log({
+        event: "marks",
+        state: ok ? "read" : "unreadable",
+        repositoryId: info.repositoryId,
+        bucket,
+      });
     applyMarks(info);
   }
 
@@ -467,7 +646,9 @@ export function createService(settings, deps = {}) {
       .fullBuilds(id)
       .map((b) => b.ms)
       .filter(Number.isFinite);
-    return recorded.length ? { ms: Math.max(...recorded), source: "recorded" } : { ms: settings.initialBuildSeconds * 1000, source: "initial" };
+    return recorded.length
+      ? { ms: Math.max(...recorded), source: "recorded" }
+      : { ms: settings.initialBuildSeconds * 1000, source: "initial" };
   }
 
   const boundMs = (id) => 2 * fullBuildTime(id).ms;
@@ -485,7 +666,9 @@ export function createService(settings, deps = {}) {
       .map((r) => r.ready.buildMs)
       .filter(Number.isFinite)
       .sort((a, b) => a - b);
-    const typical = durations.length ? durations[Math.floor(durations.length / 2)] / 1000 : settings.initialBuildSeconds;
+    const typical = durations.length
+      ? durations[Math.floor(durations.length / 2)] / 1000
+      : settings.initialBuildSeconds;
     return Math.max(10, Math.round(typical - elapsed));
   }
 
@@ -503,21 +686,39 @@ export function createService(settings, deps = {}) {
     try {
       body = JSON.parse((await readBody(req, MAX_BODY)).toString("utf8"));
     } catch {
-      return refuse(400, "bad-body", { state: "error", reason: "the body must be JSON of at most 64 KiB" });
+      return refuse(400, "bad-body", {
+        state: "error",
+        reason: "the body must be JSON of at most 64 KiB",
+      });
     }
     const token = bearer(req);
     const info = repos.get(normalizeRepo(body?.repo));
     const id = info?.repositoryId;
-    if (!token) return refuse(401, "no-credential", { state: "refused", reason: "no credential" }, { repositoryId: id });
-    if (!info) return refuse(404, "not-served", { state: "error", reason: "the repository is not served here" });
+    if (!token)
+      return refuse(
+        401,
+        "no-credential",
+        { state: "refused", reason: "no credential" },
+        { repositoryId: id }
+      );
+    if (!info)
+      return refuse(404, "not-served", {
+        state: "error",
+        reason: "the repository is not served here",
+      });
     const argv = validateArgv(body.argv);
-    if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason }, { repositoryId: id });
+    if (!argv.ok)
+      return refuse(400, "bad-argv", { state: "error", reason: argv.reason }, { repositoryId: id });
     const ref = body.ref ?? "";
     const checked = await access.check({ repo: info.repo, token, ref });
     const authMs = now() - started;
     if (!checked.ok) {
       const reply = { state: checked.status === 403 ? "refused" : "error", reason: checked.reason };
-      return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply, { repositoryId: id, action: argv.action, authMs });
+      return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply, {
+        repositoryId: id,
+        action: argv.action,
+        authMs,
+      });
     }
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
@@ -527,7 +728,15 @@ export function createService(settings, deps = {}) {
     // is resolved again, so each pass removes one tree.
     for (let pass = 0; ; pass++) {
       if (pass >= 8) {
-        log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: 503, refKind: checked.refKind, reason });
+        log({
+          event: "query",
+          repositoryId: id,
+          requestedCommit: requested,
+          action: argv.action,
+          status: 503,
+          refKind: checked.refKind,
+          reason,
+        });
         return send(res, 503, { state: "busy", retryAfterSeconds: 2 });
       }
       let commit = store.readReady(id, requested) ? requested : null;
@@ -538,7 +747,11 @@ export function createService(settings, deps = {}) {
         // ancestor was seen as its head no more than two full build times ago (spec v45 R35). Another branch's head, a
         // pull request head and a commit answer only at the head.
         else if (checked.refKind === "default" && (prepared.ok || prepared.status === 500)) {
-          commit = await trees.newestReadyAncestor(id, requested, store.listReady(id).map((r) => r.commit));
+          commit = await trees.newestReadyAncestor(
+            id,
+            requested,
+            store.listReady(id).map((r) => r.commit)
+          );
           // Eviction may remove it during or after the search: the check after the marks read below sees that.
           if (commit && checked.refKind === "default" && !withinBound(id, commit)) {
             commit = null;
@@ -546,12 +759,29 @@ export function createService(settings, deps = {}) {
           }
         }
         if (!commit && !prepared.ok) {
-          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind, reason: reason ?? PREPARE_REFUSALS[prepared.status], ms: now() - started });
+          log({
+            event: "query",
+            repositoryId: id,
+            requestedCommit: requested,
+            action: argv.action,
+            status: prepared.status,
+            refKind: checked.refKind,
+            reason: reason ?? PREPARE_REFUSALS[prepared.status],
+            ms: now() - started,
+          });
           return send(res, prepared.status, { state: "error", reason: prepared.reason });
         }
         if (!commit) {
           const prep = preps.get(`${id}/${requested}`);
-          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: 202, refKind: checked.refKind, reason });
+          log({
+            event: "query",
+            repositoryId: id,
+            requestedCommit: requested,
+            action: argv.action,
+            status: 202,
+            refKind: checked.refKind,
+            reason,
+          });
           return send(res, 202, {
             state: "preparing",
             repo: info.repo,
@@ -582,20 +812,36 @@ export function createService(settings, deps = {}) {
       store.markUsed(id, commit);
       let result;
       try {
-        result = await runCodegraph({ cli: settings.cli, argv: argv.argv, tree: store.checkoutPath(id, commit, info.name), tmpRoot: store.dirs.tmp });
+        result = await runCodegraph({
+          cli: settings.cli,
+          argv: argv.argv,
+          tree: store.checkoutPath(id, commit, info.name),
+          tmpRoot: store.dirs.tmp,
+        });
       } finally {
         running--;
         inUse.set(key, inUse.get(key) - 1);
         if (inUse.get(key) <= 0) inUse.delete(key);
       }
-      const line = { event: "query", repositoryId: id, commit, requestedCommit: requested, action: argv.action, refKind: checked.refKind, ms: result.ms };
+      const line = {
+        event: "query",
+        repositoryId: id,
+        commit,
+        requestedCommit: requested,
+        action: argv.action,
+        refKind: checked.refKind,
+        ms: result.ms,
+      };
       if (result.timedOut) {
         log({ ...line, status: 504 });
         return send(res, 504, { state: "error", reason: "the query ran longer than 60 s" });
       }
       if (result.overCap) {
         log({ ...line, status: 500, reason: "over-cap" });
-        return send(res, 500, { state: "error", reason: "the answer's stdout is over 8 MiB or its stderr over 1 MiB" });
+        return send(res, 500, {
+          state: "error",
+          reason: "the answer's stdout is over 8 MiB or its stderr over 1 MiB",
+        });
       }
       if (result.exitCode === null) {
         log({ ...line, status: 500, reason: "cli-failed" });
@@ -607,7 +853,13 @@ export function createService(settings, deps = {}) {
         reason = "base-withdrawn";
         continue;
       }
-      log({ ...line, status: 200, exitCode: result.exitCode, bytes: result.stdout.length, source: ready.source });
+      log({
+        ...line,
+        status: 200,
+        exitCode: result.exitCode,
+        bytes: result.stdout.length,
+        source: ready.source,
+      });
       return send(res, 200, {
         state: "answered",
         repo: info.repo,
@@ -645,7 +897,14 @@ export function createService(settings, deps = {}) {
       return null;
     }
     const refuse = (reason) => {
-      log({ event: "build", repositoryId: build.prep.info.repositoryId, commit: build.prep.commit, job: name, state: "refused", reason });
+      log({
+        event: "build",
+        repositoryId: build.prep.info.repositoryId,
+        commit: build.prep.commit,
+        job: name,
+        state: "refused",
+        reason,
+      });
       req.resume();
       send(res, 403, REFUSED_BUILD);
       return null;
@@ -653,14 +912,25 @@ export function createService(settings, deps = {}) {
     const token = bearer(req);
     const given = Buffer.from(token ? tokenHash(token) : "", "utf8");
     const want = Buffer.from(build.tokenHash, "utf8");
-    if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return refuse("wrong-token");
+    if (given.length !== want.length || !crypto.timingSafeEqual(given, want))
+      return refuse("wrong-token");
     let ips;
     try {
       ips = await kube.jobPodIPs(name);
     } catch {
-      log({ event: "build", repositoryId: build.prep.info.repositoryId, commit: build.prep.commit, job: name, state: "pods-unread" });
+      log({
+        event: "build",
+        repositoryId: build.prep.info.repositoryId,
+        commit: build.prep.commit,
+        job: name,
+        state: "pods-unread",
+      });
       req.resume();
-      send(res, 503, { state: "busy", reason: "the build's pod cannot be checked now", retryAfterSeconds: 5 });
+      send(res, 503, {
+        state: "busy",
+        reason: "the build's pod cannot be checked now",
+        retryAfterSeconds: 5,
+      });
       return null;
     }
     if (!ips.map((ip) => ip.toLowerCase()).includes(remoteIp(req))) return refuse("wrong-source");
@@ -679,7 +949,8 @@ export function createService(settings, deps = {}) {
   }
 
   async function handleUpload(req, res, build) {
-    if (build.state !== "job") return send(res, 409, { state: "error", reason: "this build does not wait for a database" });
+    if (build.state !== "job")
+      return send(res, 409, { state: "error", reason: "this build does not wait for a database" });
     const rawSha = String(req.headers["x-raw-sha256"] || "");
     const rawSize = Number(req.headers["x-raw-size"]);
     if (!/^[0-9a-f]{64}$/.test(rawSha) || !Number.isSafeInteger(rawSize) || rawSize < 0)
@@ -698,7 +969,12 @@ export function createService(settings, deps = {}) {
       },
     });
     try {
-      await pipeline(req, zlib.createZstdDecompress(), count, fs.createWriteStream(part, { mode: 0o600 }));
+      await pipeline(
+        req,
+        zlib.createZstdDecompress(),
+        count,
+        fs.createWriteStream(part, { mode: 0o600 })
+      );
     } catch {
       fs.rmSync(part, { force: true });
       build.state = "job";
@@ -708,8 +984,18 @@ export function createService(settings, deps = {}) {
     if (sha256 !== rawSha || size !== rawSize) {
       fs.rmSync(part, { force: true });
       build.state = "job";
-      log({ event: "build", repositoryId: id, commit: prep.commit, job: build.name, state: "upload-refused", reason: "digest-mismatch" });
-      return send(res, 422, { state: "refused", reason: "the raw SHA-256 or size differs from the upload's headers" });
+      log({
+        event: "build",
+        repositoryId: id,
+        commit: prep.commit,
+        job: build.name,
+        state: "upload-refused",
+        reason: "digest-mismatch",
+      });
+      return send(res, 422, {
+        state: "refused",
+        reason: "the raw SHA-256 or size differs from the upload's headers",
+      });
     }
     build.state = "installing";
     const buildMs = now() - build.startedAt; // the full build: from the Job's creation to its verified upload
@@ -730,7 +1016,14 @@ export function createService(settings, deps = {}) {
       return send(res, 500, { state: "error", reason: "the database could not be installed" });
     }
     store.noteBuild(id, { commit: prep.commit, ms: buildMs });
-    log({ event: "build", repositoryId: id, commit: prep.commit, job: build.name, state: "built", ms: buildMs });
+    log({
+      event: "build",
+      repositoryId: id,
+      commit: prep.commit,
+      job: build.name,
+      state: "built",
+      ms: buildMs,
+    });
     finished(prep, ready);
     send(res, 200, { state: "installed", commit: prep.commit });
   }
@@ -742,7 +1035,9 @@ export function createService(settings, deps = {}) {
   function defaultBranchStatus(id) {
     const longest = fullBuildTime(id);
     return {
-      heads: store.defaultHeads(id).map((h) => ({ commit: h.commit, firstSeenAt: iso(h.firstSeenAt), seenAt: iso(h.seenAt) })),
+      heads: store
+        .defaultHeads(id)
+        .map((h) => ({ commit: h.commit, firstSeenAt: iso(h.firstSeenAt), seenAt: iso(h.seenAt) })),
       fullBuilds: store.fullBuilds(id).map((b) => ({ commit: b.commit, ms: b.ms, at: iso(b.at) })),
       longestFullBuildMs: longest.ms,
       longestFullBuildSource: longest.source,
@@ -757,7 +1052,9 @@ export function createService(settings, deps = {}) {
     return {
       withdrawn: [...marks.withdrawn(key)].sort(),
       buildOnly: [...marks.commits(key)].sort(),
-      readAt: Object.fromEntries(Object.entries(marks.readAt(key)).map(([bucket, ms]) => [bucket, iso(ms)])),
+      readAt: Object.fromEntries(
+        Object.entries(marks.readAt(key)).map(([bucket, ms]) => [bucket, iso(ms)])
+      ),
     };
   }
 
@@ -773,7 +1070,10 @@ export function createService(settings, deps = {}) {
           repositoryId: info.repositoryId,
           ready: ready.length,
           commits: ready.map((r) => r.commit),
-          defaultBranchCommit: store.protectedCommit(info.repositoryId, ready.map((r) => r.commit)),
+          defaultBranchCommit: store.protectedCommit(
+            info.repositoryId,
+            ready.map((r) => r.commit)
+          ),
           trees: ready.map(({ commit, ready: r }) => ({
             commit,
             source: r.source,
@@ -787,17 +1087,31 @@ export function createService(settings, deps = {}) {
       }),
       preparing: [...preps.values()]
         .filter((p) => p.state !== "failed")
-        .map((p) => ({ repositoryId: p.info.repositoryId, commit: p.commit, state: p.state, since: new Date(p.since).toISOString() })),
+        .map((p) => ({
+          repositoryId: p.info.repositoryId,
+          commit: p.commit,
+          state: p.state,
+          since: new Date(p.since).toISOString(),
+        })),
       builds: {
         running: activeBuilds(),
         max: settings.maxBuilds,
         queued: queue.length,
         // Each queue in start order: explicit requests, then catch-up builds of the default branch's head.
         queues: Object.fromEntries(
-          [["explicit", true], ["default", false]].map(([kind, explicit]) => [
+          [
+            ["explicit", true],
+            ["default", false],
+          ].map(([kind, explicit]) => [
             kind,
-            queue.filter((p) => p.explicit === explicit).map((p) => ({ repositoryId: p.info.repositoryId, commit: p.commit, since: new Date(p.since).toISOString() })),
-          ]),
+            queue
+              .filter((p) => p.explicit === explicit)
+              .map((p) => ({
+                repositoryId: p.info.repositoryId,
+                commit: p.commit,
+                since: new Date(p.since).toISOString(),
+              })),
+          ])
         ),
       },
       queries: { running, max: settings.maxQueries },
@@ -807,17 +1121,25 @@ export function createService(settings, deps = {}) {
   async function handle(req, res) {
     const url = new URL(req.url, "http://localhost");
     try {
-      if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, { state: "ok" });
+      if (req.method === "GET" && url.pathname === "/healthz")
+        return send(res, 200, { state: "ok" });
       if (req.method === "GET" && url.pathname === "/v1/status") return send(res, 200, status());
       if (req.method === "POST" && url.pathname === "/v1/query") return await handleQuery(req, res);
-      const m = url.pathname.match(/^\/internal\/v1\/builds\/([a-z0-9-]{1,63})(\/checkout\.tar|\/database)?$/);
+      const m = url.pathname.match(
+        /^\/internal\/v1\/builds\/([a-z0-9-]{1,63})(\/checkout\.tar|\/database)?$/
+      );
       if (m) {
         const build = await buildFor(req, res, m[1]);
         if (!build) return;
         if (req.method === "GET" && !m[2])
-          return send(res, 200, { repositoryId: build.prep.info.repositoryId, commit: build.prep.commit, name: build.prep.info.name });
+          return send(res, 200, {
+            repositoryId: build.prep.info.repositoryId,
+            commit: build.prep.commit,
+            name: build.prep.info.name,
+          });
         if (req.method === "GET" && m[2] === "/checkout.tar") return handleCheckout(res, build);
-        if (req.method === "PUT" && m[2] === "/database") return await handleUpload(req, res, build);
+        if (req.method === "PUT" && m[2] === "/database")
+          return await handleUpload(req, res, build);
       }
       send(res, 404, { state: "error", reason: "not found" });
     } catch {
@@ -845,12 +1167,13 @@ export function createService(settings, deps = {}) {
     try {
       // Jobs of an earlier process of this instance: their build tokens are gone with it, so those still running are
       // deleted. Another instance's Jobs in the namespace are not this one's.
-      for (const job of await kube.listJobs(jobSelector(settings.instance))) if (jobState(job) === "running") await kube.deleteJob(job.metadata.name);
+      for (const job of await kube.listJobs(jobSelector(settings.instance)))
+        if (jobState(job) === "running") await kube.deleteJob(job.metadata.name);
     } catch {
       log({ event: "startup", state: "jobs-unlisted" });
     }
     server = http.createServer((req, res) => {
-      handle(req, res);
+      void handle(req, res);
     });
     await new Promise((resolve, reject) => {
       server.once("error", reject);
@@ -863,8 +1186,8 @@ export function createService(settings, deps = {}) {
     if (buckets) {
       // Marks held from before a restart apply at once; both indexes are read now and every marksMs (c-r20).
       for (const info of repos.values()) applyMarks(info);
-      every(settings.marksMs, readAllMarks)?.();
-      every(settings.prefetchMs, prefetch)?.();
+      void every(settings.marksMs, readAllMarks)?.();
+      void every(settings.prefetchMs, prefetch)?.();
     }
     log({ event: "listening", port });
     return port;

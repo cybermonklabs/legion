@@ -5,7 +5,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-for (const name of fs.readdirSync(__dirname).filter((n) => n.endsWith(".test.mjs")).sort()) {
+for (const name of fs
+  .readdirSync(__dirname)
+  .filter((n) => n.endsWith(".test.mjs"))
+  .sort()) {
   import(pathToFileURL(path.join(__dirname, name)).href).catch((error) => {
     process.exitCode = 1;
     console.error(`cannot load ${name}:`, error);

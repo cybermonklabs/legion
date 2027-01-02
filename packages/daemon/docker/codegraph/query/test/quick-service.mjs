@@ -10,7 +10,18 @@ import { readEngine } from "../src/buckets.mjs";
 import { loadSettings } from "../src/config.mjs";
 import { jobName } from "../src/kube.mjs";
 import { createService } from "../src/server.mjs";
-import { STOCK_ROOT, call, fakeGcs, fakeGitHub, fakeKube, fakeMetadata, git, publishBase, tmpdir, upstream } from "./helpers.mjs";
+import {
+  call,
+  fakeGcs,
+  fakeGitHub,
+  fakeKube,
+  fakeMetadata,
+  git,
+  publishBase,
+  STOCK_ROOT,
+  tmpdir,
+  upstream,
+} from "./helpers.mjs";
 
 export const LEGION = "github.com/cybermonklabs/legion";
 export const ID = 1146927990;
@@ -46,12 +57,16 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
   fs.writeFileSync(tokenFile, "kube-token");
   // The fake CLI: while gate.armed exists it writes gate.waiting and waits for gate.go, so a test can act during a run.
   const gateDir = tmpdir("cgq-gate.");
-  const gate = { armed: path.join(gateDir, "armed"), waiting: path.join(gateDir, "waiting"), go: path.join(gateDir, "go") };
+  const gate = {
+    armed: path.join(gateDir, "armed"),
+    waiting: path.join(gateDir, "waiting"),
+    go: path.join(gateDir, "go"),
+  };
   const cli = path.join(gateDir, "codegraph");
   fs.writeFileSync(
     cli,
     `#!/bin/sh\nif [ -e '${gate.armed}' ]; then : > '${gate.waiting}'; while [ ! -e '${gate.go}' ]; do sleep 0.05; done; fi\ncat .codegraph/codegraph.db\n`,
-    { mode: 0o755 },
+    { mode: 0o755 }
   );
   const gcs = withGcs ? await fakeGcs({ token: "gcs-token" }) : null;
   const metadata = withGcs ? await fakeMetadata("gcs-token") : null;
@@ -79,7 +94,11 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     jobPollMs: 100,
     ...extra,
   };
-  const service = createService(settings, { log: (line) => logs.push(line), freeRatio: () => free.ratio, now: () => Date.now() + clock.offset });
+  const service = createService(settings, {
+    log: (line) => logs.push(line),
+    freeRatio: () => free.ratio,
+    now: () => Date.now() + clock.offset,
+  });
   const base = `http://127.0.0.1:${await service.start()}`;
   const engine = readEngine(STOCK_ROOT);
 
@@ -97,7 +116,8 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     for (;;) {
       const r = await ask(ref);
       if (done(r)) return r;
-      if (Date.now() - started > timeoutMs) throw new Error(`no answer in time: ${JSON.stringify(r)}`);
+      if (Date.now() - started > timeoutMs)
+        throw new Error(`no answer in time: ${JSON.stringify(r)}`);
       await sleep(100);
     }
   }
@@ -115,7 +135,9 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
 
   // What the build pod does at its end: uploads content as commit's sealed database, zstd-compressed, with its token.
   async function upload(commit, content) {
-    const env = Object.fromEntries((await job(commit)).spec.template.spec.containers[0].env.map((e) => [e.name, e.value]));
+    const env = Object.fromEntries(
+      (await job(commit)).spec.template.spec.containers[0].env.map((e) => [e.name, e.value])
+    );
     const raw = Buffer.from(content);
     const body = zlib.zstdCompressSync(raw);
     const res = await call(`${env.CODEGRAPH_QUERY_BUILD_URL}/database`, {
@@ -137,7 +159,14 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     fs.mkdirSync(path.join(staging, "legion"));
     const dbFile = path.join(staging, "content.db");
     fs.writeFileSync(dbFile, content);
-    service.store.install({ repositoryId: ID, commit, name: "legion", staging, dbFile, source: "build" });
+    service.store.install({
+      repositoryId: ID,
+      commit,
+      name: "legion",
+      staging,
+      dbFile,
+      source: "build",
+    });
   }
 
   const setMain = (commit) => git(up.bare, "update-ref", "refs/heads/main", commit);
@@ -145,11 +174,28 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
   const repoStatus = () => service.status().repositories.find((r) => r.repositoryId === ID);
 
   // A base of commit in bucket, whose database file is content; returns its index entry.
-  const base_ = (bucket, commit, content, extra = {}) => publishBase(gcs, engine, { bucket, repo: LEGION, repositoryId: ID, commit, raw: Buffer.from(content), ...extra });
+  const base_ = (bucket, commit, content, extra = {}) =>
+    publishBase(gcs, engine, {
+      bucket,
+      repo: LEGION,
+      repositoryId: ID,
+      commit,
+      raw: Buffer.from(content),
+      ...extra,
+    });
   // Writes bucket's index of the chain: entries and the top-level withdrawn list.
   function writeIndex(bucket, entries, withdrawn = []) {
     const name = `v1/${LEGION}/repositories/${ID}/engines/${engine.hash}/index.json`;
-    gcs.put(bucket, name, JSON.stringify({ engine: { hash: engine.hash, release: engine.engine.cli, settings: {} }, entries, withdrawn, retired: [] }));
+    gcs.put(
+      bucket,
+      name,
+      JSON.stringify({
+        engine: { hash: engine.hash, release: engine.engine.cli, settings: {} },
+        entries,
+        withdrawn,
+        retired: [],
+      })
+    );
   }
 
   async function stop() {
@@ -160,5 +206,27 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     await metadata?.close();
   }
 
-  return { up, gh, kube, gcs, service, settings, clock, free, logs, lines, gate, ask, until, job, upload, install, setMain, repoStatus, publish: base_, writeIndex, stop };
+  return {
+    up,
+    gh,
+    kube,
+    gcs,
+    service,
+    settings,
+    clock,
+    free,
+    logs,
+    lines,
+    gate,
+    ask,
+    until,
+    job,
+    upload,
+    install,
+    setMain,
+    repoStatus,
+    publish: base_,
+    writeIndex,
+    stop,
+  };
 }
