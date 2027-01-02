@@ -1410,7 +1410,7 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 	}
 	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
 		if revision == "" {
-			revision = neededInputRevision(snapshot, check.Inputs, repository, lookup)
+			revision = neededInputRevision(check.Inputs, repository, lookup)
 		}
 		return revision, nil
 	}
@@ -1442,33 +1442,21 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 	return "", fmt.Errorf("task %q attests inputs %s at different revisions and none contains the others. Add a task that joins them and include it in attests, or set pull_request on the check", task, inputs)
 }
 
-func neededInputRevision(snapshot dispatch.WorkflowSnapshot, inputs []report.AttemptInput, repository string, lookup func(string) (report.InputRevision, bool)) string {
-	var reported []report.AttemptInput
+func neededInputRevision(inputs []report.AttemptInput, repository string, lookup func(string) (report.InputRevision, bool)) string {
+	var needed []report.AttemptInput
 	for _, input := range inputs {
-		source, found := lookup(input.Attempt)
-		if !found || input.Attests || source.Delivered || source.Head == "" {
-			continue
+		if !input.Attests {
+			needed = append(needed, report.AttemptInput{Attempt: input.Attempt, Attests: true})
 		}
-		if !reportedCommitOnOrigin(snapshot, input.Attempt, source.Head) {
-			return ""
-		}
-		reported = append(reported, report.AttemptInput{Attempt: input.Attempt, Attests: true})
 	}
-	if len(reported) == 0 {
+	if len(needed) != 1 {
 		return ""
 	}
-	revision, _ := report.CoveringInputRevision(reported, repository, lookup)
-	return revision
-}
-
-func reportedCommitOnOrigin(snapshot dispatch.WorkflowSnapshot, id, commit string) bool {
-	if source, found := taskAttemptOf(snapshot, id); found && source.Report != nil && source.Report.PullRequest != nil {
-		return true
+	if source, found := lookup(needed[0].Attempt); !found || source.Delivered || source.Head == "" {
+		return ""
 	}
-	return slices.ContainsFunc(snapshot.Attempts, func(check dispatch.WorkflowAttempt) bool {
-		return check.Report != nil && check.Report.Commit == commit &&
-			slices.ContainsFunc(check.Inputs, func(edge dispatch.WorkflowInput) bool { return edge.Attempt == id && edge.Attests })
-	})
+	revision, _ := report.CoveringInputRevision(needed, repository, lookup)
+	return revision
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
