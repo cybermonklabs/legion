@@ -579,7 +579,7 @@ func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
 					}
 				}
 			}
-			if len(brownKeys) != 2 || brownKeys[0] == brownKeys[1] || yattrToMarkName(brownKeys[0]) != markType || yattrToMarkName(brownKeys[1]) != markType {
+			if len(brownKeys) != 2 || brownKeys[0] == brownKeys[1] || MarkTypeOf(brownKeys[0]) != markType || MarkTypeOf(brownKeys[1]) != markType {
 				t.Fatalf("the shared run's Y attribute keys = %v, want two distinct keys that both read as %s", brownKeys, markType)
 			}
 

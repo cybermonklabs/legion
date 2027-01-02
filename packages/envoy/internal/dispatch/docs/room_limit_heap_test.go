@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -134,6 +135,20 @@ func smallObjects(int) any {
 		objects[index] = map[string]any{"a": nil}
 	}
 	return objects
+}
+
+func nestedObjectRows(edits int, name string, depth int) [][]byte {
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	rows := make([][]byte, edits)
+	for index := range rows {
+		rows[index] = docspeer.Transact(doc, func(txn *crdt.Transaction) {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(txn, fragment.Len(), paragraph)
+			paragraph.SetAttributeValue(txn, "nested", crafted.NestedObjects(name, depth, "x"))
+		})
+	}
+	return rows
 }
 
 func openQuietPage(t *testing.T, serverURL, id string) *gws.Conn {
@@ -327,6 +342,7 @@ func TestTheChargeOfManyElementsCoversTheirHeap(t *testing.T) {
 		}, ""},
 		{"20,000 short paragraphs", func(t *testing.T) [][]byte { return elementsRow(20_000, paragraphOfAWord) }, ""},
 		{"100,000 objects of one name each", func(t *testing.T) [][]byte { return attributeRow(100, smallObjects) }, ""},
+		{"2,000 values of objects 99 levels deep", func(t *testing.T) [][]byte { return nestedObjectRows(2_000, "a", 99) }, ""},
 	})
 }
 

@@ -13,7 +13,7 @@ import (
 
 const rowsBehindStatement = catchUpBounds + `,
 	guards as (
-		select retained.version, jsonb_agg(array[g.client, g.clock, g.length]) as markers
+		select retained.version, jsonb_agg(` + guardedMarkerSQL + `) as markers
 		from ` + retainedGuardsSQL + `
 		where g.artifact_id = (select $1::uuid)
 		group by retained.version
@@ -26,14 +26,18 @@ const rowsBehindStatement = catchUpBounds + `,
 		from guards join doc_updates stored on stored.artifact_id = (select $1::uuid) and stored.version = guards.version
 		where guards.version <= (select $2::bigint)
 	)
-	select bounds.low, bounds.high, wanted.version, wanted.update, guards.markers, bounds.generation
+	select bounds.low, bounds.high, wanted.version, wanted.update, guards.markers, bounds.generation,
+	       (select jsonb_agg(` + guardedMarkerSQL + `) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid))
 	from bounds
 	left join wanted on wanted.version <= bounds.high and ((select $2::bigint) = 0 or bounds.low <= (select $2::bigint))
 	left join guards on guards.version = wanted.version
 	order by wanted.version`
 
 func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (bounds storedBounds, rows []storedRow, err error) {
-	return queryCatchUp(ctx, q, rowsBehindStatement, room, from, func(row *storedRow) any { return &row.markers })
+	var markers []byte
+	bounds, rows, err = queryCatchUp(ctx, q, rowsBehindStatement, room, from, func(row *storedRow) any { return &row.markers }, &markers)
+	bounds.markers = markers
+	return bounds, rows, err
 }
 
 func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, err error) {
@@ -114,7 +118,7 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if err := addRows(doc, rows); err != nil {
+	if err := addRows(doc, bounds, rows); err != nil {
 		s.log().Warn("dispatch: add the newer stored updates to a copy of a document's room; the read loads the whole document",
 			"room", room, "from", from, "head", bounds.high, "error", LoggedError(err))
 		return nil, true, nil
@@ -137,8 +141,12 @@ func copyOfRoom(live *crdt.Doc) (doc *crdt.Doc) {
 	return doc
 }
 
-func addRows(doc *crdt.Doc, rows []storedRow) error {
-	kept, guarded, err := cutStoredRows(rows)
+func addRows(doc *crdt.Doc, bounds storedBounds, rows []storedRow) error {
+	cuts, err := markedCuts(bounds.markers)
+	if err != nil {
+		return err
+	}
+	kept, guarded, err := cutStoredRows(cuts, rows)
 	if err != nil {
 		return err
 	}

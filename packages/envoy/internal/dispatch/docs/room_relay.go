@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
-func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, last persistence.Version, updates []BrowserUpdate) {
+func (p *PgVersioned) publishRoomRelay(room string, generation int64, first, last persistence.Version, updates []BrowserUpdate, waiting bool) {
 	relay := roombus.Relay{Room: room, Generation: generation, Head: uint64(last)}
-	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool {
-		return len(update.guarded) > 0 || len(update.landed) > 0
+	if !waiting && !slices.ContainsFunc(updates, func(update BrowserUpdate) bool {
+		return len(update.guarded) > 0 || update.message != nil
 	}) {
 		relay.First = uint64(first)
 		relay.Updates = make([][]byte, len(updates))
@@ -82,7 +82,7 @@ func (s *Service) Relayed(ctx context.Context, relay roombus.Relay) {
 			rows = append(rows, storedRow{version: version, update: update})
 		}
 	}
-	if _, err := s.applyStoredRows(ctx, relay.Room, live, instance, rows, above); err != nil && ctx.Err() == nil {
+	if _, err := s.applyStoredRows(ctx, relay.Room, live, instance, storedBounds{high: int64(relay.Head)}, rows, above); err != nil && ctx.Err() == nil {
 		s.log().Warn("dispatch: apply a document room's relayed stored updates", "room", relay.Room, "error", err)
 	}
 }

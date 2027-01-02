@@ -519,19 +519,24 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 	usual := coldReadTimeout
 	testcleanup.Add(t, func() { coldReadTimeout = usual })
 	head := read.latest
+	if _, err := database.Pool.Exec(ctx, `
+		create schema read_hold;
+		create table read_hold.doc_guarded_ranges (like public.doc_guarded_ranges)`); err != nil {
+		t.Fatalf("make the table that holds up the read: %v", err)
+	}
 	for _, end := range []struct {
 		name, before string
-		reach        func(ctx context.Context, holder pgx.Tx)
+		reach        func(ctx context.Context, conn *pgx.Conn)
 	}{
-		{"between two statements", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
+		{"between two statements", readsStoredUpdates, func(ctx context.Context, _ *pgx.Conn) {
 			testwait.Receive(t, "the read's own limit to end it", ctx.Done())
 		}},
-		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
-				t.Fatalf("hold up the read: %v", err)
+		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, conn *pgx.Conn) {
+			if _, err := conn.Exec(ctx, `set local search_path = read_hold, public`); err != nil {
+				t.Fatalf("point the read at the held table: %v", err)
 			}
 		}},
-		{"after its last row", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
+		{"after its last row", readsStoredUpdates, func(ctx context.Context, _ *pgx.Conn) {
 			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
 				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
 					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
@@ -546,14 +551,17 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 			t.Fatalf("begin the transaction that holds up the read: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+		if _, err := holder.Exec(ctx, `lock table read_hold.doc_guarded_ranges in access exclusive mode`); err != nil {
+			t.Fatalf("hold up the read: %v", err)
+		}
 		coldReadTimeout = 2 * time.Second
 		reached := false
-		gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, end.before) }, func(ctx context.Context, _ *pgx.Conn) {
+		gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, end.before) }, func(ctx context.Context, conn *pgx.Conn) {
 			reached = true
 			if deadline, limited := ctx.Deadline(); !limited || time.Until(deadline) > coldReadTimeout {
 				t.Fatal("the append's read of the stored document has no limit of its own")
 			}
-			end.reach(ctx, holder)
+			end.reach(ctx, conn)
 		})
 		if err := appendTyped(); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("the append whose read reached its limit %s = %v, want ErrServiceUnavailable and not the deadline of the read", end.name, err)

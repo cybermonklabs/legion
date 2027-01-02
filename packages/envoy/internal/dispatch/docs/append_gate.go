@@ -42,7 +42,8 @@ const (
 const closeMargin = 2 * time.Second
 
 const appendGateStatement = `
-	select h.latest, h.oldest, h.generation, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
+	select h.latest, h.oldest, h.generation, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0),
+		exists (select 1 from doc_guarded_ranges where artifact_id = $1) as waiting
 	from (
 		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
 			` + historyGenerationSQL + ` as generation,
@@ -65,6 +66,7 @@ type appendGateRead struct {
 	pruneCeiling *int64
 	deleted      bool
 	deletes      int64
+	waiting      bool
 }
 
 func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
@@ -89,7 +91,7 @@ func (read appendGateRead) historyHead() historyHead {
 
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &read.generation, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
+	if err := row.Scan(&read.latest, &read.oldest, &read.generation, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes, &read.waiting); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {

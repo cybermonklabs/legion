@@ -30,6 +30,7 @@ import {
   restored,
   rowParks,
   sameBytes,
+  sameKey,
   visibleTo,
 } from "./pending-rows";
 
@@ -317,6 +318,10 @@ export async function openPendingEdits(
     },
     async restoreRows() {
       return (await readable()).filter((row) => restorable(row, deleteCount)).map(restored);
+    },
+    async parkedOf(keys) {
+      const parked = (await readable()).filter(rowParks);
+      return keys.filter((key) => parked.some((row) => sameKey(row, key))).length;
     },
     drop(keys) {
       forget();

@@ -48,7 +48,13 @@ func pageLacks(r *http.Request, capability string) bool {
 // contracts.WebCapabilitiesParam holds the document-delete capability. The capability alone decides:
 // a page can open its document socket with no build named.
 func DocumentSocketIsEarlierPage(query url.Values) bool {
-	return !holdsCapability(query[contracts.WebCapabilitiesParam], contracts.WebCapabilityDocumentDelete)
+	return !DocumentSocketHasCapability(query, contracts.WebCapabilityDocumentDelete)
+}
+
+// DocumentSocketHasCapability uses query parameters because a browser cannot set headers on
+// a document socket; both transports negotiate with the same token rules.
+func DocumentSocketHasCapability(query url.Values, capability string) bool {
+	return holdsCapability(query[contracts.WebCapabilitiesParam], capability)
 }
 
 // RequestHasCapability reports whether any value of Dispatch-Web-Capabilities names capability.

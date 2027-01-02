@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -86,6 +87,13 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		return
 	}
 	s.serviceSeams.runBeforeParkedAppend(room)
+	if entry.class != nil {
+		adapter := &servicePersistenceAdapter{store: s.persistence, service: s}
+		if stored, err := adapter.StoreUpdateStored(context.Background(), room, entry.class.update); err == nil && stored {
+			entry.instance.storedParked(entry.seq)
+		}
+		return
+	}
 	err := s.safeDeleteHooks.BeforeAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
@@ -106,17 +114,66 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
-		s.refuseCutSender(entry, cut)
+		s.refuseCutSender(room, entry.instance, entry.update.admission, entry.origin, entry.update.message, cut)
 	} else if version == 0 {
 		return
 	}
 	entry.instance.storedParked(entry.seq)
 }
 
-func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
-	for _, pair := range cut {
-		s.refuseSuffix(entry.instance, crdt.ClientID(pair[0]), pair[1])
+func (s *Service) refuseCutSenders(flush *RoomFlush) {
+	cut := slices.DeleteFunc(slices.Clone(flush.classes), func(class *queuedClass) bool { return len(class.refusedCut) == 0 })
+	if len(cut) == 0 || !s.admit(&s.refusals) {
+		return
 	}
-	entry.instance.refuseSender(entry.update.admission)
-	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	go func() {
+		defer s.refusals.Done()
+		for _, class := range cut {
+			s.refuseCutSender(flush.room, class.instance, class.admission, class.origin, class.message, class.refusedCut)
+		}
+	}()
+}
+
+func (s *Service) refuseCutSender(room string, instance *roomInstance, admission *schemaAdmission, origin any, record *messageRecord, cut [][2]uint64) {
+	rendering := s.renderingOf(s.srv.GetDoc(room))
+	var stored <-chan error
+	if rendering != nil {
+		_, tooLarge, err := readRefusedSuffixes(context.Background(), s.store.Pool, room)
+		if err != nil {
+			s.log().Error("dispatch: read why another process refused a page's document update", "room", room, "error", LoggedFault(err))
+		}
+		rendering.noteRefusedForSize(tooLarge)
+		items := make([]crdt.ID, len(cut))
+		for index, pair := range cut {
+			items[index] = crdt.ID{Client: crdt.ClientID(pair[0]), Clock: pair[1]}
+		}
+		message, rest := rendering.cutMessage(record, cut)
+		if messages := rendering.refusedBy(items, message); len(messages) > 0 {
+			stored = s.refuseMessages(room, rendering, messages,
+				refusalDecision{items: items, cause: &refusedSuffixError{pairs: cut, tooLarge: rendering.refusedForSize(cut)}, rest: rest})
+		}
+	}
+	for _, pair := range cut {
+		instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
+	}
+	instance.refuseSender(admission)
+	if stored != nil && <-stored != nil {
+		return
+	}
+	s.srv.ClosePeer(origin, contracts.DocumentTooLargeCloseCode, refusalReason(admission, rendering.refusedForSize(cut)))
+}
+
+func (r *roomRendering) cutMessage(record *messageRecord, cut [][2]uint64) (*waitingMessage, []guardedRange) {
+	from := make(map[crdt.ClientID]uint64, len(cut))
+	for _, pair := range cut {
+		from[crdt.ClientID(pair[0])] = pair[1]
+	}
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	for _, message := range r.messages.waiting {
+		if message.record == record && record.refusedWhole(from, message.ranges) && len(withoutRanges(message.ranges, refusedRanges(from))) > 0 {
+			return message, slices.Clone(message.ranges)
+		}
+	}
+	return nil, nil
 }

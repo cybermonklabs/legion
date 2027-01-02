@@ -174,6 +174,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.schemaAdmissions.admit(admission)
 	defer s.schemaAdmissions.remove(admission)
 	query := r.URL.Query()
+	admission.namesTooLarge = webcaps.DocumentSocketHasCapability(query, contracts.WebCapabilityDocumentTooLarge)
 	earlier := webcaps.DocumentSocketIsEarlierPage(query)
 	var earlierDeletes int64
 	if earlier {
@@ -511,7 +512,7 @@ func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Sche
 	if err != nil {
 		return admittedDocument{}, err
 	}
-	if loaded != nil && len(loaded.guarded) > 0 {
+	if loaded != nil && loaded.guarded.restores() {
 		rendered = admissionRendering{}
 	}
 	return admittedDocument{rendered: rendered, loaded: loaded, liveSince: pmdoc.LiveDocumentSince(tree)}, nil

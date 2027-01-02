@@ -135,6 +135,7 @@ type storedLog struct {
 	oldest     int64
 	marked     bool
 	clients    int64
+	owed       owedCost
 	reading    pmdoc.ReadingRecord
 }
 
@@ -145,7 +146,7 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64, forEdit bool) (storedLog, error) {
 	var stored storedLog
 	into := []any{&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
-		&stored.clients, &stored.generation}
+		&stored.clients, &stored.generation, &stored.owed.cells, &stored.owed.bytes}
 	reading, totals := "", ""
 	if forEdit {
 		reading = `,
@@ -163,13 +164,14 @@ func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bou
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= least(s.version, $2::bigint)),
 			(select count(*) from doc_retired_clients c where c.artifact_id = $1) +
 				(select count(*) from doc_refused_clients c where c.artifact_id = $1),
-			`+historyGenerationSQL+reading+`
+			`+historyGenerationSQL+`, owed.cells, owed.bytes`+reading+`
 		from (`+documentStampSQL+`
 		) s`+totals+`
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= least(s.version, $2::bigint)
 		) r
+		cross join (`+owedCostSQL("and version <= $2::bigint")+`) owed
 	`, room, bound).Scan(into...); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
@@ -243,24 +245,6 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
-	if parks(doc) {
-		parts := [][]byte{state}
-		if err := updates(ctx, func(update []byte) error {
-			rest, err := crdt.DiffUpdateV1(update, made)
-			if err != nil {
-				return fmt.Errorf("%w: read parked document update: %w", errUnfoldable, err)
-			}
-			parts = append(parts, rest)
-			return nil
-		}); errors.Is(err, errUnfoldable) {
-			return nil, nil, err, nil
-		} else if err != nil {
-			return nil, nil, nil, err
-		}
-		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
-		}
-	}
 	doc = nil
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err

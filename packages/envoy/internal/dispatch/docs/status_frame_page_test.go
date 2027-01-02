@@ -62,7 +62,7 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 		connection: mustDialPage(t, serverURL, artifactID, query),
 		serverURL:  serverURL,
 		artifactID: artifactID,
-		doc:        crdt.New(),
+		doc:        crdt.New(crdt.WithMaxPendingItems(maxUpdateItems)),
 	}
 }
 

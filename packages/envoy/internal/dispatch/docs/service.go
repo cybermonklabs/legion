@@ -195,6 +195,7 @@ type Service struct {
 	parkedAppends       duty.Work
 	refusals            duty.Work
 	pageApplies         sync.Map
+	recordsMessageFacts bool
 	gateMu              sync.Mutex
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
@@ -421,6 +422,8 @@ func New(deps Deps) *Service {
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 		taskProgressTest:  &taskProgressTest{},
 		historySizeLimit:  historySizeLimit,
+
+		recordsMessageFacts: recordNewMessageFacts,
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
@@ -480,7 +483,7 @@ func New(deps Deps) *Service {
 	srv.AnswerParkedNotApplied = true
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
-	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxPendingItems, srv.MaxPendingDeleteRanges = service.maxPendingItems, maxWaitingDeletions
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = cmp.Or(deps.PeerWriteQueueBytes, peerWriteQueueBytes)

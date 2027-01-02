@@ -61,10 +61,13 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		commented      = "a comment's mark on First."
 		awaitedBold    = "bold on the agent's words"
 		awaitedRemoval = "the agent's words taken out"
+		twoIDs         = "the plan's id and the id of the agent's heading"
+		writerLeft     = "the page's process stores the edit before it takes in the agent's, and the edit's writer leaves between the two"
 		resentID       = "another id for the agent's heading, which the page sends twice"
 		question       = "Should we ship?"
 		ontoOpenCopy   = "the page's process makes an agent's edit on a copy of its open document, which it took before the other's edit"
 		ontoStoredCopy = "the page's process makes an agent's edit on a copy of the stored document, which it took before the other's edit"
+		idAndAwaited   = "the plan's id and a text inside the agent's"
 	)
 	for _, c := range []struct {
 		name          string
@@ -106,6 +109,11 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "a comment marks a text", order: behind, agentReplaces: "Second.", pageRetypes: commented, changed: true},
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: behind, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: measuredBefore, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: waitingFirst, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with a text that waits for the agent's", order: writerLeft, agentReplaces: "Second.", pageRetypes: idAndAwaited, changed: true, version: true, named: true},
+		{name: "the page sets a heading's id in one update with one that waits for the agent's heading", order: behind, pageRetypes: twoIDs, changed: true},
 		{name: "a text is typed again and the page sets a heading's id in one update", order: behind, agentReplaces: "Second.", pageRetypes: retypedWithID, changed: true, version: true, named: true},
 		{name: "the text that another page replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
 		{name: "the text that another page replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
@@ -152,10 +160,11 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			if c.agentDeletes {
 				agentsText = ""
 			}
-			waits := slices.Contains([]string{awaited, awaitedID, replacedID, resentID, awaitedBold, awaitedRemoval}, c.pageRetypes)
+			parks := slices.Contains([]string{awaited, awaitedID, replacedID, resentID, awaitedBold, awaitedRemoval}, c.pageRetypes)
+			waits := parks || c.pageRetypes == idAndAwaited || c.pageRetypes == twoIDs
 			ontoCopy := c.order == ontoOpenCopy || c.order == ontoStoredCopy
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
-			if slices.Contains([]string{awaitedID, replacedID, resentID}, c.pageRetypes) {
+			if slices.Contains([]string{awaitedID, twoIDs, replacedID, resentID}, c.pageRetypes) {
 				agentsEdit = model.EditOp{Op: "insert", After: "end", Markdown: "## Agent's plan"}
 			}
 			storedHead := func() (head int64) {
@@ -200,7 +209,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 						t.Fatalf("the page's edit: %v", err)
 					}
 				}
-				if waits {
+				if parks {
 					page.handOffParked(document)
 					testwait.Receive(t, "the page's edit to wait for the agent's", parked)
 				}
@@ -250,6 +259,17 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			switch c.pageRetypes {
 			case awaited:
 				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
+			case idAndAwaited, twoIDs:
+				id := transactedEdit(t, room, setHeadingID("plan"))
+				edit := replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob.")
+				if c.pageRetypes == twoIDs {
+					edit = setLastHeadingID("agents-plan")
+				}
+				merged, err := crdt.MergeUpdatesV1(id, transactedEdit(t, agent.srv.GetDoc(document), edit))
+				if err != nil {
+					t.Fatalf("join the page's two edits: %v", err)
+				}
+				update = merged
 			case awaitedBold:
 				update = transactedEdit(t, agent.srv.GetDoc(document), boldWithin(t, ", agent"))
 			case awaitedRemoval:
@@ -281,17 +301,23 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			gated.hold()
 			switch c.order {
-			case behind:
+			case behind, writerLeft:
 				if !waits {
 					agentWrites()
 				}
 				pageTypes()
 				pageStores()
+				if c.order == writerLeft {
+					page.addConnection(document, 2, carol)
+					page.removeConnection(document, 1)
+				}
 				pageTakesIn()
 			case measuredBefore, waitingFirst, settled:
 				pageTypes()
-				if !waits {
+				if !parks {
 					waitFor(t, roomWait(t), "the page's edit to be measured", func() bool { return gated.waiting.Load() > 0 })
+				}
+				if !waits {
 					agentWrites()
 				}
 				pageTakesIn()

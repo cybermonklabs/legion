@@ -53,7 +53,7 @@ func TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the document after the compaction: %v", err)
 	}
-	if !bytes.Equal(after.Update, before.Update) || !bytes.Equal(after.guarded, before.guarded) {
+	if !bytes.Equal(after.Update, before.Update) || !bytes.Equal(after.guarded.update, before.guarded.update) {
 		t.Error("the compaction changed the document or the part that waits")
 	}
 }

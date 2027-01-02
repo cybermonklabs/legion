@@ -265,8 +265,8 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		if err != nil {
 			return err
 		}
-		if len(guarded) > 0 {
-			ids, err := crdt.ContentIDsFromUpdateV1(guarded)
+		if len(guarded.update) > 0 {
+			ids, err := crdt.ContentIDsFromUpdateV1(guarded.update)
 			if err != nil {
 				return fmt.Errorf("read guarded content at update %d: %w", version, err)
 			}
@@ -434,7 +434,7 @@ func judgeParkedRows(ctx context.Context, tx pgx.Tx, artifactID string, resolved
 	differs := make(map[*parkedRow]bool, len(resolved))
 	for _, row := range ordered {
 		before := row.mismatch.Update - 1
-		if err := replayStoredRange(ctx, tx, artifactID, through, before, cuts, func(_ int64, update, guarded []byte) error {
+		if err := replayStoredRange(ctx, tx, artifactID, through, before, cuts, func(_ int64, update []byte, guarded guardedPart) error {
 			if err := decodeStoredState(prefix, update); err != nil {
 				return err
 			}
@@ -468,7 +468,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 		}
 	}
 	applies := true
-	err := replayStoredRange(ctx, tx, artifactID, omitted.mismatch.Update-1, omitted.through, cuts, func(version int64, update, guarded []byte) error {
+	err := replayStoredRange(ctx, tx, artifactID, omitted.mismatch.Update-1, omitted.through, cuts, func(version int64, update []byte, guarded guardedPart) error {
 		var unsubscribe func()
 		if applies && version == omitted.mismatch.Update {
 			unsubscribe = full.OnUpdate(func(integrated []byte, _ any) {
@@ -499,7 +499,7 @@ func compareParkedPrefix(ctx context.Context, tx pgx.Tx, artifactID string, pref
 	return !applies || !sameStoredState(without, full), nil
 }
 
-func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after, through int64, cuts *guardedCuts, apply func(version int64, kept, guarded []byte) error) error {
+func replayStoredRange(ctx context.Context, tx pgx.Tx, artifactID string, after, through int64, cuts *guardedCuts, apply func(version int64, kept []byte, guarded guardedPart) error) error {
 	if after >= through {
 		return nil
 	}

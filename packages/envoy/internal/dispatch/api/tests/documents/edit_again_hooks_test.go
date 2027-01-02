@@ -167,7 +167,7 @@ func (r editAgainRig) sendsMissingEdit(t *testing.T, document editedDocument) {
 
 func (r editAgainRig) refusesWaitingEdit(t *testing.T, document editedDocument) {
 	t.Helper()
-	won, _, err := docs.NewPgVersioned(r.database).RefuseGuarded(t.Context(), document.id, []crdt.ID{r.typed.next}, errors.New("the test refuses it"))
+	won, err := docs.NewPgVersioned(r.database).RefuseGuardedForTest(t.Context(), document.id, []crdt.ID{r.typed.next}, errors.New("the test refuses it"))
 	if err != nil || len(won) != 1 {
 		t.Fatalf("refuse the page's waiting edit: %v, %v", won, err)
 	}

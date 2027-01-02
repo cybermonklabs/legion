@@ -443,9 +443,11 @@ const testPendingItems = 64
 func shrinkPendingItems(t *testing.T, service *Service, versioned *PgVersioned) {
 	t.Helper()
 	if service != nil {
-		was := service.maxPendingItems
-		service.maxPendingItems, service.srv.MaxPendingItems = testPendingItems, testPendingItems
-		testcleanup.Add(t, func() { service.maxPendingItems, service.srv.MaxPendingItems = was, was })
+		was, deletions := service.maxPendingItems, service.srv.MaxPendingDeleteRanges
+		service.maxPendingItems, service.srv.MaxPendingItems, service.srv.MaxPendingDeleteRanges = testPendingItems, testPendingItems, testPendingItems
+		testcleanup.Add(t, func() {
+			service.maxPendingItems, service.srv.MaxPendingItems, service.srv.MaxPendingDeleteRanges = was, was, deletions
+		})
 	}
 	if versioned != nil {
 		was := versioned.maxPendingItems

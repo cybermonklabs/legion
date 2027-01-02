@@ -716,6 +716,7 @@ func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
+	service.recordsMessageFacts = true
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {

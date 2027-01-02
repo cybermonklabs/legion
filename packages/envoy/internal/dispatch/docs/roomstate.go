@@ -88,14 +88,30 @@ type documentUpdateClass struct {
 	observed       time.Time
 	instance       *roomInstance
 	admission      *schemaAdmission
-	landed         []guardedRange
+	partial        []waitingMessage
+	row            []byte
+	guarded        []guardedRange
+	message        *messageRecord
+	origin         any
+	continues      bool
+	owed           int64
 	othersMeasured int64
 
 	unmeasuredCredit *UpdateCredit
 }
 
+func (c *documentUpdateClass) charged() int { return len(c.content()) + int(c.owed) }
+
+func (c *documentUpdateClass) content() []byte {
+	if c.row != nil {
+		return c.row
+	}
+	return c.update
+}
+
 type queuedClass struct {
 	documentUpdateClass
+	refusedCut    [][2]uint64
 	handed        bool
 	stored        atomic.Bool
 	shadowed      bool
@@ -198,7 +214,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 			continue
 		}
 		carried = append(carried, class)
-		carriedBytes += len(class.update)
+		carriedBytes += class.charged()
 		if class.durable {
 			durable++
 		}
@@ -236,6 +252,7 @@ type parkedBytes struct {
 	seq      uint64
 	guarded  bool
 	origin   any
+	class    *queuedClass
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
@@ -252,8 +269,9 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	} else {
 		state.recordRepairLocked(class)
 	}
-	state.queuedBytes += len(class.update)
-	s.countTakenUpdates(class.resident, class.update)
+	state.queuedBytes += class.charged()
+	s.countTakenUpdates(class.resident, class.content())
+	s.countWaiting(class.resident, class.owed)
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -303,7 +321,7 @@ func unrecordedClass() *queuedClass {
 func (s *Service) finishUpdateClass(room string, state *roomState, class *queuedClass) {
 	state.mu.Lock()
 	state.updateClasses = slices.DeleteFunc(state.updateClasses, func(queued *queuedClass) bool { return queued == class })
-	state.queuedBytes -= len(class.update)
+	state.queuedBytes -= class.charged()
 	if class.durable {
 		state.durableAppends.Add(-1)
 	}
@@ -536,15 +554,15 @@ func (slots *roomSlots) loadingLocked() <-chan struct{} {
 	return nil
 }
 
-func (s *Service) chargeLoaded(load *residentLoad, doc *crdt.Doc, stored, clients int64) {
-	charge := openCharge(doc, stored, clients)
+func (s *Service) chargeLoaded(load *residentLoad, doc *crdt.Doc, held int64, stored storedLog) {
+	charge := openCharge(doc, held, stored)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	if load.ended {
 		return
 	}
-	load.bytes += stored
-	s.residentBytes.Add(stored)
+	load.bytes += held
+	s.residentBytes.Add(held)
 	s.roomSlots.chargeLoadLocked(load, charge)
 	s.closeOverLimitLocked()
 }
@@ -573,6 +591,24 @@ func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 	load.bytes += n
 	load.taken += charge
 	load.reload += n * roomHeapPerStoredByte
+	s.residentBytes.Add(n)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
+	s.closeOverLimitLocked()
+}
+
+func (s *Service) countWaiting(load *residentLoad, n int64) {
+	if load == nil || n == 0 {
+		return
+	}
+	charge := n * roomHeapPerStoredByte
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	load.bytes += n
+	load.taken += charge
+	load.reload += charge
 	s.residentBytes.Add(n)
 	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
 	s.closeOverLimitLocked()
