@@ -1154,7 +1154,7 @@ function firstLineOnScreen(row: HTMLElement): boolean {
 function openingMayFocus(tree: HTMLElement | null, focused: HTMLElement | undefined): boolean {
   return focused?.isConnected === true
     ? focused.contains(document.activeElement)
-    : focusIsLoose(tree) || focusIsLeftToOpening();
+    : focusIsLoose(tree) || !tree?.contains(document.activeElement);
 }
 
 function landingParent(
