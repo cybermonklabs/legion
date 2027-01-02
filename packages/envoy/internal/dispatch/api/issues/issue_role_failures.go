@@ -43,7 +43,7 @@ type roleFailureInput struct {
 	Kind      string       `json:"kind" required:"true" enum:"start_failed,process_lost"`
 	Role      string       `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Task      string       `json:"task" maxLength:"2048"`
-	TaskIssue string       `json:"task_issue" pattern:"^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$"`
+	TaskIssue string       `json:"task_issue"`
 	Session   string       `json:"session" maxLength:"256"`
 	Cause     string       `json:"cause" required:"true" pattern:"^[a-z][a-z0-9_]{0,63}$"`
 	Detail    string       `json:"detail" maxLength:"2000"`

@@ -47,7 +47,6 @@
       "type": "string"
     },
     "task_issue": {
-      "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$",
       "type": "string"
     }
   },
