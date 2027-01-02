@@ -263,13 +263,6 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion() {
-		s.log.Warn("api: refused a controller registration: its plugin speaks another daemon API contract",
-			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"pi-legion speaks daemon API contract %d; this daemon requires %d", req.PluginContract, DaemonAPIVersion()))
-		return
-	}
 	secret := rand.Text()
 	registered, err := s.controller.RegisterController(ctx, s.project, stored.Generation, req.SessionID, capabilityHash(secret), time.Now().UTC(), req.PluginContract)
 	if err != nil {
