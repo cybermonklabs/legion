@@ -23,8 +23,6 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"comment_side_table_watermark":           "it returns while everything but the keys stays",
 	"comments_scope_marks":                   "it returns while id, reply, ask, document, issue and the anchor stay",
 	"comments_watermark":                     "it returns while everything but the keys stays",
-	"delivery_pull_requests_changed":         "it leaves the keys and the claims out of the columns that it compares",
-	"delivery_pull_requests_item_claims":     "it settles nothing while the words, the issue and the commit stay",
 	"delivery_rank_link_revision":            "it returns while issue, kind and target stay",
 	"issue_external_links_item_claims":       "it settles nothing while the links stay",
 	"issue_facts_changed":                    "it returns while everything but the keys stays",

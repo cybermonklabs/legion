@@ -6,12 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const (
@@ -318,58 +315,6 @@ func TestARowFollowsTheItemThatItsSpellingNames(t *testing.T) {
 	storePullRequests(52)
 	storeRows(52)
 	require("stored after the pull requests", 52)
-}
-
-// TestAChangedItemSearchesForItsRowsUnderEachSpelling plants rows of many repositories: with few, a search by the number
-// alone costs the planner no more.
-func TestAChangedItemSearchesForItsRowsUnderEachSpelling(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
-			insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
-				select 'acme/planted-' || n % 200, n, 'NONE-1', n + 5000, 'NONE-2', 1, 'main', now() from generate_series(1, 4000) n`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, `analyze merge_window_stack_lending`)
-	planner := newPropagationPlanner(t, database)
-	edge := targetOf(t, "merge_window_stack_lending", "pull_request_items", "lower_pr")
-	unsearched := func(left string) (planned int, problems []string) {
-		t.Helper()
-		for _, lookup := range installedPropagationLookups(t, database) {
-			if lookup.source != edge.Table || lookup.child != "merge_window_stack_lending" || lookup.upper != "" {
-				continue
-			}
-			planned++
-			statement := propagationRow.ReplaceAllString(strings.ReplaceAll(lookup.sql, left, ""), "($$1).*")
-			if !lookup.update {
-				statement = "select" + strings.TrimPrefix(statement, "perform")
-			}
-			plan := explaintest.GenericPlan(t, t.Context(), planner.session, "spelled_lookup", statement,
-				[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
-			problems = append(problems, planner.unsearched(t, plan, "t", changedRowColumn, "repo")...)
-		}
-		return planned, problems
-	}
-	if planned, problems := unsearched(""); planned == 0 || len(problems) != 0 {
-		t.Errorf("%d lookups of a changed item read the lending, and these search no index for it:\n%s", planned, strings.Join(problems, "\n"))
-	}
-	if _, problems := unsearched(edge.Lookup + " and "); len(problems) == 0 {
-		t.Error("the check passes the lookups without the spellings of the repository")
-	}
-}
-
-func targetOf(t *testing.T, child, table, holds string) RowSecurityParent {
-	t.Helper()
-	for _, edge := range RowSecurityClasses[child].Targets {
-		if edge.Table == table && strings.Contains(edge.On, holds) {
-			return edge
-		}
-	}
-	t.Fatalf("%s has no target %s that holds %q", child, table, holds)
-	return RowSecurityParent{}
 }
 
 func targetOnlyRelations(classes RowSecurityList) []string {

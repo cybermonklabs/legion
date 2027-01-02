@@ -391,7 +391,11 @@ func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T)
 		require()
 	}
 
-	if _, err := fixture.database.Pool.Exec(ctx, `do $$ begin execute (select 'drop function ' || oid::regprocedure from pg_proc where proname = 'dispatch_lock_graph_inputs'); end $$`); err != nil {
+	var lockFunction string
+	if err := fixture.database.Pool.QueryRow(ctx, `select oid::regprocedure::text from pg_proc where proname = 'dispatch_lock_graph_inputs'`).Scan(&lockFunction); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.database.Pool.Exec(ctx, `drop function `+lockFunction); err != nil {
 		t.Fatal(err)
 	}
 	if run, err = store.OmitMissingGraphSourceLocks(ctx, fixture.database); err != nil {

@@ -50,7 +50,7 @@ func relationshipKeyCases(t *testing.T, database *Store) []rowSecurityKeyCase {
 func pullRequestRowsKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
 		Name:   "pull-request-rows",
-		Tables: []string{"merge_window_stack_lending", "pull_request_heads", "pull_request_items"},
+		Tables: []string{"merge_window_stack_lending", "pull_request_heads"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source) values

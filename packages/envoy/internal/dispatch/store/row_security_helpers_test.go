@@ -103,7 +103,38 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
 	t.Helper()
-	return openTestStore(t), maps.Clone(RowSecurityClasses)
+	database, classes := openTestStore(t), maps.Clone(RowSecurityClasses)
+	for _, name := range materialized {
+		table, found := classes[name]
+		if !found || !table.Keyed() || table.View || table.PartitionOf != "" || !table.Unkeyed || table.Activated || table.Surface == "" {
+			t.Fatalf("%s is not an uninstalled keyed fixture table", name)
+		}
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	for _, name := range materialized {
+		table := classes[name]
+		columns := RowSecurityColumns(classes, name)
+		if table.HasTargets() {
+			columns = append(columns, RowSecurityColumn{Name: "copied_project_keys", Type: "text[]"},
+				RowSecurityColumn{Name: "copied_owner_required", Type: "boolean"}, RowSecurityColumn{Name: "copied_parties", Type: "text[]"})
+		}
+		if table.Writer {
+			columns = append(columns, RowSecurityColumn{Name: "writer_project", Type: "text"}, RowSecurityColumn{Name: "writer_person", Type: "text"},
+				RowSecurityColumn{Name: "writer_recorded", Type: "boolean"}, RowSecurityColumn{Name: "writer_decides", Type: "boolean"},
+				RowSecurityColumn{Name: "writer_project_known", Type: "boolean"}, RowSecurityColumn{Name: "writer_origin", Type: "text"},
+				RowSecurityColumn{Name: "recipient_project", Type: "text"})
+		}
+		if table.Recipient != "" {
+			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "text"})
+		}
+		additions := make([]string, len(columns))
+		for index, column := range columns {
+			additions[index] = "add column if not exists " + pgx.Identifier{column.Name}.Sanitize() + " " + column.Type
+		}
+		changeRow(t, database, "alter table "+pgx.Identifier{"public", name}.Sanitize()+" "+strings.Join(additions, ", "))
+	}
+	return database, classes
 }
 
 func plant(t *testing.T, database *Store, table string, values map[string]any) {

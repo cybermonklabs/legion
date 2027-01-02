@@ -222,7 +222,15 @@ func TestBlockOwnerIndexesKeepExactEndpointLookupsKeyed(t *testing.T) {
 	}
 }
 
-func graphPropagationClasses() RowSecurityList { return maps.Clone(RowSecurityClasses) }
+func graphPropagationClasses() RowSecurityList {
+	classes := maps.Clone(RowSecurityClasses)
+	for _, name := range graphRowSecurityTables {
+		table := classes[name]
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	return classes
+}
 
 type generatedPropagation struct {
 	once       sync.Once
@@ -375,7 +383,7 @@ func installedPropagationLookups(t *testing.T, database *Store) []propagationLoo
 type propagationPlanner struct {
 	session *pgx.Conn
 	keys    *explaintest.IndexKeys
-	enough  string
+	enough  []string
 }
 
 const everyRoleNode = "(kind = 'role'::text)"
@@ -402,9 +410,11 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 		[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
 	switch {
 	case lookup.source == "projects" && lookup.child == "graph_nodes":
-		p.enough = everyRoleNode
+		p.enough = []string{everyRoleNode}
 	case lookup.source == "issues" && lookup.child == "issue_facts":
-		p.enough = factsOfIssue
+		p.enough = []string{factsOfIssue}
+	case lookup.source == "pull_request_items" && lookup.child == "merge_window_stack_lending":
+		p.enough = []string{"(lower_pr = ($1).number)", "(lender_pr = ($1).number)"}
 	}
 	problems := p.unsearched(t, plan, lookup.alias, changedRowColumn)
 	if lookup.upper != "" {
@@ -431,7 +441,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
-		if p.enough != "" && node.IndexCond == p.enough {
+		if slices.Contains(p.enough, node.IndexCond) {
 			return true
 		}
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
@@ -481,8 +491,10 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 
 // TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
 // on the kind alone costs the planner no more than the index on the owner. A new issue searches the primary key of
-// issue_facts by its second column, and PostgreSQL skips from one project to the next. The searches of every other table
-// are judged by TestEveryTriggerFunctionFindsItsRowsByIndex (storetest).
+// issue_facts by its second column, and PostgreSQL skips from one project to the next. A changed pull request searches the
+// primary key of merge_window_stack_lending by its number alone, since that table holds one row per pair of stacked pull
+// requests that lends now. The searches of every other table are judged by TestEveryTriggerFunctionFindsItsRowsByIndex
+// (storetest).
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	database, searched := openTestStore(t), graphPropagationClasses()

@@ -181,6 +181,7 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 			t.Errorf("%s: the new row holds the keys of the deleted one: %t, want %t", control.name, stale, control.stale)
 		}
 		if !control.stale {
+			settleItems(t, database)
 			requireRowSecurityExpectedKeys(t, database, []string{"pull_request_heads"})
 		}
 	}

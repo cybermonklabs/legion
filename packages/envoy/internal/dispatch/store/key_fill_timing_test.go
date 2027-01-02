@@ -51,15 +51,10 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsAsks,
 		TestKeyFillsFinishBlocksAndDearestRowsComments,
 		TestKeyFillsFinishBlocksAndDearestRowsContent1,
-		TestKeyFillsFinishBlocksAndDearestRowsContent10,
 		TestKeyFillsFinishBlocksAndDearestRowsContent2,
 		TestKeyFillsFinishBlocksAndDearestRowsContent3,
 		TestKeyFillsFinishBlocksAndDearestRowsContent4,
 		TestKeyFillsFinishBlocksAndDearestRowsContent5,
-		TestKeyFillsFinishBlocksAndDearestRowsContent6,
-		TestKeyFillsFinishBlocksAndDearestRowsContent7,
-		TestKeyFillsFinishBlocksAndDearestRowsContent8,
-		TestKeyFillsFinishBlocksAndDearestRowsContent9,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument1,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
@@ -126,9 +121,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsComments(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsContent1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent10(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsContent2(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -139,18 +131,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsContent5(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent6(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent7(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent8(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent9(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }

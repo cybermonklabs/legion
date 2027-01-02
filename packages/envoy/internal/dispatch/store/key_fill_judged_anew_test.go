@@ -91,7 +91,10 @@ func TestTheFillMovesTheKeysOfMessagesCommentsAndQuestionsWithTheirNodes(t *test
 				const id = "9d000000-0000-4000-8000-000000000021"
 				plant(t, database, table, map[string]any{"id": id, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 				plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": id, "visibility": "project", "state": "live", "made_by": map[string]any{"kind": "user", "id": "carol"}})
-				if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
+				stepsOver := func(classes RowSecurityList, tables ...string) []keyFill {
+					return slices.DeleteFunc(classes.keyFills(), func(step keyFill) bool { return !slices.Contains(tables, step.table) })
+				}
+				if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, stepsOver(RowSecurityClasses, table, "graph_nodes")); err != nil {
 					t.Fatal(err)
 				}
 				requireRowSecurityExpectedKeys(t, database, []string{table, "graph_nodes"})
@@ -102,9 +105,9 @@ func TestTheFillMovesTheKeysOfMessagesCommentsAndQuestionsWithTheirNodes(t *test
 				if held := projects(); !slices.Equal(held, []string{"SEEDA"}) {
 					t.Fatalf("before the move the node of the %s is in %v, want the project of its issue", kind, held)
 				}
-				storedByAnEarlierRelease(t, database, `update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'; delete from key_fills`)
+				storedByAnEarlierRelease(t, database, `update `+table+` set issue_key = 'KEYCASE-2' where id = '`+id+`'; delete from key_fills`)
 
-				steps := slices.DeleteFunc(classes.keyFills(), func(step keyFill) bool { return step.table != table })
+				steps := stepsOver(classes, table)
 				err := database.fillKeys(testwait.Context(t), discardLog, classes, steps)
 				if name != "the nodes count" {
 					if !errors.Is(err, ErrKeyFillStrayed) {
@@ -122,7 +125,7 @@ func TestTheFillMovesTheKeysOfMessagesCommentsAndQuestionsWithTheirNodes(t *test
 				}
 				requireKeyFillPaused(t, database, "after the steps", false)
 				if held := projects(); !slices.Equal(held, []string{"SEEDB"}) {
-					t.Errorf("after the steps the node of the %s is in %v, want the project that its issue moved to", kind, held)
+					t.Errorf("after the steps the node of the %s is in %v, want the project that the %s moved to", kind, held, kind)
 				}
 				requireRowSecurityExpectedKeys(t, database, []string{table, "graph_nodes"})
 			})

@@ -13,9 +13,7 @@ func ItemRepositorySQL(repository string) string {
 }
 
 func itemNumbered(column string) RowSecurityParent {
-	edge := secondProjectOf(lateRowOf("pull_request_items", "p.number = t."+column+" and p.repo = "+ItemRepositorySQL("t.repo")))
-	edge.Lookup = "lower(t.repo) = any(array[case when right(p.repo, 4) <> '.git' then p.repo end, p.repo || '.git'])"
-	return edge
+	return secondProjectOf(lateRowOf("pull_request_items", "p.number = t."+column+" and p.repo = "+ItemRepositorySQL("t.repo")))
 }
 
 func init() {
