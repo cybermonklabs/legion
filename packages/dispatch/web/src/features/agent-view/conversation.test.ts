@@ -586,6 +586,40 @@ describe("the live conversation", () => {
       ]);
       expect(statuses(state)).toEqual({ c1: "incomplete", c2: "completed", c9: "in_progress" });
     });
+
+    test("differs from one whose result says its work runs on, which reads in progress with no end time after a later turn, and its end once the result is sent again", () => {
+      const ran = (seq: number, status: "in_progress" | "completed", endedAt: number) =>
+        ({
+          kind: "tool-result",
+          result: {
+            at: 11,
+            endedAt,
+            isError: false,
+            output: "ok",
+            status,
+            toolCallId: "c1",
+            toolName: "bash",
+          },
+          seq,
+          v: 1,
+        }) satisfies AgentStreamFrame;
+      const ended = (state: AgentConversation) =>
+        toThreadMessages(state)
+          .flatMap((row) => (Array.isArray(row.content) ? row.content : []))
+          .flatMap((part) => (part.type === "tool-call" && part.toolCallId === "c1" ? [part] : []))
+          .map((part) => (part as ToolThreadPart).tool?.endedAt);
+      const running = applyFrames(EMPTY_CONVERSATION, [
+        called(1, 10, [["c1", undefined]]),
+        ran(2, "in_progress", 11),
+        asked(3, 20),
+        called(4, 30, [["c2", undefined]]),
+      ]);
+      expect(statuses(running)).toEqual({ c1: "in_progress", c2: "in_progress" });
+      expect(ended(running)).toEqual([undefined]);
+      const done = applyFrames(running, [ran(5, "completed", 90)]);
+      expect(statuses(done)).toMatchObject({ c1: "completed" });
+      expect(ended(done)).toEqual([90]);
+    });
   });
 
   test("a tool call whose title is not text is dropped with its message", () => {

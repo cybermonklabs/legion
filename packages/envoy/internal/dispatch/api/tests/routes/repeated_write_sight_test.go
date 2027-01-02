@@ -76,6 +76,7 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 
 var stepsSentByAToken = []string{
 	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/artifacts/{id}/asks: dry run",
 	"POST /api/v2/comments/{id}/replies",
@@ -88,6 +89,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/issues/{key}/role-failures",
 	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open: with the hand-back act",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",

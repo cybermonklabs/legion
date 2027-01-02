@@ -14,6 +14,7 @@ const (
 	atOnce       = time.Second
 	offFor       = 5 * time.Second
 	givenUpAfter = 5 * time.Second
+	listGivenUp  = 10 * time.Second
 	beatGivenUp  = 10 * time.Second
 	longestWait  = 24 * time.Hour
 	mostOpen     = 16
@@ -25,7 +26,10 @@ const (
 	regularSlack = 2 * time.Second
 )
 
-var ownPauses = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+var (
+	ownPauses     = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	unheardPauses = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
+)
 
 func aQuarterMore(d time.Duration) time.Duration { return min(d+d/4, longestWait) }
 
@@ -120,7 +124,17 @@ func (c call) key() string {
 	return c.verb
 }
 
-func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < givenUpAfter }
+func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < p.open.givenUpAfter() }
+
+func (c call) givenUpAfter() time.Duration {
+	switch {
+	case c.verb == callHeartbeat:
+		return beatGivenUp
+	case c.list != nil && !c.isEnd():
+		return listGivenUp
+	}
+	return givenUpAfter
+}
 
 // mayWaitUntil is when the next call has to go at the latest.
 func (p *pacing) mayWaitUntil() time.Time { return latest(p.until, p.mayHold) }
@@ -130,10 +144,20 @@ func (p *pacing) mayKeep(now time.Time, wait time.Duration) {
 	p.mayHold = latest(p.mayHold, now.Add(aQuarterMore(min(max(wait, time.Second), longestWait))))
 }
 
-func (p *pacing) fails(now time.Time) {
-	pause := ownPauses[min(max(p.tries, p.goes-1)+p.late, len(ownPauses)-1)]
+func (p *pacing) fails(now time.Time) { p.failsBetween(now, ownPauses, ownPauses) }
+
+func (p *pacing) failsUseless(now time.Time, c call) {
+	if c.list != nil && !c.isEnd() {
+		p.failsBetween(now, ownPauses, unheardPauses)
+		return
+	}
+	p.fails(now)
+}
+
+func (p *pacing) failsBetween(now time.Time, shortest, longest []time.Duration) {
+	pause := longest[min(max(p.tries, p.goes-1)+p.late, len(longest)-1)]
 	p.late, p.unread = 0, false
-	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[max(min(p.least, len(ownPauses)-1), 0)])
+	least := min(shortest[min(p.tries-p.before, len(shortest)-1)], shortest[max(min(p.least, len(shortest)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++
@@ -269,13 +293,13 @@ func (w *world) judgeCall(c call) {
 	if p.since.IsZero() {
 		p.since = now
 	}
-	within := givenUpAfter
-	if c.verb == callHeartbeat {
-		within = beatGivenUp
+	pauses := ownPauses
+	if c.list != nil && !isEnd {
+		pauses = unheardPauses
 	}
-	w.locked(within, func() {
+	w.locked(c.givenUpAfter(), func() {
 		if p.open == &c {
-			p.fails(time.Now())
+			p.failsBetween(time.Now(), pauses, pauses)
 		}
 		w.check()
 	})
@@ -355,7 +379,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if latest && w.olderAnswered != "" && w.olderAnswered == c.requestID {
 			p.answered()
 		} else if latest {
-			p.fails(now)
+			p.failsUseless(now, c)
 			p.unread = true
 		}
 		return
@@ -392,7 +416,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		isDue := lists.free && w.untilStored
 		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
 			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
-			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
+			lists.tries, lists.before, lists.late, lists.least, lists.sent = p.tries, 0, p.late, 0, time.Time{}
 			lists.fails(now)
 			lists.tries, lists.least, lists.goes, lists.from = 0, 0, 0, now
 			if waits {
@@ -429,7 +453,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 			switch {
 			case latest:
 			case before.open != nil:
-				if over := before.open.at.Add(givenUpAfter); over.After(p.until) {
+				if over := before.open.at.Add(before.open.givenUpAfter()); over.After(p.until) {
 					p.until = over
 				}
 			default:
@@ -478,7 +502,7 @@ func (w *world) judgeUp() {
 			p.free = true
 		}
 		if key != native.SessionCallVerbList || w.changedRow == 0 && w.context == w.rights {
-			p.tries, p.least, p.goes = 0, 0, 0
+			p.tries, p.before, p.least, p.goes = 0, 0, 0, 0
 		} else if w.changedRow < 2 {
 			p.least = 0
 		}

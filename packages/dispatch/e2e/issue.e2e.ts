@@ -27,6 +27,7 @@ import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { expectView, viewPanel } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -558,8 +559,7 @@ test("Back keeps a pending question visible while the previous document's ask re
       await expect(pendingCard).toBeVisible();
     });
 
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
@@ -1225,7 +1225,10 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     await expect(page.getByTestId("issue-details")).toBeHidden();
 
     const stateRow = await top(listTrigger(header, "Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
+    const statusPill = header.locator('[data-list-form="select-pill"]');
+    const priority = page.getByLabel(/^Priority of /);
+    expect(await top(priority)).toBe(await top(statusPill));
+    expect(await middle(listTrigger(header, "Status"))).toBe(await middle(priority));
     expect(await top(close)).toBe(await top(detailsButton));
     expect(await top(close)).toBeGreaterThan(stateRow);
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);

@@ -270,7 +270,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.Prime(request.Schema, stored)
 		}
-		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx, reads), reader), ranks
 		reader.Resolve()
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})

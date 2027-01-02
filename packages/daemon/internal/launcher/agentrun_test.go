@@ -69,6 +69,48 @@ func TestTheStateOfARunSaysWhetherItsTurnHasAskedTheModel(t *testing.T) {
 	}
 }
 
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("the connection is gone") }
+
+// A daemon that starts again learns from the name which turn the daemon before it had heard of.
+func TestAStateNamesTheLastTurnThatADaemonHeardWithoutARequest(t *testing.T) {
+	t.Parallel()
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
+	m.child = &child{generation: 9, pid: 42}
+	for _, tc := range []struct {
+		turn       string
+		unasked    bool
+		compacting bool
+		daemon     string
+		want       string
+	}{
+		{turn: "turn-1", unasked: true, daemon: "hears it"},
+		{turn: "turn-1", daemon: "hears it", want: "turn-1"},
+		{turn: "", daemon: "hears it", want: "turn-1"},
+		{turn: "turn-2", unasked: true, daemon: "loses the line"},
+		{turn: "turn-3", unasked: true, daemon: "is down"},
+		{turn: "turn-4", unasked: true, daemon: "hears it", want: "turn-1"},
+		{turn: "turn-4", unasked: true, daemon: "hears it", want: "turn-4"},
+		{turn: "turn-5", daemon: "hears it", want: "turn-4"},
+		{turn: "turn-6", compacting: true, daemon: "hears it", want: "turn-4"},
+		{turn: "", daemon: "hears it", want: "turn-6"},
+	} {
+		out := &lockedBuffer{}
+		m.writer = map[string]*shimwire.Writer{"hears it": shimwire.NewWriter(out), "loses the line": shimwire.NewWriter(brokenWriter{})}[tc.daemon]
+		m.child.agentRun = &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1", Turn: tc.turn, Unasked: tc.unasked, Compacting: tc.compacting}
+		if err := m.state(); (err != nil) != (tc.daemon == "loses the line") {
+			t.Fatalf("the state of %q to a daemon that %s: %v", tc.turn, tc.daemon, err)
+		}
+		if tc.daemon != "hears it" {
+			continue
+		}
+		if got := decodeStates(t, out.String())[0].Child.Agent; got.Turn != tc.turn || got.Unasked != tc.unasked || got.LastUnasked != tc.want {
+			t.Errorf("the state of %q (no request yet: %t) = %+v, want it to name %q", tc.turn, tc.unasked, got, tc.want)
+		}
+	}
+}
+
 // The state of the turn's start is held up at the token's file, and the turn ends meanwhile.
 func TestTheLastStateOfATurnThatEndedAtOnceNamesNoTurn(t *testing.T) {
 	t.Parallel()

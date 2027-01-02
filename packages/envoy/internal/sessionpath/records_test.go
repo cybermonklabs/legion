@@ -81,8 +81,8 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 }
 
 func TestAReadWithoutAnAnswer(t *testing.T) {
-	served, notKnown := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Lack: sessionpath.LacksRead}
-	unread := sessionpath.Answer{Side: sessionpath.Old, Unread: true}
+	served, notKnown := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}
+	unread := sessionpath.Answer{Side: sessionpath.Old, Unread: true, Unanswered: true}
 	for name, row := range map[string]struct {
 		fails         func(context.Context, string) error
 		bucket        bool
@@ -122,7 +122,7 @@ func TestAnAnswerThatStandsFromAnEarlierReadSaysThatNothingWasReadNow(t *testing
 	h.putRecord(session)
 	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}, h.Ask(h.ctx, session, nil))
 	h.fails(down)
-	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Lack: sessionpath.LacksRead}, h.Ask(h.ctx, session, nil))
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, session, nil))
 }
 
 func TestAReadThatHangsEndsAfterTwoSeconds(t *testing.T) {

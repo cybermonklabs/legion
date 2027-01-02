@@ -1663,6 +1663,31 @@ test("with a mouse the outline that the focus draws on the header's counts has t
   }
 });
 
+// SLOW(>=2s): the header's seed and a load of the issue
+test("with a mouse at 1024 px the header's assignee takes a press down 44 px of its middle", async ({
+  browser,
+}) => {
+  const seeded = await seedHeader();
+  const context = await asUser(browser, "alice", { viewport: viewportAt(1024) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expectOpeningLanded(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await nextFrames(page);
+    const assignee = assigneeTrigger(page, seeded.key);
+    await expect(assignee).toBeVisible();
+    expect(
+      (await pressAreaOf(assignee)).missed,
+      "px from its middle where no press counts"
+    ).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const width of [IPHONE_13.width, 1366]) {
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide the header's counts take a press down 44 px of their middle, over no visible link or button`, async ({

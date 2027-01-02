@@ -33,8 +33,8 @@ func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string)
 }
 
 // HiddenAgents tells which of agents viewer does not see: each that names a project hidden from
-// viewer, and by one question for all the others each that the list of agents hides, since an agent
-// can work in more projects than the one it names. Where the question fails, it hides all that it
+// viewer, and by one question for all the others each that viewer does not see (ProjectVisibleSessions),
+// since an agent can work in more projects than the one it names. Where the question fails, it hides all that it
 // asked for and answers the failure too.
 func (s *Server) HiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
 	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), AgentsToAskFor(viewer, agents), viewer)

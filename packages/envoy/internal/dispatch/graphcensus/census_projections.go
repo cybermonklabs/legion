@@ -160,11 +160,11 @@ var projections = []projection{{
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
 	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
-		" graph_tuples.kept_by, events.payload, graph_nodes.made_by",
+		" agreements.login, events.actor, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
-		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
+		" person who ever agreed with a decision, the author of each run, and the author of each lens, finding, risk" +
 		" and constraint, and of each run whose row is gone, that states its authored_by",
 	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
 	authored: true,

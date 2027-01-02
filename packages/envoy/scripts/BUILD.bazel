@@ -1067,6 +1067,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",

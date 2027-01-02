@@ -53,6 +53,8 @@ var sightShownAt = map[string]string{
 	"planted125folder":                              "GET /api/v2/agents",
 	"planted125machine":                             "GET /api/v2/agents",
 	"planted126title":                               "GET /api/v1/comments/{id}",
+	"planted127repository":                          "GET /api/v2/events",
+	"planted128finishedtitle":                       "GET /api/v2/projects/{key}/plans",
 	sightPriorityWord:                               "GET /api/v1/priorities",
 	"planted122agentnolistrow":                      "GET /api/v2/going-runs/{id}/plan",
 	"planted122memberrow":                           "GET /api/v2/going-runs/{id}/plan",

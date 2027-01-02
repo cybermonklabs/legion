@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -272,6 +273,11 @@ func repositoryNamed(repositories []string, owner, name string) bool {
 		}
 	}
 	return false
+}
+
+func repositoryOfTopicAmong(repositories []string, topic string) bool {
+	owner, name, single := copyrules.GithubSubjectRepository(topic)
+	return single && repositoryAmong(repositories, owner, name)
 }
 
 func repositoryAmong(repositories []string, owner, name string) bool {

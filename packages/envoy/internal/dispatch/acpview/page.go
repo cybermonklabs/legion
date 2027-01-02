@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const linesPerMillisecond = 1000
+const (
+	linesPerMillisecond = 1000
+	incomplete          = "incomplete"
+)
 
 type head struct {
 	V    int    `json:"v"`
@@ -31,6 +34,7 @@ type shownMessage struct {
 	HistoryTie      string         `json:"historyTie"`
 	Parts           []any          `json:"parts"`
 	Streaming       bool           `json:"streaming"`
+	EventKind       string         `json:"eventKind,omitempty"`
 	DeliveryID      string         `json:"dispatchMessageId,omitempty"`
 	Author          *shownAuthor   `json:"author,omitempty"`
 	State           *sendState     `json:"state,omitempty"`
@@ -61,6 +65,11 @@ type shownCall struct {
 	Tool  string `json:"toolName"`
 	Args  string `json:"argsText"`
 	Title string `json:"title,omitempty"`
+
+	ToolKind  string    `json:"kind,omitempty"`
+	Status    string    `json:"status,omitempty"`
+	StartedAt int64     `json:"startedAt,omitempty"`
+	View      *callView `json:"view,omitempty"`
 }
 
 type shownPicture struct {
@@ -80,6 +89,9 @@ type shownResult struct {
 	At              int64          `json:"at"`
 	Output          string         `json:"output"`
 	IsError         bool           `json:"isError"`
+	Status          string         `json:"status,omitempty"`
+	EndedAt         int64          `json:"endedAt,omitempty"`
+	View            *resultView    `json:"view,omitempty"`
 	Pictures        []shownPicture `json:"images,omitempty"`
 	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
 }
@@ -90,12 +102,12 @@ type turnFrame struct {
 	TurnID    string `json:"turnId,omitempty"`
 	Stoppable bool   `json:"stoppable"`
 	Reason    string `json:"reason"`
+	Silent    bool   `json:"silent,omitempty"`
 }
 
 type planFrame struct {
 	head
-	Entries []planEntry `json:"entries"`
-	Omitted int         `json:"omitted,omitempty"`
+	plan
 }
 
 type subagentsFrame struct {
@@ -183,13 +195,13 @@ func (r record) id() string {
 
 func (r record) size() int {
 	if r.row == nil {
-		return len(r.call.result())
+		return len(r.call.result()) + r.call.diff.size()
 	}
 	size := 0
 	for _, p := range r.row.parts {
 		size += p.text.text.Len()
 		if p.call != nil {
-			size += len(p.call.args)
+			size += len(p.call.args) + p.call.view.size()
 		}
 	}
 	return size
@@ -208,10 +220,14 @@ func (f *fold) frame(r record) json.RawMessage {
 	}
 	c := r.call
 	pictures, omitted := f.pictures(c.pictures)
-	return encode(resultFrame{f.head("tool-result", c.shown), shownResult{
-		ID: c.id, Tool: cmp.Or(c.name, "tool"), At: c.at, Output: c.result(), IsError: c.failed,
+	shown := shownResult{
+		ID: c.id, Tool: cmp.Or(c.name, "tool"), At: c.at, Output: c.result(), IsError: c.failed, EndedAt: c.endedAt, View: c.resultView(),
 		Pictures: pictures, PicturesOmitted: omitted,
-	}})
+	}
+	if c.stopped {
+		shown.Status = incomplete
+	}
+	return encode(resultFrame{f.head("tool-result", c.shown), shown})
 }
 
 func (f *fold) rowFrame(r *row) json.RawMessage {
@@ -225,7 +241,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
+		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
 	}
 	if r.user {
 		message.Role = "user"
@@ -235,8 +251,17 @@ func (f *fold) shownRow(r *row, limit int) messageFrame {
 			message.Parts = append(message.Parts, shownText{p.kind, capText(p.text.String(), limit)})
 			continue
 		}
-		call := shownCall{Type: p.kind, ID: p.call.id, Tool: cmp.Or(p.call.name, "tool"), Args: capText(p.call.args, limit), Title: p.call.title}
-		if call.Title == call.Tool {
+		c := p.call
+		call := shownCall{
+			Type: p.kind, ID: c.id, Tool: cmp.Or(c.name, "tool"), Args: capText(c.args, limit), Title: c.title, ToolKind: c.kind, StartedAt: c.startedAt,
+		}
+		if limit == contracts.AgentStreamPartChars {
+			call.View = c.shownView()
+		}
+		if c.startedAt == 0 {
+			call.Status = incomplete
+		}
+		if call.Title == call.Tool || c.unnamed && c.view.Path != "" {
 			call.Title = ""
 		}
 		message.Parts = append(message.Parts, call)

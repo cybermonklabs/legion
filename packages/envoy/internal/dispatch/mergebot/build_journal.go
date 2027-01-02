@@ -54,6 +54,12 @@ var BuildEventKinds = []string{
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
 }
 
+// BuildStartKinds are the kinds that show that a Job of a push started: the manager admitted it, or
+// a worker holds a copy of it or a pod of it. A stalled end refuses a push whose journal holds one
+// (mergebotstore.Store.EndStalledStaging), and the store writes each of them for a staging in flight
+// only while no end holds the staging's row.
+var BuildStartKinds = []string{BuildJobAdmitted, BuildJobWorker, BuildPodSeen, BuildPodEnd}
+
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`

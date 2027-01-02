@@ -377,7 +377,7 @@ func (w *sightWalk) sent(part int) {
 	var unplaced []string
 	for _, name := range slices.Sorted(maps.Keys(w.routes)) {
 		route := w.routes[name]
-		if route.Method == http.MethodGet || strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if route.Method == http.MethodGet || sightTestHook(route) {
 			continue
 		}
 		_, tried := w.judge.proving[name]

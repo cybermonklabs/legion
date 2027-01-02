@@ -125,6 +125,9 @@ type sightWalk struct {
 	outsider, restricted sightCaller
 	agent, noList, token sightCaller
 	shared, unseeing     sightCaller
+	daemon               sightCaller
+	nobodysDaemon        sightCaller
+	compared             int
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
@@ -140,7 +143,7 @@ func (w *sightWalk) admit() {
 		w.admitUnlisted()
 	}
 	var admitted []string
-	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing) {
+	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.daemon, w.nobodysDaemon) {
 		admitted = append(admitted, caller.who)
 	}
 	if want := w.world.readers(); !slices.Equal(admitted, want) {
@@ -179,6 +182,7 @@ func (w *sightWalk) admitUnlisted() {
 		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
 	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
+	w.admitDaemons()
 }
 
 func (w *sightWalk) some(callers ...sightCaller) []sightCaller {

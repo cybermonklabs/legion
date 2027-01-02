@@ -256,14 +256,20 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
 
 | Calls of `list` | Carried out at one time | Held, those that wait among them | How long one waits |
 | --- | --- | --- | --- |
-| Sign-ins | 1,792 | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
+| Sign-ins | 256, the newest first | 32,768 calls and 64 MiB | 7 seconds from its arrival, for its place and for the group below together |
 | Changes and ends | 256 | 8,192 calls and 16 MiB | 1 second |
 
 - A call that finds no place in that time is `unavailable`, and one that comes while as many are held as may be is `unavailable` at once.
 
+- Of the sign-ins that wait for a place, the one that came last gets the next one.
+  In the order of arrival, each would get its place shortly before its 7 seconds are over and then lack the time for its work, so while more come than a replica can carry out, nobody would get in.
+  One that waited for its group goes to the front of the line. One that is refused asks again after 2 to 10 seconds and is then among the newest.
+
 - A sign-in of a session with a list first waits until the server has the numbers of the log around that list in memory.
   These come in groups of 1,000, one reading serves all who wait for the same group, and a sign-in gives its place back meanwhile.
   A replica reads at most four groups at one time: three for sign-ins, and one for all other calls, which need it only after a loss in the log.
+  Groups that wait are read in the order of the log, and behind the highest again from the lowest, so that the server loads each block of the log once for all its groups.
+  A group stays in the line when its sign-in is refused, so that a later try finds it read.
 
 - Sign-ins read and write the stores on shares of their own too, and no other call waits for their question after the state of a store,
   so many sessions that come back at one time keep no change and no end from the stores.

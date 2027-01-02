@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +24,11 @@ func stagingTester(tester string) string {
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
 // AppendBuildEvent inserts one event of the build-service tester's journal. Rows are never
-// updated or deleted.
+// updated or deleted. A start of a Job of a staging in flight (mergebot.BuildStartKinds) first
+// takes the staging's row FOR KEY SHARE, in the insert's transaction: it waits while a stalled end
+// holds the row (transition's FOR UPDATE), so the end's check of the journal either sees the start
+// or comes before it (stagingProgressMatches). A main build's start, whose staging ended, waits
+// for nothing.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -37,6 +42,15 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	query := appendBuildEventSQL
 	if e.Kind == mergebot.BuildJobIntent {
 		query += " on conflict do nothing"
+	}
+	if staging != nil && slices.Contains(mergebot.BuildStartKinds, e.Kind) {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, rowLockKeyShare); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+			return err
+		})
 	}
 	tag, err := s.pool.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
 	if err == nil && tag.RowsAffected() == 0 {

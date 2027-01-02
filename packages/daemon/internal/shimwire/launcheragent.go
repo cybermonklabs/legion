@@ -108,6 +108,10 @@ type LauncherToolServer struct {
 // /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
 // it asks: each turn then counts as one that asks from its start.
 //
+// LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
+// daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
+// before this field leaves it out.
+//
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
 // waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
 // launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
@@ -120,6 +124,7 @@ type LauncherAgent struct {
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
 	Unasked      bool   `json:"unasked,omitempty"`
+	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }

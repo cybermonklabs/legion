@@ -43,6 +43,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
   borderTransparent,
@@ -58,7 +59,6 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
@@ -499,7 +499,6 @@ export function IssueHeader({
               {(label) => (
                 <MultiSelect
                   ariaDisabled={statusHeld}
-                  chevron={false}
                   emptyMessage="No status matches that."
                   menuKeys
                   label="Status"
@@ -514,8 +513,8 @@ export function IssueHeader({
                   options={selectableStatuses}
                   restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                  triggerLook="bare"
                   value={shownStatus}
                 >
                   {label}

@@ -1607,17 +1607,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     [
       "acme/api",
-      "acme/api",
-      "Inherited or the project's default",
       "acme/web, inherited or the project's default",
-      "",
       "acme/app",
-      "acme/app",
-      "Inherited or the project's default",
       "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, [""]],
+  [repoNothingResolved, []],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [

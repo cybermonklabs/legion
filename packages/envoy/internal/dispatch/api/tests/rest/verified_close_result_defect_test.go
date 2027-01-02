@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,7 +60,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			} else {
 				rig.PatchDone(t, rig.Issue)
 			}
-			late := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
+			late := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the exact failure while closed",
 				testserver.RecordResult(t, rig.Handler, recordingIssue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 			if late.ID == "" || rig.Status(t) != "done" {
 				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)
@@ -139,7 +139,7 @@ func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) 
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCRU")
 	verification := rig.Verification(t, apitest.CloseDocumentCheck)
-	failed := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
+	failed := apitest.DecodeBody[results.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
 		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
 	if !ok {
