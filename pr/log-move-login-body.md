@@ -49,7 +49,8 @@ Searched: `git grep -n "KindSessionMove\|session-move"` over the repository for 
 | What | Where | Result |
 |---|---|---|
 | The command: its tests, the move between real servers, and the move whose command dies at each point | build cluster at `2f8c8005e0`, run `20270102T113435Z-2f8c8005e039-ea4e` | all 4 targets pass |
-| The auth service, the broker, the layout and its checks, the rights, and Gazelle | @@ORUN@@ | @@ORES@@ |
-| The five deliberate faults | the issue's pod, `go test -overlay` with one fault at a time | each one fails its named test |
+| The auth service, the broker, the layout and its checks, the rights, and Gazelle | build cluster at `2f8c8005e0`, runs `20270102T113435Z-2f8c8005e039-b2f2` and `20270102T113438Z-2f8c8005e039-079b`; the four that failed again at `7bdf9d938c`, run `20270102T115800Z-7bdf9d938c90-f707` | 118 of 122 pass. The other four were real: one test asks each login for its first request on today's servers and had no case for this one, and three older fault patches no longer fitted the changed lines. All four pass after the repair, which changes no program code |
+| `natslayout`, `natsgrant` and `natslevel`, which hold the layout's own rules | the issue's pod | all packages pass |
+| The five deliberate faults, and the three older ones whose lines this change moved | the issue's pod, `go test -overlay` with one fault at a time | each one fails its named test |
 
-Checks: dispatch results --issue INFRA-7055; dc6abac9ec121669f4512501094092ebbcfcb6b6
+Checks: dispatch results --issue INFRA-7055; 7bdf9d938c9015210a3788ea0fc228ebdf9bb410
