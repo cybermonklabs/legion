@@ -35,7 +35,8 @@ type askedOfStore struct {
 // daemon sees that project there although its person doesn't, and a token that names no project sees no private one although
 // its person does. Without the field, the handler gets the tables' owner, also where a route with the field serves it inside its
 // own request. A transaction that the handler begins has the role of its store. The server's own record of a write outside the
-// database is the owner's on both: it is written although the request role finds no key.
+// database is the owner's on both: it is written although the request role finds no key. It needs the owner rule that every
+// route that writes has, so this route that reads gets the rule too.
 func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	const ownDaemon, ownScope = "the private project's own daemon", "a token under its person's own scope"
@@ -70,6 +71,7 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 		})
 		route := api.ServerRoutesForTest(rig.Served)[at]
 		route.OnRequestPool = onRequests
+		route.OwnerRules = append(slices.Clone(route.OwnerRules), store.OwnerMaintainsRequestKeys)
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			var asked askedOfStore
 			if err := rig.Served.StoreOf(r.Context()).Pool.QueryRow(r.Context(), `select current_user::text,
