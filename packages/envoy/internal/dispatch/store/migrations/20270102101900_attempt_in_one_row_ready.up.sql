@@ -18,6 +18,7 @@
 --
 -- It passes over what loses nothing:
 --
+-- - An index that is missing while comment_deliveries has no row. The job builds it beside the servers of this release.
 -- - A row that waits for an attempt that is gone. The release before ends it as refused and sends nothing, and this one never
 --   reads it.
 -- - A row whose addressee, mode or connected_only is not that of its attempt. The release before sends by the attempt's target,
@@ -25,7 +26,7 @@
 --   connected_only out of its row.
 -- - An end of a kept copy whose post has no attempt. It stands for good, and nothing asks for it.
 --
--- An empty database passes: its copy counts as done from the start, and the indexes come in the same run.
+-- An empty database passes: it has no attempt, and its copy counts as done from the start.
 do $ready$
 declare
   open_work text;
@@ -36,8 +37,9 @@ begin
       || ' (the job "owed index build" of that release builds it)' as reason
     from unnest(array['comment_deliveries_send_due', 'comment_deliveries_send_event', 'comment_deliveries_send_key',
       'comment_deliveries_send_target', 'comment_deliveries_queued_no_session']) as needed(name)
-    where not exists (select from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid
-      where i.indrelid = 'public.comment_deliveries'::regclass and c.relname = needed.name and i.indisvalid and i.indisready)
+    where exists (select from public.comment_deliveries)
+      and not exists (select from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid
+        where i.indrelid = 'public.comment_deliveries'::regclass and c.relname = needed.name and i.indisvalid and i.indisready)
     having count(*) > 0
     union all
     select 2, 'the copy of the old messages to comments has not ended (the release pass moved-posts-copy of that release)'
