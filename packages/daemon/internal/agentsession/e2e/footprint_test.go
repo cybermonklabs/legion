@@ -483,6 +483,7 @@ func busyReleaseMemory(t *testing.T, m mode) {
 	h := r.holdModelTurns(t, c, held, 1)
 	s.end()
 	r.idleSessions(busyChurn, idlePreloadPrompt, 0.5)
+	busyBegan := time.Now()
 	s = r.measure("the driver after a release while busy", 0.15)
 	r.requireSessionCount(t, 50+busyChurn)
 	busy := r.busyMemory(driver)
