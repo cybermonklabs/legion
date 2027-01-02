@@ -225,10 +225,21 @@ The six share one module, which pins their dependency versions, and one image; t
   Its answer then names the gap that they have noted for the entry, as if the call had noted it itself.
   The write that notes it also names what was lost: the new identity of a store, or in `noted_list_lost` and `noted_list_again` the number of the list.
   So a call that has read the older copy at the same moment finds the loss noted, brings the copy up to date and tells nothing; a lost `base` that a program names comes with a gap at each call all the same.
+
+- Where both the log and the mailboxes get a new identity, fan-out stores the log's new value before that of the mailboxes, so a call reads the identity of the mailboxes first: whoever sees the new mailboxes sees the new log too, and notes both as one gap.
+  A gap for new session records or for a new `envoy_fanout` begins at the store's `envoy_recovery.at`, if its `envoy_recovery.before` is the identity that the session's record names, and else 72 hours back.
+  A session without a record goes by the records that its copy names, and without a copy by those in which all lists were last compared, unless that comparison left the session open.
+  Where the records and the log are both new, one backup can have brought back both, so each program has to give its whole list, and that list brings a gap of its own.
+  This does not hold for a log that lost nothing (`stores.Identity.LostNothingSince`): it has kept its `envoy_stream_id`, and the name in the copy is the one just before the present one, with a last number above 0 that both hold.
+  Under the log's own id fan-out writes such a number only once it has seen that the newest message of its places still stands.
+  A session that was away for two changes names neither of the two, and the first can have been a real loss, so it hears the longer gap.
   A number of a store counts only under the identity of the store under which it was read.
+  One of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
   Fan-out's row names two identities of the log, its own and that of its list, and the number of the list counts under the second alone.
   After a loss in the log fan-out stores the row of a session only once it owes that session something.
   Until then an earlier row that names the list in force is no sign that fan-out has passed it over, and a heartbeat does not call the list read.
+  A list leaves with its age only where fan-out's row names that very list.
+  A row that still names the one before it says nothing of what came after, so a list or a handover that the log has lost goes back into it and brings a gap, also once the one before it has left the log.
 
 - The service keeps no page of a session's mail and no answer: each call reads the stores anew.
   What a page has found stands in the session's record before the page goes out, so a stop between the two can tell a loss twice and never hides one.
@@ -253,10 +264,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - When a session wakes over a handover, its sign-in reads the record of the former reader once, and notes as `former_handled` the highest number of the log that this reader has handled or has confirmed in its own mailbox.
   Where that record cannot be read, the sign-in is `unavailable`.
   An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
-  A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of a log before the last one counts for nothing.
   A message whose mention keys take more than 16,384 bytes is stored without them, and its text still shows whom it mentions.
   Nothing shows it where Envoy's word stands in place of a text that was too large, so such a copy can say `maybe` to a session that it mentions.
-  Where the log was restored between two wakes, a number that the former reader has in the new log replaces that of the old one, and an open copy from the old log then says `no` again; without such a number the old one stays.
+  Where the log was restored between two wakes, the higher of the two numbers stands, and where that is the one of the new log, an open copy that only the old log held says `no` again.
   A copy in `given_again` always says `no`, also one of the session's own mailbox that comes late.
   `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
   `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
@@ -267,10 +278,16 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - After a loss of the session records or of the mailboxes, nobody knows any more how far a replaced session or its reader had come.
   So the first write of the session's record under the new stores notes the newest number of the mailboxes as `maybe_up_to`, also where the record is gone and the service takes the session's list back out of the log.
-  Whoever reads the mailbox of a replaced session gets each copy up to there with `maybe`, and later ones with `no`.
+  Whoever reads the mailbox of a replaced session gets each copy up to there with `maybe`.
   Mail that arrives after the loss and before that write says `maybe` too.
+  A lost copy that fan-out makes again after that write has a higher number, but the record still has the number of the log that the session and its reader had each come to.
+  So such a copy says `maybe` too where its number in the log is not above one of these two, and `no` where it is above both.
+  This counts only while `maybe_up_to` names the present mailboxes: without a loss such a copy is one that fan-out wrote late, and it says `no`.
+  For a session's own copies only the place of another reader counts.
+  Where the log has a new identity as well, such a number counts up to the last one that both logs share, and a number of an earlier log counts for nothing.
   Where the new mailbox refuses the copies of the replaced session, fan-out marks that session as behind, its place goes on without them, and that write does not wait for them.
-  They come later with higher numbers and say `no`, although somebody can have handled them before the loss.
+  They come later with higher numbers, and after a loss of the mailboxes the same rule holds for them.
+  After a loss of the session records, or where the loss took a place back to 0, they say `no`, although somebody can have handled them before.
   A session's own copy still says `no` while no other session has read its mailbox.
   A session that moves over from the relay has no entry in the log, so its record gets no such note.
 
@@ -339,7 +356,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
-  It goes by the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
+  It goes by about the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
+  That is the log's own time only where the writer has read the entry back, and else the writer's clock from before the write, so no reader may take it for the time that stands in the log.
   Each of its passes also finishes the entries that still stand in a copy as being written after 5 seconds, whatever the age of the list.
   A list that is due and that a pass could not write is the case `list_old` once the log took it more than 48 hours ago.
   A pass ends early, and does not count as a run, once the log has refused or not answered 64 tries since the last entry that it took: the rest would only wait at it, and the next pass begins with the oldest list again.
@@ -853,7 +871,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
-- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules.
+- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
@@ -1034,7 +1052,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
 
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
-  Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
+  Without that setting, the limit is a third of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to as much as twice what is live before a collection and the caches need room beside it.
+  The runs that measured a third cover a server with 24 GiB that holds up to about 4 GiB beside its documents.
   A document that does not fit closes others that nothing uses, the one used longest ago first and one that an agent's edit keeps open too.
   A load, a write and the end of a page count as uses, and a read of the open document does not.
   Where nothing unused is left, a page waits for a close that is under way, because that close gives its space back.
@@ -1044,7 +1063,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Once the server stops, a page that waits gets its 503 at once and starts no load (`EndWaitsForSpace`), because the stop waits for it.
 
 - An open document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
-  Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
+  Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that the heap tests load (`chargeCoversOpenDocuments` in `room_limit_heap_test.go`).
   Once it is loaded, it is charged for what it holds (`openCharge`): what the ygo fork counts in the document (`crdt.Doc.HeldBytes`), what cuts can still add to it (`crdt.Doc.CutBytes`), and two bytes for each stored byte, for the kept rendering of its text.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
   What its rendering keeps is charged as it changes (`roomRendering.chargeKept`): 192 bytes for each block, and the blocks of the last read until the next edit drops them.
@@ -1632,7 +1651,9 @@ The six share one module, which pins their dependency versions, and one image; t
   For a daemon's write with a borrowed token, the layers outside the fence read before that record, and what they answer goes to the daemon.
   A personal token that names a private project and reads without naming the agent that it serves marks no agent.
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
-  The rule for the content of a session does not read `agent_sessions` (`session_content_visible`), so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
+  A limited member reads the whole conversation with an agent whose only login is theirs, as long as the agent's row in `agent_sessions` names them and no project that they do not see (`session_content_visible`).
+  A token that Dispatch made only names its agent, so that row alone opens nothing.
+  A credential without a list leaves no project in the row, so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
@@ -2937,7 +2958,6 @@ The six share one module, which pins their dependency versions, and one image; t
   `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
   Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
   The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
-  A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
   A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
@@ -3666,6 +3686,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
+- The lookup of the sessions that replaced a session goes over both message paths, since a session that gets its mail from the read service is replaced in its list alone.
+  The listener decides with the read service's own rule whether a handover in a list counts, so that both lead to the same session.
+  A session on the new path is the person or service that the rights in its last list entry name, whatever it last registered as.
+  The record of its moves counts before that entry, as for a direct message.
+  Where the list cannot be read, or that record for a session with a list, the lookup is unavailable and never a shorter chain: Dispatch takes a session that is not named for refused, and tries an unavailable lookup again.
+  For an edge, and for a caller whose token lacks a private project, the lookup reads no list and goes by the listener's own records alone.
+  Those records also decide what such a caller may see, and a list can name newer rights than they do.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
@@ -4622,6 +4650,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener, the listener beside Dispatch under an entry of its own (`DispatchListener`), the tool that moves a session (`SessionMove`) and the storage logins of the role service and the read service (`RoleStorage`, `CatchupStore`) take these denies from the auth service's answer alone: a hub's static edge user brings its own rules, which have to hold them.
   Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake`, `bus.PrivateLegionWakeSubjects` and the unused `private.*.notifications.legion.*.wake`, which login level 1 denies, `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream, and `RoleStorage` that of the role mailboxes' stream.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
+  A listener reads one session's last list entry at the log's leader, by the stored-message get that it has for every message of the log, to learn which session replaced it.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
   In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
