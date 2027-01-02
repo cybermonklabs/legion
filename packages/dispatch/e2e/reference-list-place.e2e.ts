@@ -24,7 +24,7 @@ const [ada] = crew;
 
 const relayed = listedSession("01a2f3b4-0005-7000-8000-000000000001", "Ivy");
 
-const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
+const isAgentList = (url: URL) => url.pathname === "/api/v2/agents";
 
 test.beforeEach(async ({ context }) => {
   await resetDatabase();
@@ -382,7 +382,7 @@ test("rows that come together with a read of the conversation bring the longer l
       const answer = await plain(input, init);
       const { pathname, searchParams } = new URL(answer.url);
       const newest = pathname.endsWith("/events") && searchParams.get("order") === "desc";
-      if (together || !(newest || pathname === "/api/v1/agents")) return answer;
+      if (together || !(newest || pathname === "/api/v2/agents")) return answer;
       const text = await answer.text();
       const { headers, status } = answer;
       await new Promise<void>((tell) => held.push(tell));
