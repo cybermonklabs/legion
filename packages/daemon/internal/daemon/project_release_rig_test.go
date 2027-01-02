@@ -928,3 +928,74 @@ func idleRigProcessLines(log string) string {
 	}
 	return strings.Join(said, "\n")
 }
+
+// Tester overlay (INFRA-9487 Task B check 1 control): the head's helper and no-subscriber release test, copied onto the base.
+// seedReleaseStarts supplies the first start for each primary role in the
+// release fixtures' legacy snapshots. Later restarts must come from the daemon.
+func (r *idleWakeRig) seedReleaseStarts() {
+	r.t.Helper()
+	for _, issue := range r.issues {
+		start := record.SuperviseRequest{Op: "start", Tree: issue.tree, Role: issue.role, Generation: 1}
+		plan := r.agents.planOf(issue.key, string(issue.role))
+		if plan.TakeTurn || plan.StayInTurn {
+			start.Task = "Begin the release fixture's initial work."
+		}
+		enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue.key, start, r.clock.Now()))
+	}
+}
+
+func TestProjectReleaseDeletesAPodWhoseRoleTopicNoSessionHolds(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRigWith(t, idleRigOptions{BeforeBoot: (*idleWakeRig).seedReleaseStarts},
+		idleRigSeed{name: "unheld", roles: []claim.Role{claim.RoleImplementer},
+			plan: &idleRigPlan{TakeTurn: true, Background: []string{"subagent"}, WithholdRole: true}})
+	unheld := rig.issue("unheld")
+	rig.launch(unheld)
+	rig.awaitReported(rig.token(unheld), "subagent")
+	if _, err := rig.pool.Exec(t.Context(), `
+		create sequence release_ask_attempts;
+		create function count_release_ask() returns trigger language plpgsql as $$
+		begin
+			perform nextval('release_ask_attempts');
+			return new;
+		end $$;
+		create trigger count_release_ask before insert on outbox for each row
+			when (new.kind = 'update_ask' and new.payload->>'round' like 'release:%')
+			execute function count_release_ask();
+	`); err != nil {
+		t.Fatalf("observe release ask insert attempts: %v", err)
+	}
+
+	rig.startRelease("15s")
+	idleRigEventually(t, "the release holding the pod for the role's background work", func() bool {
+		release, ok := rig.releaseNow()
+		if !ok {
+			return false
+		}
+		line, listed := releaseLineNow(release, unheld.pod)
+		return listed && line.Outcome == api.ReleaseWaiting
+	})
+	release, _ := rig.awaitReleaseFinished()
+	var askAttempts int64
+	if err := rig.pool.QueryRow(t.Context(), `
+		select case when is_called then last_value else 0 end from release_ask_attempts
+	`).Scan(&askAttempts); err != nil {
+		t.Fatalf("read release ask insert attempts: %v", err)
+	}
+	t.Logf("the release made %d outbox ask insert attempts", askAttempts)
+	if line := releaseLine(t, release, unheld.pod); line.Outcome != api.ReleaseDeleted {
+		t.Fatalf("the pod's line is %s, want it deleted with no session on the role's topic", lineJSON(line))
+	}
+	if rig.kube.sandbox(unheld.pod) != nil {
+		t.Fatalf("the exact Sandbox %s is still there", unheld.pod)
+	}
+	if release.FinishedAt.Before(release.BoundAt) {
+		t.Fatalf("the release finished at %s before its bound %s, want the running background work to hold the pod until the bound", release.FinishedAt, release.BoundAt)
+	}
+	if askAttempts != 0 {
+		t.Errorf("the release tried to queue %d asks, want none", askAttempts)
+	}
+	if asks := rig.releaseAsks(unheld.key, unheld.role); len(asks) != 0 {
+		t.Errorf("the pod's role received %d release asks, want none", len(asks))
+	}
+}
