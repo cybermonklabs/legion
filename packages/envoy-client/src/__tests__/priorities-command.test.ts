@@ -530,7 +530,10 @@ describe("dispatch priorities", () => {
       ...recorded,
       priority_work_parked: {
         ...recorded.priority_work_parked,
-        issues: [{ ...fault, claim: { actor: { kind: "session", id: "ses-holder" }, at } }, ...rest],
+        issues: [
+          { ...fault, claim: { actor: { kind: "session", id: "ses-holder" }, at } },
+          ...rest,
+        ],
       },
     };
     absenceUnknown = true;
