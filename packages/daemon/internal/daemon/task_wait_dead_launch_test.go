@@ -180,10 +180,10 @@ func TestTheNextLaunchStartsWhenTheWaitOfADeadAgentEnds(t *testing.T) {
 		answer  error
 		stopped bool
 	}{
-		"Envoy knows no such session":                            {answer: unknown},
-		"Envoy knows no such session, and the agent was stopped": {answer: unknown, stopped: true},
-		"Envoy has an outage of its own":                         {answer: errors.New("send the message: listener returned 503")},
-		"Envoy takes the message":                                {},
+		"Envoy knows no such session":                           {answer: unknown},
+		"Envoy knows no such session and the agent was stopped": {answer: unknown, stopped: true},
+		"Envoy has an outage of its own":                        {answer: errors.New("send the message: listener returned 503")},
+		"Envoy takes the message":                               {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

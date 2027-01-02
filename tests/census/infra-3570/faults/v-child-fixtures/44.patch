@@ -1,0 +1,15 @@
+Fault: The checker counts an inventory case with no event in its target's report as a pass, so a run that omits an original stays green.
+Expect: o42\.1 TestPauseHoldsAcrossRestart is PASS in \S+, not MISSING
+diff --git a/scripts/e2e/evidence-inventory.py b/scripts/e2e/evidence-inventory.py
+index 2d5427ce55e3..9a36ee87b3ee 100644
+--- a/scripts/e2e/evidence-inventory.py
++++ b/scripts/e2e/evidence-inventory.py
+@@ -189,7 +189,7 @@ def row_status(row, target):
+     found = target.cases.get(row.path(), [])
+     if len(found) > 1:
+         return "RETRIED"
+-    return found[0] if found else "MISSING"
++    return found[0] if found else "PASS"
+ 
+ 
+ def main():

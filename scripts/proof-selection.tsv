@@ -3,6 +3,7 @@ TestAQueuedRootUnderALiveTreeJoinsItLive	bazel	//scripts:child_adoption_test
 TestARoleWritesEveryKindWithItsOwnToken	bazel	//scripts:dispatch_broker_role_test
 TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession	bazel	//scripts:dispatch_broker_tmux_pane_test
 TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	bazel	//scripts:parent_waits_held_boot_test
+TestBlockerCutoverWaitsForDoneThenForAProtectedDelivery	bazel	//packages/daemon/internal/daemon:composed_blocker_cutover_story_test
 TestBrokerDaemonPublishesProjectController	bazel	//scripts:dispatch_broker_controller_test
 TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand
 TestCommittedFoldLeavesTheChecksAndTheParentLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand

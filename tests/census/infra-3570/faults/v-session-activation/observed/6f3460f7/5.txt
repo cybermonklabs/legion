@@ -1,0 +1,11 @@
+PASS: the check reads the exact deployed fleet, a parked daemon and one on the central gateway included, and calls no Dispatch
+PASS: a stale, unready, replaced or misconfigured daemon, or a missing one, is refused
+PASS: a positive, unreadable or incomplete shared-token count, a loaded config with another project, Dispatch or no broker, a failed state read, or a replacement during the read is refused
+PASS: an invalid or empty stack output, an unreadable namespace or a wrong argument fails the check
+FAIL: line 478: the switch as the unproven session did not stop after one read and the refused write
+  ACTIVE deployment=7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d/4 configmap=9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b/902 pod=6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c/containerd://a1b2c3
+  proven sessions: ACTIVE proven sessions read back as false, not true
+  config get proven-sessions --project ACTIVE
+  api --method PUT --path /api/v1/projects/ACTIVE/proven-sessions
+  config get proven-sessions --project ACTIVE
+  dispatch: status: 403

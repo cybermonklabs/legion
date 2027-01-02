@@ -1,5 +1,5 @@
 Fault: after the cutover a merge whose finalized outcome is not protected (an intermediate-branch merge) counts as the qualifying integration, so D3 is released
-Expect: after-intermediate-merge released OTHER-[0-9]+ before its blocker ACME-[0-9]+
+Expect: (?:after-intermediate-merge released OTHER-[0-9]+ before its blocker ACME-[0-9]+)|(?:after the intermediate merge: the plain code blocker released OTHER-[0-9]+ before its blocker ACME-[0-9]+ had a qualifying integration)
 diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
 index e1117fb98375..b67f3c541cdc 100644
 --- a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
