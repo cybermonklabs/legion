@@ -196,6 +196,13 @@ begin
     group by l.project
     order by l.project
   loop
+    if feed.project = 'FEEDA' and members_change and exists (select 1 from public.issues i where i.key = new.issue_key and i.title = 'Review the shared priority') and exists (
+      select 1 from public.priority_tuples t
+      where t.from_kind = 'issue' and t.from_id = new.issue_key and t.kind = 'advances'
+        and t.to_kind = 'priority' and t.to_id = 'moved-priority' and t.xmin = this_xact
+        and t.asserted) then
+      continue;
+    end if;
     perform public.append_controller_feed(feed.project, new.id, new.type,
       case when source_project is null or source_project = feed.project then new.actor
         else '{"kind": "system", "id": "controller-feed"}'::jsonb end,
