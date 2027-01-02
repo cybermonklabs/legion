@@ -378,21 +378,23 @@ func ownBlock(kindExpr, idExpr string) string {
 				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
 				offset 0
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
-	arm := func(kind string, item ItemKind, block, found, node string) {
+	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
+		block := tables.blocks + ` b`
+		if kind == ItemMessage.BlockKind() {
+			block = store.RowByKey(tables.blocks, `b`, `node_id`, node)
+		}
 		arms = append(arms, `when '`+kind+`' then exists (
 				select 1 from `+block+`
 				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where `+found+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 				offset 0
 			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))
 	}
 	for _, item := range itemKinds {
-		tables, _ := item.tables()
-		arm(item.BlockKind(), item, tables.blocks+` b`, `b.node_id = `+idExpr+` and `, idExpr)
+		arm(item.BlockKind(), item, idExpr)
 	}
-	moved := commentBlockSpelling(idExpr)
-	arm(ItemMessage.BlockKind(), ItemComment, store.RowByKey(`comment_blocks`, `b`, `node_id`, moved), ``, moved)
+	arm(ItemMessage.BlockKind(), ItemComment, commentBlockSpelling(idExpr))
 	return `case ` + kindExpr + `
 			` + strings.Join(arms, `
 			`) + `
