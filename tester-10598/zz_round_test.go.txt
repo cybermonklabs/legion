@@ -1,0 +1,41 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// a clock that a file rounds to the minute, in the zone of the session
+func TestZZRounded(t *testing.T) {
+	for _, value := range []string{"date_trunc('minute', clock_timestamp())", "date_trunc('minute', now())", "date_trunc('hour', now())"} {
+		t.Run(strings.Map(func(r rune) rune {
+			if r == '\'' || r == '(' || r == ')' || r == ',' {
+				return ' '
+			}
+			return r
+		}, value), func(t *testing.T) {
+			files := crafted{zzForm: zzLate + "insert into late values (1, " + value + ");\n"}
+			c := newCutCheckout(t, files)
+			if s := time.Now().Second(); s > 20 {
+				time.Sleep(time.Duration(61-s) * time.Second)
+			}
+			zzRun(t, c, c.set, zzCase{name: value, want: "stops", says: []string{"late.at"}})
+			made, _ := filepath.Glob(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), "*_baseline.up.sql"))
+			slices.Sort(made)
+			if filepath.Base(made[len(made)-1]) == nextOlder {
+				return
+			}
+			text, _ := os.ReadFile(made[len(made)-1])
+			for _, line := range strings.Split(string(text), "\n") {
+				if strings.Contains(line, "public.late ") && (strings.HasPrefix(line, "INSERT") || strings.HasPrefix(line, "UPDATE")) {
+					fmt.Printf("ZZ      the new baseline: %s\n", line)
+				}
+			}
+		})
+	}
+}
