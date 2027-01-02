@@ -54,6 +54,10 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			continue
 		}
 		walked++
+		refused := "INVALID_JSON"
+		if route.HumaReads {
+			refused = "INVALID_INPUT"
+		}
 		body := testserver.RouteProbeBody(route)
 		_, selector, arm, _ := testserver.UnionProbe(route, nil)
 		read := func(body string) error {
@@ -69,8 +73,8 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
 		for _, tail := range apitest.JSONBodyTails() {
-			if err := read(body + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
-				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.Name, err)
+			if err := read(body + tail.Text); refusalCodeOf(err) != refused {
+				t.Errorf("%s with a %s after its body: %v, want %s", name, tail.Name, err, refused)
 			}
 		}
 		visits.Add(route)

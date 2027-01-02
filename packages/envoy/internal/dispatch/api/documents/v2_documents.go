@@ -244,29 +244,6 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
 }
 
-func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
-	input := core.V2Body[renameArtifactInput](r)
-	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, input)
-	if !ok {
-		return
-	}
-	heads, err := documentkit.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, []string{renamed.ID})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, row)
-}
-
 type ApprovalRequestV2 struct {
 	Ask            *displaymodel.AskWriteV2              `json:"ask"`
 	ArtifactID     string                                `json:"artifact_id"`
@@ -737,8 +714,8 @@ func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
 }
 
 // ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
-func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
-	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+func (s *Server) ArtifactRowV2(ctx context.Context, headers http.Header, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
+	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, headers, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
 	if err != nil {
 		return documentkit.ArtifactV2{}, err
 	}
@@ -819,7 +796,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	items, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
+	items, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r.Header, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	if err != nil {
 		s.WriteArtifactRowsError(w, r, err)
 		return
@@ -877,7 +854,7 @@ func (s *Server) uploadRowV2(ctx context.Context, q core.Queryer, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, documentkit.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, r.Header, artifact, heads, documentkit.ArtifactV2Include{})
 	if err != nil {
 		return nil, err
 	}
