@@ -84,6 +84,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	ctx := context.Background()
 	proof := newLiveProofOn(t, lineNATS(t))
 	proof.cfg.Models = []string{planProberModel}
+	if stands == "linger" {
+		proof.cfg.Linger = 2 * time.Hour
+	}
 	project := config.Project{}
 	if stands == "verify" {
 		project.ProductionCheck = claim.RoleTester
