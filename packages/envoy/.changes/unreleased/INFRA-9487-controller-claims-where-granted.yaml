@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_CONTROLLER_DELIVERY_GATE=on`, a host's listener (`ENVOY_LISTENER_ROLE=host`) and the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) no longer start the answers to the edges' controller claims. Neither listener's NATS grant holds that queue subscription, so the server refused it after the start and the listener answered no claim. The hub's own listeners, whose grants hold it, answer the claims as before.
+time: 2027-01-02T06:07:52Z
+custom:
+  Issue: INFRA-9487

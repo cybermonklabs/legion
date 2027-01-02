@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -89,6 +90,14 @@ func sendControllerFeedIntake(ctx context.Context, client *bus.Client, project, 
 		return errControllerFeedIntakeRefused
 	}
 	return nil
+}
+
+// controllerFeedIntakeServed reports whether this listener answers the edges' controller feed
+// intake, a queue subscription (bus.ControllerFeedIntakeQueue) that serveControllerFeedIntake
+// starts: a listener that is neither an edge's, a host's nor the one beside Dispatch, and verifies
+// broker tokens.
+func controllerFeedIntakeServed(cfg config.Service, edge *edgeGrant, brokerTokens bool) bool {
+	return edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant && brokerTokens
 }
 
 func serveControllerFeedIntake(ctx context.Context, client *bus.Client, verifier *ciphertoken.Verifier,

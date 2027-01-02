@@ -1245,7 +1245,7 @@ func main() {
 	if sides != nil {
 		sides.sessions = sessions
 	}
-	if controllerDeliveryGate && edge == nil {
+	if edgeControllerClaimsServed(controllerDeliveryGate, cfg, edge) {
 		authorityCtx, stopAuthority := context.WithCancel(starting)
 		defer stopAuthority()
 		subscription, err := serveEdgeControllerClaims(authorityCtx, client, registry, sessions, logger.Slog())
@@ -1467,7 +1467,7 @@ func main() {
 	if asked || unread {
 		client.HoldRetention()
 	}
-	if edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant && brokerTokenAuth != nil {
+	if controllerFeedIntakeServed(cfg, edge, brokerTokenAuth != nil) {
 		if _, err := serveControllerFeedIntake(passesCtx, client, brokerTokenAuth.feedVerifier, registry, sessions); err != nil {
 			logger.Error("controller feed intake subscription failed", slog.Any("error", err))
 			relays.stop(context.Background())

@@ -1110,6 +1110,7 @@ go_test(
         "controller_delivery_intake_test.go",
         "controller_delivery_keep_test.go",
         "controller_feed_intake_test.go",
+        "controller_responder_grants_test.go",
         "controller_role_service_guard_test.go",
         "copy_on_dispatch_form_test.go",
         "copy_outgrows_limit_test.go",

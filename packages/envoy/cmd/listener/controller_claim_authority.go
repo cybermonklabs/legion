@@ -11,10 +11,21 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+// edgeControllerClaimsServed reports whether this listener answers the edges' controller claims,
+// a queue subscription (bus.EdgeControllerClaimQueue) that serveEdgeControllerClaims starts: with
+// the controller delivery gate on, in a listener whose grant holds that subscription, the hub's own
+// listeners (natsgrant.Listener and the grants built on it). An edge's listener, a host's listener
+// (natsgrant.Host) and the listener beside Dispatch (natsgrant.Dispatch or
+// natsgrant.DispatchListener) hold none, and the server would refuse it after the start.
+func edgeControllerClaimsServed(gate bool, cfg config.Service, edge *edgeGrant) bool {
+	return gate && edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant
+}
 
 func serveEdgeControllerClaims(ctx context.Context, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, logger *slog.Logger) (*nats.Subscription, error) {
 	return client.SubscribeCore(bus.EdgeControllerClaimPrefix+"*.*", func(message *nats.Msg) {
