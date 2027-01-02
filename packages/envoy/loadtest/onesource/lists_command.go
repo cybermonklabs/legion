@@ -86,7 +86,7 @@ type listsInputs struct {
 }
 
 func (in *listsInputs) flags(fs *flag.FlagSet) {
-	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs, and bridge for a build between original and before, which brings the migrations that before no longer holds")
+	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs, bridge for a build between original and before, which brings the migrations that before no longer holds, and middle for a build between fill and graph")
 	fs.Var(&in.clones, "clone-file", "a file with the address of a clone's database as postgres://...; the first is the clone of the first half, a second one that of the second (required)")
 	fs.Var(&in.ids, "clone-id", "the name of each clone for the commands of -load-file, in the same order")
 	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; what an earlier run stored of another copy gets another name and does not count")
@@ -253,6 +253,9 @@ func (in *listsInputs) needed(given func(Build) bool) []Build {
 	}
 	needed = append(needed, BeforeThem, Fill)
 	if Build(in.head) == Graph {
+		if given(Middle) {
+			needed = append(needed, Middle)
+		}
 		needed = append(needed, Graph)
 	}
 	if !in.skip {
@@ -337,8 +340,8 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 		}
 	}
 	for _, build := range builds {
-		if !slices.Contains([]Build{Original, Bridge, BeforeThem, Fill, Graph, Deletes}, build) {
-			return nil, Refuse("-server is <build>=<file>, with original, bridge, before, fill, graph or deletes as the build")
+		if !slices.Contains([]Build{Original, Bridge, BeforeThem, Fill, Middle, Graph, Deletes}, build) {
+			return nil, Refuse("-server is <build>=<file>, with original, bridge, before, fill, middle, graph or deletes as the build")
 		}
 	}
 	for _, build := range needed {

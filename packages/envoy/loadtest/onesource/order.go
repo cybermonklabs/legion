@@ -26,6 +26,7 @@ const (
 	Bridge     Build = "bridge"
 	BeforeThem Build = "before"
 	Fill       Build = "fill"
+	Middle     Build = "middle"
 	Graph      Build = "graph"
 	Deletes    Build = "deletes"
 )
@@ -734,14 +735,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 			return r.roll(ctx, h, stepBefore, Bridge)
 		},
 		func() error { return r.roll(ctx, h, stepBefore, BeforeThem) },
-		func() error {
-			return r.step(ctx, 2, h, stepBefore, "settle", func() error {
-				if err := r.serving(ctx, h); err != nil {
-					return err
-				}
-				return r.rig.Settle(ctx)
-			})
-		},
+		func() error { return r.settle(ctx, h, stepBefore, "settle") },
 		func() error {
 			return r.step(ctx, 2, h, stepBefore, "faults", func() error {
 				faults, err := r.rig.Faults(ctx, h.percent())
@@ -755,6 +749,7 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 		func() error { return r.alone(ctx, 2, h, stepBefore, BeforeThem, aloneOf(BeforeThem), "") },
 		func() error { return r.roll(ctx, h, stepFill, Fill) },
 		func() error { return r.fresher(ctx, h, stepFill, Fill, head == Fill) },
+		func() error { return r.middle(ctx, h) },
 		func() error {
 			if head == Fill {
 				return nil
@@ -781,6 +776,25 @@ func (r *run) ours(ctx context.Context, h *Half) error {
 		}
 	}
 	return nil
+}
+
+func (r *run) middle(ctx context.Context, h *Half) error {
+	if _, given := r.options.Builds[Middle]; !given || r.head() == Fill {
+		return nil
+	}
+	if err := r.roll(ctx, h, stepGraph, Middle); err != nil {
+		return err
+	}
+	return r.settle(ctx, h, stepGraph, "settle "+string(Middle))
+}
+
+func (r *run) settle(ctx context.Context, h *Half, letter Word, name string) error {
+	return r.step(ctx, 2, h, letter, name, func() error {
+		if err := r.serving(ctx, h); err != nil {
+			return err
+		}
+		return r.rig.Settle(ctx)
+	})
 }
 
 func (r *run) head() Build {

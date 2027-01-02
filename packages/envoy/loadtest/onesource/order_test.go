@@ -570,6 +570,26 @@ func TestABuildBetweenTwoOthersBringsTheMigrationsThatTheLaterOneNoLongerHolds(t
 	}
 }
 
+func TestABuildBetweenTheTwoThatAreMeasuredFinishesTheOldMessagesBeforeTheNextRollout(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	options.Builds = onesource.Builds{onesource.Middle: "a"}
+	w.passes(t, options)
+	at := slices.Index(w.acts, "roll middle")
+	if at < 0 {
+		t.Fatalf("nobody moves to the build in the middle: %q", w.acts)
+	}
+	wantActs(t, w.acts[at:at+3], "roll middle", "settle", "roll graph")
+	if w.exit != 0 || w.kept[1].Waits[onesource.Graph].Kind != "middle" {
+		t.Errorf("the run ends with %d, and the writes beside the rollouts are %+v", w.exit, w.kept[1].Waits)
+	}
+	w, options.Head = newWorld(), onesource.Fill
+	w.passes(t, options)
+	if slices.Contains(w.acts, "roll middle") {
+		t.Errorf("a run that ends at fill goes on to the build after it: %q", w.acts)
+	}
+}
+
 func TestNoServerStartsOnACloneThatARestoreLeftOpen(t *testing.T) {
 	t.Parallel()
 	w := newWorld()

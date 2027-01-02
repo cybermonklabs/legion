@@ -972,6 +972,7 @@ What stands behind the script's name goes to the program.
 `loadgen one-source-lists -h` gives its inputs.
 
 `bridge` is a build between `original` and `before`, for a `before` that no longer holds the migrations of `main` that `original` lacks: each copy meets it on its way, its worker builds the indexes that it owes, and nobody measures it.
+`middle` is such a build between `fill` and `graph`: the next rollout waits until its worker has copied the old messages.
 `-rights-file` with `-rights-sha256` names a file with one `revoke` or `grant` on a function in each line, for a copy that came from a restore without rights.
 The run carries out each line before its first server and passes over a function that is not there.
 It ends where another line fails, and where everybody may still run a function that the file closes.
