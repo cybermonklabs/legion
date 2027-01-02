@@ -36,8 +36,8 @@ var ServerLoadOwnerCommentsForTest = func(s *server, ctx context.Context, q core
 	return conversationkit.Of(s.Server).LoadOwnerComments(ctx, q, who, scopeFor, owner, artifactFilter)
 }
 
-var ServerRecordCommentIntentResolutionForTest = func(s *server, arg0 context.Context, arg1 model.DeliveryIntent, arg2 model.Comment, arg3 conversations.ResolvedMention, arg4 conversations.AttemptClaim, arg5 *string) (model.CommentDelivery, conversations.AttemptClaim, bool, bool, error) {
-	return (&conversations.Server{Server: s.Server}).RecordCommentIntentResolution(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerRecordCommentIntentResolutionForTest = func(s *server, arg0 context.Context, arg1 model.DeliveryIntent, arg2 conversations.ResolvedMention, arg3 *string) (model.CommentDelivery, bool, error) {
+	return (&conversations.Server{Server: s.Server}).RecordCommentIntentResolution(arg0, arg1, arg2, arg3)
 }
 
 var ServerReplayAgentStreamForTest = func(s *server, arg0 context.Context, arg1 agentstream.Source, arg2 string) apiaccess.AgentStreamReplay {

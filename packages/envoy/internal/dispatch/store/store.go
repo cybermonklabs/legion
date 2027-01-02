@@ -42,7 +42,6 @@ type Store struct {
 	searchItemsQueueFilesFirst atomic.Bool
 	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
 	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
-	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
 	system                     *Store

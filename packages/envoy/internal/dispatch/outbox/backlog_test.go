@@ -220,9 +220,9 @@ func TestTheBacklogCountsADirectMessageAsItsDeliveryAlone(t *testing.T) {
 		Type: "message.created", Actor: backlogAlice,
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), Body: "For you.", Target: new("session:s1")}},
 	})
-	oweDelivery(t, database, &event.ID, "s1", event.CreatedAt)
-	oweDelivery(t, database, &event.ID, "s2", event.CreatedAt)
-	oweDelivery(t, database, nil, "s1", event.CreatedAt)
+	oweDelivery(t, database, &event.ID, "session:s1", event.CreatedAt)
+	oweDelivery(t, database, &event.ID, "session:s2", event.CreatedAt)
+	oweDelivery(t, database, nil, "session:s1", event.CreatedAt)
 	requireUnsent(t, withHeldRoles(Deps{Store: database}), "a direct message", map[string]int64{sendIntent: 2})
 }
 
@@ -435,10 +435,7 @@ func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
 				ID: uuid.NewString(), IssueKey: new("T-1"), Body: "For the role alone.", Target: new("role:tester"),
 			}},
 		})
-		oweDelivery(t, database, &direct.ID, "tester", direct.CreatedAt)
-		if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set target = 'role:tester'`); err != nil {
-			t.Fatalf("address the delivery to the role: %v", err)
-		}
+		oweDelivery(t, database, &direct.ID, "role:tester", direct.CreatedAt)
 		deps := withHeldRoles(Deps{Store: database})
 		deps.RoleClaims = silentRoleClaims{}
 		read, registry := servedBacklog(10 * time.Second)

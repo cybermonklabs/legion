@@ -806,6 +806,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 			"id": w.reply, "reply_to": w.root,
 			"mentions": []any{map[string]any{"target": "session:" + mention.session, "delivery": "steer", "session_id": mention.session}},
 		}})
+		seedUnqueuedAttempt(t, database, w.reply, "session:"+mention.session, 1, model.DeliveryStatePending)
 		insertPendingMentionIntent(t, database, appended[index], w.reply, mention.session)
 		ids[index] = appended[index].ID
 	}
@@ -842,9 +843,13 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 
 	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(),
 		Intents: func(ctx context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
-			if _, err := database.Pool.Exec(ctx, `update delivery_intents set state = $2, settled_at = now() where id = $1`,
-				intent.ID, model.IntentFailed); err != nil {
-				return model.IntentOutcome{}, err
+			for _, end := range []string{
+				`update comment_deliveries set state = $4, claimed_at = null where comment_id = $1 and target = $2 and attempt = $3`,
+				`update delivery_intents set state = $4, settled_at = now() where post_id = $1 and target = $2 and attempt = $3`,
+			} {
+				if _, err := database.Pool.Exec(ctx, end, intent.PostID, intent.Target, intent.Attempt, model.IntentFailed); err != nil {
+					return model.IntentOutcome{}, err
+				}
 			}
 			return model.IntentOutcome{Settled: true, State: model.IntentFailed}, nil
 		}})

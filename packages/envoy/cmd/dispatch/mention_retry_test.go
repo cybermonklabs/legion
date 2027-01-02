@@ -277,7 +277,7 @@ func TestARetryOfAMentionGoesOutInItsOwnMode(t *testing.T) {
 			update delivery_intents set state = 'pending', settled_at = null, attempt_count = 1, claimed_at = null,
 			       last_error = 'the listener was not up', next_attempt_at = now() + interval '1 hour'
 			where post_kind = 'comment' and post_id = $1 and attempt = 1`},
-		{"with no intent", `delete from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 1`},
+		{"with no intent", storetest.LeaveTheQueueSQL + `where comment_id = $1 and attempt = 1`},
 	} {
 		for _, mode := range []string{"steer", "btw"} {
 			t.Run("a Retry in "+mode+" over an attempt "+owed.what, func(t *testing.T) {

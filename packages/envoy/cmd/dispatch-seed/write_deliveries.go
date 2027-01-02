@@ -209,9 +209,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
-	// The agents' answers read lists a session's items from event_recipients, so each delivery's
-	// event gets the rows the catch-up pass writes for an event an older build published
-	// (store.CatchUpRecipients).
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
