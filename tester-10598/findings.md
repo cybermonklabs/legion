@@ -90,3 +90,23 @@ Functions `f()` and `g(a integer[])`, or `g(a integer)`; a `REVOKE` on both, fro
 No migration of `main` has such a statement, and the spec's exceptions do not hold it. Nine other ways print the line: `varchar(10)`, `timestamp with time zone`, an enum with its schema, `VARIADIC`, aliases such as `int8`, `decimal(5,2)` and `varbit`, `IN` and `INOUT` with names, `OUT`, a row type and its array, `integer[][]`, `pg_catalog."char"`, no argument list, and `ON ROUTINE`.
 
 Command: `TestZZArgumentForms` in `zz_forms2_test.go`, in the pod at `2d2b74b946` on PostgreSQL 18.7.
+
+## 12. Comments that the baseline loses in silence (from the architect's review, run with my sets)
+
+The cut exits 0, the proof passes, and a database made from the baseline lacks the comment. `pg_dump` does not write it, so the dumps that the proof compares are equal.
+
+| The comment stands on | Written by |
+| --- | --- |
+| A check of a partition that comes from the partitioned table | A plain statement |
+| A check of a child table that comes from its parent (`INHERITS`) | A plain statement |
+| A foreign key of a partition that comes from the partitioned table | A plain statement |
+| A row trigger of a partition that comes from the partitioned table | A plain statement |
+| The row type of a table | A `DO` block only |
+| The multirange that PostgreSQL makes for a range type | A `DO` block only |
+| The rule `_RETURN` of a view | A `DO` block only |
+
+Nine other kinds are carried, such as a column of a partition and a not-null constraint. No form of the Problem's table is a comment.
+
+On a server with a `statement_timeout` of 20 s, the cut stops in the minute that it waits between its replays.
+
+Commands: `TestZZCommentGaps` and `TestZZTimeout` in `zz_gaps_test.go`, in the pod at `2d2b74b946` on PostgreSQL 18.7.
