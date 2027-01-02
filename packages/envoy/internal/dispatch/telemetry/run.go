@@ -66,9 +66,8 @@ type Visibility struct {
 // Run applies the migrations through lock until a run applies every one (Migrate): a run that fails
 // pauses retry on clk and runs again. It reports whether the store is at its newest migration,
 // which is false only where ctx ended first.
-// Dispatch's server starts it in the background, a step-off server once its Postgres migrations
-// have run and a step-on server once its readiness gate has opened, so a ClickHouse that is down,
-// slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
+// Dispatch's server starts it in the background once its readiness gate has opened, so a
+// ClickHouse that is down, slow or refusing never stops the boot or holds readiness: each failed run is one ERROR
 // line, FailedLine, and everything else serves.
 func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time.Duration) bool {
 	client := eventstoreaccess.NewClient(cfg.URL, cfg.Schema)

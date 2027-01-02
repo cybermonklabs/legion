@@ -2,17 +2,23 @@ package aws_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -31,6 +37,9 @@ type renderedContainer struct {
 	EntryPoint  []string `json:"entryPoint"`
 	Command     []string `json:"command"`
 	User        string   `json:"user"`
+	HealthCheck struct {
+		Command []string `json:"command"`
+	} `json:"healthCheck"`
 	Environment []struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
@@ -269,4 +278,118 @@ func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing
 	err := envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning)
 	requireInputError(t, err, "name")
 	require.ErrorContains(t, err, "makes the durable name listener-<id> 259 bytes long")
+}
+
+func serversContainer(t *testing.T, standIn string, override ...string) (*exec.Cmd, func() []string) {
+	t.Helper()
+	container := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
+	dir := t.TempDir()
+	path, calls := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "calls")
+	require.NoError(t, testexec.WriteFile(path, []byte("#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" >>\"$CALLS\"\n"+standIn), 0o755))
+	if override == nil {
+		override = container.Command
+	}
+	var argv []string
+	for _, arg := range append(container.EntryPoint, override...) {
+		argv = append(argv, strings.ReplaceAll(arg, "/usr/local/bin/envoy-dispatch", path))
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), "CALLS="+calls)
+	return cmd, func() []string {
+		recorded, err := os.ReadFile(calls)
+		require.NoError(t, err)
+		var got []string
+		for line := range strings.Lines(string(recorded)) {
+			pid, args, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+			got = append(got, args)
+			if args == "" {
+				require.Equal(t, strconv.Itoa(cmd.Process.Pid), pid, "the server takes the shell's process, so ECS's signal reaches it")
+			}
+		}
+		return got
+	}
+}
+
+func TestTheServersContainerRunsTheStepFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		step     int
+		override []string
+		calls    []string
+	}{
+		{"a step that passes", 0, nil, []string{"migrate", ""}},
+		{"a step that fails", 3, nil, []string{"migrate"}},
+		{"a command in place of the server", 0, []string{"config", "check"}, []string{"config check"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			cmd, calls := serversContainer(t, fmt.Sprintf("[ \"$*\" != migrate ] || exit %d\n", row.step), row.override...)
+			out, _ := cmd.CombinedOutput()
+			require.Equal(t, row.step, cmd.ProcessState.ExitCode(), "the container ends with the step's status: %s", out)
+			require.Equal(t, row.calls, calls())
+		})
+	}
+}
+
+func TestAStopDuringTheStepEndsTheStepAndStartsNoServer(t *testing.T) {
+	t.Parallel()
+	cmd, calls := serversContainer(t, `[ "$*" = migrate ] || exit 0
+trap 'sleep 0.2; echo "$$ the step ended" >>"$CALLS"; exit 1' TERM
+echo held
+n=0
+while [ "$((n += 1))" -lt 200 ]; do sleep 0.02; done
+echo "$$ the step ran on" >>"$CALLS"
+`)
+	container := cmdtest.Start(t, "the server's container", cmd)
+	container.WaitForOutput(t, "held")
+	container.Terminate(t)
+	container.WaitExit(t, "SIGTERM during the step")
+	require.Equal(t, []string{"migrate", "the step ended"}, calls())
+	require.Equal(t, 143, cmd.ProcessState.ExitCode())
+}
+
+func TestTheServersHealthCommandAsksForLifeOnceTheServerServed(t *testing.T) {
+	t.Parallel()
+	command := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch").HealthCheck.Command
+	require.Len(t, command, 2)
+	require.Equal(t, "CMD-SHELL", command[0])
+	type health struct{ livez, readyz int }
+	var answer atomic.Pointer[health]
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := answer.Load()
+		switch {
+		case now == nil:
+			panic(http.ErrAbortHandler)
+		case r.URL.Path == "/livez":
+			w.WriteHeader(now.livez)
+		case r.URL.Path == "/readyz":
+			w.WriteHeader(now.readyz)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "hostname"), []byte("#!/bin/sh\necho "+host+" 192.0.2.1\n"), 0o755))
+	script := strings.NewReplacer(":8766", ":"+port, "/tmp/has-served", filepath.Join(dir, "has-served")).Replace(command[1])
+	for _, step := range []struct {
+		what   string
+		answer *health
+		passes bool
+	}{
+		{"a server whose step still runs", nil, false},
+		{"one that waits for its database", &health{http.StatusNoContent, http.StatusServiceUnavailable}, false},
+		{"one that serves", &health{http.StatusNoContent, http.StatusOK}, true},
+		{"one that served and lost its database", &health{http.StatusNoContent, http.StatusServiceUnavailable}, true},
+		{"one that answers nothing", nil, false},
+	} {
+		answer.Store(step.answer)
+		check := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		check.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+		output, err := check.CombinedOutput()
+		require.Equal(t, step.passes, err == nil, "%s: %v %s", step.what, err, output)
+	}
 }

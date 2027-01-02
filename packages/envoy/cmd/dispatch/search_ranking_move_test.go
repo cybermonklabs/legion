@@ -98,40 +98,40 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 	mayNotCreate, stepOn := server.copy(t), server.copy(t)
 
 	for _, row := range []struct {
-		name    string
-		server  *ownedPostgres
-		prepare func(t *testing.T, databaseURL string) map[string]string
-		running *dispatchProcess
+		name      string
+		server    *ownedPostgres
+		prepare   func(t *testing.T, databaseURL string) map[string]string
+		running   *dispatchProcess
+		byTheStep bool
 	}{
-		{"a login that may create the extension", server, func(t *testing.T, _ string) map[string]string {
+		{"the step, on a login that may create the extension", server, func(t *testing.T, _ string) map[string]string {
 			server.start(t, "pg_textsearch")
 			server.exec(t, "dispatch_of_"+login, "alter role "+login+" superuser")
 			return nil
-		}, first},
-		{"a login that may not", mayNotCreate, func(t *testing.T, _ string) map[string]string {
+		}, first, true},
+		{"the step, on a login that may not", mayNotCreate, func(t *testing.T, _ string) map[string]string {
 			mayNotCreate.start(t, "pg_textsearch")
 			mayNotCreate.exec(t, "dispatch_of_"+login, "CREATE EXTENSION pg_textsearch")
 			return nil
-		}, nil},
-		{"the migrate step is on", stepOn, func(t *testing.T, databaseURL string) map[string]string {
+		}, nil, true},
+		{"the server, whose step ran before", stepOn, func(t *testing.T, databaseURL string) map[string]string {
 			stepOn.start(t, "")
 			stepOn.exec(t, "dispatch_of_"+login, "alter role "+login+" superuser")
 			env := migrateEnv(t, databaseURL)
 			releaseResult(t, env, 0, "", "migrate")
-			env["DISPATCH_MIGRATE_STEP"] = "on"
-			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
+			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{WithoutStep: true, SigningKey: multiprocessSigningKey, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 			process.waitHealthy(t)
 			process.stopped(t)
 			stepOn.stop(t)
 			stepOn.start(t, "pg_textsearch")
 			holdKey(t, connectEventStoreDatabase(t, databaseURL), migrationLockKeyForTest)
 			return env
-		}, nil},
+		}, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			databaseURL := row.server.url(t, login, "dispatch_of_"+login)
-			moving := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{}}
+			moving := dispatchOptions{WithoutStep: !row.byTheStep, SigningKey: multiprocessSigningKey, Env: map[string]string{}}
 			for name, value := range row.prepare(t, databaseURL) {
 				moving.Env[name] = value
 			}

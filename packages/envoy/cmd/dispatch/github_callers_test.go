@@ -562,7 +562,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
+			provisionRedeliveryBucket(t, natsClient.JS())
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}

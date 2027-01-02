@@ -71,7 +71,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	readme, err := os.ReadFile("../docs/gcp-dispatch-inputs.md")
 	require.NoError(t, err)
 	text := string(readme)
-	const replicas, pods = 2, 5
+	const replicas, processes = 2, 7
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
 	const today = 800 - 171 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
@@ -93,38 +93,27 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(block[1]), &parsed))
 	b := parsed.ConnectionBudget
 	server := b.Roles[dispatchServerRole]
-	require.GreaterOrEqual(t, server, pods*perProcess, "the example must hold five processes of either this build or the compatible bridge")
+	require.GreaterOrEqual(t, server, processes*perProcess, "the example must hold seven processes of either this build or the compatible bridge")
 	others := 0
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 11, others, "the example includes the migration lock watch, the migration runs' shared-key sessions, the index builds that outlive their worker, versions and operator reads")
+	require.Equal(t, 10, others, "the example includes the migration lock watch, the migration runs' shared-key sessions, the index builds that outlive their worker, versions and operator reads")
 	require.Greater(t, server+others, today, "the example's account exceeds the original instance's available connections")
 	budget := &DispatchConnectionBudgetArgs{MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles}
 	for _, p := range b.OtherProcesses {
 		budget.OtherProcesses = append(budget.OtherProcesses, DispatchProcessArgs{Kind: p.Kind, Count: p.Count, Connections: p.Connections})
 	}
-	settings := dispatchSettings{hostname: "dispatch", replicas: replicas}
+	settings := dispatchSettings{hostname: "dispatch", replicas: replicas, migrateStep: true}
 	budgets, err := newDispatchConnectionBudget(budget, settings)
 	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says the component accepts its block; it refuses it")
 	got := budgets[settings.hostname]
-	require.Equal(t, pods, got.processes, "the baseline's %d rolled replicas hold %d pods at one time", replicas, got.processes)
-
+	require.Equal(t, processes, got.processes, "the baseline's %d rolled replicas and the two migrate Jobs hold connections in %d processes at one time", replicas, got.processes)
 	require.Equal(t, server, got.budget, "the app pods render roles.server, %d", server)
 
-	withJobs := *budget
-	withJobs.MaxConnections += 2 * perProcess
-	withJobs.Roles = maps.Clone(b.Roles)
-	withJobs.Roles[dispatchServerRole] += 2 * perProcess
-	settings.migrateStep = true
-	budgets, err = newDispatchConnectionBudget(&withJobs, settings)
-	require.NoError(t, err, "the example must accommodate both migrate Jobs at the larger current or bridge demand")
-	got = budgets[settings.hostname]
-	require.Equal(t, pods+2, got.processes, "infra/docs/gcp-dispatch-inputs.md says the two migrate Jobs are a sixth and a seventh process; the roll holds %d", got.processes)
-	require.Equal(t, server+2*perProcess, got.budget)
-	minimum := (pods + 2) * store.ConnectionsPerProcess
-	withJobs.Roles[dispatchServerRole] = minimum - 1
-	_, err = newDispatchConnectionBudget(&withJobs, settings)
+	minimum := processes * store.ConnectionsPerProcess
+	budget.Roles[dispatchServerRole] = minimum - 1
+	_, err = newDispatchConnectionBudget(budget, settings)
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", minimum))
 }
 
@@ -132,11 +121,12 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		step bool
+		step *bool
 		want int
 	}{
-		{"off", false, 0},
-		{"on", true, store.ConnectionsPerProcess},
+		{"unset", nil, store.ConnectionsPerProcess},
+		{"true", new(true), store.ConnectionsPerProcess},
+		{"false", new(false), 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

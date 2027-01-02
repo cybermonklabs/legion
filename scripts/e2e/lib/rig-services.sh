@@ -135,7 +135,7 @@ start_scratch_dispatch() {
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
     "${dispatch_broker_dispatch_env[@]}" "$@" \
-    "$binary"
+    "$root/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/healthz"
   dispatch_base="http://127.0.0.1:$port_dispatch"

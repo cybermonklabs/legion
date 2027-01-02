@@ -7,11 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -41,14 +41,15 @@ func TestTheParentStatusRepairValidatesTheProjectList(t *testing.T) {
 
 	t.Run("a project that no row has", func(t *testing.T) {
 		database := closeOverAnOpenIssue(t)
+		env := stepEnvironment(t, database)
+		releaseResult(t, env, 0, "", "migrate")
 		before := repairBootIssueRecord(t, database)
-		process := startRepairBoot(t, database, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME,NOPE"})
-		process.WaitExit(t, "the refusal of a project that no row has")
-		if code := process.Cmd.ProcessState.ExitCode(); code == 0 || !strings.Contains(process.Output.String(), "NOPE") {
-			t.Errorf("Dispatch with DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME,NOPE exited %d, want a refusal that names NOPE:\n%s", code, process.Output.String())
-		}
+		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "ACME,NOPE"
+		releaseResult(t, env, 1, "NOPE", "migrate")
+		process := stepProcess(t, database, env)
+		waitReadyz(t, process, "pass "+readiness.PassParentStatusRepair)
 		if after := repairBootIssueRecord(t, database); after != before {
-			t.Errorf("the refused boot changed the issues, their comments or their events:\nbefore %s\nafter  %s", before, after)
+			t.Errorf("the refused step or the server that waits for it changed the issues, their comments or their events:\nbefore %s\nafter  %s", before, after)
 		}
 	})
 }
