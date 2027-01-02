@@ -1,4 +1,4 @@
-import { pick, random } from "./markdown-texts.ts";
+import { pick, random } from "./markdown-texts.js";
 
 type Next = () => number;
 
