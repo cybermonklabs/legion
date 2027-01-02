@@ -71,9 +71,14 @@ func attachMeaningVectorPartitionAtOnce(ctx context.Context, tx pgx.Tx, key stri
 	return attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
 }
 
-func (p partitionedProject) waitingFor(t *testing.T, holder int) (waiting int, waits bool) {
+func (p partitionedProject) waitingFor(t *testing.T, holder int) (int, bool) {
 	t.Helper()
-	if err := p.db.Pool.QueryRow(context.Background(), `select coalesce(min(pid), 0), count(*) > 0 from pg_stat_activity
+	return p.waitingForWithContext(t, context.Background(), holder)
+}
+
+func (p partitionedProject) waitingForWithContext(t *testing.T, ctx context.Context, holder int) (waiting int, waits bool) {
+	t.Helper()
+	if err := p.db.Pool.QueryRow(ctx, `select coalesce(min(pid), 0), count(*) > 0 from pg_stat_activity
 		where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, holder).Scan(&waiting, &waits); err != nil {
 		t.Fatal(err)
 	}
@@ -598,6 +603,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	p := seedPartitionedProject(t, db, "MVLATE", 6)
 	p.startWayBack(t)
 	p.takeSlice(t, 2)
@@ -613,6 +619,11 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			if err := RollbackDetached(ctx, writer); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+				t.Errorf("roll back the writer: %v", err)
+			}
+		})
 		if _, err := writer.Exec(ctx, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = any($1)`, written); err != nil {
 			t.Fatal(err)
 		}
@@ -621,8 +632,8 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			_, err := back.run(ctx, db, 2, time.Now().Add(time.Hour))
 			ended <- err
 		}()
-		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
-			return p.waitingFor(t, int(BackendPID(writer)))
+		testwait.UntilBeforeAnswer(t, "the attach to wait for the writer", "the attach worker", ended, func() (int, bool) {
+			return p.waitingForWithContext(t, reading, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
