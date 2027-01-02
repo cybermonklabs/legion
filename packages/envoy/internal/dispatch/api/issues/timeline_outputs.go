@@ -84,7 +84,7 @@ const timelinePullDraft = `coalesce(h.state = 'open' and coalesce(
 const timelinePulls = `
 	with pull_keys as (
 		select repo, number, false as credited from unnest($2::text[], $3::int[]) as refs(repo, number)
-		union all select lower(h.repo), h.number, true from pull_request_heads h where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
+		union all select lower(h.repo), h.number, true from pull_request_heads h where h.issue_key = $1
 		union all select lower(d.repo), d.number, true from delivery_pull_requests d where d.issue_key = $1
 	), wanted as (
 		select repo, number, bool_or(credited) as credited from pull_keys group by repo, number
