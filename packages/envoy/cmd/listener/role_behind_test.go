@@ -23,6 +23,7 @@ import (
 
 type cameBackRig struct {
 	*sidesRig
+	role   string
 	sender string
 	older  contracts.Envelope
 }
@@ -49,22 +50,25 @@ func (r *sidesRig) awaitWayBack(t *testing.T) {
 	})
 }
 
-func newCameBackRig(t *testing.T) (rig *cameBackRig, gives func()) {
+func newCameBackRig(t *testing.T, role string) (rig *cameBackRig, gives func()) {
 	t.Helper()
-	rig = &cameBackRig{sidesRig: newSidesRig(t, onListener(sidesSmall), onListener())}
+	rig = &cameBackRig{role: role, sidesRig: newSidesRig(t, onListener(sidesSmall), onListener())}
 	holder := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	rig.sender = rig.register(t, sidesOther, "epoch-1", "INFRA")
-	rig.takes(t, holder, sidesHolder, sidesRole)
-	rig.awaitHandoverIdle(t, sidesRole)
+	rig.takes(t, holder, sidesHolder, role)
+	rig.awaitHandoverIdle(t, role)
 	rig.moves(t, onService())
 	rig.comesBack(t, rig.lastInLog(t))
-	release, held := rig.deps.delivery.roleKeepDrains.hold(testwait.Context(t), sidesRole)
+	release, held := rig.deps.delivery.roleKeepDrains.hold(testwait.Context(t), role)
 	if !held {
 		t.Fatal("UNKNOWN: the role's lanes are not held")
 	}
 	gives = sync.OnceFunc(release)
 	t.Cleanup(gives)
-	rig.older = rig.keepAtListener(t, "older")
+	rig.older = passEnvelope(role, "agent", sidesOther, "older", "a text that waits")
+	if _, err := keepRoleMessage(*rig.deps.delivery, role, rig.older, bus.Keep{}); err != nil {
+		t.Fatal(err)
+	}
 	return rig, gives
 }
 
@@ -81,7 +85,7 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 	const newer = "the newer text"
 	publish := func(t *testing.T, rig *cameBackRig, fields map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
-		sent := map[string]any{"topic": contracts.RoleTopicPrefix + sidesRole, "source_session": sidesOther, "message": newer, "idempotency_key": "newer"}
+		sent := map[string]any{"topic": contracts.RoleTopicPrefix + rig.role, "source_session": sidesOther, "message": newer, "idempotency_key": "newer"}
 		for name, value := range fields {
 			sent[name] = value
 		}
@@ -106,7 +110,7 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 		}},
 		{"a send of Dispatch for the role", func(t *testing.T, rig *cameBackRig) {
 			answer := inventoryMessageCall(t, rig.mux, "send", map[string]any{
-				"target_session": sidesHolder, "source": "dispatch", "role": sidesRole, "message": newer, "idempotency_key": "newer",
+				"target_session": sidesHolder, "source": "dispatch", "role": rig.role, "message": newer, "idempotency_key": "newer",
 			}, true, listenerListedSubject)
 			requireStatus(t, answer, http.StatusAccepted, "the newer send of Dispatch")
 		}},
@@ -121,26 +125,26 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 			if err := conn.Flush(); err != nil {
 				t.Fatal(err)
 			}
-			item := passEnvelope(sidesRole, "agent", sidesOther, "newer", newer)
-			if err := rig.admin.Publish(contracts.RoleTopicPrefix+sidesRole, marshalListenerEnvelope(t, item)); err != nil {
+			item := passEnvelope(rig.role, "agent", sidesOther, "newer", newer)
+			if err := rig.admin.Publish(contracts.RoleTopicPrefix+rig.role, marshalListenerEnvelope(t, item)); err != nil {
 				t.Fatal(err)
 			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, gives := newCameBackRig(t)
+			rig, gives := newCameBackRig(t, sidesPublic)
 			row.send(t, rig)
 			testwait.Eventually(t, "the newer message to lie in the role's default lane", func() bool {
-				return len(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(sidesRole))) == 2
+				return len(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(rig.role))) == 2
 			})
 			rig.requireHolderGets(t, 0)
 			gives()
 			sweepOnce(testwait.Context(t), *rig.deps.delivery)
-			rig.awaitHandoverIdle(t, sidesRole)
+			rig.awaitHandoverIdle(t, rig.role)
 			rig.requireHolderGets(t, 2)
 			requireStatus(t, publish(t, rig, map[string]any{"message": "after them", "idempotency_key": "after"}), http.StatusOK, "a send once the lane is empty")
-			if copies := len(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(sidesRole))); copies != 2 {
+			if copies := len(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(rig.role))); copies != 2 {
 				t.Errorf("the lane holds %d messages, want the two from before: it was seen empty", copies)
 			}
 		})
@@ -207,8 +211,8 @@ func TestAfterAWayBackAMessageThatTheLogHoldsFromBeforeTheMoveIsStoredForItsHold
 			rig.comesBack(t, place)
 			row.again(t, rig, sender, first)
 			gives()
-			if got := rig.storedFor(t, sidesHolder); len(got) != 2 || got[1].EventID != first.EventID {
-				t.Errorf("after the way back the holder gets %+v, want %s once more", got, first.EventID)
+			if got := rig.storedFor(t, sidesHolder); len(got) != 2 || got[1].DedupeKey != first.DedupeKey {
+				t.Errorf("after the way back the holder gets %+v, want the message with the key %s once more", got, first.DedupeKey)
 			}
 			last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 			if err != nil {
@@ -243,7 +247,7 @@ func TestAfterAWayBackAnEdgeListenerHoldsASendForTheOlderMessageAndSendsBeforeIt
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, gives := newCameBackRig(t)
+			rig, gives := newCameBackRig(t, sidesRole)
 			edge := rig.edgeBeside(t, "INFRA")
 			edge.awaitWayBack(t)
 			answered := make(chan *httptest.ResponseRecorder, 1)

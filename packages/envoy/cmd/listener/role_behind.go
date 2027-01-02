@@ -61,12 +61,18 @@ func (l *olderLook) read(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 }
 
 func (s *roleSides) olderMayWait(role string) (note uint64, may bool) {
-	group := s.note(role)
+	group := s.groupOf(role)
 	if group.Place.Number == 0 {
 		return 0, false
 	}
 	emptied, _ := s.emptied.Load(role)
 	return group.Number, emptied != group.Number
+}
+
+func (s *roleSides) noneWaits(role string, note uint64) {
+	if note != 0 {
+		s.emptied.Store(role, note)
+	}
 }
 
 func goesBehind(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) bool {
@@ -79,7 +85,7 @@ func goesBehind(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	var look olderLook
 	older, err := look.read(ctx, cfg, role, item)
 	if look.emptied {
-		cfg.sides.emptied.Store(role, note)
+		cfg.sides.noneWaits(role, note)
 	}
 	return older != nil || err != nil && !errors.Is(err, bus.ErrUnreadableSubject)
 }
