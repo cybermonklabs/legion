@@ -13,10 +13,12 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// unseenConditions are what has to hold beside the confirmations, each with the way to look.
+// unseenConditions are what has to hold beside the confirmations, each with the way to look. MOVE.md names the same ones in this
+// order, for a person who has not started the command yet.
 var unseenConditions = []string{
 	"No rollout of a listener, of the role service or of Dispatch runs, and none starts while the group moves. Look at their deployments",
-	"Each replica of the role service and each Dispatch runs a release that passes over the records of a move in the stores, and no Dispatch writes role messages into the log itself. Look at their images",
+	"Where the stack has a Dispatch, it sends its role messages to the role service, and writes none into the log itself. Look for DISPATCH_ROLE_DELIVERY=service on its deployment",
+	"Each replica of the role service, each listener and each Dispatch runs a release that passes over the records of a move in the stores. Look at their images",
 	"The listener that hands mailbox copies to today's clients runs: it writes the header Envoy-Role-Copy. Look at its image",
 	"On a production stack each NATS server writes a message to its disk before it confirms it. Look for sync_interval: always in its configuration",
 	"On a stack with two sets of servers each listener knows what to do with a stop mark when the groups' records are gone. Look at their images",
@@ -38,13 +40,23 @@ var unknownStanding = standing{wordUnknown, wordUnknown}
 // may hold a newer record, unless a person says that the first one is gone. Of two different records under one number nobody
 // can say which one counts.
 func standingOf(group string, notes rolemove.NotesRead, firstGone bool) standing {
-	stores := notes.Rest[:]
-	if group == bus.RoleGroupSmall {
-		stores = notes.Small[:]
-	}
+	stores := recordsOf(group, notes)
 	if firstGone {
-		stores = stores[1:]
+		return standingBy(stores[1:])
 	}
+	return standingBy(stores[:])
+}
+
+var recordStores = [2]string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
+
+func recordsOf(group string, notes rolemove.NotesRead) [2]rolemove.NoteRead {
+	if group == bus.RoleGroupSmall {
+		return notes.Small
+	}
+	return notes.Rest
+}
+
+func standingBy(stores []rolemove.NoteRead) standing {
 	var newest roles.Group
 	for _, store := range stores {
 		said, record := store.Answer.Said, store.Answer.Group
@@ -67,7 +79,46 @@ func standingOf(group string, notes rolemove.NotesRead, firstGone bool) standing
 	return standing{string(newest.Side), wordYes}
 }
 
-// hasTwoLists says whether the stores name different roles for the small group, and no move is open that could mend it.
+// stopEnds is for a person who reads that a group is stopped. Without the first store's answer no replica may end a stop.
+const stopEnds = "A stopped group goes on at its old side within seconds, while a replica of the role service runs and the store " + bus.RoleGroupsBucket + " answers. Else only another run of this command ends the stop."
+
+// whereabouts says where the group is by its records. Whoever serves a role goes by one store while the other one is silent, so
+// a person hears what that one says, though a program hears "unknown" in the last line.
+func whereabouts(group string, notes rolemove.NotesRead, firstGone bool) string {
+	var heard []rolemove.NoteRead
+	silent := ""
+	for i, store := range recordsOf(group, notes) {
+		switch {
+		case i == 0 && firstGone:
+		case store.State != rolemove.ReadFound || store.Answer.Said == roles.GroupUnread:
+			silent = recordStores[i]
+		default:
+			heard = append(heard, store)
+		}
+	}
+	now := standingBy(heard)
+	if silent == "" || now == unknownStanding {
+		return now.sentence()
+	}
+	return fmt.Sprintf("%s The store %s could not be read, and can hold a newer record.", now.sentence(), silent)
+}
+
+func (s standing) sentence() string {
+	switch side := roles.GroupSide(s.side); side {
+	case roles.GroupMoving:
+		return "The group is stopped now: each call about its roles hears \"try again\". " + stopEnds
+	case roles.GroupListener, roles.GroupService:
+		open := "no move of it is open"
+		if s.unfinished == wordYes {
+			open = "its move is not finished"
+		}
+		return fmt.Sprintf("The group is served by %s now, and %s.", sideWord(rolelease.Side(side)), open)
+	}
+	return "Nobody can say by the records who serves the group now."
+}
+
+// hasTwoLists says whether the stores name different roles for the small group, and no move is open that could mend it. As for
+// the steps, the same roles in another order are another list.
 func hasTwoLists(small [2]rolemove.NoteRead) bool {
 	for _, store := range small {
 		if store.State != rolemove.ReadFound || store.Answer.Said != roles.GroupGood || !store.Answer.Group.StartedAt.IsZero() {
@@ -75,7 +126,7 @@ func hasTwoLists(small [2]rolemove.NoteRead) bool {
 		}
 	}
 	first, second := small[0].Answer.Group, small[1].Answer.Group
-	return first.Number == second.Number && !slices.Equal(slices.Sorted(slices.Values(first.Roles)), slices.Sorted(slices.Values(second.Roles)))
+	return first.Number == second.Number && !slices.Equal(first.Roles, second.Roles)
 }
 
 func sideWord(side rolelease.Side) string {
@@ -150,7 +201,7 @@ var saidWords = map[roles.GroupSaid]string{
 }
 
 func (p *movePrinter) showStatus(s rolemove.Status) {
-	for i, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+	for i, bucket := range recordStores {
 		if store := s.Stores[i]; store.Said == roles.GroupGood {
 			p.say("The store %s says: side %s, number %d.", bucket, store.Side, store.Number)
 		} else {

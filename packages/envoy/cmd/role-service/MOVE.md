@@ -42,7 +42,7 @@ While a start copies messages, it says at most once a minute since when it has b
 If it has copied for ten minutes and the number does not fall, no role is stopped yet: you can break the call off and start it again at a quieter time.
 If the stop takes too long, or a write gets no answer, the command lets the old side go on and tries again a minute later.
 It gives up after three stops.
-If the command itself is ended during a stop, the replicas of the role service let the old side go on.
+If the command itself is ended during a stop, a replica of the role service lets the old side go on ("If the group stays stopped").
 
 ## Before you start
 
@@ -52,6 +52,7 @@ Roles whose names begin with `legion-` go with `rest`: the command refuses to ta
 Look at these points first.
 The command cannot see them.
 **The first three are arguments of the call:** each says that you have looked, and the move to the role service does not start without them.
+A group that is at the role service already needs none of them: the same call then only ends a move that is not finished.
 
 | Argument | What has to be true | How to look |
 | --- | --- | --- |
@@ -63,11 +64,16 @@ The command prints these points, and you need no argument for them:
 
 - No rollout of a listener, of the role service or of Dispatch runs, and none starts during the move.
 
-- Dispatch sends its role messages to the role service (`DISPATCH_ROLE_DELIVERY=service`), and writes none into the log itself.
+- On a stack with a Dispatch, it sends its role messages to the role service (`DISPATCH_ROLE_DELIVERY=service`), and writes none into the log itself.
 
-- Each replica of the role service, each listener and each Dispatch runs a release that knows this command.
+- Each replica of the role service, each listener and each Dispatch runs a release that passes over the records of a move in the stores.
+
+- The listener runs that hands messages of the role service to clients that still read from a listener.
+  It marks each one with the header `Envoy-Role-Copy`.
 
 - On a production stack each NATS server writes a message to its disk before it confirms it (`sync_interval: always`).
+
+- On a stack with two sets of servers, each listener knows what to do when a store shows that a move has stopped the group, and both records of the group are gone.
 
 - If sessions can lose a project on this stack, the auth service knows the address of Dispatch (`BROKER_PROJECT_ACCESS_URL`).
 
@@ -178,10 +184,10 @@ result=moved group=small side=service unfinished=no exit=0
 | --- | --- | --- | --- |
 | 0 | `moved` | The group is at the side that you named | Nothing, unless a line before speaks of a list that is not kept: "Two lists of the small group" |
 | 0 | `already` | It was there before, and nothing was written | Nothing |
-| 1 | `unfinished` | The command was ended from outside, or its 27 minutes were over. The lines before say what it waited for | Look whether the servers run, and start the same call again. It goes on from where it was |
+| 1 | `unfinished` | The command was ended from outside, or its 27 minutes were over. The lines before say what it waited for | Look whether the servers run, and start the same call again. It goes on from where it was. For a stopped group, read "If the group stays stopped" |
 | 2 | `bad_call` | An argument, a setting or a file is wrong. The line before says which one. No server was asked | Correct the Job |
-| 3 | `not_confirmed` | An argument of "Before you start" is missing | Look at that point, and add the argument |
-| 4 | `blocked` | Something stands in the way. The group is at its old side, and is served | Find each line in "What can stand in the way", then start the same call again |
+| 3 | `not_confirmed` | An argument of "Before you start" is missing, and the group is not at the role service yet | Look at that point, and add the argument |
+| 4 | `blocked` | Something stands in the way. A line near the end says where the group is by its records: served by its old side, served by the new one if the move had opened that already, or stopped. If one store cannot be read, the line goes by the other one and says so, and `side` is `unknown`. If no record counts, it says that nobody can say | Find each line in "What can stand in the way", then start the same call again. For a stopped group, read "If the group stays stopped" |
 | 5 | `superseded` | Another run of the command, or a person, wrote the group's record meanwhile | Look at the status. Let the other run go on |
 | 6 | `three_stops` | The command stopped the group three times and had to let the old side go on. The group is served | Read the cause of each in the lines before, take it away, and start the same call again |
 | 7 | `operator` | The records do not say who serves the group | "When the records do not say who serves the group" |
@@ -221,6 +227,22 @@ A count is missing then: it prints no number that it does not know.
 
 Between two looks these metrics show the same: `envoy_role_service_group_side` says which side each record names, and `envoy_listener_role_try_again_total` counts the calls that the listeners sent away, under the cause `moving` for a stopped group.
 
+## If the group stays stopped
+
+Each move stops the group for a moment.
+If the command ends in that moment, a replica of the role service lets the group go on at its old side within seconds.
+It does so while the store `envoy_role_groups` answers, and does not need the second store, `envoy_role_groups_copy`.
+
+While no replica runs, or that first store does not answer, the group stays stopped, and each call about its roles hears "try again":
+
+- **No replica runs.**
+  Start one.
+  The same `move` call ends the stop too, once both stores answer.
+
+- **The first store does not answer.**
+  Bring it back.
+  If it is lost for good, go on with "When the first store of the records is lost".
+
 ## What can stand in the way
 
 The command names everything that it finds at once.
@@ -244,6 +266,7 @@ What it finds ends the command with code 4, except for a missing answer after th
 | A native session that holds a role | This is only on the way back: the listeners cannot serve such a session. Let it release the role, or wait until it has ended |
 | A copy that no server can read | "The way back past a copy that no server can read" |
 | A store or a side that gives no answer | Wait until the servers have a leader for it again. Once the command has started anew by itself, it waits for that without you |
+| A store that refused a write | The line has the store's reason. Take it away, and start the same call again: it goes on from where the move was |
 | The clock | The clock of the machine and that of the servers differ. Correct the one that is wrong |
 
 ### Two lists of the small group

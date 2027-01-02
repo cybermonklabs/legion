@@ -35,16 +35,18 @@ var (
 )
 
 // moveRig is a stack in memory, with what its servers show. It counts the writes of each mover. Meets is what a start of a call
-// meets as it connects, and reading hears of each reading of the groups' records in a call.
+// meets as it connects, reading hears of each reading of the groups' records in a call, and listener is the listeners' side as a
+// call finds it.
 type moveRig struct {
-	t       *testing.T
-	world   *rolemovetest.World
-	found   movecheck.Found
-	meets   func(start int, lost func(error)) error
-	reading func(n int)
-	writes  atomic.Int64
-	files   string
-	env     []string
+	t        *testing.T
+	world    *rolemovetest.World
+	listener rolemove.Side
+	found    movecheck.Found
+	meets    func(start int, lost func(error)) error
+	reading  func(n int)
+	writes   atomic.Int64
+	files    string
+	env      []string
 }
 
 // onStack runs a test at a time that a group's record can hold. Waits end at once there.
@@ -61,7 +63,7 @@ func onStack(t *testing.T, test func(t *testing.T, r *moveRig)) {
 			Sessions:    movecheck.Store{Name: movecheck.SessionStore, State: movecheck.StoreReady},
 		}}
 		r.world.Fate = func(rolemove.Action) rolemovetest.Fate { r.writes.Add(1); return rolemovetest.Arrives }
-		r.reading = func(int) {}
+		r.reading, r.listener = func(int) {}, r.world.Listener
 		r.env = []string{
 			"NATS_URLS=nats://127.0.0.1:4222", "NATS_SERVICE_TOKEN_FILE=" + r.file("token", "a token"),
 			"NATS_SERVER_ADDRESSES=log-1=127.0.0.1:4222,log-2=127.0.0.2:4222", "NATIVE_NATS_SERVER_ADDRESSES=none",
@@ -97,7 +99,8 @@ func (r *moveRig) call(args ...string) ended {
 	return r.callFor(r.t.Context(), args...)
 }
 
-// heardNotes tells of each reading of the groups' records before it.
+// heardNotes tells of each reading of the groups' records before it. As on a server, a reading whose time has ended gets no
+// answer.
 type heardNotes struct {
 	rolemove.Notes
 	before func()
@@ -105,6 +108,10 @@ type heardNotes struct {
 
 func (n heardNotes) Read(ctx context.Context) rolemove.NotesRead {
 	n.before()
+	if err := ctx.Err(); err != nil {
+		silent := rolemove.NoteRead{State: rolemove.ReadUnknown, Answer: roles.GroupAnswer{Said: roles.GroupUnread}, Cause: err.Error()}
+		return rolemove.NotesRead{Small: [2]rolemove.NoteRead{silent, silent}, Rest: [2]rolemove.NoteRead{silent, silent}}
+	}
 	return n.Notes.Read(ctx)
 }
 
@@ -133,7 +140,7 @@ func (r *moveRig) callFor(ctx context.Context, args ...string) ended {
 			connected++
 			return moveStores{
 				notes:    heardNotes{r.world.Notes, func() { readings++; r.reading(readings) }},
-				listener: r.world.Listener, service: r.world.Service, close: func() { connected-- },
+				listener: r.listener, service: r.world.Service, close: func() { connected-- },
 				ask: func(context.Context) movecheck.Found { return r.found },
 			}, nil
 		},
@@ -239,9 +246,73 @@ func TestEachConfirmationThatIsMissingKeepsAMoveFromStarting(t *testing.T) {
 			}
 			require.Equal(t, 3, r.call(append(rest, flag+"=false")...).code)
 		}
-		bare := r.call("--group=rest", "--to=service")
-		require.Equal(t, 3, bare.code)
-		require.Zero(t, bare.starts, "no server was asked")
+		started := time.Now().UTC().Truncate(time.Millisecond)
+		for _, record := range []roles.Group{
+			{Side: roles.GroupListener, Number: 2},
+			{Side: roles.GroupListener, Number: 3, StartedAt: started, Goal: roles.GroupService},
+			{Side: roles.GroupMoving, From: roles.GroupListener, Number: 4, StartedAt: started, Goal: roles.GroupService},
+		} {
+			for store := range 2 {
+				r.world.Notes.Put(store, bus.RoleGroupRest, record)
+			}
+			bare := r.call(toService[:2]...)
+			require.Equal(t, 3, bare.code, bare.out)
+			require.Equal(t, string(record.Side), bare.side)
+			require.Equal(t, 1, bare.starts)
+		}
+		require.Zero(t, r.writes.Load())
+	})
+}
+
+func TestAGroupThatIsAtTheRoleServiceNeedsNoConfirmation(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.send(r.world.Listener, "m1")
+		require.Equal(t, standing{"service", "yes"}, r.untilTheServiceIsOpen().standing)
+		r.meets = func(start int, lost func(error)) error {
+			r.reading = func(n int) {
+				if n == 1 {
+					lost(errLost)
+				}
+			}
+			state := rolemove.ReadFound
+			if start == 2 {
+				state = rolemove.ReadUnknown
+			}
+			r.world.Notes.Answer(0, state)
+			return nil
+		}
+		end := r.call(toService[:2]...)
+		require.Equal(t, "moved", end.word, end.out)
+		require.Equal(t, 3, end.starts, "without an answer nobody knows whether the group needs one: %s", end.out)
+		require.Equal(t, standing{"service", "no"}, end.standing)
+		require.Equal(t, []string{"m1"}, r.waiting(r.world.Service))
+		r.meets = nil
+		require.Equal(t, "already", r.call(toService[:2]...).word)
+	})
+}
+
+// Another run can take the group back between the first reading of a call and the steps.
+func TestAGroupThatGoesBackMeanwhileDoesNotMoveWithoutTheConfirmations(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		stands := func(side roles.GroupSide, number uint64) {
+			for store := range 2 {
+				r.world.Notes.Put(store, bus.RoleGroupRest, roles.Group{Side: side, Number: number})
+			}
+		}
+		stands(roles.GroupService, 9)
+		r.reading = func(n int) {
+			if n == 2 {
+				stands(roles.GroupListener, 11)
+			}
+		}
+		end := r.call(toService[:2]...)
+		require.Equal(t, "blocked", end.word, end.out)
+		for _, flag := range toService[2:] {
+			require.Contains(t, end.out, flag)
+		}
+		require.Equal(t, standing{"listener", "no"}, end.standing)
 		require.Zero(t, r.writes.Load())
 	})
 }
@@ -268,6 +339,7 @@ func TestWithoutTheFirstStoreAMoveThatHasStoppedNothingIsGivenUp(t *testing.T) {
 			require.Equal(t, wrote, r.writes.Load())
 		}
 
+		r.found.Sessions.State = movecheck.StoreAbsent
 		end := r.call(byTheSecondStore...)
 		require.Equal(t, "blocked", end.word, end.out)
 		require.Equal(t, standing{"listener", "no"}, end.standing)
@@ -389,6 +461,76 @@ func TestWhatComesIntoTheWayBeforeTheStopEndsTheMoveWithoutOne(t *testing.T) {
 	})
 }
 
+// refusesHolders is a side whose login may not write a holder.
+type refusesHolders struct{ rolemove.Side }
+
+func (refusesHolders) WriteHolder(context.Context, rolemove.HolderWrite) rolemove.WriteResult {
+	return rolemove.WriteResult{State: rolemove.WriteRefused, Cause: "no right to write"}
+}
+
+func TestACallThatCannotGoOnSaysWhereTheGroupIs(t *testing.T) {
+	t.Parallel()
+	stop := func(r *moveRig, stores ...int) {
+		for _, store := range stores {
+			r.world.Notes.Put(store, bus.RoleGroupRest, roles.Group{
+				Side: roles.GroupMoving, From: roles.GroupListener, Number: 9, Goal: roles.GroupService, StartedAt: time.Now().UTC().Truncate(time.Millisecond),
+			})
+		}
+	}
+	rows := []struct {
+		name    string
+		arrange func(r *moveRig)
+		args    []string
+		word    string
+		now     standing
+		says    string
+		isHalf  bool
+	}{
+		{"at its old side", func(r *moveRig) { r.found.Sessions.State = movecheck.StoreAbsent }, toService, "blocked", standing{"listener", "no"}, "by the listeners", false},
+		{"at its new side", func(r *moveRig) {
+			r.claim(r.world.Listener, 1)
+			r.listener = refusesHolders{r.world.Listener}
+		}, toService, "blocked", standing{"service", "yes"}, "by the role service", false},
+		{"stopped", func(r *moveRig) { stop(r, 0, 1) }, byTheSecondStore, "blocked", standing{"moving", "yes"}, "is stopped", false},
+		{"stopped, with the second store silent", func(r *moveRig) {
+			stop(r, 0)
+			r.world.Notes.Answer(1, rolemove.ReadUnknown)
+		}, toService, "blocked", unknownStanding, "is stopped", true},
+		{"after three stops", func(r *moveRig) {
+			r.world.Fate = func(a rolemove.Action) rolemovetest.Fate {
+				if a.Kind == rolemove.ActionCutoff && a.Side == rolelease.SideListener {
+					return rolemovetest.Lost
+				}
+				return rolemovetest.Arrives
+			}
+		}, toService, "three_stops", standing{"listener", "no"}, "by the listeners", false},
+		{"where nobody can say", func(r *moveRig) {
+			for store, role := range []string{"ACME.first", "ACME.second"} {
+				r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: []string{role}})
+			}
+		}, append([]string{"--group=small"}, toService[1:]...), "blocked", unknownStanding, "Nobody can say", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			onStack(t, func(t *testing.T, r *moveRig) {
+				row.arrange(r)
+				end := r.call(row.args...)
+				require.Equal(t, row.word, end.word, end.out)
+				require.Equal(t, row.now, end.standing, end.out)
+				lines := strings.Split(strings.TrimSpace(end.out), "\n")
+				where := lines[len(lines)-3]
+				for _, other := range rows {
+					require.Equal(t, other.says == row.says, strings.Contains(where, other.says), end.out)
+				}
+				require.Equal(t, row.now == standing{"service", "yes"}, strings.Contains(where, "not finished"), end.out)
+				require.Equal(t, row.says == "is stopped", strings.Contains(where, "store "+bus.RoleGroupsBucket+" "), "the store that a replica needs to end the stop: %s", end.out)
+				require.Equal(t, row.isHalf, strings.Contains(where, "store "+bus.RoleGroupsCopyBucket+" "), "the silent store: %s", end.out)
+			})
+		})
+	}
+}
+
 func TestOnTheWayBackTheServersOnlyWarn(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
@@ -506,11 +648,19 @@ func TestANativeHolderKeepsTheGroupAtTheRoleService(t *testing.T) {
 		holder.Lease.Holder.Context = "ctx-native"
 		require.True(t, r.world.Service.SetHolder(holder, revision))
 		wrote := r.writes.Load()
+		r.meets = func(start int, _ func(error)) error {
+			if start == 1 {
+				return errLost
+			}
+			return nil
+		}
 		end := r.call(toListener...)
 		require.Equal(t, "blocked", end.word, end.out)
+		require.Equal(t, 2, end.starts)
 		require.Equal(t, standing{"service", "no"}, end.standing)
 		require.Contains(t, end.out, reviewer.Key())
 		require.Equal(t, wrote, r.writes.Load())
+		r.meets = nil
 
 		r.world.Service.Silence(true)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -589,16 +739,18 @@ func TestTwoListsUnderOneNumberKeepEachGroupWhereItIs(t *testing.T) {
 		t.Run(group, func(t *testing.T) {
 			t.Parallel()
 			onStack(t, func(t *testing.T, r *moveRig) {
-				for store, role := range []string{"ACME.first", "ACME.second"} {
-					r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: []string{role}})
-				}
-				for _, state := range []movecheck.StoreState{movecheck.StoreReady, movecheck.StoreAbsent} {
-					r.found.Sessions.State = state
-					end := r.call(append([]string{"--group=" + group}, toService[1:]...)...)
-					require.Equal(t, "blocked", end.word, end.out)
-					require.Equal(t, now, end.standing)
-					for _, named := range []string{"ACME.first", "ACME.second", changeGroup + " --group small"} {
-						require.Contains(t, end.out, named)
+				for _, lists := range [][2][]string{{{"ACME.first"}, {"ACME.second"}}, {{"ACME.first", "ACME.second"}, {"ACME.second", "ACME.first"}}} {
+					for store, list := range lists {
+						r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 7, Roles: list})
+					}
+					for _, state := range []movecheck.StoreState{movecheck.StoreReady, movecheck.StoreAbsent} {
+						r.found.Sessions.State = state
+						end := r.call(append([]string{"--group=" + group}, toService[1:]...)...)
+						require.Equal(t, "blocked", end.word, end.out)
+						require.Equal(t, now, end.standing)
+						for _, named := range []string{"ACME.first", "ACME.second", changeGroup + " --group small"} {
+							require.Contains(t, end.out, named)
+						}
 					}
 				}
 				require.Equal(t, now, r.call("--group="+group, "--status").standing)
@@ -693,6 +845,29 @@ func TestTheListThatAMoveDoesNotKeepIsNamedAtOnceAndAtTheEnd(t *testing.T) {
 	})
 }
 
+func TestAPersonIsAskedForAListOnlyWhereTheRecordsLeaveItOpen(t *testing.T) {
+	t.Parallel()
+	for name, arrange := range map[string]func(r *moveRig){
+		"one record comes from a move": func(r *moveRig) { r.twoLists(1) },
+		"one record is older": func(r *moveRig) {
+			for store, role := range []string{"ACME.first", "ACME.second"} {
+				r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: uint64(7 + store), Roles: []string{role}})
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			onStack(t, func(t *testing.T, r *moveRig) {
+				arrange(r)
+				r.found.Sessions.State = movecheck.StoreAbsent
+				end := r.call(append([]string{"--group=small"}, toService[1:]...)...)
+				require.Equal(t, "blocked", end.word, end.out)
+				require.NotContains(t, end.out, changeGroup+" --group small")
+			})
+		})
+	}
+}
+
 func TestTheStatusWritesNothingAndHidesNothing(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
@@ -762,6 +937,7 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 			"of another stack":    strings.Replace(first, "log-2", "log-3", 1),
 			"of a later release":  strings.Replace(first, `"role_move_leave":1`, `"role_move_leave":2`, 1),
 			"with something more": first + first,
+			"with an unknown key": strings.Replace(first, `"group":"rest"`, `"group":"rest","more":1`, 1),
 		} {
 			wrong := r.call(append(slices.Clone(toListener), "--leave="+r.file("wrong", text))...)
 			require.Equal(t, 2, wrong.code, name)
@@ -805,30 +981,44 @@ func TestAMoveThatOnlyCopiesShowsIt(t *testing.T) {
 			require.NoError(t, err)
 			return parsed
 		}
-		began, sent := time.Now(), 0
+		until, sent, hasFailed := time.Now().Add(14*time.Minute), 0, false
+		r.world.Fate = func(a rolemove.Action) rolemovetest.Fate {
+			if a.Kind == rolemove.ActionCutoff && a.Side == rolelease.SideListener && !hasFailed {
+				hasFailed, until = true, time.Now().Add(time.Hour)
+				return rolemovetest.Lost
+			}
+			return rolemovetest.Arrives
+		}
 		r.reading = func(int) {
-			if time.Since(began) > 14*time.Minute {
+			if time.Now().After(until) {
 				return
 			}
-			time.Sleep(20 * time.Second)
+			time.Sleep(30 * time.Second)
 			for range 25 {
 				sent++
 				r.send(r.world.Listener, fmt.Sprintf("m%d", sent))
 			}
 		}
-		end := r.call(toService...)
-		require.Equal(t, "moved", end.word, end.out)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+		defer cancel()
+		end := r.callFor(ctx, toService...)
 		lines := copiesLine.FindAllStringSubmatch(end.out, -1)
 		require.GreaterOrEqual(t, len(lines), 9, end.out)
-		before := at(lines[0][2])
+		var sinces []string
+		var before time.Time
+		isLong := false
 		for _, line := range lines {
+			if len(sinces) == 0 || sinces[len(sinces)-1] != line[2] {
+				sinces, before = append(sinces, line[2]), at(line[2])
+			}
 			now := at(line[1])
 			require.GreaterOrEqual(t, now.Sub(before), time.Minute-time.Second, "the times are whole seconds")
 			require.NotEqual(t, "0", line[3])
 			require.Equal(t, now.Sub(at(line[2])) >= 10*time.Minute, line[4] != "", line[0])
-			before = now
+			before, isLong = now, isLong || line[4] != ""
 		}
-		require.NotEmpty(t, lines[len(lines)-1][4], "the copying has lasted more than ten minutes: %s", end.out)
+		require.True(t, isLong, "the copying has lasted more than ten minutes: %s", end.out)
+		require.Len(t, sinces, 2, "after a stop that was given up the copying begins anew: %s", end.out)
 	})
 }
 
