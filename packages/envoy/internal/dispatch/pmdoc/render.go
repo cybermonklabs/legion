@@ -128,7 +128,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		}
 		return r, nil
 	}
-	labels, size := footnoteLabelsAndSize(doc)
+	labels, size := definedFootnoteLabels(doc), bufferSize(doc)
 	r = renderBlocks(doc, labels, size, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
@@ -209,18 +209,10 @@ func (labels footnoteLabelSet) refersTo(label string) bool {
 	return labels.keys[FootnoteLabelKey(label)] || labels.lowered[strings.ToLower(label)]
 }
 
-func footnoteLabelsAndSize(doc *Node) (labels footnoteLabelSet, size int) {
-	labels = newFootnoteLabelSet()
-	lastHref := ""
+func definedFootnoteLabels(doc *Node) footnoteLabelSet {
+	labels := newFootnoteLabelSet()
 	var walk func(*Node)
 	walk = func(node *Node) {
-		size += len(node.Text)
-		for index := range node.Marks {
-			if href := attrsOf[LinkAttrs](node.Marks[index].Attrs.Core).Href.Value(); href != lastHref {
-				size += len(href)
-				lastHref = href
-			}
-		}
 		if node.Type == "footnote_definition" {
 			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok {
 				labels.add(label)
@@ -231,7 +223,20 @@ func footnoteLabelsAndSize(doc *Node) (labels footnoteLabelSet, size int) {
 		}
 	}
 	walk(doc)
-	return labels, size + size/8
+	return labels
+}
+
+func bufferSize(doc *Node) int {
+	size := textBytes(doc)
+	return min(size+size/8, MaxDocumentBytes)
+}
+
+func textBytes(node *Node) int {
+	size := len(node.Text)
+	for _, child := range node.Children {
+		size += textBytes(child)
+	}
+	return size
 }
 
 func (r *renderer) blocks(nodes []*Node, prefix string) {

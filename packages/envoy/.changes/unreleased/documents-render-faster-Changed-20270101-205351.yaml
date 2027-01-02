@@ -4,9 +4,9 @@ body: |-
 
   Measured on one machine, before and after:
 
-  - 1 MB of prose: 34 ms, now 23 ms, with 24% less memory allocated
-  - a table of 4 columns and 100 KB: 3.6 ms, now 2.1 ms, with 57% less memory
-  - a large plan of 1 MB: 29 ms, now 19 ms, with 44% less memory
+  - 1 MB of prose: 34 ms, now 23 ms, with 25% less memory allocated
+  - a table of 4 columns and 100 KB: 3.6 ms, now 2.2 ms, with 40% less memory
+  - a large plan of 1 MB: 29 ms, now 18 ms, with 30% less memory
 time: 2027-01-01T20:53:51Z
 custom:
   Issue: documents-render-faster

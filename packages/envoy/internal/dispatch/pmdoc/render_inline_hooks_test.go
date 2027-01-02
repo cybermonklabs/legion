@@ -116,9 +116,9 @@ func corpusDocuments(t *testing.T) []namedDocument {
 
 func inlinePieces() []string {
 	pieces := []string{
-		"\ufeff", "\u00a0", "\u2028", "\u3000", "é", "ß", "漢字", "，", "𝔸", "😀", "\u0301", "\x80", "\xef", "\xef\xbb", "\xff\xfe", "\xe6\xbc", "\x80\x80\x80\x80\x80",
+		"\ufeff", "\ufeff# ", "\u00a0", "\u2028", "\u3000", "é", "ß", "漢字", "，", "𝔸", "😀", "\u0301", "\x80", "\xef", "\xef\xbb", "\xff\xfe", "\xe6\xbc", "\x80\x80\x80\x80\x80",
 		"\r\n", "\n\n", "  ", "    ", "\t\t", " \n", "\n ", "\n    ", "\\\\", "\\*", "\\ ", "\\\n", "**", "***", "__", "~~", "``", "1.", "12)", "1. ", "- ", "+ ", "* ", "# ", "###### ",
-		"#######", "> ", "---", "===", "***", "| a |", ":::", ":::note{a=\"b\"}", "::name", ":name{x}", "[x]", "[x] ", "[ ] ", "[]", "[a](b)", "[a]: b", "[^n]", "[^m]", "![", "](", "]:",
+		"#######", "> ", "---", "===", "| a |", ":::", ":::note{a=\"b\"}", "::name", ":name{x}", "[x]", "[x] ", "[ ] ", "[]", "[a](b)", "[a]: b", "[^n]", "[^m]", "![", "](", "]:",
 		"<b>", "</b>", "<!--", "-->", "<?x?>", "<https://x.test>", "<a@b.test>", "<a", "a < b", "&amp;", "&#9;", "&copy", "&;", "http:", "https://x.test/a_b*c~d", "HTTP://x.test", "www.", "www.x.test/~a~/b",
 		"WWW.x.test", "a@b.test", "mailto:a@b.test", "a_b_c", "a*b*c", "a~b~c", "~a~", "*a*", "_a_",
 	}
@@ -141,8 +141,13 @@ func inlinePlaces() map[string]func(text string) *Node {
 	definition := footnoteDefinition("n", paragraph("note"))
 	inParagraph := func(inline ...*Node) *Node { return doc(block("paragraph", nil, inline...), definition) }
 	return map[string]func(text string) *Node{
-		"a paragraph":        func(text string) *Node { return inParagraph(typedText(text)) },
-		"a commented text":   func(text string) *Node { return inParagraph(typedText(text, comment)) },
+		"a paragraph": func(text string) *Node { return inParagraph(typedText(text)) },
+		"behind a commented text": func(text string) *Node {
+			return inParagraph(typedText("a ", comment), typedText(text))
+		},
+		"behind an empty html node": func(text string) *Node {
+			return inParagraph(block("html", HTMLAttrs{Value: Some("")}), typedText(text))
+		},
 		"before strong text": func(text string) *Node { return inParagraph(typedText(text), typedText("b", strong)) },
 		"behind strong text": func(text string) *Node { return inParagraph(typedText("b", strong), typedText(text)) },
 		"strong text":        func(text string) *Node { return inParagraph(typedText("a"), typedText(text, strong), typedText("b")) },
@@ -253,6 +258,7 @@ func drawnDocuments(count int, seed uint64) []namedDocument {
 	marks := []Mark{
 		{Type: "strong"}, {Type: "emphasis"}, {Type: "strike_through"}, {Type: "inlineCode"}, writtenCommentMark("c1"),
 		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://y.test"), Title: Null[string]()}}},
+		{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://z.test"), Title: Null[string]()}}},
 	}
 	draw := func() string {
 		var text strings.Builder
@@ -270,6 +276,10 @@ func drawnDocuments(count int, seed uint64) []namedDocument {
 	for index := range documents {
 		inline := make([]*Node, 1+random.IntN(5))
 		for at := range inline {
+			if random.IntN(10) == 0 {
+				inline[at] = &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("")}}}
+				continue
+			}
 			inline[at] = typedText(draw())
 			for _, mark := range marks {
 				if random.IntN(6) == 0 {
