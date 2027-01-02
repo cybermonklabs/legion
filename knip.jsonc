@@ -193,7 +193,7 @@
       ]
     },
     "packages/proof-editor": {
-      "entry": ["tests/upstream-boundary.ts"]
+      "entry": ["scripts/edit-peer.ts", "tests/upstream-boundary.ts"]
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [

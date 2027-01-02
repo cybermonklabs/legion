@@ -20,6 +20,16 @@ type growth struct {
 	serverState   func() bool
 }
 
+func growthOf(previous, written renderedTree, margin *marginWatch) growth {
+	return growth{
+		before: previous.markdown, after: written.markdown, unchanged: previous.markdown == written.markdown, margin: margin,
+		anchors: anchorWatch{before: previous.tree, after: written.tree},
+		serverState: func() bool {
+			return previous.tree != nil && written.tree.EqualOutsideServerState(previous.tree)
+		},
+	}
+}
+
 func refuseGrowth(g growth) error {
 	if g.margin != nil {
 		if err := g.margin.refusal(); err != nil {
