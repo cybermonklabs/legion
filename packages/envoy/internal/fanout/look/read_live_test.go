@@ -118,7 +118,7 @@ func TestASingleReadBelievesNoWrongAnswer(t *testing.T) {
 		if got, err := c.read(s.answering(t, noMessage, 1)); err != nil || got != stands.Seq {
 			t.Errorf("a read %s that found nothing once gives message %d (%v), want %d", c.name, got, err, stands.Seq)
 		}
-		if got, err := c.read(s.answering(t, string(other.Data), 1)); !errors.Is(err, bus.ErrOtherAnswer) {
+		if got, err := c.read(s.answering(t, string(other.Data), 2)); !errors.Is(err, bus.ErrOtherAnswer) {
 			t.Errorf("a read %s with the answer of another request gives message %d (%v), want %v", c.name, got, err, bus.ErrOtherAnswer)
 		}
 		for _, answer := range []string{noMessage, unreadable} {

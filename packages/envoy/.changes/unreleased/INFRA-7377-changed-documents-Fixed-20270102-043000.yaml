@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A search at a past time takes less time where many documents changed since. It learns in one read of the
+  documents' table which of them stood then, and opens by its key only a document that held the words. Before,
+  it opened each changed document by its key. Its answers are the same.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-7377

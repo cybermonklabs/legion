@@ -164,8 +164,6 @@ reader() {
 	IFS= read -r recorded < "$1/base-reader" || :
 	[ "$recorded" = "$1" ] || "$base" reader "$1" > /dev/null 2>&1 || :
 }
-# prepare DIR: before a command that reads the index of the checkout at DIR, when its top level has no index and
-# codegraph-base lists it, runs intercept's init of the top level under the build lock, with
 # indexed DB: whether DB is an index as intercept reads one, a database with CodeGraph's schema (codegraph-base
 # index-ready). A file that an interrupted init left is none. Without codegraph-base it is false, and so is listed.
 indexed() {
