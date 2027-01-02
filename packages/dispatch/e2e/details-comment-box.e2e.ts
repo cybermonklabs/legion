@@ -5,7 +5,6 @@ import { barAction, documentEditor, markTexts, selectEditorText } from "./editor
 import { specBlockRef } from "./issue-layout-seed-text";
 import { gotoIssue, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { writtenPlanStep } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -32,8 +31,10 @@ async function commentOnPlanWords(
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize(viewport);
-    await gotoIssue(page, `/issues/${issue.key}/plan#b-t1`);
-    await expect(writtenPlanStep(page, "Draw the quick bars first.")).toBeInViewport();
+    await gotoIssue(page, `/issues/${issue.key}/artifacts/${plan.artifact.slug}#b-t1`);
+    await expect(
+      documentEditor(page).getByText("Draw the quick bars first.", { exact: true })
+    ).toBeInViewport();
     const box = marginShell(page).getByRole("form", { name: "Comment composer" });
     const marks = documentEditor(page).locator("[data-id]");
 
