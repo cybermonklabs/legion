@@ -7,6 +7,7 @@ import {
   type CodexAttachmentNote,
   type CodexItemCall,
   type CodexTranscriptEvent,
+  PROCESS_RUNNING,
 } from "./codex-transcript"
 
 export const CODEX_PROVIDER = "openai"
@@ -192,6 +193,7 @@ export function codexRowDrawing(
   draw: (row: CodexRow, source: CodexRowSource | undefined, place?: number) => void,
   settings: () => void = () => undefined,
   nested: (event: CodexNestedCall) => void = () => undefined,
+  ended: (callId: string, resultAt: number) => void = () => undefined,
 ): CodexRowDrawing {
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -276,7 +278,7 @@ export function codexRowDrawing(
           sourceOf({ id, kind: event.kind }, read, context, toolName, failed),
           place,
         )
-        if (event.kind === "tool-result" && !failed) {
+        if (event.kind === "tool-result" && !failed && !PROCESS_RUNNING.test(event.output)) {
           const shown = { ...event, output: retainedOutput(event.output) }
           const drawnResult = { context, event: shown, place: timestamp, read, toolName }
           unfailedResults.delete(id)
@@ -373,6 +375,8 @@ export function codexRowDrawing(
     event(event, read) {
       if (event.kind === "subagent") return
       if (event.kind === "tool-item" && (event.call === undefined || toolNames.has(event.callId))) {
+        const place = resultPlaces.get(event.callId)
+        if (place !== undefined) ended(event.callId, place)
         return
       }
       if (event.kind === "tool-failed") {
