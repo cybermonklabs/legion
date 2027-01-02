@@ -1,5 +1,5 @@
 # nats-private-projects-public-project-made-private: the database is not asked about a deletion that only another copy gives, so the key of a public project comes back and the next pass makes the project private.
-# package: ./internal/dispatch/privateprojects/
+# package: ../../dispatch/internal/privateprojects/
 # must fail: TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain/a_person_made_it_public
 # must fail: TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain/it_never_had_a_switch
 --- a/packages/envoy/internal/bus/private_projects_writer.go

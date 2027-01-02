@@ -22,9 +22,9 @@ depends_on:
   dispatch-versions: build
   envoy-listener: build
 paths:
-  - packages/envoy/internal/dispatch/texttrees
-  - packages/envoy/internal/dispatch/texttreefill
-  - packages/envoy/internal/dispatch/specform
+  - dispatch/internal/texttrees
+  - dispatch/internal/texttreefill
+  - dispatch/internal/specform
   - packages/envoy/internal/dispatch/model/documents_model.go
   - packages/envoy/internal/dispatch/api/apicode/documents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go

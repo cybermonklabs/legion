@@ -22,14 +22,14 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/api/allroutes",
+        "//dispatch/internal/roles",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
-        "//packages/envoy/internal/dispatch/roles",
     ],
 )
 
@@ -61,6 +61,9 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/identity",
+        "//dispatch/internal/testlimits",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -76,14 +79,11 @@ go_test(
         "//packages/envoy/internal/dispatch/app/scratch/scratchops",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_danielgtaylor_huma_v2//:huma",

@@ -167,7 +167,7 @@ static_binaries(
 filegroup(
     name = "reads_dispatch_config",
     srcs = ["fixtures/shell-quote.json"],
-    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
+    visibility = ["//dispatch/internal/config:__pkg__"],
 )
 
 filegroup(
@@ -1094,17 +1094,17 @@ sh_binary(
     ],
     visibility = [
         "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/github:__pkg__",
+        "//dispatch/internal/githubapi:__pkg__",
+        "//dispatch/internal/githubreads:__pkg__",
+        "//dispatch/internal/issues:__pkg__",
         "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/github:__pkg__",
-        "//packages/envoy/internal/dispatch/githubapi:__pkg__",
-        "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
-        "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
@@ -1122,8 +1122,8 @@ sh_binary(
     ],
     visibility = [
         "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",

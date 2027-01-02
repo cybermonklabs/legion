@@ -436,8 +436,8 @@ bun_test(
     srcs = ["e2e/stub/recordings-contract.test.ts"],
     bun_args = ["e2e/stub/recordings-contract.test.ts"],
     data = _LANE_DATA + [
+        "//dispatch/internal/githubapi:reads_dispatch",
         "//packages/contracts:reads_dispatch_harness",
-        "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
     ],
     overlay = API_GENERATED,
     script = "test:harness",

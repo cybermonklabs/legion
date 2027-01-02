@@ -80,6 +80,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
+        "//dispatch/internal/roles",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/infra/accountgate",
@@ -96,7 +97,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -291,6 +291,8 @@ go_test(
         "jq",
     ],  # keep
     deps = [
+        "//dispatch/internal/roles",
+        "//dispatch/internal/roles/rolestest",
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/infra/accountgate",
@@ -313,8 +315,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/oidc/oidctest",

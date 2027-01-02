@@ -12,10 +12,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/going/chips",
     visibility = ["//visibility:public"],
     deps = [
+        "//dispatch/internal/texttrees",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/texttrees",
     ],
 )
 

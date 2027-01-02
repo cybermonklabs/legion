@@ -9,7 +9,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/retry",
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/retry",
     ],
 )

@@ -9,10 +9,10 @@ go_test(
     race = "on",
     services = ["postgres_dispatch"],
     deps = [
-        "//packages/envoy/internal/dispatch/agentstream",
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/identity",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
-        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
     ],

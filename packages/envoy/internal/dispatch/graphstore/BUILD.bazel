@@ -46,11 +46,11 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/rank",
         "//packages/envoy/clock",
         "//packages/envoy/going",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/sqlstate",
@@ -133,12 +133,12 @@ go_test(
     shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
+        "//dispatch/internal/rank",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/modeltest",
-        "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",

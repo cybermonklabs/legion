@@ -12,8 +12,8 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/auth",
         "//packages/envoy/dispatchlog",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

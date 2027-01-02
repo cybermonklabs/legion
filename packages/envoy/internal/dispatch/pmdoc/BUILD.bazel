@@ -941,10 +941,10 @@ filegroup(
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
         "//dispatch/internal/api:__subpackages__",
+        "//dispatch/internal/itemblocks:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
-        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
 )

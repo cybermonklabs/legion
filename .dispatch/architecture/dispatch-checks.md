@@ -25,10 +25,10 @@ depends_on:
   envoy-listener: build
   pi-legion: runtime
 paths:
-  - packages/envoy/internal/dispatch/checkapply
-  - packages/envoy/internal/dispatch/cireconcile
-  - packages/envoy/internal/dispatch/evals
-  - packages/envoy/internal/dispatch/specresults
+  - dispatch/internal/checkapply
+  - dispatch/internal/cireconcile
+  - dispatch/internal/evals
+  - dispatch/internal/specresults
   - packages/envoy/internal/dispatch/model/checks_model.go
   - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
   - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go

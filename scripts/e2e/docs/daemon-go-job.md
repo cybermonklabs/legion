@@ -128,7 +128,7 @@ The Job provides `postgres` and supplies the `postgres_bun` login on the same se
 Tests that name `postgres_dispatch` or `postgres_dispatch_large` run on that server too.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
 It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
-Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
+Tests in `dispatch/internal/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.

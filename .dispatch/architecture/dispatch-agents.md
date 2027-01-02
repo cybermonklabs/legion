@@ -19,9 +19,9 @@ depends_on:
   envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
-  - packages/envoy/internal/dispatch/agentstream
+  - dispatch/internal/agentstream
   - packages/envoy/internal/dispatch/acpview
-  - packages/envoy/internal/dispatch/podview
+  - dispatch/internal/podview
   - packages/envoy/internal/dispatch/model/agents_model.go
   - packages/envoy/internal/dispatch/api/apicode/agents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/agents_conditions.go

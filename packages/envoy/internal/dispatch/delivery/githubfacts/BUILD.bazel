@@ -9,9 +9,9 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/githubapi",
         "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -28,10 +28,10 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         ":githubfacts",
-        "//packages/envoy/internal/dispatch/auth",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/githubapi",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

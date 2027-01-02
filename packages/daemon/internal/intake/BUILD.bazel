@@ -368,8 +368,8 @@ exports_files(
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
+        "//dispatch/internal/startup:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
 )
 

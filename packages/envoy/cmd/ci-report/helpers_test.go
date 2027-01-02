@@ -16,7 +16,7 @@ import (
 
 const job = "go-checks"
 
-var probeData = filepath.Join("..", "..", "internal", "dispatch", "specreport", "testdata")
+var probeData = filepath.Join("..", "..", "..", "..", "dispatch", "internal", "specreport", "testdata")
 
 var probeSpec = filepath.Join(probeData, "spec")
 

@@ -9,9 +9,9 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//dispatch/internal/apirefusal",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/metrics",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -25,9 +25,9 @@ go_test(
     embed = [":lossnotes"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/internal/cipher",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",

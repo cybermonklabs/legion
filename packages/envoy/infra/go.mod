@@ -30,6 +30,7 @@ require (
 	github.com/pulumi/pulumi-tailscale/sdk v0.29.2
 	github.com/pulumi/pulumi/sdk/v3 v3.268.0
 	github.com/sjawhar/envoy v0.0.0
+	github.com/sjawhar/envoy/internal/dispatch v0.0.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0
