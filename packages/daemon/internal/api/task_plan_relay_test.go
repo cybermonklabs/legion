@@ -103,12 +103,15 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt(t *testing.T
 	seedTree(t, h, issue)
 	parent := issue
 	documents.issues[child] = dispatch.Issue{Key: child, Status: "triage", Parent: &parent}
-	documents.documents[planDoc] = issue
-	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
-	documents.givePlan(planDoc, 1, dispatch.DocumentBlock{
-		ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
-		Attributes: map[string]string{"role": "implementer"},
-	})
+	const childDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	for doc, owner := range map[string]string{planDoc: issue, childDoc: child} {
+		documents.documents[doc] = owner
+		documents.approvals[doc] = dispatch.Approval{LatestVersion: 1}
+		documents.givePlan(doc, 1, dispatch.DocumentBlock{
+			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
+			Attributes: map[string]string{"role": "implementer"},
+		})
+	}
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	if answer := registerPlan(h, "unissued-grant", issue, planDoc, 1); answer.Code != http.StatusForbidden {
 		t.Fatalf("registration without a redeemed grant = %d %s", answer.Code, answer.Body)
@@ -118,15 +121,14 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt(t *testing.T
 		t.Fatal("a request without a grant reached Dispatch")
 	default:
 	}
-	for _, target := range []string{issue, child} {
-		documents.documents[planDoc] = target
-		if answer := registerPlan(h, architect.grant(t), target, planDoc, 1); answer.Code != http.StatusOK {
-			t.Fatalf("register the supplied plan for %s = %d %s", target, answer.Code, answer.Body)
+	for _, target := range []struct{ issue, doc string }{{issue, planDoc}, {child, childDoc}} {
+		if answer := registerPlan(h, architect.grant(t), target.issue, target.doc, 1); answer.Code != http.StatusOK {
+			t.Fatalf("register the supplied plan for %s = %d %s", target.issue, answer.Code, answer.Body)
 		}
 		got := requireTaskPlanWrite(t, writes)
-		if !strings.HasPrefix(got.path, "/api/v2/issues/"+target+"/plans/") || got.relayArchitect != architect.session ||
+		if !strings.HasPrefix(got.path, "/api/v2/issues/"+target.issue+"/plans/") || got.relayArchitect != architect.session ||
 			bytes.Contains(got.body, []byte(`"architect_session"`)) || got.PlanAttempt != "" ||
-			got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 1 {
+			got.PlanDocument == nil || got.ArtifactID != target.doc || got.Version != 1 {
 			t.Fatalf("the no-attempt relay lost the redeemed selector or exact plan document: %+v", got)
 		}
 	}
