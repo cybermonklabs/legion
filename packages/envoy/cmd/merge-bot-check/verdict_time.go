@@ -159,19 +159,22 @@ type verdictTimeRecord struct {
 	// AdjacentWorkflowChanges are the workflow writes of the day before and the day after. A
 	// node's write near midnight shares its source ID with any write of the node beside it, so the
 	// row of either can lie within the join slack of the other.
-	AdjacentWorkflowChanges []workflowChange          `json:"adjacent_workflow_changes"`
-	Events                  []dispatchEvent           `json:"events"`
-	IssueAssociations       map[string][]issuePull    `json:"issue_associations"`
-	SourceManifest          []verdictManifestEvent    `json:"source_manifest"`
-	SourceManifestPath      string                    `json:"source_manifest_path,omitempty"`
-	SourceManifestSHA256    string                    `json:"source_manifest_sha256,omitempty"`
-	IssuePulls              map[string]*issuePull     `json:"issue_pulls"`
-	StagingsStarted         []stagingSpan             `json:"stagings_started"`
-	StagingsEnded           []stagingSpan             `json:"stagings_ended"`
-	Activity                []repoActivity            `json:"activity"`
-	HeadActivity            map[string][]repoActivity `json:"head_activity,omitempty"`
-	Rulesets                []dayRuleset              `json:"rulesets"`
-	PullRequests            []dayPull                 `json:"pull_requests"`
+	AdjacentWorkflowChanges []workflowChange       `json:"adjacent_workflow_changes"`
+	Events                  []dispatchEvent        `json:"events"`
+	IssueAssociations       map[string][]issuePull `json:"issue_associations"`
+	SourceManifest          []verdictManifestEvent `json:"source_manifest"`
+	SourceManifestPath      string                 `json:"source_manifest_path,omitempty"`
+	SourceManifestSHA256    string                 `json:"source_manifest_sha256,omitempty"`
+	IssuePulls              map[string]*issuePull  `json:"issue_pulls"`
+	StagingsStarted         []stagingSpan          `json:"stagings_started"`
+	StagingsEnded           []stagingSpan          `json:"stagings_ended"`
+	// StagingsBuilt are the stagings whose build Dispatch recorded on the day: a build that leaves
+	// members out ends their group, also in a staging that started the day before and has not ended.
+	StagingsBuilt []stagingSpan             `json:"stagings_built"`
+	Activity      []repoActivity            `json:"activity"`
+	HeadActivity  map[string][]repoActivity `json:"head_activity,omitempty"`
+	Rulesets      []dayRuleset              `json:"rulesets"`
+	PullRequests  []dayPull                 `json:"pull_requests"`
 	// unreadTime is the error of a recorded time whose text is no time, which fails the day.
 	unreadTime string
 }
@@ -268,7 +271,7 @@ func (s stagingSpan) buildLeft() []pullHead {
 
 func (r *verdictTimeRecord) builtStagings() []stagingSpan {
 	var built []stagingSpan
-	for _, staging := range slices.Concat(r.StagingsStarted, r.StagingsEnded) {
+	for _, staging := range slices.Concat(r.StagingsStarted, r.StagingsEnded, r.StagingsBuilt) {
 		if len(staging.buildLeft()) > 0 && !slices.ContainsFunc(built, func(b stagingSpan) bool { return b.ID == staging.ID }) {
 			built = append(built, staging)
 		}
@@ -652,7 +655,8 @@ func (r *verdictTimeRecord) unread() []string {
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil},
 		{"workflow changes of the day before and the day after", r.AdjacentWorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssueAssociations != nil || r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
-		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
+		{"stagings by end day", r.StagingsEnded != nil}, {"stagings by build day", r.StagingsBuilt != nil},
+		{"repository activity", r.Activity != nil},
 		{"rulesets", r.Rulesets != nil}, {"pull requests", r.PullRequests != nil},
 	} {
 		if !source.read {

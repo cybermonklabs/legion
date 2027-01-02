@@ -440,25 +440,38 @@ of all of them. The bot records each of them as a `conflict` departure, with tha
 and each layer above one as a `layer_below_left` departure, in the same transaction that records
 the build, and takes them out of the staging's members: the staging holds exactly the members of
 its commit, and goes on to its push and run. In that transaction the staging also records when the
-build was recorded (`built_at` in the staging route) and the members it started with, and the
-merge window's journal records the end of the group of each member that the build left out, at
-that time, so the window decides that member again at once. A read of the stagings active at a
-time before the build, as the merge bot state route's `active_stagings`, holds the members the
-staging started with, and the route reads a build departure's staged rank from them. A `conflict`
-departure keeps that head out of later stagings until the head changes. Its tell lists the files
-one to a line, and says how many files conflict where the worker named fewer.
+build was recorded (`built_at` in the staging route, the database clock read while the build holds
+the staging's lock) and the members it started with, and the merge window's journal records the
+end of the group of each member that the build left out, at that same time, so the window decides
+that member again at once. A read of the stagings active at a time before the build, as the merge
+bot state route's `active_stagings`, holds the members the staging started with; the route reads
+a build departure's staged rank from them, and the first readiness history, which a repair of
+first readiness reads again, sees each staging at its start with them. A `conflict` departure
+keeps that head out of later stagings until the head changes. Its tell lists the files one to a
+line, and says how many files conflict where the worker named fewer.
+
+A build departure that names no issue is stored with an empty `test`: a server of the release
+before reads a departure's test as shown to every reader where its pull request is no member of
+the staging, and a build takes that member out. The staging route and the tell give such a
+departure the text from what it stores: a `conflict` departure its files, separated by `, `, and a
+`layer_below_left` departure `#<number>` of the layer below it. A departure that names an issue
+keeps its test, which the route shows only to readers of that issue's project.
 
 The staging ends `conflict` only where no member merges. An answer that does not match the
 staging's members (a count of commits that is not the count of the members that stay, a departure
-of a number that is no member or is named twice, or no staging commit while a member stays) is
-refused: the bot logs it, records nothing from it, and asks the worker again at its next step, so a
-staging whose answers stay wrong ends `stalled` at the 30-minute stall limit. A worker of the
-release before stops at the first member that does not merge and answers no staging commit; the
-bot then ends the staging `conflict` with that member, and the next staging takes the others.
-Where a stack layer does not hold its current lower layer, the worker refuses the whole staging as
-stale, also after a member that did not merge: the staging ends `leaves` with that layer's
-`stale_stack` departure and the layers above it, records no `conflict` departure, and the next
-staging finds the conflict again.
+of a number that is no member or is named twice, a stack layer named as a conflict where its lower
+layer also left, or no staging commit or tree while a member stays) is refused: the bot logs it,
+records nothing from it, and asks the worker again at its next step, so a staging whose answers
+stay wrong ends `stalled` at the 30-minute stall limit. A worker of the release before stops at
+the first member that does not merge and answers the commits of the members before it and no
+staging commit; the bot checks that answer the same way (the member it names is a member, and the
+count of commits is the count of the members before it), then ends the staging `conflict` with that
+member, and the next staging takes the others. Where a stack layer that the worker still merges
+does not hold its current lower layer, the worker refuses the whole staging as stale, also after a
+member that did not merge: the staging ends `leaves` with that layer's `stale_stack` departure and
+the layers above it, records no `conflict` departure, and the next staging finds the conflict
+again. A layer above a member that did not merge leaves with it before that check, so its
+ancestry is not read.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -1358,7 +1371,11 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   `MERGE_BOT_DAY_NOT_KEPT`.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
-  day they started. It returns an empty list when none started (or ended). Departure test details
+  day they started, and with `by=built` the stagings whose build was recorded on that day, oldest
+  build first. It reads the stagings and their departures in one snapshot. It returns an empty
+  list when none started (or ended, or were built). `merge-bot-check verdict-time` reads all three,
+  so it times the group end of a member that a build left out also where the staging started the
+  day before and has not ended. Departure test details
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.

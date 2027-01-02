@@ -408,10 +408,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			}
 			write(map[string]any{"changes": changes})
 		case path == "/api/v2/merge-bot/staging":
-			if query.Get("by") == "ended" {
+			switch query.Get("by") {
+			case "ended":
 				byEnded.Add(1)
 				write(map[string]any{"stagings": fixture["stagings_ended"]})
-			} else {
+			case "built":
+				write(map[string]any{"stagings": fixture["stagings_built"]})
+			default:
 				write(map[string]any{"stagings": fixture["stagings_started"]})
 			}
 		case path == "/api/v2/events":
@@ -842,6 +845,9 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			}
 			if byEnded.Load() == 0 || len(recorded["stagings_ended"].([]any)) != 1 {
 				t.Errorf("the stagings by end day were not read: %d reads, %v", byEnded.Load(), recorded["stagings_ended"])
+			}
+			if built, read := recorded["stagings_built"].([]any); !read || built == nil {
+				t.Errorf("the stagings by build day were not recorded: %v", recorded["stagings_built"])
 			}
 			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 2 {
 				t.Errorf("the workflow changes were not recorded: %v", recorded["workflow_changes"])

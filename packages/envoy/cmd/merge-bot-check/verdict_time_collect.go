@@ -95,6 +95,11 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", byEnd, "stagings"); r.readOK(err) {
 		r.StagingsEnded = stagings
 	}
+	byBuild := verdictDayQuery(r.Repo, day)
+	byBuild.Set("by", "built")
+	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", byBuild, "stagings"); r.readOK(err) {
+		r.StagingsBuilt = stagings
+	}
 	events, err := c.verdictEvents(ctx, day)
 	if !r.readOK(err) {
 		return
