@@ -444,6 +444,8 @@ async function copyIssue(key: string): Promise<void> {
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
         const writer = writerOf(resolution.actor);
+        const kind: "resolved" | "retracted" =
+          resolution.kind === "resolved" ? "resolved" : "retracted";
         const sent =
           resolution.kind === "declined"
             ? await written(key, "resolution", { note: resolution.reason ?? "" }, writer, (b, w) =>
@@ -453,7 +455,7 @@ async function copyIssue(key: string): Promise<void> {
                 key,
                 "resolution",
                 {
-                  kind: resolution.kind === "resolved" ? "resolved" : "retracted",
+                  kind,
                   reason: rewrite(resolution.reason ?? ""),
                 },
                 writer,
