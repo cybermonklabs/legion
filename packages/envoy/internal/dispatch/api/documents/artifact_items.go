@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -47,13 +48,22 @@ func (s *Server) createArtifactComment(w http.ResponseWriter, r *http.Request, r
 	conversationkit.Of(s.Server).CreateCommentFor(w, r, owner, recovery)
 }
 
+func (s *Server) documentOfLog(r *http.Request) (model.Artifact, core.Owner, error) {
+	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.StoreOf(r.Context()).Pool, r, core.ReadsDeleted)
+	if documentkit.IsArtifactNotFound(err) {
+		err = unseenDocument(r.Context())
+	}
+	return artifact, owner, err
+}
+
 func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.ReadsDeleted)
-	if !ok {
+	_, owner, err := s.documentOfLog(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	options, err := core.ParseEventListOptions(r)

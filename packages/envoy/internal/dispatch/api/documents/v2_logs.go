@@ -7,22 +7,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
+	artifact, owner, err := s.documentOfLog(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var lastSeq int64
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
+	if err := s.StoreOf(r.Context()).Pool.QueryRow(r.Context(), `select last_seq from artifacts where id = $1`, artifact.ID).Scan(&lastSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.ArtifactNotFound, "no document %s", artifact.ID))
+			s.WriteHandlerError(w, r, unseenDocument(r.Context()))
 			return
 		}
 		s.WriteHandlerError(w, r, fmt.Errorf("read the document's event sequence: %w", err))

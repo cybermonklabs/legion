@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 
 	"fmt"
 
@@ -182,8 +183,71 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 	if err != nil {
 		return nil, err
 	}
+	return AnswerEvents(s.readOwnLogPage(ctx, who, owner, page, arguments, func(store.Queryer) error { return nil }))
+}
+
+// OwnLogRules are the owner rules of a route that pages the event log of an issue or a document.
+var OwnLogRules = []store.OwnerRule{
+	store.OwnerReadsOwnLog, store.OwnerReadsAskOpenings, store.OwnerCountsAskMentions, store.OwnerReadsPostMarks, store.OwnerJudgesChecks,
+}
+
+// ReadOwnLog gives read the log of owner, an issue or a document, to read as the tables' owner. On a request pool the request's own role
+// reads the row of owner first, and ReadOwnLog answers pgx.ErrNoRows where it finds none.
+func (s *Server) ReadOwnLog(ctx context.Context, owner Owner, read func(log store.Queryer) error) error {
+	return s.readOwnLogIn(ctx, s.StoreOf(ctx).Pool, owner, read)
+}
+
+func (s *Server) readOwnLogIn(ctx context.Context, q store.Queryer, owner Owner, read func(log store.Queryer) error) error {
+	if s.StoreOf(ctx).Pool.IsRequest() {
+		if err := requireOwnerRead(ctx, q, owner); err != nil {
+			return err
+		}
+	}
+	return store.AsOwnerIn(ctx, q, store.OwnerReadsOwnLog, read)
+}
+
+func requireOwnerRead(ctx context.Context, q store.Queryer, owner Owner) error {
+	statement, id := `select exists (select from public.issues where key = $1)`, owner.IssueKey
+	if owner.ArtifactID != nil {
+		statement, id = `select exists (select from public.artifacts where id = $1)`, owner.ArtifactID
+	}
+	var held bool
+	if err := q.QueryRow(ctx, statement, *id).Scan(&held); err != nil {
+		return fmt.Errorf("read whose log the caller asks for: %w", err)
+	}
+	if !held {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Server) readOwnLogPage(ctx context.Context, who model.Actor, owner Owner, page string, arguments []any, count func(log store.Queryer) error) ([]model.Event, error) {
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+page, arguments...))
+	query := eventScopedSelect.At(len(arguments)) + page
+	events := []model.Event{}
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		return s.readOwnLogIn(ctx, tx, owner, func(log store.Queryer) error {
+			if err := count(log); err != nil {
+				return err
+			}
+			stored, _, err := readStoredEvents(ctx, log, scopedEventRows, nil, query, arguments...)
+			if err != nil {
+				return err
+			}
+			events = stored
+			return store.AsOwnerIn(ctx, log, store.OwnerReadsPostMarks, func(posts store.Queryer) error {
+				reads := eventReads{rows: tx, posts: posts, asks: s.AskReads().InRead(tx)}
+				return reads.describe(ctx, who, events)
+			})
+		})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []model.Event{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, s.cutEventPage(ctx, events, nil)
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -398,12 +462,20 @@ func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.
 }
 
 func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
+	if err := reads.describe(ctx, who, events); err != nil {
+		return err
+	}
+	return s.cutEventPage(ctx, events, planViewer)
+}
+
+func (reads eventReads) describe(ctx context.Context, who model.Actor, events []model.Event) error {
 	if err := reads.attachAskEventFields(ctx, who, events); err != nil {
 		return err
 	}
-	if err := reads.attachPostMarks(ctx, events); err != nil {
-		return err
-	}
+	return reads.attachPostMarks(ctx, events)
+}
+
+func (s *Server) cutEventPage(ctx context.Context, events []model.Event, planViewer *model.Viewer) error {
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return err
 	}

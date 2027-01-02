@@ -12,8 +12,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/events", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/events"),
+		Sight: routing.SightPath, OnRequestPool: true,
+		OwnerRules: core.OwnLogRules,
+		Read:       s.DeclaredRead("GET /api/v1/issues/{key}/events"),
 		Description: "Page an issue's event log. " + core.OwnerLogText + " For callers who are not limited members, the ETag covers the issue's event " +
 			"sequence, the query, the caller and what decides the documents the page's texts resolve against. For a limited member the server recomputes the filtered page and tags the response bytes. " +
 			"If-None-Match answers 304 on a match. An event's actor carries proven: true when the write's " +

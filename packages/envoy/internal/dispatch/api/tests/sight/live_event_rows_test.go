@@ -64,6 +64,20 @@ func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 	message := plantMessageBy(t, f, "", &head, "person:alice", "session:"+session)
 	question := plantDocumentQuestion(t, f, seen.Document)
 	result := testserver.SeedCheckResult(t, f.Rig, seen).Result
+	pass := func(like, commit string, carried bool) string {
+		t.Helper()
+		id := uuid.NewString()
+		apitest.SeedExec(t, database, "a pass with the words of "+like, `
+			insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+				role, surface, run, negative_control, commit_sha, carried_from, verdict, actor)
+			select $1::uuid, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+				role, surface, run, negative_control, $3::text, case when $4::boolean then commit_sha end, verdict, actor
+			from check_results where id = $2`, id, like, commit, carried)
+		return id
+	}
+	source := pass(result, apitest.FormerA, false)
+	carried, orphan := pass(result, apitest.FormerB, true), pass(source, apitest.FormerB, true)
+	testserver.SettleServed(t, f.Rig.Served)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedStepRun(t, database, first, seen.Issue, alice, 1)
 	seedStepRun(t, database, second, seen.Issue, alice, 2)
@@ -80,8 +94,11 @@ func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 	}
 	events := []ruledEvent{
 		{plantedEvent{name: "the event itself", kind: "issue.updated", payload: map[string]any{"title": "A title"}}, ruledRow{"events", "subject_project", "", ""}, "", false},
-		{plantedEvent{name: "a check result", kind: model.CheckStateChangedEventType,
-			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{result}, "roles": []string{"tester"}}}, ruledRow{"check_results", "project_key", result, ""}, result, false},
+		{plantedEvent{name: "a carried pass", kind: model.CheckStateChangedEventType,
+			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{carried}, "roles": []string{"tester"}}}, ruledRow{"check_results", "project_key", carried, ""}, carried, true},
+		{plantedEvent{name: "a carried pass whose source moves", kind: model.CheckStateChangedEventType,
+			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{orphan}, "roles": []string{"tester"}}},
+			ruledRow{"check_results", "", source, `issue_key = '` + f.Hidden.Issue + `'`}, orphan, false},
 		{plantedEvent{name: "the message that an answer repeats", kind: "message.answered", direct: true, payload: map[string]any{
 			"id": plantMessageBy(t, f, "", &message, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
 			"in_reply_to": message, "reply_body": words,
@@ -173,14 +190,15 @@ func (socket eventSocket) requireRuled(t *testing.T, events []ruledEvent, hidden
 
 // TestAPageOfLiveEventsIsReadUnderTheRowRules hides rows of a visible project from the role of requests, and the server's own check still
 // passes each event but that of a direct post, which it judges by the post's row. Most rows get the key of a hidden project, in the
-// column that only the rules in the database read: an event, and what other events name, a check result, a message with the comment
+// column that only the rules in the database read: an event, and what other events name, a carried pass, a message with the comment
 // that it is kept as, a direct post, a question and a document. A run of a step and a deleted comment get a rule of the test, because
-// no rule holds the table of the runs, and the next event of a comment takes the key of the comment. An outsider gets the event that is
-// hidden and the event of the direct post no longer, and the others without what they name, from a replay, on an open page and from
-// frames that the server reads again. On the open page three events are hidden: the next one of a comment with the hidden key, that of
-// the direct post, and an answer that is written once the message that it answers has that key, since the event of a reply takes the
-// keys of that message. Two facts stay although their row is hidden: which event opened a question, and that a comment was deleted,
-// whose text is left out. Control: before the change the same outsider gets each event whole.
+// no rule holds the table of the runs, and the next event of a comment takes the key of the comment. The pass that another one was
+// carried from gets one too, and moves to a hidden issue. An outsider gets the event that is hidden and the event of the direct post no
+// longer, and the others without what they name, from a replay, on an open page and from frames that the server reads again. On the open
+// page three events are hidden: the next one of a comment with the hidden key, that of the direct post, and an answer that is written
+// once the message that it answers has that key, since the event of a reply takes the keys of that message. Three facts stay although
+// their row is hidden: which event opened a question, that a comment was deleted, whose text is left out, and a carried pass while the
+// outsider sees its words in the pass that it was carried from. Control: before the change the same outsider gets each event whole.
 func TestAPageOfLiveEventsIsReadUnderTheRowRules(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, f *routedrives.SightFixture) eventSocket {

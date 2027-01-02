@@ -286,7 +286,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = api.ServerIssueEventBasisForTest(served, ctx, page, arguments)
+			_, err = api.ServerIssueEventBasisForTest(served, ctx, key, page, arguments)
 			return err
 		}},
 	} {

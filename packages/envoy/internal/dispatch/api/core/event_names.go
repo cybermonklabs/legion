@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
@@ -77,7 +79,8 @@ func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.View
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
-	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, cuts)
+	pool := s.StoreOf(ctx).Pool
+	names, err := s.ReadablePosts(ctx, pool, viewer, cuts)
 	if err != nil {
 		return err
 	}
@@ -85,7 +88,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	sessions, err := s.ProjectVisibleSessions(ctx, s.Database(), named, viewer)
+	sessions, err := s.ProjectVisibleSessions(ctx, pool, named, viewer)
 	if err != nil {
 		return err
 	}
@@ -376,18 +379,59 @@ func (s *Server) readableResultRoles(ctx context.Context, q Queryer, viewer mode
 		return nil, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
-		ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read the results that the events name: %w", err)
-	}
 	roles := make(map[string]string, len(ids))
-	var id, role string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &role}, func() error {
-		roles[id] = role
-		return nil
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select r.id::text, r.role, r.carried_from is not null from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
+			ids, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var carried []string
+		var id, role string
+		var copied bool
+		if _, err := pgx.ForEachRow(rows, []any{&id, &role, &copied}, func() error {
+			if copied {
+				carried = append(carried, id)
+			} else {
+				roles[id] = role
+			}
+			return nil
+		}); err != nil || len(carried) == 0 {
+			return err
+		}
+		return addSeenCarries(ctx, q, viewer, carried, roles)
 	}); err != nil {
 		return nil, fmt.Errorf("read the results that the events name: %w", err)
 	}
 	return roles, nil
+}
+
+func addSeenCarries(ctx context.Context, q store.Queryer, viewer model.Viewer, carried []string, roles map[string]string) error {
+	rows, err := q.Query(ctx, `select r.id::text, r.issue_key, r.check_artifact_id::text, r.check_block_id, r.role, r.run, r.surface, r.negative_control,
+			r.verdict, r.commit_sha, r.carried_from, r.event_seq, r.created_at
+		from check_results r where r.verdict = 'pass' and (r.check_artifact_id, r.check_block_id) in (
+			select c.check_artifact_id, c.check_block_id from check_results c where c.id = any($1::uuid[]))`, carried)
+	if err != nil {
+		return err
+	}
+	checks := map[[2]string][]displaymodel.CheckResult{}
+	var pass displaymodel.CheckResult
+	if _, err := pgx.ForEachRow(rows, []any{
+		&pass.ID, &pass.IssueKey, &pass.CheckArtifactID, &pass.CheckBlockID, &pass.Role, &pass.Run, &pass.Surface, &pass.NegativeControl,
+		&pass.Verdict, &pass.CommitSHA, &pass.CarriedFrom, &pass.EventSeq, &pass.CreatedAt,
+	}, func() error {
+		check := [2]string{pass.CheckArtifactID, pass.CheckBlockID}
+		checks[check] = append(checks[check], pass)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, passes := range checks {
+		for _, seen := range SeenResults(WithHeldViewer(ctx, viewer), passes) {
+			if slices.Contains(carried, seen.ID) {
+				roles[seen.ID] = seen.Role
+			}
+		}
+	}
+	return nil
 }
