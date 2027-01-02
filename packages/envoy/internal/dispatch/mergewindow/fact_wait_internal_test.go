@@ -125,3 +125,113 @@ func TestTheWindowWakesWhenAnOwedReadPassesTheBound(t *testing.T) {
 		})
 	}
 }
+
+// A head waits from the first pass of an unbroken run of passes that found it lacking facts,
+// whichever facts; a pass that lacks the repository's or the merge bot's facts keeps every time.
+func TestAHeadWaitsFromTheFirstPassThatFoundItWaiting(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 0).UTC()
+	at := func(minute int) time.Time { return start.Add(time.Duration(minute) * time.Minute) }
+	lacking := func(facts ...string) HeadVerdict {
+		return HeadVerdict{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}
+	}
+	prior := map[string]time.Time{"h": at(0), "gone": at(2)}
+	for _, row := range []struct {
+		name string
+		s    Snapshot
+		head HeadVerdict
+		want map[string]time.Time
+	}{
+		{"another fact missing now", Snapshot{}, lacking("the GitHub facts of #3"), map[string]time.Time{"h": at(0)}},
+		{"every fact read", Snapshot{}, lacking(), map[string]time.Time{}},
+		{"a hold known", Snapshot{}, HeadVerdict{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: Held}}}, map[string]time.Time{}},
+		{"the bot's facts unread", Snapshot{Bot: &BotFacts{Unread: "the merge bot's groups"}}, lacking(), prior},
+		{"the repository given way", Snapshot{Unread: "GitHub", GiveWay: true}, lacking("GitHub"), prior},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			v := Evaluation{Heads: []HeadVerdict{row.head}}
+			if got := waitingSince(row.s, v, prior, at(10)); !maps.EqualFunc(got, row.want, time.Time.Equal) {
+				t.Errorf("waiting since %v, want %v", got, row.want)
+			}
+		})
+	}
+	fresh := waitingSince(Snapshot{}, Evaluation{Heads: []HeadVerdict{lacking("the GitHub facts of #2")}}, nil, at(10))
+	if want := map[string]time.Time{"h": at(10)}; !maps.EqualFunc(fresh, want, time.Time.Equal) {
+		t.Errorf("a head first found waiting waits since %v, want %v", fresh, want)
+	}
+}
+
+// A head that waits for young facts and has waited the bound in a row, whichever facts, is marked
+// so; the window wakes when the next one reaches the bound.
+func TestAHeadThatWaitsReachesTheBoundWhicheverFacts(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 0).UTC()
+	now := start.Add(GitHubReadBound)
+	young := "the GitHub facts of #3"
+	for _, row := range []struct {
+		name      string
+		since     time.Time
+		waits     bool
+		reached   bool
+		wakeAfter time.Duration
+	}{
+		{name: "waited the bound", since: start, waits: true, reached: true},
+		{name: "waited ten minutes", since: now.Add(-10 * time.Minute), waits: true, wakeAfter: 5 * time.Minute},
+		{name: "no young fact left to wait for", since: start},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := HeadVerdict{Head: "h", Conclusion: "action_required", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: []string{young}}}}
+			if row.waits {
+				h.waitsFor = []string{young}
+			}
+			v := Evaluation{Heads: []HeadVerdict{h}}
+			wake := v.boundHeadWaits(map[string]time.Time{"h": row.since}, now, GitHubReadBound)
+			var want time.Time
+			if row.wakeAfter > 0 {
+				want = now.Add(row.wakeAfter)
+			}
+			if v.Heads[0].waitedBound != row.reached || !wake.Equal(want) {
+				t.Errorf("the head has waited the bound %t, wakes at %s; want %t and %s", v.Heads[0].waitedBound, wake, row.reached, want)
+			}
+		})
+	}
+}
+
+// A head that waits for facts posts nothing while a run is posted there, or while it has waited
+// less than the bound; a head with no posted run that has waited the bound gets its Not judged run.
+func TestAHeadWithNoRunPostsOnceItHasWaitedTheBound(t *testing.T) {
+	t.Parallel()
+	const fact = "the GitHub facts of #3"
+	for _, tc := range []struct {
+		name          string
+		posted, bound bool
+		create        bool
+	}{
+		{name: "no run, a young wait"},
+		{name: "no run, the bound waited", bound: true, create: true},
+		{name: "a posted run, a young wait", posted: true},
+		{name: "a posted run, the bound waited", posted: true, bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: unreadConclusion, Title: notJudgedPrefix + "#1 waits for whether #3 holds it; " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}}, waitsFor: []string{fact}, waitedBound: tc.bound}
+			rows := map[string]verdictRow{}
+			if tc.posted {
+				rows[v.Head] = verdictRow{id: 17, conclusion: "success", title: "No ready pull request of higher delivery rank conflicts with #1", confirmed: true}
+			}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			if tc.create {
+				if len(creates) != 1 || len(patches) != 0 || waiting != 0 || creates[0].verdict.Conclusion != unreadConclusion || creates[0].verdict.Title != v.Title {
+					t.Fatalf("the plan creates %+v, patches %+v, waits for %d heads; want one Not judged run", creates, patches, waiting)
+				}
+				return
+			}
+			if len(creates)+len(patches) != 0 || waiting != 1 {
+				t.Fatalf("the plan creates %+v, patches %+v, waits for %d heads; want the head to wait", creates, patches, waiting)
+			}
+		})
+	}
+}

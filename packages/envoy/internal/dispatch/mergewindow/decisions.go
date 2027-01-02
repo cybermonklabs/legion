@@ -97,23 +97,28 @@ func owedReads(s Snapshot) map[string]time.Time {
 	return owed
 }
 
+// missingFacts is the pass row's missing_facts: Since is, by fact, the first pass of the unbroken
+// run of passes that lacked it; Heads is, by head, the first pass of the unbroken run of passes
+// that found the head waiting for facts, whichever facts (waitingSince).
 type missingFacts struct {
 	JudgedAt time.Time            `json:"judged_at"`
 	Since    map[string]time.Time `json:"since"`
+	Heads    map[string]time.Time `json:"heads,omitempty"`
 }
 
 func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
 	var stored missingFacts
 	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
-	prior := stored.Since
+	prior, priorHeads := stored.Since, stored.Heads
 	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
-		prior = nil
+		prior, priorHeads = nil, nil
 	}
-	missing := missingSince(s, v, prior, now)
-	if err == nil && len(stored.Since)+len(missing) > 0 {
-		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
+	missing, waiting := missingSince(s, v, prior, now), waitingSince(s, v, priorHeads, now)
+	if err == nil && len(stored.Since)+len(stored.Heads)+len(missing)+len(waiting) > 0 {
+		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing, Heads: waiting})
 	}
-	wake := v.waitForFacts(missing, now, cmp.Or(e.FactWait, GitHubReadBound))
+	wait := cmp.Or(e.FactWait, GitHubReadBound)
+	wake := sooner(v.waitForFacts(missing, now, wait), v.boundHeadWaits(waiting, now, wait))
 	if err != nil {
 		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
@@ -154,6 +159,32 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
+// waitingSince is, by head, the first pass of the unbroken run of passes that found the head
+// lacking facts alone (onlyLacks), whichever facts: on a busy repository a new head can lack one
+// peer's facts after another while no one fact is missing for long. As in missingSince, a pass
+// that lacks the repository's or the merge bot's facts keeps every prior time, and a pass that
+// gives way starts none.
+func waitingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
+	waiting := map[string]time.Time{}
+	if s.Unread != "" || s.Bot != nil && s.Bot.Unread != "" {
+		maps.Copy(waiting, prior)
+	}
+	if s.GiveWay {
+		return waiting
+	}
+	for _, h := range v.Heads {
+		if len(h.onlyLacks()) == 0 {
+			continue
+		}
+		since, known := prior[h.Head]
+		if !known {
+			since = now
+		}
+		waiting[h.Head] = since
+	}
+	return waiting
+}
+
 func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	var wake time.Time
 	for i := range v.Heads {
@@ -165,6 +196,25 @@ func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wa
 		h.waitsFor = facts
 		for _, fact := range facts {
 			wake = sooner(wake, missing[fact].Add(wait))
+		}
+	}
+	return wake
+}
+
+// boundHeadWaits marks each head that waits for facts (waitForFacts) and has waited for them for
+// wait in a row, whichever facts (waitingSince), and returns when the next one that waits reaches
+// wait. A head with no posted run gets its Not judged run then (planPosts); a head with one keeps
+// it until one fact has been missing for wait.
+func (v Evaluation) boundHeadWaits(waiting map[string]time.Time, now time.Time, wait time.Duration) time.Time {
+	var wake time.Time
+	for i := range v.Heads {
+		h := &v.Heads[i]
+		since, ok := waiting[h.Head]
+		if !ok || len(h.waitsFor) == 0 {
+			continue
+		}
+		if h.waitedBound = now.Sub(since) >= wait; !h.waitedBound {
+			wake = sooner(wake, since.Add(wait))
 		}
 	}
 	return wake

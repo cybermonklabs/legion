@@ -581,9 +581,9 @@ func requireSettlementHistory(t *testing.T, h *mergewindowtest.Harness, head str
 	}
 }
 
-// The bound counts for each fact, not for each head. On a busy repository a different peer has
-// just been pushed at each pass, so a head can lack one fact or another for as long as pushes come,
-// while no fact is missing for long.
+// At a head with a posted run the bound counts for each fact, not for each head. On a busy
+// repository a different peer has just been pushed at each pass, so a head can lack one fact or
+// another for as long as pushes come, while no fact is missing for long.
 //
 // Fails where the bound counts from the head's first missing fact: the third push posts Not judged.
 func TestTheBoundCountsForEachFactAlone(t *testing.T) {

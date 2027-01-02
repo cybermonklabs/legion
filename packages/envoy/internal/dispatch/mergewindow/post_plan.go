@@ -186,8 +186,11 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
 			}
 		}
+		// A head that waits for a fact keeps what is posted there until one fact has been missing
+		// for the bound (waitForFacts). A head with no posted run has nothing to keep: it gets its
+		// Not judged run once it has waited the bound in a row, whichever facts it lacked.
 		if len(v.waitsFor) > 0 {
-			if !stale {
+			if !stale && (ok || !v.waitedBound) {
 				waiting++
 				continue
 			}

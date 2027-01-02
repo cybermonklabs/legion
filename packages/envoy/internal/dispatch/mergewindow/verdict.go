@@ -148,8 +148,11 @@ type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
 	waitsFor                         []string
-	PullRequests                     []PullRequestVerdict
-	Rank                             DeliveryRank
+	// waitedBound is whether the head has waited for facts for the fact bound in a row, whichever
+	// facts (boundHeadWaits): a head with no posted run then gets its Not judged run (planPosts).
+	waitedBound  bool
+	PullRequests []PullRequestVerdict
+	Rank         DeliveryRank
 }
 
 // Evaluation is Evaluate's answer: the verdict of each head, and the admission list, the pull
