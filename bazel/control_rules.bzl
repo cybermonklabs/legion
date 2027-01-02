@@ -239,7 +239,7 @@ def _control_run_impl(ctx):
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
     _compare(ctx, test, "tags", _placement_tags(ctx.attr.tags), _placement_tags(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
-    _compare(ctx, test, "env", ctx.attr.expected_env, _declared_env(invocation.env))
+    _compare(ctx, test, "env", _declared_env(ctx.attr.expected_env), _declared_env(invocation.env))
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
     if invocation.services and ctx.attr.data_override_env in invocation.env:
         fail("%s: %s is in %s's env, which its service runner sets again after this control exports the patched file; declare the clean file under another key" % (ctx.label, ctx.attr.data_override_env, test.label))
