@@ -1104,6 +1104,224 @@ fn waits_after() {
     }
 }
 
+/// Marks where a unit begins or ends, where the recorder gave a place for that.
+fn mark(which: &str, unit: &str) {
+    if let Some(at) = std::env::var_os("INCREMENTAL_MARK") {
+        let _ = std::fs::metadata(std::path::Path::new(&at).join(which).join(unit));
+    }
+}
+
+/// 127.0.0.1 at this port.
+fn loopback(port: u16) -> sockaddr_in {
+    let sin_addr = in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) };
+    sockaddr_in { sin_family: AF_INET as _, sin_port: port.to_be(), sin_addr, sin_zero: [0; 8] }
+}
+
+/// Calls there with a socket of its own, and gives what the other end sends first, or the error.
+unsafe fn calls(fd: c_int, port: u16) -> Result<[u8; 8], c_int> {
+    unsafe {
+        let to = loopback(port);
+        if connect(fd, (&raw const to).cast(), size_of::<sockaddr_in>() as _) != 0 {
+            return Err(*__errno_location());
+        }
+        let mut got = [0u8; 8];
+        read(fd, got.as_mut_ptr().cast(), got.len());
+        Ok(got)
+    }
+}
+
+fn said(got: Result<[u8; 8], c_int>) {
+    match got {
+        Ok(got) => println!("got {}", String::from_utf8_lossy(&got).trim_end_matches('\0')),
+        Err(error) => println!("connect: {}", std::io::Error::from_raw_os_error(error)),
+    }
+}
+
+/// Its own server at the port, with a socket made before, closes, and it says so. A stranger takes the port meanwhile.
+unsafe fn own_server_closes(fd: c_int, port: u16) {
+    unsafe {
+        let (on, at) = (1 as c_int, loopback(port));
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (&raw const on).cast(), size_of::<c_int>() as _);
+        must(bind(fd, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+        must(listen(fd, 1) as _, "listen");
+        close(fd);
+    }
+    std::fs::write("ready", "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+}
+
+/// What the thread in a network of its own got: the error, or 0 and the first bytes. -1 until it is done.
+static THREAD_ERROR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static THREAD_GOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static THREAD_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// A thread that the C library did not make: it shares its memory with its process, and uses nothing of Rust's own.
+extern "C" fn calls_from_a_thread(fd: *mut c_void) -> c_int {
+    use std::sync::atomic::Ordering::SeqCst;
+    match unsafe { calls(fd as usize as c_int, THREAD_PORT.load(SeqCst)) } {
+        Ok(got) => {
+            THREAD_GOT.store(u64::from_ne_bytes(got), SeqCst);
+            THREAD_ERROR.store(0, SeqCst);
+        }
+        Err(error) => THREAD_ERROR.store(error, SeqCst),
+    }
+    0
+}
+
+/// Sends a descriptor over a Unix socket.
+unsafe fn send_fd(over: c_int, fd: c_int) {
+    unsafe {
+        let mut room = [0u64; 4];
+        let mut byte = *b"x";
+        let mut part = iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut m: msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&raw mut part, 1);
+        (m.msg_control, m.msg_controllen) = (room.as_mut_ptr().cast(), CMSG_SPACE(size_of::<c_int>() as _) as _);
+        let head = CMSG_FIRSTHDR(&raw const m);
+        ((*head).cmsg_level, (*head).cmsg_type) = (SOL_SOCKET, SCM_RIGHTS);
+        (*head).cmsg_len = CMSG_LEN(size_of::<c_int>() as _) as _;
+        CMSG_DATA(head).cast::<c_int>().write_unaligned(fd);
+        must(sendmsg(over, &raw const m, 0) as _, "sendmsg");
+    }
+}
+
+/// Takes a descriptor that came over a Unix socket.
+unsafe fn received_fd(over: c_int) -> c_int {
+    unsafe {
+        let mut room = [0u64; 4];
+        let mut byte = [0u8];
+        let mut part = iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut m: msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen) = (&raw mut part, 1);
+        (m.msg_control, m.msg_controllen) = (room.as_mut_ptr().cast(), size_of_val(&room) as _);
+        must(recvmsg(over, &raw mut m, 0) as _, "recvmsg");
+        let head = CMSG_FIRSTHDR(&raw const m);
+        assert!(!head.is_null(), "no descriptor came");
+        CMSG_DATA(head).cast::<c_int>().read_unaligned()
+    }
+}
+
+/// Something made before a change of its world, used after that: a socket of the network before, a handle or a path of the mounts
+/// and the root before. Where it marks units, the change is in the first and the use in the second.
+unsafe fn world(how: &str, port: u16) {
+    unsafe {
+        // The socket that calls, and one for a server of its own, both made before any change.
+        let (calling, serving) = (socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0));
+        let user_and_net = CLONE_NEWUSER | CLONE_NEWNET;
+        let in_a_child = |start: &dyn Fn() -> c_long| {
+            let child = must(start(), "clone");
+            if child == 0 {
+                said(calls(calling, port));
+                _exit(0);
+            }
+            let mut how = 0;
+            waitpid(child, &raw mut how, 0);
+        };
+        match how {
+            "stays" => {
+                own_server_closes(serving, port);
+                said(calls(calling, port));
+            }
+            "unshare" | "unshare-net" => {
+                own_server_closes(serving, port);
+                must(unshare(if how == "unshare" { user_and_net } else { CLONE_NEWNET }) as _, "unshare");
+                said(calls(calling, port));
+            }
+            "clone" => {
+                own_server_closes(serving, port);
+                in_a_child(&|| syscall(SYS_clone, user_and_net | SIGCHLD, 0, 0, 0, 0));
+            }
+            "clone3" => {
+                own_server_closes(serving, port);
+                let args = [user_and_net as u64, 0, 0, 0, SIGCHLD as u64, 0, 0, 0, 0, 0, 0];
+                in_a_child(&|| syscall(SYS_clone3, args.as_ptr(), size_of_val(&args)));
+            }
+            "thread" => {
+                use std::sync::atomic::Ordering::SeqCst;
+                own_server_closes(serving, port);
+                THREAD_PORT.store(port, SeqCst);
+                let size = 1 << 20;
+                let stack =
+                    mmap(std::ptr::null_mut(), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                let shares = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+                let top = stack.cast::<u8>().add(size).cast();
+                must(
+                    clone(calls_from_a_thread, top, shares | CLONE_NEWNET, calling as usize as *mut c_void) as _,
+                    "clone",
+                );
+                while THREAD_ERROR.load(SeqCst) == -1 {
+                    usleep(1000);
+                }
+                let error = THREAD_ERROR.load(SeqCst);
+                said(if error == 0 { Ok(THREAD_GOT.load(SeqCst).to_ne_bytes()) } else { Err(error) });
+            }
+            "units" | "units-setns" => {
+                mark("begin", "one");
+                if how == "units" {
+                    must(unshare(user_and_net) as _, "unshare");
+                } else {
+                    let holder = std::fs::read_to_string("holder").unwrap();
+                    let net = must(open(c(&format!("/proc/{}/ns/net", holder.trim())).as_ptr(), O_RDONLY) as _, "open");
+                    must(setns(net, CLONE_NEWNET) as _, "setns");
+                }
+                mark("end", "one");
+                mark("begin", "two");
+                own_server_closes(serving, port);
+                said(calls(calling, port));
+                mark("end", "two");
+            }
+            "units-mount" | "units-root" | "units-plain" => {
+                mark("begin", "one");
+                if how == "units-mount" {
+                    must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                    must(
+                        mount(c"d2".as_ptr(), c"d1".as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null()) as _,
+                        "mount",
+                    );
+                } else if how == "units-root" {
+                    must(unshare(CLONE_NEWUSER) as _, "unshare");
+                    must(chroot(c"d2".as_ptr()) as _, "chroot");
+                }
+                mark("end", "one");
+                mark("begin", "two");
+                show(match how {
+                    "units-mount" => "d1/x",
+                    "units-root" => "/x",
+                    _ => "d2/x",
+                });
+                mark("end", "two");
+            }
+            // A child in mounts of its own hands over a directory there.
+            "units-handle" => {
+                let mut pair = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
+                mark("begin", "one");
+                let child = fork();
+                if child == 0 {
+                    must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                    must(
+                        mount(c"d2".as_ptr(), c"d1".as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null()) as _,
+                        "mount",
+                    );
+                    send_fd(pair[1], must(open(c"d1".as_ptr(), O_RDONLY | O_DIRECTORY) as _, "open"));
+                    _exit(0);
+                }
+                let mut ended = 0;
+                waitpid(child, &raw mut ended, 0);
+                if WEXITSTATUS(ended) != 0 {
+                    std::process::exit(WEXITSTATUS(ended));
+                }
+                let there = received_fd(pair[0]);
+                mark("end", "one");
+                mark("begin", "two");
+                show_fd(must(openat(there, c"x".as_ptr(), O_RDONLY) as _, "openat"));
+                mark("end", "two");
+            }
+            other => panic!("odd: no world {other}"),
+        }
+    }
+}
+
 /// Does what its words say.
 pub fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
@@ -2221,6 +2439,10 @@ pub fn main() {
                 "pivot_root" => SYS_pivot_root,
                 "move_mount" => SYS_move_mount,
                 "fsmount" => SYS_fsmount,
+                "open_tree" => SYS_open_tree,
+                "mount_setattr" => SYS_mount_setattr,
+                "fspick" => SYS_fspick,
+                "setns" => SYS_setns,
                 "seccomp" => SYS_seccomp,
                 other => panic!("odd: no call named {other}"),
             };
@@ -2348,6 +2570,7 @@ pub fn main() {
             println!("{}", ioctl(socket(AF_INET, SOCK_DGRAM, 0), SIOCGIFCONF as _, c.as_mut_ptr()));
         },
         "attach" => unsafe { println!("{}", ptrace(PTRACE_SEIZE, s(1).parse::<i32>().unwrap(), 0, 0)) },
+        "world" => unsafe { world(s(1), s(2).parse().unwrap_or(0)) },
         // Its own server closes, and a stranger takes the port before it connects again.
         "port-again" => {
             let l = std::net::TcpListener::bind(s(1)).unwrap();
