@@ -31,6 +31,9 @@ judge_other() {
 # plant CASE DIR NEW: writes what a run of a faulty product would have given into NEW, and prints the sentence that the
 # judge must say about it.
 # shellcheck disable=SC2016
+# The implementer of the default plan can start before the architect has a plan of its own, and its task gets no report.
+of_plan='def of_plan: .definition.role == "implementer" and (.task_key // "" | startswith("default/") | not);'
+
 plant() {
   mkdir "$3" && cp "$2"/*.json "$3" || return 1
   case $1 in
@@ -46,8 +49,8 @@ plant() {
         printf 'after the cancellation, the start said: dispatch task start: no task is ready'
       ;;
     lost-sent)
-      jq --slurpfile work "$2/work.json" '
-        first($work[0].attempts[] | select(.definition.role == "implementer")).id as $task |
+      jq --slurpfile work "$2/work.json" "$of_plan"'
+        first($work[0].attempts[] | select(of_plan)).id as $task |
         ([range(length) as $at | select(.[$at].payload | .kind? == "task-waiting" and .attempt == $task) | $at] | last) as $again |
         .[$again].key += "/again"' "$2/published.json" >"$3/published.json" &&
         printf 'the launch was announced with 2 messages'
@@ -108,9 +111,9 @@ asked_in() { jq -cRn '[inputs | capture("^(?<at>[0-9]+)\t(?<code>[0-9]+)\t(?<sai
 judge_sent() {
   local file files=()
   for file in last work published met stop; do files+=(--slurpfile "$file" "$2/$file.json"); done
-  jq -rn --arg case "$1" "${files[@]}" '
+  jq -rn --arg case "$1" "${files[@]}" "$of_plan"'
     ($case == "lost-daemon") as $stopped |
-    [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts | ($attempts[0] // null) as $task |
+    [$work[0].attempts[] | select(of_plan)] as $attempts | ($attempts[0] // null) as $task |
     [$published[0][] | select(.payload.kind? == "task-waiting" and .payload.attempt == $task.id and .payload.launch == 1)] as $sent |
     def taken: .status != null and .status < 300;
     [$sent[] | select(taken)] as $took |
@@ -138,8 +141,8 @@ judge_both() {
   wrong=$(judge_message killed-before "$1" "$2") || return 1
   [ -z "$wrong" ] || { printf '%s\n' "$wrong"; return; }
   for file in work starts killed; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn "${files[@]}" '
-    [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
+  jq -rn "${files[@]}" "$of_plan"'
+    [$work[0].attempts[] | select(of_plan)] as $attempts |
     [$starts[0][] | select(.refused == null and .text != null and .asked >= $killed[0].at)] as $again |
     if $attempts == [] or any($attempts[]; .report == null) then "the task has no report"
     elif $again == [] then "UNKNOWN the agent reported its task without a new start of it after the kill"
@@ -151,9 +154,9 @@ judge_both() {
 judge_job() {
   local file files=()
   for file in last during work; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn "${files[@]}" '
+  jq -rn "${files[@]}" "$of_plan"'
     $last[0] as $said |
-    def implementer: [.attempts[] | select(.definition.role == "implementer")];
+    def implementer: [.attempts[] | select(of_plan)];
     def end_of($from): first(range($from; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null;
     def calls($words): .kind == "call" and (.text | fromjson | .command? // "" | tostring | test($words));
     (first(range($said | length) as $at | select($said[$at] | calls("\\bdispatch declare-wait\\b")) | $at) // null) as $wait |
@@ -175,8 +178,8 @@ judge_job() {
 judge_model() {
   local file files=()
   for file in last work met; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn "${files[@]}" '
-    [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
+  jq -rn "${files[@]}" "$of_plan"'
+    [$work[0].attempts[] | select(of_plan)] as $attempts |
     if ($met[0][0].requests // 0) == 0 then "UNKNOWN the fault met no request to the model"
     elif $attempts == [] or any($attempts[]; .report == null) then "the task has no report"
     elif any($last[0][]; .kind == "message" and (.text | startswith("A turn of yours failed with an error of the model"))) | not then "UNKNOWN no turn of the implementer failed"
@@ -187,10 +190,12 @@ judge_model() {
 judge_retro() {
   jq -r '
     [.attempts[] | select(.definition.role == "retro")] as $retros |
+    (first(.. | objects | select(has("waiting_on") and .current == true and .attempt == $retros[0].id)) // null) as $waits |
     if any(.pull_requests[]?; .state == "merged") | not then "UNKNOWN the pull request was not merged"
     elif $retros == [] or any($retros[]; .launches == []) then "the retrospective did not start"
     elif any($retros[]; (.launches | length) > 1) then "the retrospective was launched \([$retros[].launches | length] | max) times"
     elif ($retros | length) > 1 then "the retrospective got \($retros | length) attempts"
+    elif $retros[0].report == null and $waits != null then "UNKNOWN the retrospective has no report yet, because it waits for: \($waits.waiting_on)"
     elif $retros[0].report == null then "the retrospective has no report"
     else "" end' "$1/work.json"
 }
@@ -198,11 +203,11 @@ judge_retro() {
 judge_v1() {
   local file files=()
   for file in last work reported programs; do files+=(--slurpfile "$file" "$1/$file.json"); done
-  jq -rn "${files[@]}" '
+  jq -rn "${files[@]}" "$of_plan"'
     $last[0] as $said |
     [$programs[0][] | select(.role == "implementer")] as $ran |
-    (first($reported[0].attempts[] | select(.definition.role == "implementer" and .report != null)) // null) as $first |
-    (first($work[0].attempts[] | select(.definition.role == "implementer" and .id != $first.id)) // null) as $second |
+    (first($reported[0].attempts[] | select(of_plan and .report != null)) // null) as $first |
+    (first($work[0].attempts[] | select(of_plan and .id != $first.id)) // null) as $second |
     (first(range($said | length) as $at | select($said[$at] | .kind == "call" and (.name // "" | test("^(mcp__legion__)?legion$")) and (.text | fromjson | .op? == "handoff_complete")) | $at) // null) as $report |
     (if $report == null then null else first(range($report; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null end) as $end |
     (if $second == null then null else first(range($said | length) as $at | select($said[$at] | .kind == "message" and (.text | contains($second.id))) | $at) // null end) as $told |
@@ -293,6 +298,7 @@ test_start() {
   expect lost-sent "the task has no report" work "$(work_with "$(task a '')")"
   want=$(plant lost-sent "$work/sent" "$work/planted-sent")
   same "the control of lost-sent" "$(judge_sent lost-sent "$work/planted-sent")" "$want"
+  expect lost-sent "" work "$(work_with "$(task a '' | jq -c '.id = "d" | .task_key = "default/implementer"')" "$(task a r1)")"
   one=daemon
   files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$(jq -c '.status = null' <<<"$of_a"),$again]" met '[{"requests":1}]' stop '{"start":30,"end":50}'
   expect lost-daemon ""
@@ -358,6 +364,10 @@ test_start() {
   expect retro "the retrospective was launched 2 times" work "$(work_with "$(task a r1 2)" | merged)"
   expect retro "the retrospective got 2 attempts" work "$(work_with "$(task a '')" "$(task b r1)" | merged)"
   expect retro "the retrospective has no report" work "$(work_with "$(task a '')" | merged)"
+  waits() { jq -c --argjson current "$1" --arg attempt "$2" '.tasks = [{waits: [{waiting_on: "a decision", $attempt, $current}]}]'; }
+  expect retro "UNKNOWN the retrospective has no report yet, because it waits for: a decision" work "$(work_with "$(task a '')" | merged | waits true a)"
+  expect retro "the retrospective has no report" work "$(work_with "$(task a '')" | merged | waits false a)"
+  expect retro "the retrospective has no report" work "$(work_with "$(task a '')" | merged | waits true b)"
   want=$(plant lost-retro "$work/retro" "$work/planted-retro")
   same "the control of lost-retro" "$(judge_retro "$work/planted-retro")" "$want"
 
@@ -431,7 +441,7 @@ run_both() {
   jq -n --argjson at "$(date +%s)" '{$at}' >"$dir/killed.json"
   staging "do" "$issue" kill agent >/dev/null || unknown "the agent was not ended"
   keep conversation before || unknown "nobody can read the conversation after the kill"
-  within 3600 "the task has a report" reported 1 || true
+  within 3600 "the task has a report" plan_reported || true
   sleep 60
   { look && gathered; } || unknown "nobody can read what happened"
   wrong=$(judge_both "$dir" "$mark") || unknown "the observations cannot be read"
@@ -445,13 +455,14 @@ run_job() {
   sleep 60
   { works_now && cp "$dir/work.json" "$dir/during.json"; } || unknown "nobody can read the task after the background job"
   staging "do" "$issue" say "Go on with your task now: add the file, and report the task." >/dev/null || unknown "the message was not written"
-  within 3600 "the task has a report" reported 1 || true
+  within 3600 "the task has a report" plan_reported || true
   sleep 60
   gathered || unknown "nobody can read what happened"
   wrong=$(judge_job "$dir") || unknown "the observations cannot be read"
   control judge_job "$dir/planted"
 }
 
+plan_reported() { works_now && jq -e "$of_plan"'[.attempts[] | select(of_plan)] | . != [] and all(.[]; .report != null)' "$dir/work.json" >/dev/null; }
 failed_turn() { gathered && jq -e 'any(.[]; .kind == "message" and (.text | startswith("A turn of yours failed with an error of the model")))' "$dir/last.json" >/dev/null; }
 run_model() {
   at_work
@@ -462,7 +473,7 @@ run_model() {
   staging met "$issue" >"$dir/met.json" || unknown "nobody can read which requests the fault met"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  within 3600 "the task has a report" reported 1 || true
+  within 3600 "the task has a report" plan_reported || true
   sleep 60
   gathered || unknown "nobody can read what happened"
   wrong=$(judge_model "$dir") || unknown "the observations cannot be read"
@@ -505,7 +516,7 @@ run_sent() {
     stopped=''
   fi
   agent_runs
-  within 3600 "the task has a report" reported 1 || true
+  within 3600 "the task has a report" plan_reported || true
   sleep 60
   gathered || unknown "nobody can read what happened"
   wrong=$(judge_sent "$case" "$dir") || unknown "the observations cannot be read"

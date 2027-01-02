@@ -30,11 +30,10 @@ export type NodeSettings = {
   directory: string;
   /** The port and certificate at which the API server reads the logs of containers. */
   logs: { port: number; cert: string; key: string };
-  /**
-   * Files and directories that stand over those of the image: path to source. A path to "" is not
-   * there, but for the pod with which the daemon tests the image: that test wants the plugins.
-   */
+  /** Files and directories that stand over those of the image: path to source. */
   over: Record<string, string>;
+  /** Paths that no pod has but the one with which the daemon tests the image: that test wants the plugins. */
+  gone: string[];
   env: Record<string, string>;
   /** Names of programs outside the cluster, which run on this machine too. */
   hosts: string[];
@@ -132,13 +131,10 @@ class Container {
 
   private mounts(): string {
     const { volumes, settings, directory } = this.pod;
+    const gone = this.pod.pod.metadata.name.startsWith("legion-probe-") ? [] : settings.gone;
     const over = Object.entries(settings.over)
-      .filter(([, source]) => source || !this.pod.pod.metadata.name.startsWith("legion-probe-"))
-      .map(([path, source]) => ({
-        path,
-        source: source || "-",
-        how: source ? "ro" : "gone",
-      }));
+      .filter(([path]) => !gone.includes(path))
+      .map(([path, source]) => ({ path, source, how: "ro" }));
     const own = (this.spec.volumeMounts ?? []).map((mount: Kube) => {
       const root = volumes.paths.get(mount.name);
       if (!root) throw new Error(`the pod has no volume ${mount.name}`);
@@ -153,6 +149,7 @@ class Container {
     const depth = ({ path }: { path: string }) => path.split("/").filter(Boolean).length;
     return [
       ...over,
+      ...gone.map((path) => ({ path, source: "-", how: "gone" })),
       { path: "/etc/hosts", source: join(directory, "hosts"), how: "ro" },
       { path: "/etc/hostname", source: join(directory, "hostname"), how: "ro" },
       ...own.toSorted((a: { path: string }, b: { path: string }) => depth(a) - depth(b)),
@@ -162,9 +159,10 @@ class Container {
   }
 
   private async keep(stream: ReadableStream<Uint8Array>, name: string) {
+    const decoder = new TextDecoder();
     let rest = "";
-    for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
-      const lines = (rest + chunk).split("\n");
+    for await (const bytes of stream) {
+      const lines = (rest + decoder.decode(bytes, { stream: true })).split("\n");
       rest = lines.pop() ?? "";
       const at = new Date().toISOString();
       if (lines.length > 0)
@@ -225,7 +223,14 @@ class Container {
   }
 
   private async probe(child: Bun.Subprocess) {
-    const { httpGet, tcpSocket, exec, periodSeconds = 10 } = this.spec.readinessProbe;
+    const probe = {
+      periodSeconds: 10,
+      timeoutSeconds: 1,
+      failureThreshold: 3,
+      ...this.spec.readinessProbe,
+    };
+    const { httpGet, tcpSocket, exec, periodSeconds, timeoutSeconds, failureThreshold } = probe;
+    let failures = 0;
     while (child.exitCode === null && !child.signalCode) {
       let good = false;
       try {
@@ -234,7 +239,8 @@ class Container {
         if (httpGet) {
           const host = httpGet.host ?? "127.0.0.1";
           const url = `http://${host}:${named(httpGet.port)}${httpGet.path ?? "/"}`;
-          good = (await fetch(url, { signal: AbortSignal.timeout(2000) })).status < 400;
+          good =
+            (await fetch(url, { signal: AbortSignal.timeout(timeoutSeconds * 1000) })).status < 400;
         } else if (tcpSocket) {
           const socket = await Bun.connect({
             hostname: "127.0.0.1",
@@ -251,11 +257,13 @@ class Container {
           good = (await inside.exited) === 0;
         }
       } catch {}
-      if (good !== this.ready) {
-        this.ready = good && child.exitCode === null;
+      failures = good ? 0 : failures + 1;
+      const ready = good || (this.ready && failures < failureThreshold);
+      if (ready !== this.ready) {
+        this.ready = ready && child.exitCode === null;
         await this.pod.tell();
       }
-      await Bun.sleep(good ? periodSeconds * 1000 : 500);
+      await Bun.sleep(ready ? periodSeconds * 1000 : 500);
     }
   }
 

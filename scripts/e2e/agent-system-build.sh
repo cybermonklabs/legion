@@ -40,16 +40,15 @@ cluster() {
 }
 
 programs() {
-  local commit order
+  local commit order scripts
   commit=$(git -C "$root" rev-parse HEAD)
   order=$("$root/scripts/daemon-contract-order.sh" --stamp "$commit")
   export CGO_ENABLED=0
   "$root/packages/envoy/scripts/dev-stack.sh" --build-only "$out/bin"
-  local api=github.com/sjawhar/legion/daemon/internal/api.contractOrder
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legion" \
-    -ldflags "-X main.revision=$commit -X $api=$order" ./cmd/legion
+    -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$order" ./cmd/legion
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legiond" \
-    -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X $api=$order" ./cmd/legiond
+    -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
   local name
   for name in envoy envoy-agent; do
@@ -57,7 +56,13 @@ programs() {
   done
   go -C "$root/tools" build -o "$out/legion/bin/" ./moves/cmd/legion-carry
   cp "$out/bin/agent-secrets" "$out/legion/bin/agent-secrets"
-  cp "$root"/packages/daemon/docker/{dispatch,gh,git,jj} "$out/legion/bin/"
+  mapfile -t scripts < <(awk '$1 == "COPY" && $2 == "--chmod=0755" && $NF == "/rootfs/opt/legion/bin/" { for (i = 3; i < NF; i++) print $i }' \
+    "$root/packages/daemon/docker/worker.Dockerfile")
+  [[ ${#scripts[@]} -gt 0 ]] || {
+    echo "agent-system-build: worker.Dockerfile names no script for /opt/legion/bin" >&2
+    exit 1
+  }
+  (cd "$root" && cp "${scripts[@]}" "$out/legion/bin/")
   chmod 0755 "$out"/legion/bin/*
 }
 

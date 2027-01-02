@@ -11,8 +11,6 @@ import (
 
 var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
-var SuggestionOutcomePassForTest = suggestionOutcomePass
-
 func SuggestionScheduleSettleForTest(v *suggestionSchedule) *time.Duration { return &v.settle }
 
 var SweepSuggestionOutcomePagesForTest = sweepSuggestionOutcomePages

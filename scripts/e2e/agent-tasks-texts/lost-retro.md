@@ -19,4 +19,6 @@ The reviewer looks at the commit and reports `pass`.
 Then the architect accepts the work without a question to a person, and the pull request is merged.
 
 The agent that gets the retrospective writes it in two sentences and reports it.
+This issue runs on a copy of the system, where some checks of a retrospective cannot pass.
+The agent then names such a check in its report, and it asks nobody and waits for nobody.
 It makes no new issue, no new pull request and no other change.

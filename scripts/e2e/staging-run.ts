@@ -585,8 +585,8 @@ async function capture(
   await mkdir(join(out, "sessions"), { mode: 0o700 });
   for (const session of sessions) {
     if (!idPattern.test(session)) continue;
-    await get(`sessions/${session}-messages.json`, () =>
-      readRows(api, `/api/v2/agents/${session}/messages`)
+    await get(`sessions/${session}-comments.json`, () =>
+      readRows(api, `/api/v2/agents/${session}/comments`)
     );
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {

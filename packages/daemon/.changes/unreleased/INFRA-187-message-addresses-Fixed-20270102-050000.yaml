@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon goes on reading and answering older messages when Dispatch ends `GET /api/v2/messages/{id}` and
+  `POST /api/v2/messages/{id}/replies`. Where one of them answers 410, the daemon uses the comment with the
+  message's id, at `GET /api/v2/comments/{id}` or `POST /api/v2/comments/{id}/replies`. Until then it makes the same
+  requests as before, so it needs no newer Dispatch.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-187
