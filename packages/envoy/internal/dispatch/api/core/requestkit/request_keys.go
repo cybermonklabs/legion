@@ -966,13 +966,32 @@ func UnlikeStored(live, stored *core.KeyedAnswer, later []string) string {
 		return "a later step gives members of its body, which is no object"
 	}
 	for _, part := range append([]string{writeRecipientsMember}, later...) {
-		delete(ofLiveBody, part)
-		delete(ofStoredBody, part)
+		dropMember(ofLiveBody, part)
+		dropMember(ofStoredBody, part)
 	}
 	if !maps.EqualFunc(ofLiveBody, ofStoredBody, func(one, other json.RawMessage) bool { return bytes.Equal(one, other) }) {
 		return fmt.Sprintf("its body differs from the one that its commit stored in more than %v", later)
 	}
 	return ""
+}
+
+func dropMember(object map[string]json.RawMessage, path string) {
+	member, rest, nested := strings.Cut(path, ".")
+	if !nested {
+		delete(object, member)
+		return
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(object[member], &inner) != nil || inner == nil {
+		return
+	}
+	if dropMember(inner, rest); len(inner) == 0 {
+		delete(object, member)
+		return
+	}
+	if left, err := json.Marshal(inner); err == nil {
+		object[member] = left
+	}
 }
 
 const writeRecipientsMember = "write_recipients"

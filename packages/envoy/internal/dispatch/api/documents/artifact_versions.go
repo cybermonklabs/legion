@@ -285,7 +285,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	answer := core.VisibleArtifactVersion(r.Context(), artifact.Project, version)
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{*event}}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -207,7 +207,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	appended = append(appended, reviewEvents...)
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusCreated, Body: *review, Events: core.AppendedEvents(appended...)}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -603,7 +603,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusCreated, Body: review, Events: []model.Event{*reviewEvent}}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)

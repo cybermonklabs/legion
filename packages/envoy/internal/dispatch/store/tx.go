@@ -194,6 +194,7 @@ type transactionState struct {
 	oracle        oracleStatements
 	savepoints    int
 	ending        Ending
+	appended      appendedEvents
 }
 
 var _ pgx.Tx = (*classedTx)(nil)

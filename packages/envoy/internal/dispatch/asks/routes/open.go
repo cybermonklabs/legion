@@ -92,7 +92,7 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, kee
 }
 
 func (h *Routes) handOverCreated(w http.ResponseWriter, r *http.Request, tx pgx.Tx, answer any, opened asking.Written) error {
-	return h.Kit.HandOver(w, r, tx, http.StatusCreated, answer, opened.Events, "advice")
+	return h.Kit.HandOver(w, r, tx, http.StatusCreated, answer, opened.Events, "advice.suggestions")
 }
 
 // ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,

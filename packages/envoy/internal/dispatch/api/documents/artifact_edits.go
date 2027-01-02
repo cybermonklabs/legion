@@ -229,10 +229,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 		return displaymodel.WithAdvice(edited, &advised)
 	}
 	s.PublishFirst(r.Context(), ledger, published...)
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
 		return core.WriteAnswer{
 			Status: http.StatusOK, Body: answer(nil, replayedDecisionBlockChecks(edit.AddedAskBlocks)),
-			Events: core.AppendedEvents(published...), Later: []string{"lost_ops", "advice"},
+			Events: core.AppendedEvents(published...), Later: []string{"lost_ops", "advice.decision_block_checks"},
 		}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -505,7 +505,7 @@ func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T)
 			if event, ok := nextRefresh(); ok {
 				t.Fatalf("queued refresh published before commit: %+v", event)
 			}
-			err = ledger.CommitReading(ctx, func(ctx context.Context, pending pgx.Tx) error {
+			err = ledger.CommitReading(ctx, func(ctx context.Context, pending pgx.Tx, _ []model.Event) error {
 				if event, ok := nextRefresh(); ok {
 					t.Fatalf("written refresh published before its transaction committed: %+v", event)
 				}

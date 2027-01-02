@@ -960,7 +960,7 @@ func TestARolledBackRebuildLeavesTheOwnershipThatStoodBefore(t *testing.T) {
 	unwrapped := func(tx pgx.Tx) pgx.Tx { return tx }
 	beforeCommit := func(context.Context, *Ledger) error { return errStopped }
 	atLastRead := func(ctx context.Context, ledger *Ledger) error {
-		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error { return errStopped })
+		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx, []model.Event) error { return errStopped })
 	}
 	loseTake := func(tx pgx.Tx) pgx.Tx {
 		return &takeAnswerTx{Tx: tx, taken: func() error { return errStopped }}

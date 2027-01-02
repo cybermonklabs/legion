@@ -5470,6 +5470,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where a step after the commit gives a part of the answer, the key keeps the answer with that part not known beside its recovery point, and a repeat gets it only once the lease of the key has lapsed.
   No write of the request commits after the one whose transaction took the answer, except one begun under `store.AsideFromRequest`.
   A commit of a keyed write with no answer logs an error that names the route, and answers `500` in a build with the tag `testhooks`.
+  The answer names the events that its transaction stored, those of the documents that it changed too, which `docs.Ledger.CommitReading` gives its last step.
+  A build with the tag `testhooks` also answers `500` where that transaction stored an event that the answer does not name, unless the handler published it with `PublishUnnamed` or the answer says that it does not name each of them.
   A write whose answer holds a secret has none to store, and the writes that commit several times are named in one table (`commitsSeveralTimes` in `internal/dispatch/api/usecases/request_keys.go`).
   The step of the Legion fence does not follow the record: it asks PostgreSQL whether the transaction wrote, so a transaction that keeps only a request's own books is fenced too.
   A write beside the request that must leave its key unmarked begins under `store.AsideFromRequest`, since otherwise a repeat can be told that a write landed which nobody made.

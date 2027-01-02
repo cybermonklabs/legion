@@ -216,7 +216,7 @@ func (s *Server) deleteCommentAttempt(w http.ResponseWriter, r *http.Request, ac
 		events = append(events, versionEvent)
 	}
 	s.PublishFirst(r.Context(), ledger, events...)
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusOK, Body: conversationkit.PostAnswer(r, answer), Events: core.AppendedEvents(events...)}
 	})); err != nil {
 		return model.Comment{}, err

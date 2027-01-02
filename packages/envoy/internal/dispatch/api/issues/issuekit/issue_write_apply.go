@@ -607,7 +607,7 @@ func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, e
 func (w *issueWrite) commit(ctx context.Context, after *model.Issue, queued *[]*model.Event, written *IssueWriteResult) error {
 	call, before, ledger := w.call, w.found.before, w.opened.Ledger
 	going := w.server.GoingIssueCommit(ctx, "field", before, call.Key, http.StatusOK)
-	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, ofDocuments []model.Event) error {
 		if going != nil {
 			if err := going(ctx, tx); err != nil {
 				return err
@@ -630,7 +630,7 @@ func (w *issueWrite) commit(ctx context.Context, after *model.Issue, queued *[]*
 			}
 		}
 		return call.Last(tx, core.WriteAnswer{
-			Status: http.StatusOK, Body: written.Answer, Events: slices.Concat(ledger.Events(), appended),
+			Status: http.StatusOK, Body: written.Answer, Events: slices.Concat(ofDocuments, appended),
 		})
 	}); err != nil {
 		return err

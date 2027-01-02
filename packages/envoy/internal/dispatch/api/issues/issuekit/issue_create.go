@@ -583,22 +583,22 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		return core.AppendedEvents(appended...)
 	}
-	last := s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)
+	going := s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)
+	var last func(context.Context, pgx.Tx, []model.Event) error
 	if outage == nil {
-		keep := last
-		last = core.HandingOver(w, r, ledger, func(ctx context.Context, tx pgx.Tx) error {
+		last = core.HandingOver(w, r, func(ctx context.Context, tx pgx.Tx) error {
 			ProjectWrittenIssue(ctx, tx, &issue)
-			if keep == nil {
+			if going == nil {
 				return nil
 			}
-			return keep(ctx, tx)
+			return going(ctx, tx)
 		}, func() core.WriteAnswer {
 			return core.WriteAnswer{
-				Status: http.StatusCreated, Body: answer(searchkit.ReplayedSuggestions()), Events: published(), Later: []string{"advice"},
+				Status: http.StatusCreated, Body: answer(searchkit.ReplayedSuggestions()), Events: published(), Later: []string{"advice.suggestions"},
 			}
 		})
 	} else {
-		last = core.HandingOver(w, r, ledger, last, func() core.WriteAnswer {
+		last = core.HandingOver(w, r, going, func() core.WriteAnswer {
 			return core.WriteAnswer{
 				Status: http.StatusOK, Body: core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key}, Events: published(),
 			}

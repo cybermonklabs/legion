@@ -228,7 +228,7 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	reopened := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusOK, Body: reopened, Events: core.AppendedEvents(event)}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -455,7 +455,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			w.Header().Set("ETag", written.etag())
 			return nil
 		}
-		if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, read, func() core.WriteAnswer {
+		if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, read, func() core.WriteAnswer {
 			return core.WriteAnswer{Status: http.StatusOK, Body: written, Events: core.AppendedEvents(event)}
 		})); err != nil {
 			w.Header().Del("ETag")
@@ -482,7 +482,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		if len(addedMentions) > 0 {
 			comment.Deliveries = append(comment.Deliveries, addedAttempts...)
 			slices.SortFunc(comment.Deliveries, func(a, b model.CommentDelivery) int {
@@ -652,7 +652,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
 			rejection.SuggestionKept = true
 			kept := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-			if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+			if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
 				return core.WriteAnswer{Status: http.StatusOK, Body: kept}
 			})); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -736,7 +736,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
 					rejection.SuggestionKept = true
 					kept := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
-					if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+					if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
 						return core.WriteAnswer{Status: http.StatusOK, Body: kept}
 					})); err != nil {
 						s.WriteHandlerError(w, r, err)
@@ -762,7 +762,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 						return
 					}
 				}
-				if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx, _ []model.Event) error {
 					if keep != nil {
 						if err := keep(ctx, tx); err != nil {
 							return err
@@ -876,7 +876,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 	shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 	accepted := AcceptedComment{ShapedComment: shaped}
 	s.PublishFirst(r.Context(), ledger, events...)
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
 		answer := core.WriteAnswer{Status: http.StatusOK, Body: shaped, Events: core.AppendedEvents(events...)}
 		if action == "accept" {
 			answer.Body, answer.Later = accepted, []string{"lost"}
