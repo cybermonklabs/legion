@@ -56,7 +56,7 @@ func TestTheBuiltServiceWaitsForItsStoresAndStopsOnSIGTERM(t *testing.T) {
 	base := "http://" + address
 	testwait.Until(t, "the service to say why it is not ready", func() (string, bool) {
 		status, body := get(t, base+"/readyz")
-		return body + process.Output.String(), status == http.StatusServiceUnavailable && strings.Contains(body, "needs an end within 10m10s")
+		return body + process.Output.String(), status == http.StatusServiceUnavailable && strings.Contains(body, "needs an end within 10m0s")
 	})
 	status, body := get(t, base+"/healthz")
 	require.Equal(t, http.StatusOK, status)

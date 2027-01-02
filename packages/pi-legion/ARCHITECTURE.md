@@ -79,6 +79,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
   If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
+  Oh My Pi writes a handoff compaction in the background, and its entry lands at the next turn boundary or when the session goes idle.
+  During the handoff, each turn gets the context on its first request, a turn that an Envoy message starts among them, and the first request after the entry lands gets it again.
+  A turn's later requests during the handoff get it again only after a new message joins the turn, such as an Envoy card steered into it.
   A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
   An ordinary wake does not get the context.
   The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
