@@ -4,6 +4,7 @@ package artifacts_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -236,6 +237,56 @@ func TestArtifactOwnerWritesAuthenticateBeforeResolvingOwner(t *testing.T) {
 			if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"code":"NO_IDENTITY"`) {
 				t.Fatalf("unauthenticated artifact write %s%s: status=%d body=%s", target, write.suffix, response.Code, response.Body.String())
 			}
+		}
+	}
+}
+
+func TestASuggestionIsStoredWithoutTheMarkersThatItsQuoteNames(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	const document = "- 23. Before [x](https://example.com) end.\n"
+	for _, version := range []string{"v1", "v2"} {
+		for _, owner := range []string{"issues", "artifacts"} {
+			t.Run(version+" "+owner, func(t *testing.T) {
+				var target, slug, artifactID string
+				if owner == "issues" {
+					issue := apitest.CreateIssue(t, handler, map[string]string{"project": "CORE", "title": "Markers " + version, "spec": document}, "alice")
+					target, slug, artifactID = issue.Key, "spec", issue.PrimaryArtifactID
+				} else {
+					artifact := testserver.CreateProjectDocument(t, handler, "CORE", "Markers "+version, document)
+					target, slug, artifactID = artifact.ID, artifact.Slug, artifact.ID
+				}
+				suggest := func(quote, with string) *httptest.ResponseRecorder {
+					return apitest.SessionRequest(t, handler, http.MethodPost, "/api/"+version+"/"+owner+"/"+target+"/comments", map[string]any{
+						"body": "Say after.", "anchor": map[string]string{"artifact": slug, "quote": quote},
+						"suggestion": map[string]string{"replace_with": with}, "actor": apitest.SessionActor(),
+					})
+				}
+				refused := suggest("Before [x](https://example.com) end.", "23. After [x](https://example.com) end.")
+				if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"INVALID_OP"`) || !strings.Contains(refused.Body.String(), "replace_with begins with a marker") {
+					t.Errorf("suggest a marker that the quote does not name: status=%d body=%s", refused.Code, refused.Body.String())
+				}
+				created := suggest("- 23. Before [x](https://example.com) end.", "- 23. After [x](https://example.com) end.")
+				if created.Code != http.StatusCreated {
+					t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
+				}
+				comment := apitest.DecodeBody[model.Comment](t, created)
+				if comment.Suggestion == nil || comment.Suggestion.ReplaceWith != "After [x](https://example.com) end." {
+					t.Errorf("the suggestion stores %#v, want the new text without its markers", comment.Suggestion)
+				}
+				accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
+				if accepted.Code != http.StatusOK {
+					t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
+				}
+				if text, _ := testserver.DocumentTexts(t, handler, artifactID); text != "- 23. After [x](https://example.com) end.\n" {
+					t.Errorf("the accepted document is %q, want its markers once", text)
+				}
+			})
 		}
 	}
 }

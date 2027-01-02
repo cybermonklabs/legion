@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,10 +30,11 @@ const (
 )
 
 type MarkSpec struct {
-	Kind       MarkKind
-	ID         string
-	By         model.Actor
-	BlockRange *model.AnchorBlockRange
+	Kind        MarkKind
+	ID          string
+	By          model.Actor
+	BlockRange  *model.AnchorBlockRange
+	ReplaceWith string
 }
 
 type MarkReply struct {
@@ -105,12 +107,43 @@ func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, en
 }
 
 // Anchored is what an anchor stores of a mark. VerifyMark's answer also names, for JoinMark, the room that it read the mark
-// in, and no room where it read the store.
+// in, and no room where it read the store. ReplaceWith is the new text of a suggestion that MarkQuote marked, without the
+// list and quote markers that its quote names.
 type Anchored struct {
-	Quote   string
-	BlockID string
+	Quote       string
+	BlockID     string
+	ReplaceWith string
 
 	room *roomCursor
+}
+
+func suggestedText(valid pmdoc.ValidDocument, quote, with string, occurrence *int) (string, error) {
+	if !pmdoc.OpensWithMarker(with) {
+		return with, nil
+	}
+	match, spelled, err := valid.QuoteFinder().FindSpelling(quote, occurrence)
+	if err != nil {
+		return "", err
+	}
+	at, ok := valid.ContainingTextblock(match.From)
+	if !ok || match.To > at.Content.To {
+		return with, nil
+	}
+	text, _, err := replacementMarkdown(valid, at, match, "replace_with", quote, with, spelled, at.NamesOwnMarker(quote))
+	if err != nil {
+		return "", err
+	}
+	if ticked, task := valid.TaskCheckedAt(match.From); task {
+		if checked, found, width := pmdoc.LeadingTaskCheckbox(text); found && checked != ticked {
+			return with, nil
+		} else if found {
+			text = text[width:]
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		return with, nil
+	}
+	return text, nil
 }
 
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
@@ -118,6 +151,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		ctx = commentMarkOperation(ctx)
 	}
 	var asRead *pmdoc.Node
+	replaceWith := mark.ReplaceWith
 	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{asRead: &asRead, marksAlone: new(true)}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
@@ -127,6 +161,11 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		tree := valid.Node()
 		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
+		}
+		if mark.Kind == MarkSuggestion && mark.BlockRange == nil {
+			if replaceWith, err = suggestedText(valid, quote, mark.ReplaceWith, occurrence); err != nil {
+				return err
+			}
 		}
 
 		var markErr error
@@ -156,6 +195,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if err != nil {
 		return Anchored{}, err
 	}
+	anchored.ReplaceWith = replaceWith
 	return anchored, nil
 }
 
