@@ -72,6 +72,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		spec.ReplayIssue = w.offerIssueWithVerification
 	}
 	spec.OwnerFaultsFile = intake.OwnerFaultsFileFromEnv()
+	if w.editIntakeSpec != nil {
+		w.editIntakeSpec(&spec)
+	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()

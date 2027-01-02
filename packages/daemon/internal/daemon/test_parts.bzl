@@ -162,6 +162,9 @@ _READBACK_INTAKE = {
 }
 
 _READBACK_CLOSE_RANK = {
+    "daemon_readback_rank_foreign_genuine_test": "TestReadbackRankGenuineForeignEventUnderTheAbsentIDInvalidatesOnce",
+    "daemon_readback_rank_future_update_test": "TestReadbackRankFutureUpdateGivesUpWithoutReceiptThenItsGenuineEventInvalidatesOnce",
+    "daemon_readback_rank_gap_foreign_test": "TestReadbackRankGapAndAbsentForeignEventWarnAndLeaveTheDecisionValid",
 }
 
 _READBACK_DEPENDENCY = {
