@@ -32,6 +32,7 @@ const (
 	issueFactRankRevision
 	issueFactSeenRankRevision
 	issueFactCancelledClose
+	issueFactSeenCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -86,9 +87,17 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactCancelledClose: {
 		places: `k.place`, number: `c.seq`,
 		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
-			where not exists (
-				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			where not (select dispatch_request_role()) and not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq offset 0
 			)`,
+	},
+	issueFactSeenCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join issues closed on closed.key = k.key and closed.status = 'done' and (select dispatch_request_role()) cross join lateral (
+				select e.seq, e.payload #>> '{close,disposition}' as disposition
+				from events e where e.issue_key = k.key and e.type = 'issue.closed'
+				order by e.seq desc limit 1
+			) c where c.disposition = 'cancelled'`,
 	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
@@ -284,9 +293,11 @@ func (run *issueRun) fill(place int, project string, row *IssueSummaryRow) {
 	}
 	row.Issue.RankRevision = &rankRevision
 	if row.Issue.Status == "done" {
-		closes := &facts[issueFactCancelledClose]
-		for _, at := range closes.At(place) {
-			row.Issue.CancelledCloseSeq = closes.Number[at]
+		for _, fact := range []issueFact{issueFactCancelledClose, issueFactSeenCancelledClose} {
+			closes := &facts[fact]
+			for _, at := range closes.At(place) {
+				row.Issue.CancelledCloseSeq = closes.Number[at]
+			}
 		}
 	}
 }

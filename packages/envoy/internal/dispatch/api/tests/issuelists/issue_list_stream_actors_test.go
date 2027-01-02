@@ -27,16 +27,13 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=ACTR")
-	ctx, read, err := lists.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
+	ctx, read, err := lists.ServerBeginIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context(), func(batch *pgx.Batch) {
+		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lists.IssueListReadReleaseForTest(read, ctx)
-	if err := lists.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
-		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
-	}); err != nil {
-		t.Fatal(err)
-	}
 	setIssueStreamBlocks(served, 2, 2)
 	setIssueStreamRun(served, 4)
 	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: lists.NewIssueBlockForTest(false)})
@@ -68,16 +65,13 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
 	seedLongStreamIssues(t, database, "VALUES", lists.DefaultIssueStreamBlockSizeForTest+3*lists.IssueRunPartForTest)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
-	ctx, read, err := lists.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
+	ctx, read, err := lists.ServerBeginIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context(), func(batch *pgx.Batch) {
+		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lists.IssueListReadReleaseForTest(read, ctx)
-	if err := lists.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
-		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
-	}); err != nil {
-		t.Fatal(err)
-	}
 	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: lists.NewIssueBlockForTest(false)})
 	ended, waiting := 0, 0
 	for last := false; !last; {

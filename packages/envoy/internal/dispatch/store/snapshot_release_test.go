@@ -5,7 +5,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,19 +33,20 @@ func TestASnapshotArgumentCannotReleaseItsConnection(t *testing.T) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	})
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	read, err := database.Pool.TakeReadSnapshot(ctx, time.Second)
+	read, err := database.Pool.ReadSnapshot(ctx, &pgx.Batch{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer read.Release(context.Background())
+	read.HoldUntilRelease()
 	argument := &releasingSnapshotArgument{read: read}
-	var first pgx.Batch
-	first.Queue("select $1::text", argument)
-	if err := read.Begin(ctx, &first); err != nil {
+	var middle pgx.Batch
+	middle.Queue("select $1::text", argument)
+	if err := read.Tx().SendBatch(ctx, &middle).Close(); err != nil {
 		t.Fatal(err)
 	}
 	if !argument.refused || database.Pool.Stat().AcquiredConns() != 1 || !poolguard.HoldsPooledConnection(ctx) {
-		t.Fatalf("opening argument release refused=%t acquired=%d held=%t", argument.refused, database.Pool.Stat().AcquiredConns(), poolguard.HoldsPooledConnection(ctx))
+		t.Fatalf("a middle batch's argument release refused=%t acquired=%d held=%t", argument.refused, database.Pool.Stat().AcquiredConns(), poolguard.HoldsPooledConnection(ctx))
 	}
 	argument.refused = false
 	var last pgx.Batch
@@ -63,17 +63,17 @@ func TestASnapshotArgumentCannotReleaseItsConnection(t *testing.T) {
 	}
 }
 
-func TestAFailedSnapshotTakeMarksNoConnection(t *testing.T) {
+func TestASnapshotThatTakesNoConnectionMarksNone(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("snapshot acquisition refused")
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) { return true, refused }
 	})
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	if read, err := database.Pool.TakeReadSnapshot(ctx, time.Second); read != nil || !errors.Is(err, refused) {
-		t.Fatalf("take=%v, %v, want the acquisition refusal", read, err)
+	if read, err := database.Pool.ReadSnapshot(ctx, &pgx.Batch{}); read != nil || !errors.Is(err, refused) {
+		t.Fatalf("read=%v, %v, want the acquisition refusal", read, err)
 	}
 	if poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 0 {
-		t.Fatal("a failed take marked or retained a connection")
+		t.Fatal("a Snapshot that took no connection marked or retained one")
 	}
 }
