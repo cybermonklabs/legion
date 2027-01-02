@@ -73,6 +73,7 @@ type ForecastPart =
   | ((ForecastDate | { readonly missing: string; readonly cycle?: true }) & {
       readonly gaps?: GapsByIssue;
       readonly dependencies?: DependencyGaps;
+      readonly datedIssues?: ReadonlySet<string>;
     })
   | "pending"
   | undefined;
@@ -110,15 +111,17 @@ function remainingStep(step: ClaimStep, median: number, now: number): number {
 }
 
 function latestPart(parts: readonly ForecastPart[]): ForecastPart {
-  let latest: ForecastDate | undefined;
+  let latest: ForecastFinish | undefined;
   let knownAt: number | undefined;
   let missing: string | undefined;
   const gaps = new Map<string, ForecastGaps>();
   const dependencies = new Map<string, DependencyGap>();
+  const datedIssues = new Set<string>();
   for (const part of parts) {
     if (part === undefined) continue;
     if (part === "pending") return part;
     for (const [key, gap] of part.dependencies ?? []) dependencies.set(key, gap);
+    for (const key of part.datedIssues ?? []) datedIssues.add(key);
     for (const [issue, count] of part.gaps ?? []) {
       const held = gaps.get(issue);
       gaps.set(issue, {
@@ -141,12 +144,14 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
       part.at > latest.at ||
       (part.at === latest.at && latest.sooner === true)
     ) {
-      latest = part;
+      latest = { at: part.at, ...(part.sooner ? { sooner: true } : {}) };
     }
   }
+  for (const key of datedIssues) dependencies.delete(`child:${key}`);
   const partial = {
     ...(gaps.size > 0 ? { gaps } : {}),
     ...(dependencies.size > 0 ? { dependencies } : {}),
+    ...(datedIssues.size > 0 ? { datedIssues } : {}),
   };
   if (latest !== undefined) return { ...latest, knownAt, ...partial };
   return missing === undefined ? undefined : { missing, ...partial };
@@ -267,7 +272,12 @@ function workOf(read: IssueTimeline, now: number, named?: NamedWork): ForecastPa
       ...partial(),
     };
   }
-  return { at: finish.at, ...(finish.sooner ? { sooner: true } : {}), ...partial() };
+  return {
+    at: finish.at,
+    ...(finish.sooner ? { sooner: true } : {}),
+    ...(named === undefined ? { datedIssues: new Set([read.issue_key]) } : {}),
+    ...partial(),
+  };
 }
 
 function milestoneWait(ref: string, issue: string): readonly [string, string] {

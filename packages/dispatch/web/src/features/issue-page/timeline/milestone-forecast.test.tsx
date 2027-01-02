@@ -934,6 +934,29 @@ test("a whole member issue gives a bound on its dated work and counts its open c
   );
 });
 
+test.each([
+  [2, 4],
+  [4, 2],
+] as const)(
+  "a child with a whole-issue forecast through a prerequisite is not counted as undated (%i, %i)",
+  (parentHours, childHours) => {
+    const active = forecastMilestone({
+      issues: ["OPS-1"],
+      waits_for: forecastWaits({ milestones: ["before"] }),
+    });
+    const before = forecastMilestone({ id: "before", issues: ["OPS-2"] });
+    const parent = {
+      ...work("OPS-1", parentHours),
+      child_issues: [childIssue("OPS-2", "in_progress", { parent: "OPS-1" })],
+    };
+    const forecasts = askForecast([active, before], {
+      "OPS-1": parent,
+      "OPS-2": work("OPS-2", childHours),
+    });
+    expect(forecasts.get("deliver")).toEqual({ at: TIMELINE_NOW + 4 * HOUR, late: false });
+  }
+);
+
 test("a named milestone gives its earliest day and counts work without a schedule", () => {
   const active = forecastMilestone({ tasks: ["prepare", "review", "deliver"] });
   const timeline = timelineRead(
