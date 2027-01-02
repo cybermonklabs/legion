@@ -248,7 +248,7 @@ describe("dispatch doc-read of a document whose kind Dispatch left out at the cu
   function documentRequests(calls: readonly string[]): string[] {
     return calls
       .map((call) => call.split("?")[0] ?? call)
-      .filter((call) => !call.endsWith("/api/v1/whoami"));
+      .filter((call) => !call.endsWith("/api/v2/me"));
   }
 
   test("doc-read reads one whose newest version stores bytes as the file it was, not through its text route", async () => {

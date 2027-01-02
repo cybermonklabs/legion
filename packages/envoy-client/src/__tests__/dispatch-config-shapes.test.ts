@@ -27,6 +27,7 @@ let project: {
 let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let newIssue: { label: string; session: string };
+let recipients: object | undefined;
 let otherProjects: number;
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   sources = { "architecture-sources": {}, "spec-sources": {} };
   otherProjects = 0;
   newIssue = { label: "", session: "" };
+  recipients = undefined;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -84,15 +86,17 @@ beforeEach(() => {
           { ...project, ...(assigned ? { default_assignee: assignee } : {}) },
         ]);
       }
-      if (path === "/api/v2/settings/new-issue") {
-        if (request.method === "PUT") {
-          newIssue = { label: String(body?.["label"]), session: String(body?.["session"]) };
-        }
-        if (request.method === "DELETE") {
-          newIssue = { label: "environment", session: "env-session" };
-          return new Response(null, { status: 204 });
-        }
-        return Response.json(newIssue);
+      if (path === "/api/v2/settings") {
+        const change = body?.["new_issue"];
+        if (change === null) newIssue = { label: "environment", session: "env-session" };
+        else if (change !== undefined) newIssue = change as typeof newIssue;
+        return Response.json({
+          new_issue: newIssue,
+          text_model: { model_configured: true },
+          credential_broker: null,
+          left_out: ["push"],
+          ...(request.method === "GET" ? {} : { write_recipients: recipients }),
+        });
       }
       if (path === "/api/v2/projects/CORE" && request.method === "PATCH") {
         const { default_repository, default_assignee, proven_sessions } = body ?? {};
@@ -106,16 +110,13 @@ beforeEach(() => {
           ...(default_assignee === undefined ? {} : { default_assignee: assignee }),
         });
       }
-      const source = /^\/api\/(v[12])\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(
-        path
-      );
-      const [, version, kind, owner, repo] = source ?? [];
+      const source = /^\/api\/v2\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(path);
+      const [, kind, owner, repo] = source ?? [];
       const table = kind === undefined ? undefined : sources[kind];
-      if (table === undefined || version !== (kind === "spec-sources" ? "v1" : "v2"))
+      if (table === undefined)
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       if (request.method === "GET") {
-        const rows = Object.entries(table).map(([name, branch]) => ({ repo: name, branch }));
-        return version === "v1" ? Response.json(rows) : page(rows);
+        return page(Object.entries(table).map(([name, branch]) => ({ repo: name, branch })));
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
@@ -234,41 +235,63 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
-  test("reads every page of the projects and of a project's architecture sources", async () => {
+  test("reads every page of the projects and of a project's sources", async () => {
     otherProjects = 200;
     project.default_repository = "acme/last";
     assignee = "last@example.com";
     await expectValue("default-repository", "acme/last");
     await expectValue("default-assignee", "last@example.com");
     const names = Array.from({ length: 201 }, (_, at) => `acme/r${at}`);
-    sources["architecture-sources"] = Object.fromEntries(names.map((name) => [name, "main"]));
-    await expectValue(
-      "architecture-sources",
-      names.map((repo) => ({ repo, branch: "main" }))
-    );
+    for (const setting of ["architecture-sources", "spec-sources"]) {
+      sources[setting] = Object.fromEntries(names.map((name) => [name, "main"]));
+      await expectValue(
+        setting,
+        names.map((repo) => ({ repo, branch: "main" }))
+      );
+    }
     const list = await run("list", "--project", "CORE");
     const rows = JSON.parse(list.stdout) as ListRow[];
     expect(rows.find((row) => row.setting === "default-repository")?.value).toBe("acme/last");
     expect(rows.find((row) => row.setting === "architecture-sources")?.value).toHaveLength(201);
+    expect(rows.find((row) => row.setting === "spec-sources")?.value).toHaveLength(201);
   });
 
   test("sets new-issue defaults and restores the environment on unset", async () => {
     const value = { label: "intake", session: "session-1" };
     const set = await run("set", "new-issue", JSON.stringify(value));
     expect(set.code, set.stdout + set.stderr).toBe(0);
+    expect(JSON.parse(set.stdout)).toEqual(value);
     const read = await run("get", "new-issue");
     expect(read.code).toBe(0);
     expect(JSON.parse(read.stdout)).toEqual(value);
     const unset = await run("unset", "new-issue");
     expect(unset.code, unset.stdout + unset.stderr).toBe(0);
+    expect(JSON.parse(unset.stdout)).toBeNull();
     const cleared = await run("get", "new-issue");
     expect(cleared.code).toBe(0);
     expect(JSON.parse(cleared.stdout)).toEqual({ label: "environment", session: "env-session" });
+    const writer = expect.objectContaining({ kind: "session", id: actor });
     expect(
       requests
-        .filter(({ path, method }) => path === "/api/v2/settings/new-issue" && method !== "GET")
-        .map(({ method }) => method)
-    ).toEqual(["PUT", "DELETE"]);
+        .filter(({ method }) => method !== "GET")
+        .map(({ method, path, body }) => ({ method, path, body }))
+    ).toEqual([
+      {
+        method: "PATCH",
+        path: "/api/v2/settings",
+        body: { new_issue: value, actor: writer },
+      },
+      { method: "PATCH", path: "/api/v2/settings", body: { new_issue: null, actor: writer } },
+    ]);
+  });
+
+  test("prints who a new-issue write reached beside the setting alone", async () => {
+    recipients = { known: true, items: [], event_ids: [] };
+    const value = { label: "intake", session: "session-1" };
+    const set = await run("set", "new-issue", JSON.stringify(value));
+    expect(JSON.parse(set.stdout)).toEqual({ ...value, write_recipients: recipients });
+    const unset = await run("unset", "new-issue");
+    expect(JSON.parse(unset.stdout)).toEqual({ value: null, write_recipients: recipients });
   });
 
   test("gated steps can be read but not changed by config", async () => {
@@ -315,7 +338,7 @@ describe("config setting shapes through the CLI", () => {
 
   test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
     const source = `${setting}/acme/widgets`;
-    const base = `/api/${setting === "spec-sources" ? "v1" : "v2"}/projects/CORE/${setting}`;
+    const base = `/api/v2/projects/CORE/${setting}`;
     expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
     await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
     expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
@@ -368,7 +391,7 @@ describe("config setting shapes through the CLI", () => {
     [
       ["spec-sources/acme/app", "main"],
       "PUT",
-      "/api/v1/projects/CORE/spec-sources/acme/app",
+      "/api/v2/projects/CORE/spec-sources/acme/app",
       "",
       { branch: "main" },
     ],
@@ -404,8 +427,8 @@ describe("config setting shapes through the CLI", () => {
     expect(read.code).toBe(0);
     const set = await run("set", "new-issue", read.stdout);
     expect(set.code, set.stdout + set.stderr).toBe(0);
-    expect(requests.filter(({ method }) => method === "PUT").map(({ body }) => body)).toEqual([
-      { ...value, actor: expect.objectContaining({ kind: "session", id: actor }) },
+    expect(requests.filter(({ method }) => method === "PATCH").map(({ body }) => body)).toEqual([
+      { new_issue: value, actor: expect.objectContaining({ kind: "session", id: actor }) },
     ]);
   });
 

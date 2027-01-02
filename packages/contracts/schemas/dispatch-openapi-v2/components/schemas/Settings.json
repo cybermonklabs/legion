@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "credential_broker": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CredentialBroker"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the credential pages may offer, by the last answer of the secrets broker, for which a request waits at most one second. null while the broker has given none."
+    },
+    "left_out": {
+      "description": "The parts that the caller's credential may not read, which the answer does not hold.",
+      "items": {
+        "enum": [
+          "credential_broker",
+          "push"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "new_issue": {
+      "$ref": "#/components/schemas/NewIssue",
+      "description": "What the search bar files a person's unmatched words as. Until PATCH /api/v2/settings stores it, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION give its values."
+    },
+    "push": {
+      "$ref": "#/components/schemas/Push"
+    },
+    "text_model": {
+      "$ref": "#/components/schemas/TextModel"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "new_issue",
+    "text_model",
+    "left_out"
+  ],
+  "type": "object"
+}

@@ -101,7 +101,9 @@ var PrioritySummaryQueryForTest = prioritySummaryQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 
-var ServerConfiguredNewIssueForTest = (*Server).configuredNewIssue
+func ServerConfiguredNewIssueForTest(s *Server, r *http.Request) (core.NewIssueSettings, error) {
+	return s.configuredNewIssue(r.Context(), s.StoreOf(r.Context()).Pool)
+}
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {
 	return v.deleteNewIssueSettings

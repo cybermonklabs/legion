@@ -166,13 +166,15 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
   }
 );
 
-const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
+const EARLIER_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   [
     ["/api/v1/projects/{key}/default-assignee", ["PUT"]],
     ["/api/v1/projects/{key}/default-repository", ["PUT"]],
     ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v2/settings/new-issue", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
@@ -214,7 +216,7 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
-  ...V1_SETTING_WRITE_ROUTES,
+  ...EARLIER_SETTING_WRITE_ROUTES,
   ...V1_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];

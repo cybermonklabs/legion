@@ -638,6 +638,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 		}},
+		{"PATCH /api/v2/settings", []callerCase{
+			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
+			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+		}},
 		{"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},

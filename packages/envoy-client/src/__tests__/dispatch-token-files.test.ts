@@ -90,7 +90,7 @@ const READS: Readonly<Record<string, unknown>> = {
   },
   "/api/v1/issues/DSP-1": issue,
   "/api/v2/issues/DSP-1": issue,
-  "/api/v1/whoami": WHOAMI_NO_CUT,
+  "/api/v2/me": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",

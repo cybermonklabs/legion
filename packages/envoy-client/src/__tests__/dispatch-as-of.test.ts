@@ -136,7 +136,7 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
-const WHOAMI = "GET /api/v1/whoami";
+const WHOAMI = "GET /api/v2/me";
 
 function seen(run: Run) {
   return {
