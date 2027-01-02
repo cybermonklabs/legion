@@ -620,7 +620,7 @@ func requireKeepersAnswerTheSame(t *testing.T, seed uint64, seen map[string]int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	narrow, whole := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: true}, pmdoc.PlaceKeeper{}
+	narrow, unread, whole := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: true}, pmdoc.PlaceKeeper{DistinctIDs: true}, pmdoc.PlaceKeeper{}
 	var ops []model.EditOp
 	same := func(what string, before, written, got, want *pmdoc.Node) {
 		t.Helper()
@@ -646,6 +646,7 @@ func requireKeepersAnswerTheSame(t *testing.T, seed uint64, seen map[string]int)
 		ops = append(ops, op)
 		got, want := narrow.KeepPlaces(current.node, written), whole.KeepPlaces(current.node, written)
 		same("the last operation", current.node, written, got, want)
+		same("the last operation, where nothing read is kept,", current.node, written, unread.KeepPlaces(current.node, written), want)
 		seen["operations"]++
 		held, left, kept := marksByBlock(current.node), marksByBlock(written), marksByBlock(want)
 		for mark, blocks := range held {

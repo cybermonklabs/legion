@@ -101,3 +101,45 @@ func BenchmarkPlaces(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkAccept(b *testing.B) {
+	tree, err := pmdoc.ParseWithBlockIDs(benchTable(0, 2000, 28), pmdoc.MintBlockID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var blocks []pmdoc.BlockSpan
+	for _, block := range everyTextblock(tree) {
+		if strings.HasPrefix(pmdoc.TextContent(block.Node), "Part ") {
+			blocks = append(blocks, block)
+		}
+	}
+	for at := range 100 {
+		block := blocks[at*20]
+		tree = withCommentOn(tree, fmt.Sprint("c", at), pmdoc.Range{From: block.Content.From, To: block.Content.From + 6})
+	}
+	at := pmdoc.Range{From: blocks[40].Content.From, To: blocks[40].Content.To}
+	tree = withMarkOn(tree, MarkSpec{Kind: MarkSuggestion, ID: "s0", By: model.Actor{Kind: "user", ID: "alice"}}, at)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		b.Fatal(err)
+	}
+	with := "Now: " + pmdoc.TextContent(blocks[40].Node)
+	for _, keep := range []bool{false, true} {
+		b.Run(fmt.Sprint("places_kept=", keep), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				next, err := acceptedSuggestionTree(valid, at, "s0", with)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if keep {
+					places := pmdoc.PlaceKeeper{DistinctIDs: pmdoc.BlockIDRepairCount(tree) == 0}
+					if next = places.KeepPlaces(tree, next); len(pmdoc.ListMarks(next)) < 100 {
+						b.Fatal(len(pmdoc.ListMarks(next)))
+					}
+				}
+				pmdoc.KeepMarksWithin(next, map[pmdoc.MarkRef][]pmdoc.Range{{Type: string(MarkSuggestion), ID: "s0"}: nil})
+			}
+		})
+	}
+}

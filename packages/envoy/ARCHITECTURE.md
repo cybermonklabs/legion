@@ -789,8 +789,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A comment or an ask can come to stand on the same words in another sentence, or in a block that the operation made.
   In every other case the mark stays as the operation left it.
   A comment can stand in two blocks: where a page types inside the commented words at the same moment as an agent's edit moves these words to another block, the typed letters keep the mark in the old block, and the words have it in the new one.
-  After an operation of an edit, both search only the textblocks that changed, and those beside them that hold another part of the same mark, so the cost of an operation follows what it changes.
-  They search each changed top-level block whole where the document repeats a block id or has a block without one, where text beside the change has no block id, and for an accept: an id must name one block for the smaller search to answer as the whole one does.
+  Both search only the textblocks that changed, and those beside them that hold another part of the same mark, so the cost of an operation follows what it changes.
+  They search each changed top-level block whole where the document repeats a block id or has a block without one, and where text beside the change has no block id: an id must name one block for the smaller search to answer as the whole one does.
   An upload has a rule of its own, above, because it has to find the block first.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.

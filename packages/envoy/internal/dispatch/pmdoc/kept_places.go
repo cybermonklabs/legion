@@ -12,9 +12,9 @@ import (
 // PlaceKeeper puts the marks of comments, suggestions and asks back on the words that an edit wrote again. An edit writes the
 // new text of a replacement without the marks of the old one, also where the two hold the same words.
 //
-// Reads is what the batch of the edit has read, and DistinctIDs says that the document that the batch began with has a block
-// id of its own on each block. A keeper that knows both searches, in a table, a list or a container that an edit changed, only
-// the textblocks that differ. The zero value searches each changed block whole. Both answer the same.
+// DistinctIDs says that the document that the edit began with has a block id of its own on each block. A keeper then searches,
+// in a table, a list or a container that an edit changed, only the textblocks that differ, and else each changed block whole.
+// Both answer the same. Reads is what the batch of the edit has read, or nil where it keeps nothing.
 type PlaceKeeper struct {
 	Reads       *NodeReads
 	DistinctIDs bool
