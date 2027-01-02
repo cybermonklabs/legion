@@ -1,11 +1,12 @@
-//go:build product_gap
-
 package daemon
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,6 +22,12 @@ import (
 // tester's report as a defect of A's delivered attempt.
 func TestDispatchFindsAFailedCheckAfterTheMergeOfADeliveredTask(t *testing.T) {
 	t.Parallel()
+	t.Run("reported_head", func(t *testing.T) { checkFailureAfterDelivery(t, false) })
+	t.Run("merge_commit", func(t *testing.T) { checkFailureAfterDelivery(t, true) })
+}
+
+func checkFailureAfterDelivery(t *testing.T, atMerge bool) {
+	t.Helper()
 	s := newBesideRun(t)
 	r, client, issue := s.r, s.client, s.r.key
 	base := r.repo.Head(t, "main")
@@ -38,7 +45,7 @@ func TestDispatchFindsAFailedCheckAfterTheMergeOfADeliveredTask(t *testing.T) {
 	s.aRun = aTask.start.Run
 	s.pass(a, "a-review")
 	aMerger := s.generated("merger", aTask, a)
-	aMerge, _ := landPull(r, s.listener, a.branch, a.head, a.pull)
+	aMerge, delivery := landPull(r, s.listener, a.branch, a.head, a.pull)
 	aMerger.submit(t, client, s.mergeFacts(a, aMerge))
 	aMerger.worker.endTurn()
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to deliver A at its protected merge", func() bool {
@@ -56,11 +63,22 @@ a passes on its reported revision.
 	if decision := attestationAttempt(t, readTypedPlan(t, client, issue), tester.start.Run).Decision; decision != "waiting" {
 		t.Fatalf("UNKNOWN: the tester's report of a was decided %q before its check ran, want waiting", decision)
 	}
-	for _, commit := range []string{a.head, aMerge} {
-		r.person(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]string{
-			"check": "a-proof", "verdict": "fail", "commit": commit, "surface": "cli", "run": "check a",
-			"observed": "The check of a failed after its merge.", "negative_control": "Break a and require a failure.",
-		}, http.StatusCreated, nil)
+	commit := a.head
+	if atMerge {
+		commit = aMerge
+	}
+	var recorded struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]string{
+		"check": "a-proof", "verdict": "fail", "commit": commit, "surface": "cli", "run": "check a",
+		"observed": "The check of a failed after its merge.", "negative_control": "Break a and require a failure.",
+	}, http.StatusCreated, &recorded)
+	resultID := recorded.Result.ID
+	if resultID == "" {
+		t.Fatal("the failed check did not return its recorded result ID")
 	}
 
 	want := dispatch.WorkflowDefect{Attempt: s.aRun, Receipt: testReport.ID}
@@ -72,5 +90,51 @@ a passes on its reported revision.
 		t.Fatalf("Dispatch found no failed check after the merge of a: defects %+v, want %+v; the tester's report is decided %q; the issue's checks are %+v",
 			view.Defects, want, attestationAttempt(t, view, tester.start.Run).Decision, view.Checks)
 	}
+	aAttempts := 0
+	for _, attempt := range view.Attempts {
+		if attempt.Definition.ID == "a" {
+			aAttempts++
+		}
+	}
+	if !slices.Equal(view.Defects, []dispatch.WorkflowDefect{want}) ||
+		!attestationAttempt(t, view, s.aRun).Delivered || typedPlanSlot(t, view, "a").Attempt != s.aRun ||
+		aAttempts != 1 || len(view.FailureRounds) != 0 {
+		t.Fatalf("the failed check did not leave one defect and the original delivery: defects %+v, attempts of A %d, failure rounds %+v",
+			view.Defects, aAttempts, view.FailureRounds)
+	}
+	if decision := attestationAttempt(t, view, tester.start.Run).Decision; decision != "pass" {
+		t.Fatalf("the check against delivered work left the tester's report %q, want pass with a defect", decision)
+	}
+	for _, state := range view.Checks {
+		if state.Head == a.head || state.Head == aMerge {
+			t.Fatalf("the closed pull gained a published check set at %s", state.Head)
+		}
+	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	var evidence []string
+	if err := db.QueryRow(t.Context(), `select task #> '{tested_failure,results}' from workflow_task_attempts where issue_key = $1 and id = $2`,
+		issue, tester.start.Run).Scan(&evidence); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(evidence, []string{resultID}) {
+		t.Fatalf("the tester's defect kept result evidence %v, want the failed result %s at %s", evidence, resultID, commit)
+	}
 	tester.worker.endTurn()
+	s.finishRetro(aTask, a)
+
+	repair := s.work("repair", aMerge)
+	change := fmt.Sprintf(`:::plan_task{#repair role="implementer" merges="true" workspace="worktree" fixes_defect=%q}
+Repair the defect in A.
+:::
+
+`, testReport.ID)
+	mark := len(r.rt.Calls())
+	updateTypedPlan(r, artifact, 3, current+s.afterMerge("a-test", "tester", a, "Test a's merged work.")+
+		change+s.checking("repair-review", "reviewer", repair, "Review the repair."), http.StatusOK)
+	fix := takeAttestationTask(r, client, "repair", claim.RoleImplementer, aMerge, 0)
+	s.boundOnce(fix, "repair", testReport.ID, mark, delivery, aTask)
 }

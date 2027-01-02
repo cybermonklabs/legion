@@ -551,10 +551,11 @@ func (s *besideRun) boundOnce(fix attestationTask, id, receipt string, mark int,
 			attempts++
 		}
 	}
-	if attempts != 1 || attempt.Definition.FixesDefect != receipt || len(attempt.Launches) != 1 || attempt.Launches[0].BindingID == "" ||
-		attempt.Launches[0].BindingID != fix.start.BindingID || attempt.Launches[0].Session != fix.saved.Session {
+	if attempts != 1 || attempt.Definition.FixesDefect != receipt || len(attempt.Launches) != 1 ||
+		attempt.Launches[0].Number != fix.start.Launch || attempt.Launches[0].Session != fix.saved.Session {
 		t.Fatalf("the next change's %s is not one start bound to defect %s: %d attempts, attempt %+v", id, receipt, attempts, attempt)
 	}
+	requireAttestationDispatchBinding(s.r, fix.start, fix.saved.Session)
 	var starts, early int
 	for i, call := range s.r.rt.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == fix.worker.token {
@@ -689,7 +690,9 @@ func architectNoticesNaming(r *tasksRig, issue, session, receipt string) []strin
 		t.Fatalf("connect to the scratch Dispatch database: %v", err)
 	}
 	defer func() { _ = db.Close(testwait.Context(t)) }()
-	rows, err := db.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at`,
+	rows, err := db.Query(t.Context(), `
+		select c.body from comments c join delivery_intents i on i.post_kind = 'comment' and i.post_id = c.id
+		where c.issue_key = $1 and i.target = $2 order by c.created_at, c.id`,
 		issue, "session:"+session)
 	if err != nil {
 		t.Fatalf("read the messages to the architect %s: %v", session, err)
