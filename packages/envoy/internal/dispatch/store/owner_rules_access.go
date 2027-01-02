@@ -23,6 +23,12 @@ const OwnerAnswersProjectMembership ownerrule.Rule = "answer a private project's
 // OwnerReadsProjectRepositories answers repositories to a verified repository reader, independently of its credential's project visibility.
 const OwnerReadsProjectRepositories ownerrule.Rule = "read a private project's repositories for the broker"
 
+// OwnerReadsRepositoryReferences reads whether any project names a repository, and whether one the
+// caller sees does. A repository that only hidden projects name must be told from one no project
+// names, and the answer is those two facts, with no project or issue in it. It also reads the name
+// that a renamed repository has now, which the caller is judged by and never told.
+const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"
+
 // OwnerManagesProjectPrivacyState reads a project's privacy state and latest preparation, and
 // records a configured privacy store's acknowledgement, for a store that does not see the project.
 const OwnerManagesProjectPrivacyState ownerrule.Rule = "read and acknowledge a private project's privacy state for a configured store"

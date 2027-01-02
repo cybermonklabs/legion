@@ -254,6 +254,7 @@ Dispatch records the group for its merge window.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
+A `renamed` or `transferred` payload also carries `previous_repo`, the name that the repository had before.
 Installation events carry `installation_id`, the installation's `account` login and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.

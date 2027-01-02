@@ -39,6 +39,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	worker := []string{
 		"keyword fill", "outbox publisher", "NATS access", "embedding queue", "key fill", "session tuples", "meaning vectors fill",
 		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction", "search index write-out", "search pages warm-up", "search index report",
+		"pull request claim marks",
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
 		"settlement resumption", "term statistics refresh", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",

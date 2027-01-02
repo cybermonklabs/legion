@@ -20,10 +20,10 @@ var (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
-		Read:       core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
+		Read:  core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
