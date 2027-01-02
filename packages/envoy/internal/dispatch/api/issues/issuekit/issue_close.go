@@ -284,7 +284,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		}
 		return missing, reasons, false
 	}
-	var absent []string
+	var absent, contributions []string
 	onlyUnchanged := true
 	for _, task := range workflow.Plan.Tasks {
 		merges := workflow.EffectiveSeparatelyMerges(task)
@@ -298,6 +298,13 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		attempt := workflow.TaskResultAttempt(slot)
 		if workflowstore.UnchangedTaskResult(task, attempt) && (!merges || slot.DeliveryReady != nil && *slot.DeliveryReady) {
 			unchanged = unchanged || merges
+			if merges {
+				for _, input := range workflow.MergeDeliveryContributors(attempt) {
+					if input != attempt {
+						contributions = append(contributions, workflow.TaskForAttempt(input).ID)
+					}
+				}
+			}
 			continue
 		}
 		onlyUnchanged = false
@@ -332,6 +339,13 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		default:
 			reasons = append(reasons, fmt.Sprintf("For task %s, inclusion of commit %s at finalized pull request head %s is not yet known. The protected merge is %s.",
 				task.ID, inclusion.Reported, inclusion.Head, inclusion.Merge))
+		}
+	}
+	slices.Sort(contributions)
+	for _, task := range slices.Compact(contributions) {
+		if !slices.Contains(missing, task) {
+			missing = append(missing, task)
+			absent = append(absent, task)
 		}
 	}
 	if len(absent) > 0 {

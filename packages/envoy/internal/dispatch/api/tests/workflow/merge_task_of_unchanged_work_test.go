@@ -3,6 +3,9 @@
 package workflow_test
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,6 +33,7 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 	rig.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer"},
 		map[string]any{"id": "m", "role": "joiner", "merges": true, "needs": []string{"a"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"m"}},
 		map[string]any{"id": "w1", "role": "implementer", "needs": []string{"a"}},
 		map[string]any{"id": "w2", "role": "implementer", "needs": []string{"m"}})
 
@@ -37,7 +41,8 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 		t.Helper()
 		attempt := f.Take(t, task, f.Team)
 		worker := f.Worker(t, "session-unchanged-"+task)
-		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{Summary: summary, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+		f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, worker, apitest.TaskWorkflowHead), worker,
+			report.Facts{Summary: summary, Commit: apitest.TaskWorkflowHead, Body: "{}"})
 		return attempt
 	}
 	startsOn := func(view workflowstore.TaskWorkflow, dependent, named, input string) {
@@ -64,16 +69,15 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 	}
 
 	nothing := pass("m", "The work of a has no change, so nothing needs merging.")
+	reviewTaskResult(t, f, "review", apitest.TaskWorkflowHead)
 	view = f.Workflow(t)
 	if got := apitest.TaskAttemptIn(t, view, nothing); !got.PassStands || got.Delivered || got.Report == nil ||
 		got.Report.Commit != apitest.TaskWorkflowHead || got.Report.PullRequest != nil {
 		t.Fatalf("m's result does not stand at the unchanged base with no pull request: %+v", got)
 	}
-	merging := apitest.TaskSlotIn(t, view, "m")
-	for _, slot := range view.Tasks {
-		if strings.HasPrefix(slot.Key, "generated/") && strings.HasSuffix(slot.Key, "/"+merging.Key) && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
-			t.Errorf("%s is ready, though m recorded that nothing needs merging: %+v", slot.Key, slot)
-		}
+	merger := mergerServing(t, f, "m")
+	if merger.Ready || merger.LaunchReady || merger.Attempt != "" {
+		t.Errorf("generated merger is available though m recorded that nothing needs merging: %+v", merger)
 	}
 	startsOn(view, "w2", "m", nothing)
 	if len(view.PullRequests) != 0 {
@@ -117,15 +121,118 @@ func TestAnUnchangedMergeDoesNotCoverAnUnmergedContribution(t *testing.T) {
 	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseDeliveryMissing)
 }
 
+func TestAnUnchangedJoinerCannotCloseOverAChangedInput(t *testing.T) {
+	t.Parallel()
+	f := reportUnmergedChange(t, false,
+		map[string]any{"id": "join", "role": "joiner", "merges": true, "needs": []string{"work"}},
+		map[string]any{"id": "separate", "role": "implementer", "merges": true})
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-unchanged-joiner")
+	f.ReportFor(t, join, f.ConfirmRevision(t, join, joiner, apitest.TaskWorkflowHead), joiner,
+		report.Facts{Summary: "The base needs no change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.HeadCommit
+	apitest.WriteHead(t, f.Database, repo, pull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+	separate, finish := f.StartOn(t, "separate", repo, pull, head)
+	finish()
+	apitest.WriteKnownMergeOnBase(t, f.Database, repo, pull, head, f.Issue.Key, "main", apitest.MergeCommit)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+	if view := f.Workflow(t); !apitest.TaskAttemptIn(t, view, separate).Delivered {
+		t.Fatal("the separate task's protected merge did not deliver")
+	}
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
+		apicode.CloseDeliveryMissing, "Its tasks work ")
+}
+
+func TestAChangedJoinerDoesNotNeedToCarryAnUnchangedInputBase(t *testing.T) {
+	t.Parallel()
+	worktree := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)...)
+		cmd.Dir = worktree
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet", "--initial-branch=main")
+	git("commit", "--quiet", "--allow-empty", "-m", "Common base")
+	fork := git("rev-parse", "HEAD")
+	git("switch", "--quiet", "-c", "join")
+	if err := os.WriteFile(filepath.Join(worktree, "change"), []byte("joined\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "change")
+	git("commit", "--quiet", "-m", "Join the change")
+	head := git("rev-parse", "HEAD")
+	git("switch", "--quiet", "main")
+	git("commit", "--quiet", "--allow-empty", "-m", "Advance the default branch")
+	base := git("rev-parse", "HEAD")
+	if ancestor := git("merge-base", base, head); ancestor != fork {
+		t.Fatalf("merge base = %s, want %s", ancestor, fork)
+	}
+	f := newTaskResultAtProtectedBase(t, base,
+		map[string]any{"id": "input", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "merges": true, "needs": []string{"input"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
+	input := f.Take(t, "input", f.Team)
+	writer := f.Worker(t, "session-unchanged-input")
+	f.ReportFor(t, input, f.ConfirmRevision(t, input, writer, base), writer,
+		report.Facts{Summary: "The main branch needs no change", Commit: base, Body: "{}"})
+
+	const repo, pull = apitest.SettlementRepo, apitest.SettlementPull
+	apitest.WriteHead(t, f.Database, repo, pull, head, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+	join, finish := f.StartOn(t, "join", repo, pull, head)
+	finish()
+	reviewTaskResult(t, f, "review", head)
+	merger := mergerServing(t, f, "join")
+	if !merger.Ready {
+		t.Fatalf("the merger waits for the unchanged input's base: %+v", merger)
+	}
+	testserver.TakeGeneratedRolesTask(t, f, merger)
+	apitest.WriteKnownMergeOnBase(t, f.Database, repo, pull, head, f.Issue.Key, "main", apitest.MergeCommit)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+	if result := apitest.TaskAttemptIn(t, f.Workflow(t), join); !result.Delivered {
+		t.Fatalf("the join's protected merge did not deliver: %+v", result)
+	}
+}
+
+func reviewTaskResult(t *testing.T, f testserver.TaskSettlementFixture, task, head string) {
+	t.Helper()
+	attempt := f.Take(t, task, f.Team)
+	reviewer := f.Worker(t, "session-independent-reviewer")
+	f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, reviewer, head), reviewer,
+		report.Facts{Summary: "Independent review passed", Verdict: "pass", Commit: head, Body: "{}"})
+	if review := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !review.PassStands || len(review.Independent) != 1 {
+		t.Fatalf("the independent review did not stand: %+v", review)
+	}
+}
+
+func mergerServing(t *testing.T, f testserver.TaskSettlementFixture, task string) workflowstore.TaskSlot {
+	t.Helper()
+	view, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := apitest.TaskSlotIn(t, *view, task).Key
+	for _, slot := range view.Tasks {
+		if slot.Role == "merger" && slot.Serves != nil && *slot.Serves == key {
+			return slot
+		}
+	}
+	t.Fatalf("no generated merger serves %s", task)
+	return workflowstore.TaskSlot{}
+}
+
 func reportUnmergedChange(t *testing.T, merges bool, others ...map[string]any) testserver.TaskSettlementFixture {
 	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
-	rig.HoldSettlementRepository(t)
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
-	f.SetPlan(t, append([]map[string]any{{"id": "work", "role": "implementer", "merges": merges}}, others...)...)
+	f := newTaskResultAtProtectedBase(t, apitest.TaskWorkflowHead,
+		append([]map[string]any{{"id": "work", "role": "implementer", "merges": merges}}, others...)...)
 	const changed = apitest.NewHeadCommit
 	attempt := f.Take(t, "work", f.Team)
 	worker := f.Worker(t, "session-unmerged-change")
@@ -138,4 +245,15 @@ func reportUnmergedChange(t *testing.T, merges bool, others ...map[string]any) t
 		t.Fatalf("want a standing result at the changed commit without a pull request: %+v", got)
 	}
 	return f
+}
+
+func newTaskResultAtProtectedBase(t *testing.T, base string, tasks ...map[string]any) testserver.TaskSettlementFixture {
+	t.Helper()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	apitest.SeedExec(t, rig.Database, "record the protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, base)
+	rig.SetPlan(t, tasks...)
+	return testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 }

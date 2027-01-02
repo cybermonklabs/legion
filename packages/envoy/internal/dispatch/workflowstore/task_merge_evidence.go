@@ -662,7 +662,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		return decided, nil
 	}
-	contributors := w.MergeContributors(producer)
+	contributors := w.MergeDeliveryContributors(producer)
 	joinedHead := producer.Report.Commit
 	type checkHead struct {
 		commit string

@@ -403,6 +403,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	}
 	for _, contribution := range included {
 		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
+		if UnchangedTaskResult(contribution, attempt) {
+			continue
+		}
 		needsPass := w.NeedsIndependentPass(contribution)
 		if attempt != nil {
 			needsPass = w.Plan.Group != "owner-alone" && w.suppliesPullOutput(attempt, pull)
@@ -441,7 +444,7 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 	if source.Report != nil && w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
 		return true
 	}
-	for _, input := range w.MergeContributors(source) {
+	for _, input := range w.MergeDeliveryContributors(source) {
 		if input != source && (!input.PassStands || !w.pullHoldsReport(pull, input.Report)) {
 			return true
 		}
@@ -457,7 +460,7 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 // setting goes off too: the gate then counts the result at the joined head and records the
 // approval.
 func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeContributors(source)) < 2 {
+	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeDeliveryContributors(source)) < 2 {
 		return false
 	}
 	facts := w.pullFacts(pull)
