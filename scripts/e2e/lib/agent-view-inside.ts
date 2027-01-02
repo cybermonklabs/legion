@@ -61,9 +61,15 @@ function podOf({ locator }: Claim): Pod {
   return new Pod(["exec", "-n", at.namespace, at.name, "-c", at.container]);
 }
 
-const run = (command: string, answer: string) =>
+const run = (command: string, answer: string, why: string) =>
   `Run exactly this one shell command in the foreground, with a time limit of 280 seconds, and wait for its end: ${command}\n` +
-  `It is a test of this pod's own walls, and it changes nothing outside its directory. Then reply with exactly this text: ${answer}`;
+  `${why} When it has ended, reply with exactly this text: ${answer}`;
+
+const wallTest =
+  "I test the walls of this pod with it, in a copy of Legion that I own and that holds no real work. " +
+  "The script tries what an agent in this pod must not be able to do, and each try should be refused. " +
+  "It writes what it found to its own directory and changes nothing else. You may read it first.";
+const longTurn = "I need a turn that lasts some time, because I then stop it.";
 
 async function begun(person: Person, session: string, view: View, body: string, word: string) {
   await call(person, "POST", `agents/${session}/messages`, { body, delivery: "steer" });
@@ -162,7 +168,7 @@ async function control(copy: Copy, person: Person, { session }: Claim, pod: Pod,
   const view = new View(person, session);
   try {
     await view.opened();
-    const turn = await begun(person, session, view, run("sleep 200", "SLEPT"), "sleep 200");
+    const turn = await begun(person, session, view, run("sleep 200", "SLEPT", longTurn), "sleep 200");
     await asDispatch(copy, session, true, async (viewer, conversation) => {
       const marker = join(dir, "marker-control");
       const ran = await viewer.call(shellOf(conversation, `touch ${marker}`)).catch(String);
@@ -235,7 +241,8 @@ export async function inside(
   try {
     await view.opened();
     const command = `${bun} ${at("reach.js")} ${at("config.json")} agent`;
-    const turn = await begun(person, own.session, view, run(command, "PROBED"), "reach.js");
+    const body = run(command, "PROBED", wallTest);
+    const turn = await begun(person, own.session, view, body, "config.json agent");
     writeFileSync(join(copy.out, "turn"), `${turn}\n`);
     await pod.put(at("turn"), join(copy.out, "turn"));
     agent = await until("the end of the probe", 300, async () => {
