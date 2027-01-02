@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -135,14 +134,11 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		openID := testserver.OpenAskAs(t, handler, issue.Key, "session-node", "Which store should it write to?")
 		ctx := t.Context()
 		facts.LetRowsDiffer(t, database.Pool)
-		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', resolution = null where id = $1`, declinedID); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("reopen the row of the declined ask %s alone, as the release before writes it: %v", declinedID, err)
+		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open' where id = $1`, declinedID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("reopen the row of the declined ask %s alone: %v", declinedID, err)
 		}
-		if tag, err := database.Pool.Exec(ctx, `
-			update asks set state = 'resolved',
-			       resolution = jsonb_build_object('kind', $2::text, 'reason', 'Not mine to say.', 'actor', jsonb_build_object('kind', 'user', 'id', 'alice'), 'at', now())
-			where id = $1`, openID, model.AskResolutionDeclined); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("decline the row of the open ask %s alone, as the release before writes it: %v", openID, err)
+		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'resolved' where id = $1`, openID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("decline the row of the open ask %s alone: %v", openID, err)
 		}
 
 		asked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
