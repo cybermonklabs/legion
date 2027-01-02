@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project, from and to are required, and to is at most 7 days after from; cut, when given, is the instant " +
 			"every figure is read through and must not be after the request. " +
 			"An issue of the project reaches the session when Dispatch's record ties the session to it (the session " +
-			"wrote on it, holds its claim at the cut, or held one of its roles inside the window) or one of the " +
+			"wrote on it before the window's end, holds its claim at the cut and did not first write on it after the " +
+			"window's end, or held one of its roles inside the window) or one of the " +
 			"session's spans in the window names it. A past holder of a role is known from the issue's changes of " +
 			"its role holders, which name one session for each role, so a second session of one role that has " +
 			"since given it up is not. Every figure of work comes from the session's spans, which the store keeps once each step has ended: " +
