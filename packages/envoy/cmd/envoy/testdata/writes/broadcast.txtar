@@ -18,7 +18,7 @@ fake-route listener GET /v1/sessions page.route
 fake-route listener POST /v1/messages/send one-unknown.route
 
 envoy-exit 75 session broadcast --message-file body.txt --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e
-! stdout .
+! stdout '(?s).'
 stderr 'Applied: unknown'
 stderr '^Step 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: applied yes \(key 54984824-4698-58c1-8211-4f252df87bac\)$'
 stderr '^Step 0e9d8c7b-6a59-4847-a635-241302f1e0d9: applied unknown \(key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887\)$'
@@ -35,7 +35,7 @@ fake-field listener POST /v1/messages/send /idempotency_key 5 '^5b3a04d4-5d36-56
 fake-field listener POST /v1/messages/send /message same
 
 envoy-exit 2 session broadcast --message-file body.txt --idempotency-key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887
-! stdout .
+! stdout '(?s).'
 stderr 'idempotency-key'
 fake-count listener POST /v1/messages/send 5
 

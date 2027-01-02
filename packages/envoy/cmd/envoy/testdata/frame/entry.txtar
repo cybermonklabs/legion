@@ -24,11 +24,11 @@ stderr 'Unknown help topic'
 ! exec $CLI_BINARY session view --self example
 stderr '^envoy session view was not called: 1 problem$'
 ! exec $CLI_BINARY session view --self --json --fields absent
-! stdout .
+! stdout '(?s).'
 stderr '"code":"USAGE"'
 stderr 'Available fields:'
 ! exec $CLI_BINARY session view --json --unknown
-! stdout .
+! stdout '(?s).'
 stderr '"code":"USAGE"'
 ! exec $CLI_BINARY topic publish example --source envoy
 stderr 'source agent'

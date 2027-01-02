@@ -5,15 +5,15 @@ env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 
 envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --source envoy --message hello
-! stdout .
+! stdout '(?s).'
 stderr 'envoy session send SESSION --message TEXT'
 ! stderr hello
 envoy-exit 2 topic publish notifications.team.example --source envoy --message-file body.txt --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"USAGE"'
 stderr 'envoy topic publish TOPIC --json --message-file PATH'
 envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --source human --message hello
-! stdout .
+! stdout '(?s).'
 stderr 'Unknown flag --source\.'
 fake-idle listener
 
