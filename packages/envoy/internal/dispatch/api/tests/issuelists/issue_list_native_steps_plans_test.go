@@ -35,7 +35,7 @@ func nativeStepSQLPhase(sql string) string {
 	case strings.Contains(sql, "count(*) as runs"):
 		return "count"
 	case strings.Contains(sql, "b(issue text, task text, started timestamptz, id uuid)"):
-		return "twins"
+		return "unlisted"
 	default:
 		return "unclassified native query"
 	}
@@ -101,9 +101,10 @@ type mountedNativeStepPlans struct {
 	notices   *explainedStatements
 	backend   uint32
 	indexOnly bool
+	unlisted  int
 }
 
-func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, steps nativeParityStepPage, indexOnly bool, attempts int) {
+func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, steps nativeParityStepPage, indexOnly bool, attempts, unlisted int) {
 	t.Helper()
 	trace, notices := &nativeStepPlanTrace{}, &explainedStatements{}
 	serving, backend := explainingConnectionWithTracer(t, rig.Database, notices, trace,
@@ -116,7 +117,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig testserver.TaskWorkflowRig, s
 		"set work_mem = '4MB'",
 		"set plan_cache_mode = auto")
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: serving, Admins: []string{"alice"}})
-	mounted := mountedNativeStepPlans{serving, handler, trace, notices, backend, indexOnly}
+	mounted := mountedNativeStepPlans{serving, handler, trace, notices, backend, indexOnly, unlisted}
 	session := mounted.sessionSettings(t)
 	if session.cacheMode != "auto" {
 		t.Fatalf("filtered serving backend starts with plan_cache_mode %s, want auto", session.cacheMode)
@@ -182,7 +183,7 @@ type nativeStepPhase struct {
 
 func mountedNativeStepPhases(t *testing.T, backend uint32, trace []returnedStatement) []nativeStepPhase {
 	t.Helper()
-	want := []string{"count", "history", "picker", "twins"}
+	want := []string{"count", "history", "picker", "unlisted"}
 	var phases []nativeStepPhase
 	var seenBegin, inPage, refreshed, committed bool
 	for _, read := range trace {
@@ -337,7 +338,7 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 			t.Logf("%s backend %d in repeatable-read, read-only transaction, effective settings %+v, prepared counters %+v to %+v",
 				phase.name, mounted.backend, probe.settings, old, now)
 		}
-		checkMountedNativeStepPhase(t, target, mounted.backend, phase, notices, mounted.indexOnly, attempts, plainWorkMem)
+		checkMountedNativeStepPhase(t, target, mounted.backend, phase, notices, mounted.indexOnly, attempts, mounted.unlisted, plainWorkMem)
 	}
 	for _, notice := range notices {
 		if nativeStepSQLPhase(notice.text) != "" && !slices.ContainsFunc(phases, func(phase nativeStepPhase) bool {
@@ -349,7 +350,7 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 	return allGeneric
 }
 
-func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, phase nativeStepPhase, notices []explainedStatement, indexOnly bool, attempts int, workMem string) {
+func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, phase nativeStepPhase, notices []explainedStatement, indexOnly bool, attempts, unlisted int, workMem string) {
 	t.Helper()
 	var matching []explainedStatement
 	for _, notice := range notices {
@@ -390,10 +391,10 @@ func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, ph
 		checkHistoricalStepPlan(t, target, plan, 0)
 	case "picker":
 		checkNativeStepPayloadRead(t, target, phase.read, plan)
-	case "twins":
-		if phase.read.rows != 1 {
-			t.Errorf("%s historical twins returned %d rows, want the fixture's one twin", target, phase.read.rows)
+	case "unlisted":
+		if phase.read.rows != int64(unlisted) {
+			t.Errorf("%s read %d attempts that the list leaves out, want the fixture's %d", target, phase.read.rows, unlisted)
 		}
-		checkNativeStepMetadataReads(t, target, phase.name, phase.read, nodes, "", indexOnly, 1)
+		checkNativeStepMetadataReads(t, target, phase.name, phase.read, nodes, "", indexOnly, unlisted)
 	}
 }

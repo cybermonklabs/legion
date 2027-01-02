@@ -1433,7 +1433,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 							t.Fatalf("dedicated native record %d has attempt %d, want %d: %v", index, record.Attempt, want, err)
 						}
 					}
-					checkMountedNativeStepPlans(t, rig, steps, regime == "vacuumed", copies+1)
+					checkMountedNativeStepPlans(t, rig, steps, regime == "vacuumed", copies+1, unstarted+1)
 				})
 			}
 		})
