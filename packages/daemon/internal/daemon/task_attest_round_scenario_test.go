@@ -137,7 +137,7 @@ The joined parts work together.
 	requireRoundTargets(t, held, "T records its tested revision and a verdict for each target", failure, oldHead, firstA.Run, firstB.Run, firstJ.Run)
 	requireNoRoundReturn(t, held, "no return happens while R is held", firstA.Run)
 	requireAttestationResult(t, held, "b", firstB)
-	round := requireRoundOpen(t, held, "T's failure opens one round that waits for R", firstA.Run, tester.start.Run, reviewer.start.Run)
+	round := requireRoundOpen(t, held, "T's report fails only A and keeps B's pass, in one round that waits for R", firstA.Run, tester.start.Run, reviewer.start.Run)
 	requireRoundReturnRefused(t, r, client, held, "a", firstA, round, failure.ID)
 	requireNoRoundReturn(t, readTypedPlan(t, client, r.key), "no return happens while R is held", firstA.Run)
 
@@ -221,17 +221,17 @@ The joined parts work together.
 	step("passes")
 	downstream := s.takeWithin(roundWait, "C and E after the new passes", 2, "c", "e")
 	c, e := downstream["c"], downstream["e"]
-	view = readTypedPlan(t, client, r.key)
-	requireRoundInputs(t, view, "C joins the checked input", c.start.Run,
-		report.AttemptInput{Attempt: retester.start.Run}, report.AttemptInput{Attempt: rereviewer.start.Run})
-	requireRoundInputs(t, view, "E starts on R's current pass", e.start.Run, report.AttemptInput{Attempt: rereviewer.start.Run})
 	checkedInput := roundBriefInputRevision(t, r, c, "t")
+	requireJoinedCheckout(t, r, "C's checkout of the checked input holds A's repair, B and T's edit", claim.TaskBranch(r.key, "c"), c.placement.Revision, checkedInput,
+		map[string]string{"a.txt": "part A, fixed\n", "b.txt": "part B\n", "t_test.txt": "a behavior-neutral test of the joined parts\n"})
 	if reviewedInput := roundBriefInputRevision(t, r, c, "r"); checkedInput != corrected || reviewedInput != corrected {
 		t.Fatalf("C joins the checked input: its brief names T's input at %s and R's at %s, want both at the checked head %s:\n%s",
 			checkedInput, reviewedInput, corrected, c.message)
 	}
-	requireJoinedCheckout(t, r, "C's checkout of the checked input holds A's repair, B and T's edit", claim.TaskBranch(r.key, "c"), c.placement.Revision, checkedInput,
-		map[string]string{"a.txt": "part A, fixed\n", "b.txt": "part B\n", "t_test.txt": "a behavior-neutral test of the joined parts\n"})
+	view = readTypedPlan(t, client, r.key)
+	requireRoundInputs(t, view, "C joins the checked input", c.start.Run,
+		report.AttemptInput{Attempt: retester.start.Run}, report.AttemptInput{Attempt: rereviewer.start.Run})
+	requireRoundInputs(t, view, "E starts on R's current pass", e.start.Run, report.AttemptInput{Attempt: rereviewer.start.Run})
 
 	step("downstream")
 	requireDependentHeld(t, readTypedPlan(t, client, r.key), "D still keeps its inputs and its running attempt", d, firstA.Run)

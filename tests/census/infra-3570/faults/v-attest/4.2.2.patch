@@ -1,0 +1,10 @@
+Fault: The launch confirmation of a repeat review omits the revision its preceding review checked, so the review range bound to the launch has no start.
+Expect: the repeated review's range starts at the revision its preceding report reviewed: the launch of [0-9a-f-]+ binds \{.*PreviousReceipt:[0-9a-f-]+ Previous: State:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launches.go b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+index 3bf102eca33c..83ea3f237d29 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launches.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+@@ -139,3 +139,2 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
+ 			p.PullRequest == placement.PullRequest && strings.EqualFold(p.Repository, placement.Repository) {
+-			subject.Previous = r.Commit
+ 			break

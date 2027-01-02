@@ -73,3 +73,23 @@ fault the lists miss, so no number after 18 was added.
 - Of those, seen failing at the right assertion: ten.
 The words I worked from are the negative control of the check file in the faults checks directory;
 its version field reads 163.
+
+## Joined scenario patches (the .2 patches)
+The joined daemon scenario TestAnAttestedRoundReturnsOnlyTheNamedInputAndChecksTheCorrectedJoinAgain
+(target //packages/daemon/internal/daemon:daemon_attest_round_test) carries case 1 on one issue. Each
+.2 patch holds the product change of its fault and an Expect line that matches that test's own
+failure message. Each was run once against a locally built Dispatch with the fault and failed at
+its named assertion; the same test passes without any fault.
+- 1.2: the driver's return of A is answered before R reports (want 409).
+- 3.2: after the corrected join only T is given a brief; R's passed check does not run again.
+- 4.1.2: the repeated review brief lacks the preceding review report line.
+- 4.2.2: the review range bound to the repeated review's launch has no previous revision.
+- 5.2: T's round records every attested target as failed, not A alone.
+- 6.2: a new patch. A task that builds on checks binds the first, untested reports of those checks,
+  so C's checkout of the checked input holds A's broken file and no edit by T.
+- 8.2: T's failure of undelivered A is recorded as a defect and T's decision turns to pass.
+- 9.2: D's session gets no notice when A fails.
+- 10.2: D's running attempt is repointed to A's new attempt.
+Not shown on the joined test: fault 2 (daemon side; its patched test binary is not yet run), fault 7
+and faults 11 to 18. The original fault 11 patch fails earlier, at J's rerun, not at D's old report,
+and a narrower change that keeps only an unchecked dependent's pass did not fail the test.

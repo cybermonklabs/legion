@@ -1,0 +1,11 @@
+Fault: A passed check keeps standing after the joined work it checked changes, so only the failed tester runs again on the corrected join.
+Expect: T and R again on the corrected join, R although it passed: within 20s the agents of [^ ]+ were given the briefs of \[t\], want 2 of \[t r\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..2fa7aa545983 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -192,3 +192,3 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
+-	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
++	return (w.InputsCurrent(a) || PlanTask(a.Definition).Checking()) && !w.missingMergeCheckHead(a)
+ }

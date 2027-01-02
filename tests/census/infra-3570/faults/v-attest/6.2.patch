@@ -1,0 +1,19 @@
+Fault: a task that builds on checks gets the first, untested reports of those checks as its inputs instead of their reports on the corrected join, so its checkout lacks the checked work.
+Expect: C's checkout of the checked input holds A's repair, B and T's edit: the checkout of [^ ]+ from [0-9a-f]+ joined with "[0-9a-f]+" holds a.txt = "part A, broken
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..3eddd887fdc9 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -628,4 +628,12 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 			return false
+ 		}
++		if !task.Checking() && PlanTask(a.Definition).Checking() {
++			for i := range w.Attempts {
++				if first := &w.Attempts[i]; first.TaskKey == a.TaskKey && first.Report != nil {
++					a = first
++					break
++				}
++			}
++		}
+ 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
+ 			inputs[i].Attests = inputs[i].Attests || attests
