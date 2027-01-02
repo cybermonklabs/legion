@@ -12,7 +12,7 @@ const fail = () => { writeFileSync(file, JSON.stringify(w)); process.exit(2); };
 const starts = plan === "two" ? [5, 45] : [5, 45, 125];
 const told = { "worker-fails": "x-1-architect", "architect-fails": "controller", "child-architect-fails": "x-1-architect" }[run]!;
 const role = run === "worker-fails" ? "implementer" : "architect";
-const notice = (to: string, n: number, kind = "worker-died") => ({ at: w.barred! + 126 + n, to: `notifications.role.legion-x-${to}`, key: `k${to}${n}`, status: 200, text: `The ${role} of ${issue} cannot start. The last error: it ended`, payload: { kind, role } });
+const notice = (to: string, n: number, kind = "worker-died") => ({ at: w.barred! + 126 + n, to: `notifications.role.legion-x-${to}`, key: `k${to}${n}`, status: 200, text: `${kind} on ${issue}`, payload: { kind, role, reason: `The ${role} of ${issue} cannot start. The last error: it ended` } });
 if (verb === "do") {
   if (what === "bar") { if (now < w.began + 20) fail(); w.barred = now; }
   if (what === "unbar") w.barred = null;

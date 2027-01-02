@@ -1,0 +1,18 @@
+as-wanted | worker-fails twice: exit 1, want 1 | FAIL omp worker-fails the architect was told 2 times 
+as-wanted | worker-fails good: exit 0, want 0 | ok omp worker-fails 
+as-wanted | worker-fails wrong: exit 1, want 1 | FAIL omp worker-fails controller was told: The implementer of X-1 cannot start. The last error: it ended 
+as-wanted | worker-fails moved: exit 2, want 2 | UNKNOWN omp worker-fails: the pod was replaced or its container started again 
+as-wanted | architect-fails good: exit 0, want 0 | ok omp architect-fails 
+as-wanted | architect-fails twice: exit 1, want 1 | FAIL omp architect-fails the controller was told 2 times 
+as-wanted | architect-fails wrong: exit 1, want 1 | FAIL omp architect-fails notifications.role.legion-x-x-9-architect was told: The architect of X-1 cannot start. The last error: it ended 
+as-wanted | worker-fails silent: exit 1, want 1 | FAIL omp worker-fails the architect was not told after 3 starts 
+as-wanted | worker-fails two: exit 2, want 2 | UNKNOWN omp worker-fails: only 2 starts were ended, want 3 
+as-wanted | architect-fails moved: exit 2, want 2 | UNKNOWN omp architect-fails: the pod was replaced or its container started again 
+as-wanted | architect-fails silent: exit 1, want 1 | FAIL omp architect-fails the controller was not told after 3 starts 
+as-wanted | child-architect-fails good: exit 0, want 0 | ok omp child-architect-fails 
+as-wanted | child-architect-fails twice: exit 1, want 1 | FAIL omp child-architect-fails the parent was told 2 times 
+as-wanted | child-architect-fails wrong: exit 1, want 1 | FAIL omp child-architect-fails controller was told: The architect of X-2 cannot start. The last error: it ended 
+as-wanted | child-architect-fails moved: exit 2, want 2 | UNKNOWN omp child-architect-fails: the pod was replaced or its container started again 
+as-wanted | architect-fails two: exit 2, want 2 | UNKNOWN omp architect-fails: only 2 starts were ended, want 3 
+as-wanted | child-architect-fails silent: exit 1, want 1 | FAIL omp child-architect-fails the parent was not told after 3 starts 
+as-wanted | child-architect-fails two: exit 2, want 2 | UNKNOWN omp child-architect-fails: only 2 starts were ended, want 3 

@@ -1,0 +1,13 @@
+as-wanted | cannot-start other: exit 1, want 1 | FAIL omp cannot-start the notice does not name the UID P3 
+as-wanted | cannot-start twice: exit 1, want 1 | FAIL omp cannot-start the controller was told 2 times 
+as-wanted | cannot-start four: exit 1, want 1 | FAIL omp cannot-start the daemon started 4 pods that froze, want at most 3 
+as-wanted | cannot-start no-exec: exit 1, want 1 | FAIL omp cannot-start the command of the controller in the new pod did not run: refused 
+as-wanted | cannot-start no-order: exit 1, want 1 | FAIL omp cannot-start no new pod came after the order of the controller 
+as-wanted | cannot-start silent: exit 1, want 1 | the controller was not told UNKNOWN the controller gave no order 
+as-wanted | cannot-start idle: exit 1, want 1 | FAIL omp cannot-start the agent did nothing after the order of the controller 
+as-wanted | no-controller good: exit 0, want 0 | ok omp no-controller 
+as-wanted | paused good: exit 0, want 0 | ok omp paused 
+as-wanted | tool-call good: exit 0, want 0 | ok omp tool-call 
+as-wanted | no-daemon good: exit 0, want 0 | ok omp no-daemon 
+as-wanted | no-controller goes-on: exit 1, want 1 | FAIL omp no-controller the daemon started 9 pods that froze, want at most 3 
+as-wanted | no-controller silent: exit 1, want 1 | FAIL omp no-controller the controller was not told 

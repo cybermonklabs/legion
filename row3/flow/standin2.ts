@@ -43,7 +43,7 @@ else if (what === "work") out({ attempts: [{ id: "T", definition: { role: "imple
 else if (what === "agents") out([{ role: "architect", conversation: "A" }, { role: "implementer", conversation: "C", pids: [7], generation: 1 }]);
 else if (what === "pod") out(live && show(live));
 else if (what === "pods") out(live ? [show(live)] : []);
-else if (what === "published") out([{ at: w.began, text: "a task waits" }, ...w.notices].filter(({ at }) => at <= now).map(({ at, text }) => ({ at, to: "notifications.role.legion-x-controller", key: `k${at}`, status: 200, text })));
+else if (what === "published") out([{ at: w.began, text: "a task waits" }, ...w.notices].filter(({ at }) => at <= now).map(({ at, text }) => ({ at, to: "notifications.role.legion-x-controller", key: `k${at}`, status: 200, text: "worker-died on X-1", payload: { kind: "worker-died", reason: text } })));
 else if (what === "conversation") {
   if (!live || live.paused !== null) fail();
   out([{ at: w.began, id: "0", kind: "call", name: process.env.PROGRAM === "omp" ? "bash" : "Bash", text: ": agent-restart-call; for" }, ...(w.ordered !== null && plan !== "idle" && now > w.ordered + 60 ? [{ at: w.ordered + 60, id: "9", kind: "call", name: process.env.PROGRAM === "omp" ? "bash" : "Bash", text: "ls" }] : [])]);

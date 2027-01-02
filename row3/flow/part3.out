@@ -1,0 +1,16 @@
+as-wanted | save-fails each: exit 1, want 1 | FAIL omp save-fails the architect was told 2 times 
+as-wanted | save-fails silent: exit 1, want 1 | FAIL omp save-fails the architect was not told 
+as-wanted | save-fails late: exit 1, want 1 | FAIL omp save-fails the architect was told 135 seconds after the first refusal, want at most 120 
+as-wanted | save-fails brief: exit 1, want 1 | the architect was told 2 times the architect was told of saves that failed for 30 seconds: not saved: legion-x-x-1-implementer/2027. The error of the last save: EOF 
+as-wanted | save-fails idle: exit 2, want 2 | UNKNOWN omp save-fails: the refusals lasted less than 2 minutes, so the agent did not work 
+as-wanted | save-fails controller: exit 1, want 1 | the architect was not told the controller was told: not saved: legion-x-x-1-implementer/2027. The error of the last save: EOF 
+as-wanted | save-fails no-error: exit 1, want 1 | FAIL omp save-fails the notice does not give the error of the store 
+as-wanted | save-fails again: exit 2, want 2 | UNKNOWN omp save-fails: an agent ended or started again 
+as-wanted | save-fails nats: exit 2, want 2 | UNKNOWN omp save-fails: role_service is true, so the daemon sends its notices over NATS, where nobody sees them 
+as-wanted | save-fails blind: exit 2, want 2 | UNKNOWN omp save-fails: nobody saw a message about the issue 
+as-wanted | six-saves-fail good: exit 0, want 0 | ok omp six-saves-fail 
+as-wanted | six-saves-fail silent: exit 1, want 1 | FAIL omp six-saves-fail the controller was not told 
+as-wanted | six-saves-fail architects: exit 1, want 1 | FAIL omp six-saves-fail the architect was told: not saved: legion-x-x-1-implementer/2027. The error of the last save: EOF 
+as-wanted | six-saves-fail names-five: exit 1, want 1 | FAIL omp six-saves-fail the notice does not name the agent legion-x-x-2-implementer-3 
+as-wanted | six-saves-fail idle: exit 2, want 2 | UNKNOWN omp six-saves-fail: the refusals lasted less than 2 minutes, so the agent did not work 
+as-wanted | six-saves-fail five: exit 2, want 2 | UNKNOWN not every agent works 
