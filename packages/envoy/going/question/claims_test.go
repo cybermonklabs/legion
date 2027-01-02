@@ -36,16 +36,41 @@ func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
 }
 
 // TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed: a Markdown table that the
-// writer makes itself gives no number that only an item states, whatever the judgment of that
-// number: the table is refused and written again, here as a sentence that links the item.
+// writer makes itself gives no number that only an item states, or that nothing states, in any
+// form: a whole number, a decimal, a number joined to its unit, a number in a later sentence of
+// a cell and a number in a row with no bar. Each row is judged whole, before any judgment of a
+// sentence: the table is refused and written again, here as a sentence that links the item.
 func TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed(t *testing.T) {
-	run := berthRun("What [FERRY-7](1) says:\n\n| Sailings a day |\n| --- |\n| 3 |", "[FERRY-7](1) has 3 sailings a day.")
-	outcome := ask(t, run, "how many sailings does FERRY-7 have")
-	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." || len(run.inputs) != 2 {
-		t.Fatalf("the answer is %q after %d drafts, want the table of a number that only a comment gives refused, and the sentence of the second draft", outcome.Answer, len(run.inputs))
+	for name, table := range map[string]string{
+		"a whole number":                  "| Sailings a day |\n| --- |\n| 3 |",
+		"a decimal":                       "| Mean wait |\n| --- |\n| 7.5 days |",
+		"a number joined to its unit":     "| Mean wait |\n| --- |\n| 9d |",
+		"a number in a cell's second one": "| Ferry | What it says |\n| --- | --- |\n| Harbour | It sails daily. It has 3 sailings a day. It is open. |",
+		"a row with no bar":               "| Sailings a day |\n| --- |\n3",
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := berthRun("What [FERRY-7](1) says:\n\n"+table, "[FERRY-7](1) has 3 sailings a day.")
+			outcome := ask(t, run, "how many sailings does FERRY-7 have")
+			if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." || len(run.inputs) != 2 {
+				t.Fatalf("the answer is %q after %d drafts, want the table refused and the sentence of the second draft", outcome.Answer, len(run.inputs))
+			}
+			row := table[strings.LastIndex(table, "\n")+1:]
+			if !strings.Contains(run.inputs[1], refusalOf([]claim{{Says: row, tabled: true}})) {
+				t.Errorf("the second draft was not told that the row %q gives a number that nothing Dispatch computed gives:\n%s", row, run.inputs[1])
+			}
+		})
 	}
-	if !strings.Contains(run.inputs[1], refusalOf([]claim{{Says: "| 3 |", tabled: true}})) {
-		t.Errorf("the second draft was not told that its table gives a number no fact gives:\n%s", run.inputs[1])
+}
+
+// TestATableThatTheWriterMakesMayNameKeysLinksAndDays: a key, a link and a date in a row of the
+// writer's own table give no number of it, so the table stays after one draft.
+func TestATableThatTheWriterMakesMayNameKeysLinksAndDays(t *testing.T) {
+	const written = "What [FERRY-7](1) says:\n\n| Issue | Where | Since |\n| --- | --- | --- |\n" +
+		"| FERRY-7 | [the comment](1) | 3 December |\n| [FERRY-7](1) | the dock | 2026-12-03 |"
+	run := berthRun(written)
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if len(run.inputs) != 1 || !strings.Contains(outcome.Answer, "| FERRY-7 | [the comment](dispatch://FERRY-7) | 3 December |") {
+		t.Errorf("the answer is %q after %d drafts, want the table of a key, links and dates kept in the first draft", outcome.Answer, len(run.inputs))
 	}
 }
 

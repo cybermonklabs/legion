@@ -3,6 +3,7 @@ package going
 import (
 	"iter"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -166,6 +167,37 @@ func givesACount(text string, counts map[int64]bool) bool {
 		}
 	}
 	return false
+}
+
+var (
+	numberForm    = regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*`)
+	groupedDigits = regexp.MustCompile(`^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?$`)
+	notNumbers    = regexp.MustCompile(`!?\[[^\[\]\n]*\]\([^()\s]*\)|\[[0-9]+\]|[A-Za-z][A-Za-z0-9+.-]*://[^\s|)]+|\b[A-Z][A-Z0-9]*-[0-9]+\b`)
+)
+
+// NumberForms yields each number that text writes, in the form that it writes it: every run of
+// digits with the points and commas between them, such as 7.5 in "7.5 days" or 9 in "9d", and
+// 1200 for 1,200. A run of digits that is part of a key such as DEMO-7, of a link or of a date is
+// no number of it.
+func NumberForms(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		var parts [][]int
+		for _, pattern := range []*regexp.Regexp{notNumbers, wordDates, isoDates} {
+			parts = append(parts, pattern.FindAllStringIndex(text, -1)...)
+		}
+		for _, at := range numberForm.FindAllStringIndex(text, -1) {
+			if slices.ContainsFunc(parts, func(part []int) bool { return part[0] < at[1] && at[0] < part[1] }) {
+				continue
+			}
+			form := text[at[0]:at[1]]
+			if groupedDigits.MatchString(form) {
+				form = strings.ReplaceAll(form, ",", "")
+			}
+			if !yield(form) {
+				return
+			}
+		}
+	}
 }
 
 // AnswerNumbers yields each whole number that text writes on its own: not a part of a key, a

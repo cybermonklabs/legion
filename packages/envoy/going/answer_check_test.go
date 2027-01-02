@@ -10,6 +10,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// TestNumberFormsGivesEachNumberAsItIsWritten: a decimal stays whole, a number joined to its unit
+// is its number, the commas between thousands go, and a key, a link, a reference and a date give
+// no number.
+func TestNumberFormsGivesEachNumberAsItIsWritten(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"| 7.5 days | 9d | 1,200 |":                          {"7.5", "9", "1200"},
+		"P1 has 3 at 10:30":                                  {"1", "3", "10", "30"},
+		"DEMO-7 and INFRA-1588":                              nil,
+		"[3 sailings](1) and [2] at https://ferry.example/7": nil,
+		"3 December, 2026-12-03 and 4 January 2027":          nil,
+	} {
+		if got := slices.Collect(going.NumberForms(text)); !slices.Equal(got, want) {
+			t.Errorf("NumberForms(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 	const words = "Dispatch holds no answer to that question."
 	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: words}, Chunk: 5})
