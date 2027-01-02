@@ -23,8 +23,8 @@ import (
 // TestFixEndScenario runs the cases of the CI fix rules for work with an implementer, and for a failure that no task
 // holds, each on its own real Dispatch, daemon, repository and GitHub stand-in, whose pull request merge route refuses
 // a head whose required build has not passed. Each case records provider CI runs at the heads they tested and reads
-// the attempts, notices, launches and project totals that follow. TestFixEndCheckerScenario runs the cases whose work
-// has no implementer of its own.
+// the attempts, notices, launches and project totals that follow. The three tests after it run the cases whose work
+// has no implementer of its own, one case each, so each fits its part's time.
 func TestFixEndScenario(t *testing.T) {
 	t.Parallel()
 	runFixEndCases(t, []fixEndCase{
@@ -35,15 +35,22 @@ func TestFixEndScenario(t *testing.T) {
 	})
 }
 
-// TestFixEndCheckerScenario runs the cases of the CI fix rules whose unmerged work reaches main only through a
-// checking task: the containing tester, the merger's refusal and the checker that names one input.
-func TestFixEndCheckerScenario(t *testing.T) {
+// TestFixEndContainedScenario runs the case whose unmerged work reaches main only through a containing tester.
+func TestFixEndContainedScenario(t *testing.T) {
 	t.Parallel()
-	runFixEndCases(t, []fixEndCase{
-		{"C_containing_tester_returns_named_input", fixEndContainingTester},
-		{"E_merger_refusal_reaches_the_tester_before_Q_returns", fixEndMergerRefusal},
-		{"F_checker_names_one_unmerged_input", fixEndCheckerDelivery},
-	})
+	runFixEndCases(t, []fixEndCase{{"C_containing_tester_returns_named_input", fixEndContainingTester}})
+}
+
+// TestFixEndRefusalScenario runs the case whose tester hears the merger's refusal before it names the failed input.
+func TestFixEndRefusalScenario(t *testing.T) {
+	t.Parallel()
+	runFixEndCases(t, []fixEndCase{{"E_merger_refusal_reaches_the_tester_before_Q_returns", fixEndMergerRefusal}})
+}
+
+// TestFixEndDeliveryScenario runs the case whose checker names one of the two unmerged inputs it delivers.
+func TestFixEndDeliveryScenario(t *testing.T) {
+	t.Parallel()
+	runFixEndCases(t, []fixEndCase{{"F_checker_names_one_unmerged_input", fixEndCheckerDelivery}})
 }
 
 type fixEndCase struct {
@@ -555,13 +562,23 @@ func text(p *string) string {
 	return *p
 }
 
+// launchedAt is the revision Dispatch placed the first launch of attempt at: the start the attempt was given.
+func (f *fixEnd) launchedAt(attempt string) string {
+	f.t.Helper()
+	launches := attestationAttempt(f.t, f.view(), attempt).Launches
+	if len(launches) == 0 || launches[0].Placement == nil || launches[0].Placement.Revision == "" {
+		f.t.Fatalf("Dispatch placed no launch of attempt %s at a revision: %+v", attempt, launches)
+	}
+	return launches[0].Placement.Revision
+}
+
 // requireStep fails unless Dispatch's record of attempt links start and end and names fix as its fixed check.
 func (f *fixEnd) requireStep(attempt, start, end, fix string) {
 	f.t.Helper()
 	step, found := f.steps()[attempt]
 	if !found || text(step.StartCommit) != start || text(step.EndCommit) != end || text(step.FixCheck) != fix {
-		f.t.Fatalf("Dispatch records attempt %s as %+v (found %t), want start %s, end %s, fixed check %q",
-			attempt, step, found, start, end, fix)
+		f.t.Fatalf("Dispatch records attempt %s (found %t) with start %q, end %q, fixed check %q; want start %s, end %s, fixed check %q",
+			attempt, found, text(step.StartCommit), text(step.EndCommit), text(step.FixCheck), start, end, fix)
 	}
 }
 
@@ -816,7 +833,7 @@ func fixEndPendingThenFailed(t *testing.T) {
 	f.requireUnfinished("the fix reported no change and the build failed again", "work", time.Second)
 
 	f.requireStep(w.original.Run, f.base, w.head, "")
-	f.requireStep(w.fix.start.Run, w.head, w.head, fixEndCheck)
+	f.requireStep(w.fix.start.Run, f.launchedAt(w.fix.start.Run), w.head, fixEndCheck)
 	f.requireStep(w.pass.Run, w.head, w.head, "")
 	f.requireProjectFixes(1)
 }
@@ -851,7 +868,7 @@ func fixEndUnchangedFixThenPass(t *testing.T) {
 	})
 	var ordinary []dispatch.WorkflowAttempt
 	for _, attempt := range view.Attempts {
-		if attempt.Previous != "" && attempt.FixCheck == "" && sameTaskAsPrevious(view, attempt) {
+		if (attempt.Definition.ID == "work" || attempt.Definition.ID == "test") && attempt.Previous != "" && attempt.FixCheck == "" {
 			ordinary = append(ordinary, attempt)
 		}
 	}
@@ -859,7 +876,7 @@ func fixEndUnchangedFixThenPass(t *testing.T) {
 		t.Fatalf("the delivery counted returns %+v, tester attempts %+v, work %s; want no return besides fix %s",
 			ordinary, taskAttempts(view, "test"), typedPlanSlot(t, view, "work").Attempt, w.fix.start.Run)
 	}
-	f.requireStep(w.fix.start.Run, w.head, w.head, fixEndCheck)
+	f.requireStep(w.fix.start.Run, f.launchedAt(w.fix.start.Run), w.head, fixEndCheck)
 	f.requireProjectFixes(1)
 }
 
@@ -995,7 +1012,8 @@ func fixEndContainingTester(t *testing.T) {
 	}
 	f.ci(headFix, branch, "success")
 	f.tested(headFix, "pass")
-	f.report(fresh, report.Facts{Summary: "The corrected change behaves as planned.", Commit: headFix, Verdict: "pass"})
+	// The containing tester merges, so its pass names the pull request it delivers.
+	f.report(fresh, pullFacts("The corrected change behaves as planned.", headFix, pull))
 	reviewer := f.take("review", claim.RoleReviewer, headFix, 0, pull)
 	f.report(reviewer, report.Facts{Summary: "Reviewed the tested corrected head.", Commit: headFix, Verdict: "pass"})
 	view := f.view()
@@ -1087,7 +1105,7 @@ func fixEndMergerRefusal(t *testing.T) {
 	tester := f.take("e", claim.RoleTester, headQ, 0, pullQ)
 	f.ci(headQ, branchQ, "")
 	f.tested(headQ, "pass")
-	pass := f.report(tester, report.Facts{Summary: "Q behaves as planned on E's candidate.", Commit: headQ, Verdict: "pass"})
+	pass := f.report(tester, pullFacts("Q behaves as planned on E's candidate.", headQ, pullQ))
 	f.requireUnfinished("the required build is in progress at E's candidate", "e", 3*time.Second)
 	f.ci(headQ, branchQ, "success")
 	merger := f.takeMerger("e", headQ, pullQ)
@@ -1150,7 +1168,7 @@ func fixEndMergerRefusal(t *testing.T) {
 	}
 	f.ci(headFix, branchQ, "success")
 	f.tested(headFix, "pass")
-	f.report(fresh, report.Facts{Summary: "The corrected Q behaves as planned.", Commit: headFix, Verdict: "pass"})
+	f.report(fresh, pullFacts("The corrected Q behaves as planned.", headFix, pullQ))
 	final := f.takeMerger("e", headFix, pullQ)
 	status, merge, message := f.merge(pullQ, headFix)
 	if status != http.StatusOK || merge == "" || !f.r.ancestor(headFix, merge) {
@@ -1249,7 +1267,8 @@ func fixEndCheckerDelivery(t *testing.T) {
 	}
 	f.ci(corrected, joinBranch, "success")
 	f.tested(corrected, "pass")
-	f.report(fresh, report.Facts{Summary: "Both inputs pass on the corrected join.", Commit: corrected, Verdict: "pass"})
+	// F merges, so its pass names the pull request it delivers.
+	f.report(fresh, pullFacts("Both inputs pass on the corrected join.", corrected, pull))
 	merger := f.takeMerger("f", corrected, pull)
 	status, merge, message := f.merge(pull, corrected)
 	if status != http.StatusOK || merge == "" || !f.r.ancestor(fixed, merge) || !f.r.ancestor(headO, merge) {
