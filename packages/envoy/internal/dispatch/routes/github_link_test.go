@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -318,6 +319,31 @@ func TestBrowserPrincipalTheLinkStartNeedsTheClientSecret(t *testing.T) {
 	}
 	if onwardLink.MatchString(response.Body.String()) || flowCookieOf(response) != nil {
 		t.Errorf("a start without the client secret started a link: %s, flow cookie %v", response.Body.String(), flowCookieOf(response))
+	}
+}
+
+func TestALinkCompletionAsksWhoCallsBeforeTheServersSettings(t *testing.T) {
+	t.Parallel()
+	unconfigured, cookies := linkRouter(t, GitHubLink{})
+	for name, tc := range map[string]struct {
+		cookies []*http.Cookie
+		status  int
+		code    string
+	}{
+		"no credential":      {nil, http.StatusUnauthorized, "NO_IDENTITY"},
+		"a signed-in person": {cookies, http.StatusServiceUnavailable, apicode.GitHubLinkUnconfigured.ServerName()},
+	} {
+		request := httptest.NewRequest(http.MethodPost, githubLinkCompletePath, strings.NewReader("code=c&state=s"))
+		request.Header.Set("Origin", linkOrigin)
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, cookie := range tc.cookies {
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		unconfigured.ServeHTTP(response, request)
+		if response.Code != tc.status || errorCodeOf(t, response) != tc.code {
+			t.Errorf("%s: %d %s, want %d %s", name, response.Code, response.Body.String(), tc.status, tc.code)
+		}
 	}
 }
 

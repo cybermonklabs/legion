@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1128,6 +1131,27 @@ func TestAuthStartWithoutSignInIsUnavailable(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != http.StatusServiceUnavailable || body.Code != "SIGNIN_UNCONFIGURED" || body.Error != want {
 			t.Errorf("%s with no sign-in: status %d body %s (%v), want 503 SIGNIN_UNCONFIGURED with %q", target, response.Code, response.Body.String(), err, want)
 		}
+	}
+}
+
+func TestNoMountAnswersWithoutALoginWithAnIssueKey(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	spelling := regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
+	read := 0
+	for _, row := range routing.All() {
+		if row.Mux != routing.RouterMux || row.Method != "" && row.Method != http.MethodGet {
+			continue
+		}
+		read++
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, row.Pattern, nil))
+		if key := spelling.FindString(answer.Body.String()); key != "" {
+			t.Errorf("GET %s answers everybody with %s, which is spelled like an issue key", row.Pattern, key)
+		}
+	}
+	if read < 5 {
+		t.Errorf("%d mounts answer a GET, want the sign-in, the GitHub link and the page", read)
 	}
 }
 

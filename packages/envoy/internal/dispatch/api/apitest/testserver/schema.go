@@ -34,11 +34,8 @@ func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) []byte {
 
 func ReadLensKindsRoute(t *testing.T, handler http.Handler) []graphkit.LensKindReadForTest {
 	t.Helper()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/lens-kinds status = %d, body=%s", response.Code, response.Body.String())
-	}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/lens-kinds", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/lens-kinds", response, http.StatusOK)
 	read := apitest.DecodeBody[graph.LensKindsReadForTest](t, response)
 	if read.Total != len(read.Items) {
 		t.Fatalf("GET /api/v2/lens-kinds answered %d of %d kinds, want the catalogue whole", len(read.Items), read.Total)

@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An unavailable reader, a failed visibility or repository read, a failed CI read, a malformed record, " +
 			"a record of another head or an overflowed record is 500 INTERNAL, never an absent or zero stamp. " +
 			"Read-only credentials can call this route; it writes no CI record or request and triggers no reconcile. " +
-			"Use dispatch api --path '/api/v2/ci-verification?issue=CORE-1&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.",
+			"Use dispatch api --path '/api/v2/ci-verification?issue=KEY&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.",
 		Handler:  (&Server{Server: s}).getCIVerification,
 		Resource: "ci-verification", Kind: core.KindSingletonForAPI,
 		Query: ciVerificationQuery{},

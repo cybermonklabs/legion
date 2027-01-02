@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v2/lens-kinds` needs a login, as `GET /api/v2/schema` does, which gives the same
+  catalogue in `lens_kinds`. Without a login it answers `401 NO_IDENTITY`.
+time: 2027-01-02T12:21:00Z
+custom:
+  Issue: INFRA-7953

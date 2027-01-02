@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -551,6 +553,32 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestNoAnswerThatNeedsNoLoginSpellsAnIssueKey(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	spelling := regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`)
+	table, read := testserver.ServedRoutes(served), 0
+	for _, route := range core.RoutesAndEntries(table) {
+		if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
+			continue
+		}
+		read++
+		path := testserver.AtPublicAddress(t, table, route, route.Pattern, nil).Target
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
+		apitest.WantStatus(t, "GET "+path, answer, http.StatusOK)
+		spelled := spelling.FindAllString(answer.Body.String(), -1)
+		slices.Sort(spelled)
+		for _, key := range slices.Compact(spelled) {
+			if !slices.Contains([]string{"SHA-256", "UTF-8", "UTF-16"}, key) {
+				t.Errorf("GET %s answers everybody with %s, which is spelled like an issue key", path, key)
+			}
+		}
+	}
+	if read < 4 {
+		t.Errorf("%d routes need no login, want the indexes, the block schema and the documents", read)
 	}
 }
 

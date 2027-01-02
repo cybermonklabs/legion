@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/lens-kinds", Caller: routing.Caller{Kind: routing.CallerNone}, Versions: routing.OnlyV2,
+		Method: http.MethodGet, Pattern: "/lens-kinds", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Read:  core.ReadNoHistory,
 		Description: "The lens catalogue by id: each kind's id, ref, words and sources. " +

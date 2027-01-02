@@ -269,15 +269,19 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "a GitHub account link completes in the browser that started it, and this request carries a machine credential")
 		return
 	}
+	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
+	unreadable := req.ParseForm()
+	email, principal, verified, ok := r.linkCaller(w, req)
+	if !ok {
+		return
+	}
 	connections, client := r.ctx.apiDeps.GitHubConnections, r.ctx.apiDeps.GitHubOAuth
 	if connections == nil || client == nil || r.ctx.GitHubLink.CallbackURL == "" {
 		apirefusal.Write(w, req, refusalform.V1, apicode.GitHubLinkUnconfigured, "GitHub account linking is not configured on this server")
 		return
 	}
-	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
-	unreadable := req.ParseForm()
-	email, principal, ok := r.requireLinkPerson(w, req)
-	if !ok {
+	if !verified {
+		refuseUnverifiedLinkCaller(w, req)
 		return
 	}
 	if unreadable != nil {
@@ -324,7 +328,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	storing := r.askAtCommit(work, w, req)
-	if _, _, ok := r.requireLinkPerson(w, req.WithContext(work)); !ok {
+	if !r.requireLinkPerson(w, req.WithContext(work)) {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		return
 	}
@@ -352,19 +356,28 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
 }
 
-func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
+func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) bool {
+	_, _, verified, ok := r.linkCaller(w, req)
+	if ok && !verified {
+		refuseUnverifiedLinkCaller(w, req)
+		return false
+	}
+	return ok
+}
+
+func (r *router) linkCaller(w http.ResponseWriter, req *http.Request) (email string, principal auth.Principal, verified, ok bool) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
-		return "", auth.Principal{}, false
+		return "", auth.Principal{}, false, false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	if !verified {
-		apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
-		return "", auth.Principal{}, false
-	}
-	return email, principal, true
+	return email, principal, verified, true
+}
+
+func refuseUnverifiedLinkCaller(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, refusalform.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
