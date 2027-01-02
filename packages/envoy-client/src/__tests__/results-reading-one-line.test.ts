@@ -4,6 +4,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { checksPageBody } from "./dispatch-command-surface-responses";
 
 setDefaultTimeout(fileLimit(60_000 + ROW_MARGIN_MS));
 
@@ -59,67 +60,69 @@ const check = (id: string, rest: Record<string, unknown>) => ({
 
 function serve(observed: string): void {
   answer = () =>
-    Response.json({
-      issue: "ACME-1",
-      verification_artifact_id: "artifact-1",
-      checks: [
-        check("c1", {
-          results: [
-            {
-              id: "result-1",
-              issue_key: "ACME-1",
-              check_issue_key: "ACME-1",
-              check_artifact_id: "artifact-1",
-              check_block_id: "c1",
-              check_version: 1,
-              check_sha256: "digest",
-              check_words_moved: false,
-              role: "tester",
-              verdict: "fail",
-              commit_sha: SHA,
-              commit_stands: {
-                answer: "at_basis",
-                basis: { kind: "pull_request", pull_request: 7, commit: SHA },
+    Response.json(
+      checksPageBody({
+        issue: "ACME-1",
+        verification_artifact_id: "artifact-1",
+        checks: [
+          check("c1", {
+            results: [
+              {
+                id: "result-1",
+                issue_key: "ACME-1",
+                check_issue_key: "ACME-1",
+                check_artifact_id: "artifact-1",
+                check_block_id: "c1",
+                check_version: 1,
+                check_sha256: "digest",
+                check_words_moved: false,
+                role: "tester",
+                verdict: "fail",
+                commit_sha: SHA,
+                commit_stands: {
+                  answer: "at_basis",
+                  basis: { kind: "pull_request", pull_request: 7, commit: SHA },
+                },
+                surface: "",
+                run: "go test ./...",
+                observed,
+                negative_control: "",
+                failed: 1,
+                skipped: 0,
+                excluded: 0,
+                screenshots: [],
+                session: "session-tester",
+                actor: { kind: "session", id: "session-tester" },
+                created_at: "2026-11-16T10:00:00Z",
               },
-              surface: "",
-              run: "go test ./...",
-              observed,
-              negative_control: "",
-              failed: 1,
-              skipped: 0,
-              excluded: 0,
-              screenshots: [],
-              session: "session-tester",
-              actor: { kind: "session", id: "session-tester" },
-              created_at: "2026-11-16T10:00:00Z",
+            ],
+            pass_stands: {
+              answer: "no",
+              subjects: [
+                {
+                  basis: { kind: "pull_request", pull_request: 7, commit: SHA },
+                  answer: "no",
+                  reason: "fail",
+                  results: ["result-1"],
+                },
+              ],
             },
-          ],
-          pass_stands: {
-            answer: "no",
-            subjects: [
-              {
-                basis: { kind: "pull_request", pull_request: 7, commit: SHA },
-                answer: "no",
-                reason: "fail",
-                results: ["result-1"],
-              },
-            ],
-          },
-        }),
-        check("k1", {
-          pass_stands: {
-            answer: "no",
-            subjects: [
-              {
-                basis: { kind: "pull_request", pull_request: 7, commit: SHA },
-                answer: "no",
-                reason: "no_result",
-              },
-            ],
-          },
-        }),
-      ],
-    });
+          }),
+          check("k1", {
+            pass_stands: {
+              answer: "no",
+              subjects: [
+                {
+                  basis: { kind: "pull_request", pull_request: 7, commit: SHA },
+                  answer: "no",
+                  reason: "no_result",
+                },
+              ],
+            },
+          }),
+        ],
+      })
+    );
 }
 
 const forgingLog = [
