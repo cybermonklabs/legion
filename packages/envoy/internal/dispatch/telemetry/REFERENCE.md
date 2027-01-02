@@ -4619,7 +4619,7 @@ Migration `20270102075500_activity_issue_hours_grant` grants `SELECT` on this vi
 A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the view, and takes effect once it exists.
 The view runs as its definer and returns only the hours of sessions that pass the store's shared session visibility lookup; it checks no viewer, so the reader still asks only for issues its viewer may read.
 
-- `events.activity_issue_hours_public(issues, since, until)`: for each asked issue of a public project, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, and when the store wrote the session's current hour rows.
+- `events.activity_issue_hours_public(project, since, until)`: for each issue of `project`, if the project is public, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, and when the store wrote the session's current hour rows.
 
 ## Queries
 

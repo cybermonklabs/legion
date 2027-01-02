@@ -102,12 +102,12 @@ type HoursMark struct {
 	At   time.Time `json:"at"`
 }
 
-// HoursStore reads the store's hour rows of the span sessions of issues. IssueHours answers, for
-// the issues named, each of which is an issue of scope's project, each hour row of a session tied
-// to one of them whose hour starts in [the hour that holds window.From, window.To), once for each
-// issue it is tied to. It answers nothing for an empty issue list.
+// HoursStore reads the store's hour rows of the span sessions of issues. ProjectHours answers, for
+// scope's project, each hour row of a session tied to an issue of that project whose hour starts in
+// [the hour that holds window.From, window.To), once for each issue it is tied to. It reads only the
+// issues that had agents, so a reader picks the scope's issues from its answer.
 type HoursStore interface {
-	IssueHours(ctx context.Context, scope Scope, issues []string, window Window) ([]IssueHour, error)
+	ProjectHours(ctx context.Context, scope Scope, window Window) ([]IssueHour, error)
 }
 
 // IssueHour is one hour row of a session tied to an issue: the issue, the session, the role of its

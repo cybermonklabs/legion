@@ -4,15 +4,15 @@
 // figures for the whole scope, each session counted once.
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
-// for at most 400 issues and 24 hours at a time, so that each read stays inside the store's limits
-// on rows and bytes, with the scope checked again between reads. A private project's chart reads
-// nothing there: the store gives the hours of public projects alone, so each agent figure is null
-// beside the reason private_project. Each (session, hour) counts once in an issue and once in the
-// scope. The agents at once in an hour are
-// the work time of the hour (activity.WorkStates) divided by the hour; the hour that holds the
-// request's clock is divided by its part before that clock. An issue with no hour row has each
-// agent figure null beside the reason no_agent_data, never 0. The issues, their states and the
-// marks come from Dispatch's own PostgreSQL.
+// for the whole project 24 hours at a time, so that each read stays inside the store's limits on
+// rows and bytes, with the scope checked again between reads. The store gives only the issues that
+// had agents, and the reader keeps those of the scope. A private project's chart reads nothing
+// there: the store gives the hours of public projects alone, so each agent figure is null beside
+// the reason private_project. Each (session, hour) counts once in an issue and once in the scope.
+// The agents at once in an hour are the work time of the hour (activity.WorkStates) divided by the
+// hour; the hour that holds the request's clock is divided by its part before that clock. An issue
+// with no hour row has each agent figure null beside the reason no_agent_data, never 0. The issues,
+// their states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
 
 import (
@@ -32,10 +32,7 @@ import (
 
 const hour = time.Hour
 
-const (
-	issuesPerRead = 400
-	hoursPerRead  = 24
-)
+const hoursPerRead = 24
 
 // Reader is the reader of view=hours over store. A nil store is a deployment with no telemetry
 // reader: every agent figure is then null beside the reason not_configured.
@@ -325,32 +322,35 @@ type storeRefusal struct{ err error }
 func (r *storeRefusal) Error() string { return r.err.Error() }
 
 func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart) ([]activity.IssueHour, error) {
+	inScope := make(map[string]bool, len(read.Scope.Issues))
+	for _, issue := range read.Scope.Issues {
+		inScope[issue] = true
+	}
 	var rows []activity.IssueHour
-	reads := 0
-	for start := 0; start < len(read.Scope.Issues); start += issuesPerRead {
-		issues := read.Scope.Issues[start:min(start+issuesPerRead, len(read.Scope.Issues))]
-		for first := 0; first < c.count; first += hoursPerRead {
-			if reads > 0 {
-				if _, err := read.Recheck(ctx); err != nil {
-					return nil, err
-				}
+	for first := 0; first < c.count; first += hoursPerRead {
+		if first > 0 {
+			if _, err := read.Recheck(ctx); err != nil {
+				return nil, err
 			}
-			reads++
-			window := activity.Window{From: c.start(first), To: c.cut}
-			if end := c.start(first + hoursPerRead); end.Before(c.cut) {
-				window.To = end
+		}
+		window := activity.Window{From: c.start(first), To: c.cut}
+		if end := c.start(first + hoursPerRead); end.Before(c.cut) {
+			window.To = end
+		}
+		if first == 0 {
+			window.From = read.Request.Window.From
+		}
+		found, err := store.ProjectHours(ctx, read.Scope, window)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, errors.Join(ctxErr, err)
 			}
-			if first == 0 {
-				window.From = read.Request.Window.From
+			return nil, &storeRefusal{err: err}
+		}
+		for _, row := range found {
+			if inScope[row.IssueKey] {
+				rows = append(rows, row)
 			}
-			found, err := store.IssueHours(ctx, read.Scope, issues, window)
-			if err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, errors.Join(ctxErr, err)
-				}
-				return nil, &storeRefusal{err: err}
-			}
-			rows = append(rows, found...)
 		}
 	}
 	return rows, nil

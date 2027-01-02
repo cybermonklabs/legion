@@ -22,22 +22,12 @@ type ActivityIssueHour struct {
 	PublishedAt time.Time
 }
 
-// ActivityIssueHours reads events.activity_issue_hours_public for issues, each an issue key of the
-// scope's project: the hour rows of each span session tied to one of them whose hour starts from
-// the hour that holds since to before until. No issue is no read.
-func (r *Reader) ActivityIssueHours(ctx context.Context, scope Scope, issues []string, since, until time.Time) ([]ActivityIssueHour, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	if _, err := scopeIssuesClause(scope, issues); err != nil {
+// ActivityProjectHours reads events.activity_issue_hours_public for the scope's project: the hour
+// rows of each span session tied to an issue of that project whose hour starts from the hour that
+// holds since to before until, once for each issue it is tied to.
+func (r *Reader) ActivityProjectHours(ctx context.Context, scope Scope, since, until time.Time) ([]ActivityIssueHour, error) {
+	if err := checkScope(scope); err != nil {
 		return nil, err
-	}
-	keys := ""
-	for i, issue := range issues {
-		if i > 0 {
-			keys += ", "
-		}
-		keys += quote(issue)
 	}
 	type row struct {
 		IssueKey    string     `json:"issue_key"`
@@ -52,7 +42,7 @@ func (r *Reader) ActivityIssueHours(ctx context.Context, scope Scope, issues []s
 	view := "events.activity_issue_hours_public"
 	rows, err := query[row](ctx, r, view,
 		"SELECT issue_key, session_id, worker_role, role, hour_ms, state_names, state_ms, published_at\nFROM "+view+
-			"(issues = ["+keys+"], since = "+quote(storeTime(since))+", until = "+quote(storeTime(until))+")\n"+
+			"(project = "+quote(scope.Project)+", since = "+quote(storeTime(since))+", until = "+quote(storeTime(until))+")\n"+
 			"ORDER BY issue_key, session_id, hour_ms")
 	if err != nil {
 		return nil, err

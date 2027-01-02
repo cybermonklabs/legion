@@ -20,8 +20,8 @@ func TelemetryStore(reader *telemetry.Reader) activity.HoursStore {
 
 type telemetryStore struct{ reader *telemetry.Reader }
 
-func (s telemetryStore) IssueHours(ctx context.Context, scope activity.Scope, issues []string, window activity.Window) ([]activity.IssueHour, error) {
-	rows, err := s.reader.ActivityIssueHours(ctx, telemetry.Scope{Project: scope.Project, Visible: scope.Visible}, issues,
+func (s telemetryStore) ProjectHours(ctx context.Context, scope activity.Scope, window activity.Window) ([]activity.IssueHour, error) {
+	rows, err := s.reader.ActivityProjectHours(ctx, telemetry.Scope{Project: scope.Project, Visible: scope.Visible},
 		window.From, window.To)
 	if err != nil {
 		return nil, err

@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"reflect"
-	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,8 +57,8 @@ func (s seeded) merged(repo string, number int, issue string, at time.Time) {
 }
 
 type storeRead struct {
-	issues []string
-	window activity.Window
+	project string
+	window  activity.Window
 }
 
 type fakeStore struct {
@@ -68,14 +67,14 @@ type fakeStore struct {
 	reads []storeRead
 }
 
-func (f *fakeStore) IssueHours(_ context.Context, _ activity.Scope, issues []string, window activity.Window) ([]activity.IssueHour, error) {
-	f.reads = append(f.reads, storeRead{issues: issues, window: window})
+func (f *fakeStore) ProjectHours(_ context.Context, scope activity.Scope, window activity.Window) ([]activity.IssueHour, error) {
+	f.reads = append(f.reads, storeRead{project: scope.Project, window: window})
 	if f.err != nil {
 		return nil, f.err
 	}
 	var rows []activity.IssueHour
 	for _, row := range f.rows {
-		if slices.Contains(issues, row.IssueKey) && !row.Hour.Before(window.From.Truncate(time.Hour)) && row.Hour.Before(window.To) {
+		if strings.HasPrefix(row.IssueKey, scope.Project+"-") && !row.Hour.Before(window.From.Truncate(time.Hour)) && row.Hour.Before(window.To) {
 			rows = append(rows, row)
 		}
 	}
@@ -140,8 +139,8 @@ func TestTheChartAnswersTheExampleScopeWithTheNumbersAHandCountGives(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []storeRead{{issues: read.Scope.Issues, window: activity.Window{From: chartAt(2, 15), To: chartNow}}}; !reflect.DeepEqual(fake.reads, want) {
-		t.Errorf("the store was read %+v, want one read of every issue of the scope from the window's start to the cut", fake.reads)
+	if want := []storeRead{{project: "HRS", window: activity.Window{From: chartAt(2, 15), To: chartNow}}}; !reflect.DeepEqual(fake.reads, want) {
+		t.Errorf("the store was read %+v, want one read of the project from the window's start to the cut", fake.reads)
 	}
 	var keys []string
 	for _, item := range page.Items {
@@ -293,33 +292,35 @@ func show(value any) string {
 	return string(encoded)
 }
 
-func TestTheChartReadsTheStoreInPartsOfIssuesAndHoursAndRechecksTheScopeBetweenThem(t *testing.T) {
+func TestTheChartReadsTheProjectInPartsOfHoursAndKeepsTheScopesIssues(t *testing.T) {
 	_, read := seedExample(t)
-	for number := 5; len(read.Scope.Issues) <= issuesPerRead; number++ {
-		read.Scope.Issues = append(read.Scope.Issues, fmt.Sprintf("HRS-%d", number))
-	}
 	read.Request.Window.From = chartAt(2, 15).Add(-24 * time.Hour)
+	read.Scope.Issues = []string{"HRS-1", "HRS-2", "HRS-4"}
 	rechecks := 0
 	scope := read.Scope
 	read.Recheck = func(context.Context) (activity.Scope, error) { rechecks++; return scope, nil }
-	fake := &fakeStore{rows: exampleRows()}
+	fake := &fakeStore{rows: append(exampleRows(), hourRow("HRS-5", "s8", "implementer", "", 9, map[string]int64{"model": 3_600_000}),
+		hourRow("OTHER-1", "s9", "implementer", "", 9, map[string]int64{"model": 3_600_000}))}
 	page, err := Reader(fake)(context.Background(), read)
 	if err != nil {
 		t.Fatal(err)
 	}
-	early := activity.Window{From: read.Request.Window.From, To: chartAt(2, 0)}
-	late := activity.Window{From: chartAt(2, 0), To: chartNow}
 	want := []storeRead{
-		{issues: read.Scope.Issues[:issuesPerRead], window: early}, {issues: read.Scope.Issues[:issuesPerRead], window: late},
-		{issues: read.Scope.Issues[issuesPerRead:], window: early}, {issues: read.Scope.Issues[issuesPerRead:], window: late},
+		{project: "HRS", window: activity.Window{From: read.Request.Window.From, To: chartAt(2, 0)}},
+		{project: "HRS", window: activity.Window{From: chartAt(2, 0), To: chartNow}},
 	}
 	if !reflect.DeepEqual(fake.reads, want) || rechecks != len(want) {
-		t.Errorf("%d issues over %v were read in %d store reads with %d rechecks, want each part of %d issues in each part of "+
-			"%d hours, a recheck between reads and one before the answer", len(read.Scope.Issues), read.Request.Window,
-			len(fake.reads), rechecks, issuesPerRead, hoursPerRead)
+		t.Errorf("the window %v was read as %+v with %d rechecks, want %+v, a recheck between reads and one before the answer",
+			read.Request.Window, fake.reads, rechecks, want)
+	}
+	for _, item := range page.Items {
+		if item.Key == "HRS-3" || item.Key == "HRS-5" || item.Key == "OTHER-1" {
+			t.Errorf("the chart lists %s, which is not an issue of the scope", item.Key)
+		}
 	}
 	if got := page.Hours.Scope.AgentHours; got == nil || *got != 3.25 {
-		t.Errorf("the scope's agent hours are %v, want 3.25: the 2.25 of the example and the hour at 01:00 the earlier part holds", got)
+		t.Errorf("the scope's agent hours are %s, want 3.25: the 2.25 of the example and the hour at 01:00 the earlier part "+
+			"holds, and nothing of HRS-5, an issue the scope does not name", show(got))
 	}
 
 	read.Recheck = func(context.Context) (activity.Scope, error) { return activity.Scope{}, activity.ErrOutOfReach }
