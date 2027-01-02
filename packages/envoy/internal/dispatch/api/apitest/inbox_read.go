@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -148,4 +151,12 @@ func AwaitInboxRowAttempt(t *testing.T, trace *StatementTrace, statement string)
 		}
 		return 0, false
 	})
+}
+
+// AwaitDismissalAtRoot waits until a dismissal stands in line for the lock of its Agent thread's root
+// behind holder, a reply that shares that lock and has not locked the root's row.
+func AwaitDismissalAtRoot(t *testing.T, database *store.Store, holder pgx.Tx) {
+	t.Helper()
+	storetest.WaitForStatementBehind(t, database, holder,
+		fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext($1))", advisorystore.AgentThreadRootNamespace))
 }
