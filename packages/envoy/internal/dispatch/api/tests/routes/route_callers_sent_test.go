@@ -257,7 +257,6 @@ func callerAnswersUnder(t *testing.T, w *callerfixture.CallerWorld, mount caller
 	selected, bound := w.ForCaller(t, mount, kind)
 	bound.Route.Caller = rule
 	if rule.Kind == routing.CallerResultSupersession {
-		// The gate of this kind reads the result under an owner rule, which each route of the kind declares.
 		bound.Route.OwnerRules = append(slices.Clone(bound.Route.OwnerRules), store.OwnerJudgesChecks)
 	}
 	request := kind.Present(t, selected, callerSendRekeyed(callerReleaseProof(t, mount, kind, built.Send)), built.Target)
