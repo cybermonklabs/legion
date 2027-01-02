@@ -54,14 +54,15 @@ stderr .
 fake-idle listener
 
 # On the listener, a refusal of a send and of a role lookup shows in its own words and goes once
-# (spec 368: another refusal ends the call with no second attempt).
+# (spec 368: another refusal ends the call with no second attempt). The problem text writes the
+# listener's words as a sentence, so the words match without their case.
 fake-route listener POST /v1/messages/send not-now.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file question.txt --idempotency-key k2
 ! stdout .
-stderr 'not now'
+stderr '(?i)not now'
 envoy-exit 1 role view nobody
 ! stdout .
-stderr 'not now'
+stderr '(?i)not now'
 
 # session list with --title and --limit: the query holds title, limit and subagents=false
 # (spec 1246, 1248, 1251), and no include key.
