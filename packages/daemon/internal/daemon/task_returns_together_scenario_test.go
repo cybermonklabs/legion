@@ -446,6 +446,10 @@ Check B and C together.
 :::plan_task{#s role="reviewer" needs="@j" attests="@c"}
 Check C.
 :::
+
+:::plan_task{#k role="reviewer" needs="@j" attests="@j"}
+Check the join itself.
+:::
 `, pull))
 	produced := make(map[string]report.Receipt)
 	for _, id := range inputs {
@@ -470,6 +474,8 @@ Check C.
 	for _, id := range []string{"t", "w", "r", "s"} {
 		checks[id] = s.take(id, claim.RoleReviewer, "", 0, s.pull)
 	}
+	joinCheck := s.take("k", claim.RoleReviewer, "", 0, s.pull)
+	s.pass(joinCheck, joinCheck.placement.Revision)
 	confirmed := readTypedPlan(t, client, r.key)
 	for id, check := range checks {
 		s.requirePinned(confirmed, check.start.Run, check.placement.Revision, runs(attests[id]...)...)
@@ -577,6 +583,8 @@ Check C.
 	for id, check := range fresh {
 		s.requireStanding(s.pass(check, check.placement.Revision), check.placement.Revision, runs(attests[id]...)...)
 	}
+	joinCheck = s.take("k", claim.RoleReviewer, "", 0, s.pull)
+	s.pass(joinCheck, joinCheck.placement.Revision)
 	t.Logf("the corrected join %s of %s replaced %s", rejoined.ID, h2, joined.ID)
 	s.closeRefused("with passing checks before the delivery", false)
 	s.deliver("j", joinBranch, h2)
