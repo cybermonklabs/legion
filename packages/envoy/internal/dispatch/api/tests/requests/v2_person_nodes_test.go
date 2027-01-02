@@ -205,7 +205,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	}
 	ofOneTime := []row{
 		{graphstore.KindLens, lens, "authored_by"},
-		{graphstore.KindLensBlock, finding, "authored_by"},
+		{"block", finding, "authored_by"},
 		{graphstore.KindRisk, risk, "authored_by"},
 		{graphstore.KindConstraint, constraint, "authored_by"},
 		{graphstore.KindConstraint, onIssue, "authored_by"},

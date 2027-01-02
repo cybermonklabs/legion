@@ -30,7 +30,7 @@ import { referencesQuery } from "./reference-queries";
 import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import { blockItem, edgesBySource, referencedByRowKey } from "./referenced-by-keys";
-import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
+import { drawsEdge, nodeLabel } from "./referenced-by-kinds";
 import type { SourceSize } from "./referenced-by-pages";
 import type { DispatchReferenceRoute, ItemReference } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -72,7 +72,7 @@ const CLAMP_CHARACTERS = 240;
 
 function edgeLabel(edge: GraphEdge): string {
   const label = STRUCTURAL_LABELS[edgeCase(edge.kind, edge.node.kind)];
-  return label ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
+  return label ?? nodeLabel(blockItem(edge.node) ?? edge.node);
 }
 
 function sourceLabel(edge: GraphEdge): string {

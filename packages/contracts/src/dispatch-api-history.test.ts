@@ -250,7 +250,7 @@ describe("HistoricalTreeAbsentMembers", () => {
     const candidate = answer("every-shape");
     const lens = "80720000-0000-4000-8000-000000000401";
     at(candidate.body, "nodes", 0, "decision", "links", 0)["to"] = {
-      kind: "lens_block",
+      kind: "block",
       id: `lens/${lens}#finding`,
       block_id: "finding",
       ref: `dispatch://lens/${lens}#b-finding`,

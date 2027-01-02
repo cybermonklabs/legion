@@ -124,8 +124,12 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
+	kinds := make([]string, len(r.kinds))
+	for index, kind := range r.kinds {
+		kinds[index] = graphstore.StoredLinkKind(kind)
+	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, kinds, r.ids, r.insertedAt)
 		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 	})
 }
@@ -633,6 +637,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if artifact == nil {
 			outgoing = append(outgoing, reference)
 			continue
@@ -665,7 +670,7 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-const outgoingFrom = `from (select distinct l.to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
+var outgoingFrom = `from (select distinct ` + linkTargetKind + ` as to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
 
@@ -735,6 +740,7 @@ func OutgoingRows(ctx context.Context, q store.Queryer, who model.Actor, artifac
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if target.artifactID != nil {
 			if _, found := seen[reference.ToID]; found {
 				continue

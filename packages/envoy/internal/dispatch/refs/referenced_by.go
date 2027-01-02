@@ -464,7 +464,7 @@ func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 }
 
 func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
-	if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.held[edge.Node.Kind] {
+	if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.lists(graphstore.AddressKind(edge.Node.Kind, edge.Node.ID)) {
 		return false
 	}
 	if query.Surface != ReferencedByDetails {
@@ -477,13 +477,18 @@ func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	return !slices.Contains(itemKinds, ItemKind(item)) || edge.Node.IssueKey == nil || *edge.Node.IssueKey != query.Issue
 }
 
-func resolvedNodeKind(fromKind string) string {
-	for _, item := range itemKinds {
-		if item.BlockKind() == fromKind {
-			return BlockNodeKind
-		}
+// resolvedNodeKind is the kind that an answer gives a node whose kind in the registry is kind.
+func resolvedNodeKind(kind string) string {
+	if kind == ItemMessage.BlockKind() {
+		return BlockNodeKind
 	}
-	return fromKind
+	return graphstore.StoredLinkKind(kind)
+}
+
+// lists is whether the set holds the nodes of kind, a kind of the registry. A page of the release before names a finding
+// lens_block.
+func (kinds ReferencedByKinds) lists(kind string) bool {
+	return kinds.held[resolvedNodeKind(kind)] || kind == graphstore.KindLensBlock && kinds.held[kind]
 }
 
 type countedRows struct {
@@ -495,7 +500,7 @@ type countedRows struct {
 func (query ReferencedByQuery) counted() *countedRows {
 	counted := &countedRows{edgeKinds: query.EdgeKinds}
 	for _, kind := range nodeKinds {
-		if query.NodeKinds.held[resolvedNodeKind(kind)] {
+		if query.NodeKinds.lists(kind) {
 			counted.sourceKinds = append(counted.sourceKinds, kind)
 		}
 	}

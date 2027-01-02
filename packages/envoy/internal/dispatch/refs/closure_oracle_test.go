@@ -216,7 +216,7 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 		}
 		placed := map[[2]string]reasoningPlacement{}
 		for _, link := range got.LinkedFrom {
-			placed[[2]string{link.Node.Kind, link.Node.ID}] = reasoningPlacementOf(link.Node)
+			placed[[2]string{graphstore.AddressKind(link.Node.Kind, link.Node.ID), link.Node.ID}] = reasoningPlacementOf(link.Node)
 		}
 		for row, placement := range want {
 			if found, held := placed[row]; !held {

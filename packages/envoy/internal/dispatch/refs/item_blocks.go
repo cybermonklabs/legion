@@ -1121,14 +1121,14 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, ite
 func heldItemBlockLinksQuery(kind ItemKind, itemID string) (query string, args []any, refsRead bool) {
 	if kind == ItemAsk {
 		return `
-			with held as materialized (select block_id, kind, to_kind, to_id from text_links_held($1, $2::uuid))
+			with held as materialized (select h.block_id, h.kind, ` + heldTargetKind + ` as to_kind, h.to_id from text_links_held($1, $2::uuid) h)
 			select h.block_id, h.kind, h.to_kind, h.to_id from held h where h.block_id <> ''
 			union all
 			select distinct null, null, h.to_kind, h.to_id from held h
 			where h.to_kind = any($3) and ` + isLinkOfTheQuestion + `
 		`, []any{string(kind), itemID, nodeKinds}, true
 	}
-	return `select block_id, kind, to_kind, to_id from text_links_held($1, $2::uuid) where block_id <> ''`, []any{string(kind), itemID}, false
+	return `select h.block_id, h.kind, ` + heldTargetKind + `, h.to_id from text_links_held($1, $2::uuid) h where h.block_id <> ''`, []any{string(kind), itemID}, false
 }
 
 // scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
