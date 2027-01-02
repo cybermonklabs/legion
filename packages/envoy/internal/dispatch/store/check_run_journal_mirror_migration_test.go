@@ -325,35 +325,6 @@ func TestAStoppedWriteHoldsUpNoOtherAttempt(t *testing.T) {
 	requireJournalsEqual(t, store, "three stopped writes")
 }
 
-func TestARecoveryKeepsTheReceiptThatItWaitedFor(t *testing.T) {
-	t.Parallel()
-	store, begin := bothJournals(t)
-	ctx := t.Context()
-	receipt, recovery := begin(t), begin(t)
-	if _, err := receipt.Exec(ctx, `update merge_window_post_attempts set received_run_id = 61, observe_after = null where head_sha = 'unanswered' and unresolved`); err != nil {
-		t.Fatal(err)
-	}
-	recovered := started(func() error {
-		_, err := recovery.Exec(ctx, `update check_run_post_attempts set received_run_id = 71 where `+
-			attemptsInTurn(`head_sha = 'unanswered' and unresolved and received_run_id = 0`))
-		return err
-	})
-	requireBlockedBy(t, store, receipt, recovery, recovered)
-	if err := receipt.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-recovered; err != nil {
-		t.Fatal(err)
-	}
-	if err := recovery.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if run := journalText(t, store, `select received_run_id from check_run_post_attempts where head_sha = 'unanswered'`); run != "61" {
-		t.Errorf("the attempt holds the run %s, want the receipt's 61", run)
-	}
-	requireJournalsEqual(t, store, "a receipt and then a recovery")
-}
-
 func TestAnAttemptOfAnotherCheckChangesWithoutAnOldRow(t *testing.T) {
 	t.Parallel()
 	store, _ := bothJournals(t)

@@ -2215,8 +2215,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Triggers copy the merge window's rows to and from `merge_window_verdicts` and `merge_window_post_attempts`, which the release before this one writes.
   That release locks such an attempt's row in `merge_window_post_attempts` first, so each write that changes or deletes one here takes that row first too, through `check_run_attempts_in_turn` (`mergewindow`'s `inTurn`).
   In the other order PostgreSQL could end one of two writes of an attempt as a deadlock, and a recovery that ends so lets the window post a failure again.
+  One write of that release has the other order: its reservation deletes settled attempts over an hour old from `check_run_post_attempts` first.
+  Only another reservation of the same installation deletes those, and the budget's lock of the installation keeps the two apart.
   Each build writes the merge window's verdicts only on the session that holds the window's lease, so they need no such order.
-  A copied attempt has `mirrored:` before its installation, so that a sum over both tables counts it once, and a verdict that the earlier release wrote has `app_id` 0, which stands for the App that the server signs as.
+  A copied attempt has `mirrored:` before its installation, so that a sum over both tables counts it once, and a verdict that the earlier release wrote has `app_id` 0, which stands for the App that the server signs as, until GitHub shows its run.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.
