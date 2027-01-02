@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,26 +14,27 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const returnFirstRetryBound = 10 * time.Second
+const returnRoundLinkBound = 15 * time.Second
 
 //nolint:paralleltest // Each part owns its live Dispatch server, daemon and evidence directory.
-func TestComposedWorkflowReturnFirstRetryLive(t *testing.T) {
+func TestComposedWorkflowReturnRoundLinksLive(t *testing.T) {
 	cases := map[string]func(*testing.T){
-		"prerequisite-tester-retry": testReturnPrerequisiteTesterRetry,
-		"standalone-planner-retry":  testReturnStandalonePlannerRetry,
+		"prerequisite-tester": testReturnPrerequisiteTesterLinks,
+		"standalone-planner":  testReturnStandalonePlannerLinks,
 	}
 	selected := os.Getenv("LEGION_E2E_COMPOSED_CASES")
 	if cases[selected] == nil {
-		t.Skip("select prerequisite-tester-retry or standalone-planner-retry in LEGION_E2E_COMPOSED_CASES: bazel test " +
-			"//packages/daemon/internal/daemon:composed_return_prerequisite_tester_retry_test or :composed_return_standalone_planner_retry_test")
+		t.Skip("select prerequisite-tester or standalone-planner in LEGION_E2E_COMPOSED_CASES: bazel test " +
+			"//packages/daemon/internal/daemon:composed_return_links_prerequisite_tester_test or :composed_return_links_standalone_planner_test")
 	}
 	t.Run(selected, cases[selected])
 }
 
-func testReturnPrerequisiteTesterRetry(t *testing.T) {
-	r := newReturnLifecycle(t, "prerequisite-tester-retry", true)
+func testReturnPrerequisiteTesterLinks(t *testing.T) {
+	r := newReturnLifecycle(t, "links-prerequisite-tester", true)
 	task := composedTaskAs("preflight", "tester")
 	task["workspace"] = "worktree"
 	r.selectTasks(task, composedOutsideTask("work", "preflight"), returnLifecycleAttester("test", "tester", "work"))
@@ -49,9 +51,12 @@ func testReturnPrerequisiteTesterRetry(t *testing.T) {
 	failedResult := r.writeCheck(revision, "fail")
 	serial := r.requireCheck(revision, "no", "fail")
 	view := r.requireDecision(failedPreflight, "fail", serial)
+	r.requireBlocked(view, "work")
+	round := r.requireFailureRound(view, "preflight", preflight, failedPreflight)
 	r.requireNotStarted(view, "work", claim.RoleImplementer)
 	r.requireReturnCount(view, "work", 0)
-	preflight = r.returnWithin(returnFirstRetryBound, "preflight", preflight, failedPreflight, 1)
+	r.requireLinkedSuccessor("preflight", preflight, round, 1)
+	preflight = r.firstReturn("preflight", preflight, failedPreflight, 1)
 	r.requireNotStarted(r.snapshot("preflight-retry-before-pass"), "work", claim.RoleImplementer)
 	revision = r.requireStandaloneCheckout(preflight)
 	passedResult := r.writeCheck(revision, "pass")
@@ -70,6 +75,7 @@ func testReturnPrerequisiteTesterRetry(t *testing.T) {
 	}
 	composedCapture(t, r.name+"-retracted-"+failedResult+".json", json.RawMessage(answer))
 	serial = r.requireCheck(revision, "yes", "")
+	r.requireNotDone(r.snapshot("preflight-before-its-pass"), "preflight")
 	passedPreflight := r.submit(preflight, composedWorkerReportInput{
 		Facts: report.Facts{Summary: "Preflight fixed the missing prerequisite", Commit: revision, Body: `{}`}})
 	r.requireDecision(passedPreflight, "pass", serial)
@@ -87,17 +93,20 @@ func testReturnPrerequisiteTesterRetry(t *testing.T) {
 	serial = r.recordCheck(pull.head, "fail")
 	view = r.requireDecision(failedTest, "fail", serial)
 	r.requireReturnCount(view, "test", 0)
-	fix := r.returnWithin(returnFirstRetryBound, "work", work, failedTest, 1)
+	workRound := r.requireFailureRound(view, "work", work, failedTest)
+	r.requireLinkedSuccessor("work", work, workRound, 1)
+	fix := r.firstReturn("work", work, failedTest, 1)
 	view = r.snapshot("implementation-return-after-preflight-passed")
 	requireAttestationResult(t, view, "preflight", passedPreflight)
 	r.requireReturnCount(view, "preflight", 1)
 	r.requireReturnCount(view, "work", 1)
+	r.requireNotDone(view, "work")
 	r.requirePrompt(fix.start, failedTest.Commit, failedTest.Summary, failedTest.ID)
 	r.finish(r.starts, r.reports)
 }
 
-func testReturnStandalonePlannerRetry(t *testing.T) {
-	r := newReturnLifecycle(t, "standalone-planner-retry", false)
+func testReturnStandalonePlannerLinks(t *testing.T) {
+	r := newReturnLifecycle(t, "links-standalone-planner", false)
 	r.selectTasks(composedTaskAs("prepare", "planner"), composedOutsideTask("work", "prepare"), returnLifecycleAttester("review", "reviewer", "work"))
 	planner := r.startSelected("prepare", claim.RolePlanner, false)
 	before := r.snapshot("before-planner-failure")
@@ -109,17 +118,67 @@ func testReturnStandalonePlannerRetry(t *testing.T) {
 	r.requirePrompt(planner.start)
 	failure := r.submit(planner, composedWorkerReportInput{AwaitNextTask: true,
 		Facts: report.Facts{Summary: "The plan omitted the rollback procedure", Verdict: "fail", Commit: r.main, Body: `{"finding":"Rollback procedure missing"}`}})
-	r.requireDecision(failure, "fail", 0)
-	retry := r.returnWithin(returnFirstRetryBound, "prepare", planner, failure, 1)
+	view := r.requireDecision(failure, "fail", 0)
+	r.requireBlocked(view, "work")
+	round := r.requireFailureRound(view, "prepare", planner, failure)
+	r.requireLinkedSuccessor("prepare", planner, round, 1)
+	retry := r.firstReturn("prepare", planner, failure, 1)
 	r.requireNotStarted(r.snapshot("planner-retry-still-running"), "work", claim.RoleImplementer)
+	r.requireNotDone(r.snapshot("planner-retry-before-its-pass"), "prepare")
 	pass := r.submit(retry, composedWorkerReportInput{
 		Facts: report.Facts{Summary: "The revised plan explains the rollback procedure", Verdict: "pass", Commit: r.main, Body: `{}`}})
 	r.requireDecision(pass, "pass", 0)
 	work := r.start("work", claim.RoleImplementer)
-	view := r.snapshot("dependent-work-after-plan-pass")
+	view = r.snapshot("dependent-work-after-plan-pass")
 	requireAttestationInputs(t, view, work.start.Attempt, []dispatch.WorkflowInput{{Attempt: pass.Run}})
 	r.requirePrompt(work.start, pass.Summary)
 	r.requireReturnCount(view, "prepare", 1)
 	r.requireReturnCount(view, "work", 0)
 	r.finish(r.starts, r.reports)
+}
+
+func (r *returnLifecycle) requireBlocked(view dispatch.WorkflowSnapshot, id string) {
+	r.t.Helper()
+	if slot := typedPlanSlot(r.t, view, id); slot.Ready || slot.LaunchReady || slot.Attempt != "" || slot.State != "waiting" {
+		r.t.Fatalf("%s left its blocked state after its prerequisite failed: state %q, ready %t, launch ready %t, attempt %q",
+			id, slot.State, slot.Ready, slot.LaunchReady, slot.Attempt)
+	}
+}
+
+func (r *returnLifecycle) requireFailureRound(view dispatch.WorkflowSnapshot, id string, failed composedWorker, receipt report.Receipt) string {
+	r.t.Helper()
+	i := slices.IndexFunc(view.FailureRounds, func(round dispatch.WorkflowFailureRound) bool {
+		return !round.Superseded && slices.Equal(round.Failed, []string{failed.start.Attempt}) && slices.Contains(round.Reports, receipt.ID)
+	})
+	if i < 0 {
+		r.t.Fatalf("report %s opened no failure round that names the failed %s attempt %s: %+v", receipt.ID, id, failed.start.Attempt, view.FailureRounds)
+	}
+	return view.FailureRounds[i].ID
+}
+
+func (r *returnLifecycle) requireLinkedSuccessor(id string, prior composedWorker, round string, count int) {
+	t := r.t
+	t.Helper()
+	var view dispatch.WorkflowSnapshot
+	var next dispatch.WorkflowAttempt
+	testwait.WithinPolling(t, returnRoundLinkBound, testwait.Poll, "the successor of "+id+" attempt "+prior.start.Attempt, func() bool {
+		view = r.snapshot("successor-of-" + prior.start.Attempt)
+		i := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.Previous == prior.start.Attempt })
+		if i >= 0 {
+			next = view.Attempts[i]
+		}
+		return i >= 0
+	})
+	if next.FailureRound != round {
+		t.Fatalf("the %s successor %s links failure round %q, want %s", id, next.ID, next.FailureRound, round)
+	}
+	r.requireNotDone(view, id)
+	r.requireReturnCount(view, id, count)
+}
+
+func (r *returnLifecycle) requireNotDone(view dispatch.WorkflowSnapshot, id string) {
+	r.t.Helper()
+	if slot := typedPlanSlot(r.t, view, id); slot.State == "done" {
+		r.t.Fatalf("the returned %s slot counts as done before its required pass: %+v", id, slot)
+	}
 }
