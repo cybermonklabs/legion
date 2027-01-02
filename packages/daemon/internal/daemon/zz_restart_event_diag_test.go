@@ -45,30 +45,21 @@ Read the dependent checks.
 			return
 		}
 		info, _ := stream.Info(ctx)
-		t.Logf("DIAG %s: stream first %d last %d msgs %d", label, info.State.FirstSeq, info.State.LastSeq, info.State.Msgs)
-		for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
-			msg, err := stream.GetMsg(ctx, seq)
-			if err != nil {
-				continue
-			}
-			if strings.Contains(msg.Subject, "dispatch.issue") {
-				t.Logf("DIAG %s: seq %d %s at %s", label, seq, msg.Subject, msg.Time.UTC().Format(time.RFC3339Nano))
+		var subjects []string
+		for seq := max(info.State.FirstSeq, info.State.LastSeq-6); seq <= info.State.LastSeq; seq++ {
+			if msg, err := stream.GetMsg(ctx, seq); err == nil {
+				i := strings.LastIndex(msg.Subject, r.key+".")
+				subjects = append(subjects, fmt.Sprintf("%d:%s@%s", seq, msg.Subject[i+len(r.key)+1:], msg.Time.UTC().Format("05.000")))
 			}
 		}
-		for name := range stream.ConsumerNames(ctx).Name() {
-			c, err := stream.Consumer(ctx, name)
-			if err != nil {
-				t.Logf("DIAG %s: consumer %s: %v", label, name, err)
-				continue
-			}
-			ci := c.CachedInfo()
-			if fresh, err := c.Info(ctx); err == nil {
-				ci = fresh
-			}
-			t.Logf("DIAG %s: consumer %s filters %v policy %v delivered %d ackfloor %d pending %d ackpending %d waiting %d created %s",
-				label, name, ci.Config.FilterSubjects, ci.Config.DeliverPolicy, ci.Delivered.Stream, ci.AckFloor.Stream,
-				ci.NumPending, ci.NumAckPending, ci.NumWaiting, ci.Created.UTC().Format(time.RFC3339Nano))
+		c, err := stream.Consumer(ctx, "legion-go-"+r.cfg.Project+"-dispatch")
+		if err != nil {
+			t.Logf("DIAG %s: last %d %v; dispatch consumer: %v", label, info.State.LastSeq, subjects, err)
+			return
 		}
+		ci, _ := c.Info(ctx)
+		t.Logf("DIAG %s: last %d %v; dispatch consumer delivered %d ackfloor %d pending %d ackpending %d created %s", label, info.State.LastSeq, subjects,
+			ci.Delivered.Stream, ci.AckFloor.Stream, ci.NumPending, ci.NumAckPending, ci.Created.UTC().Format("05.000"))
 		_ = jetstream.DeliverAllPolicy
 	}
 	inspect := takeAttestationTask(r, client, "inspect", claim.RoleReviewer, "", 0)
@@ -97,20 +88,23 @@ Read the dependent checks.
 	}
 	dump("after-report")
 	view := readTypedPlan(t, client, r.key)
-	t.Logf("DIAG revision %d later %+v", view.Revision, typedPlanSlot(t, view, "later"))
-	var rows []string
-	q, err := r.st.Pool().Query(t.Context(), `select source || ' ' || event_id || ' ' || processed_at::text from processed_events order by processed_at`)
-	if err == nil {
-		for q.Next() {
-			var row string
-			if q.Scan(&row) == nil {
-				rows = append(rows, row)
-			}
+	for _, id := range []string{"follow", "later"} {
+		slot := typedPlanSlot(t, view, id)
+		t.Logf("DIAG slot %s state %s ready %t launchReady %t attempt %q readiness %d", id, slot.State, slot.Ready, slot.LaunchReady, slot.Attempt, slot.ReadinessRevision)
+		if slot.Attempt != "" {
+			a := attestationAttempt(t, view, slot.Attempt)
+			t.Logf("DIAG attempt %s current %t passStands %t decision %q report %+v launches %d", id, a.Current, a.PassStands, a.Decision, a.Report, len(a.Launches))
 		}
-		q.Close()
 	}
-	for _, row := range rows {
-		t.Logf("DIAG processed %s", row)
+	t.Logf("DIAG revision %d", view.Revision)
+	var lines []string
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		if strings.Contains(line, `"level":"WARN"`) || strings.Contains(line, `"level":"ERROR"`) || strings.Contains(line, "later") {
+			lines = append(lines, line)
+		}
+	}
+	for _, line := range lines[max(0, len(lines)-12):] {
+		t.Logf("DIAG log %.300s", line)
 	}
 	t.Fail()
 }
