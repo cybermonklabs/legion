@@ -85,10 +85,7 @@ const searchAsOfQueryTree = `(select querytree(q.tsq) from q)`
 const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`
 
 func searchAsOfTextWords(versions store.TextVersions) string {
-	if !versions.Keyed {
-		return "v.match_search @@ " + searchAsOfQueryWords
-	}
-	return "v.item = any(array(select k.item from q, public.dispatch_text_version_search_keys(" + searchAsOfQueryWords + ", null, null) k))"
+	return "v.match_search @@ " + searchAsOfQueryWords
 }
 
 func searchAsOfDocumentMatch(versions store.TextVersions) string {
