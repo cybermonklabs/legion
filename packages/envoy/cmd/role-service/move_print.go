@@ -85,14 +85,19 @@ func sideWord(side rolelease.Side) string {
 	return "the role service"
 }
 
+const copiesLong = 10 * time.Minute
+
 // movePrinter prints what a move does, each sentence once and with its time.
 type movePrinter struct {
 	out io.Writer
 
-	hasWritten bool
-	own        roles.Group
-	cause      string
-	until      time.Time
+	hasWritten  bool
+	own         roles.Group
+	cause       string
+	unkept      string
+	until       time.Time
+	copiesSince time.Time
+	copiesSaid  time.Time
 }
 
 func (p *movePrinter) say(format string, words ...any) {
@@ -180,8 +185,12 @@ func (p *movePrinter) report(d rolemove.Decision) {
 		p.own = own
 		p.reportRecord(was, own)
 	}
+	if unkept := d.State.Unkept; unkept != "" && unkept != p.unkept && d.End == "" {
+		p.unkept = unkept
+		p.say("It goes on, but look at this: %s.", unkept)
+	}
 	if d.Cause != p.cause {
-		if p.cause = d.Cause; d.Cause != "" && d.End == "" {
+		if p.cause = d.Cause; d.Cause != "" && d.Cause != d.State.Unkept && d.End == "" {
 			p.say("It cannot go on now: %s.", d.Cause)
 		}
 	}
@@ -193,6 +202,38 @@ func (p *movePrinter) report(d rolemove.Decision) {
 			p.say("It waits until %s%s.", d.Until.UTC().Format("15:04:05Z"), waitWord(d.State.Step))
 		}
 	}
+	switch {
+	case d.State.Own.Side == roles.GroupMoving:
+		p.copiesSince = time.Time{}
+	case d.State.Step == rolemove.StepAhead:
+		p.reportCopies(d.State.Plan)
+	}
+}
+
+// reportCopies says at most once a minute what is left to copy before a stop. Where messages come in as fast as the steps copy
+// them, no stop ever comes, and nothing else shows that.
+func (p *movePrinter) reportCopies(plan []rolemove.Action) {
+	left, now := 0, time.Now()
+	for _, action := range plan {
+		if action.Kind == rolemove.ActionCopy {
+			left++
+		}
+	}
+	switch {
+	case left == 0:
+		return
+	case p.copiesSince.IsZero():
+		p.copiesSince, p.copiesSaid = now, now
+		return
+	case now.Sub(p.copiesSaid) < time.Minute:
+		return
+	}
+	p.copiesSaid = now
+	hint := ""
+	if now.Sub(p.copiesSince) >= copiesLong {
+		hint = " If this number does not fall, new messages come in about as fast as they are copied. No role is stopped: you can break this off, and start the same call again at a quieter time."
+	}
+	p.say("It copies since %s, and %d messages are left now.%s", p.copiesSince.UTC().Format("15:04:05Z"), left, hint)
 }
 
 func (p *movePrinter) reportRecord(was, own roles.Group) {

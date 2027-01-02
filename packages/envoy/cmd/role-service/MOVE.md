@@ -38,6 +38,8 @@ This page is for the person who starts it, and needs no other knowledge of Envoy
    Then it takes the note of the move out of the record.
 
 A move takes a little over ten minutes, nearly all of it for the last look.
+While a start copies messages, it says at most once a minute since when it has been copying and how many messages are left.
+If it has copied for ten minutes and the number does not fall, no role is stopped yet: you can break the call off and start it again at a quieter time.
 If the stop takes too long, or a write gets no answer, the command lets the old side go on and tries again a minute later.
 It gives up after three stops.
 If the command itself is ended during a stop, the replicas of the role service let the old side go on.
@@ -174,7 +176,7 @@ result=moved group=small side=service unfinished=no exit=0
 
 | Exit code | `result` | What it means | What to do |
 | --- | --- | --- | --- |
-| 0 | `moved` | The group is at the side that you named | Nothing |
+| 0 | `moved` | The group is at the side that you named | Nothing, unless a line before speaks of a list that is not kept: "Two lists of the small group" |
 | 0 | `already` | It was there before, and nothing was written | Nothing |
 | 1 | `unfinished` | The command was ended from outside, or its 27 minutes were over. The lines before say what it waited for | Look whether the servers run, and start the same call again. It goes on from where it was |
 | 2 | `bad_call` | An argument, a setting or a file is wrong. The line before says which one. No server was asked | Correct the Job |
@@ -243,6 +245,23 @@ What it finds ends the command with code 4, except for a missing answer after th
 | A copy that no server can read | "The way back past a copy that no server can read" |
 | A store or a side that gives no answer | Wait until the servers have a leader for it again. Once the command has started anew by itself, it waits for that without you |
 | The clock | The clock of the machine and that of the servers differ. Correct the one that is wrong |
+
+### Two lists of the small group
+
+The two stores can name different roles for the small group under one number.
+If one of these records comes from a move, its list counts.
+The command goes on with that list, and names the other one, which it does not keep.
+If the other list is the right one, write it again after the move:
+
+```sh
+envoy-role-service change-group --group small --roles ACME.reviewer,ACME.tester
+```
+
+`change-group` takes another list only while both groups are at one side and no move is open.
+So wait until the group `rest` has followed, or until the small group has gone back.
+
+If neither record comes from a move, the command ends with code 4 and prints both lists.
+Only a person can say which one is right: write that one with the `change-group` line that the command prints.
 
 ## The way back
 

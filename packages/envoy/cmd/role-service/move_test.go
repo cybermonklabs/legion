@@ -634,6 +634,65 @@ func TestTwoDifferentRecordsOfEitherGroupAreMended(t *testing.T) {
 	}
 }
 
+// twoLists puts two records of the small group under one number: that of a move into the store, and one with another list, as
+// change-group writes it, into the other store.
+func (r *moveRig) twoLists(store int) {
+	r.t.Helper()
+	r.world.Group = bus.RoleGroupSmall
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	r.world.Notes.Put(store, bus.RoleGroupSmall, roles.Group{
+		Side: roles.GroupService, Number: 9, StartedAt: started, Goal: roles.GroupService, Roles: []string{"ACME.reviewer"}, Read: []uint64{1},
+	})
+	r.world.Notes.Put(1-store, bus.RoleGroupSmall, roles.Group{Side: roles.GroupListener, Number: 9, Roles: []string{"ACME.reviewer", "ACME.tester"}})
+}
+
+func TestOfTwoListsTheOneOfAMoveIsKept(t *testing.T) {
+	t.Parallel()
+	for store := range 2 {
+		for _, goal := range []rolelease.Side{rolelease.SideService, rolelease.SideListener} {
+			t.Run(fmt.Sprintf("that of store %d to %s", store+1, goal), func(t *testing.T) {
+				t.Parallel()
+				onStack(t, func(t *testing.T, r *moveRig) {
+					r.twoLists(store)
+					r.send(r.world.Listener, "m1")
+					r.send(r.world.Service, "m2")
+					end := r.call(append([]string{"--group=small", "--to=" + string(goal)}, toService[2:]...)...)
+					require.Equal(t, "moved", end.word, end.out)
+					require.Equal(t, standing{string(goal), "no"}, end.standing)
+					for _, stored := range r.world.Notes.Read(t.Context()).Small {
+						require.Equal(t, []string{"ACME.reviewer"}, stored.Answer.Group.Roles)
+					}
+					side := r.world.Listener
+					if goal == rolelease.SideService {
+						side = r.world.Service
+					}
+					require.ElementsMatch(t, []string{"m1", "m2"}, r.waiting(side), end.out)
+				})
+			})
+		}
+	}
+}
+
+// The records name one list again once the move has begun, so a call that is ended after that has to have named the other one.
+func TestTheListThatAMoveDoesNotKeepIsNamedAtOnceAndAtTheEnd(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		r.twoLists(1)
+		end := r.call(append([]string{"--group=small"}, toService[1:]...)...)
+		require.Equal(t, "moved", end.word, end.out)
+		var named []string
+		for line := range strings.Lines(end.out) {
+			if strings.Contains(line, `["ACME.reviewer" "ACME.tester"]`) && strings.Contains(line, "change-group has to run again") {
+				named = append(named, line[len("15:04:05Z "):])
+			}
+		}
+		require.Len(t, named, 2, end.out)
+		require.Regexp(t, "^It goes on, but look at this: ", named[0])
+		require.Regexp(t, "^It ends here: ", named[1])
+		require.Less(t, strings.Index(end.out, "It goes on, but"), strings.Index(end.out, "The group is stopped"), end.out)
+	})
+}
+
 func TestTheStatusWritesNothingAndHidesNothing(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
@@ -733,6 +792,43 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 		require.Equal(t, standing{"listener", "no"}, end.standing)
 		require.Equal(t, []string{"m1", "m3"}, r.waiting(r.world.Listener))
 		require.Len(t, r.world.Listener.Told(), 2, "the two senders that somebody knows hear that their message ended")
+	})
+}
+
+var copiesLine = regexp.MustCompile(`(?m)^(\S+Z) It copies since (\S+Z), and (\d+) messages are left now\.(.*)$`)
+
+func TestAMoveThatOnlyCopiesShowsIt(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		at := func(text string) time.Time {
+			parsed, err := time.Parse("15:04:05Z", text)
+			require.NoError(t, err)
+			return parsed
+		}
+		began, sent := time.Now(), 0
+		r.reading = func(int) {
+			if time.Since(began) > 14*time.Minute {
+				return
+			}
+			time.Sleep(20 * time.Second)
+			for range 25 {
+				sent++
+				r.send(r.world.Listener, fmt.Sprintf("m%d", sent))
+			}
+		}
+		end := r.call(toService...)
+		require.Equal(t, "moved", end.word, end.out)
+		lines := copiesLine.FindAllStringSubmatch(end.out, -1)
+		require.GreaterOrEqual(t, len(lines), 9, end.out)
+		before := at(lines[0][2])
+		for _, line := range lines {
+			now := at(line[1])
+			require.GreaterOrEqual(t, now.Sub(before), time.Minute-time.Second, "the times are whole seconds")
+			require.NotEqual(t, "0", line[3])
+			require.Equal(t, now.Sub(at(line[2])) >= 10*time.Minute, line[4] != "", line[0])
+			before = now
+		}
+		require.NotEmpty(t, lines[len(lines)-1][4], "the copying has lasted more than ten minutes: %s", end.out)
 	})
 }
 
