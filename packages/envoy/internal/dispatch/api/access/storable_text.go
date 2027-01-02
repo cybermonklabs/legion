@@ -15,11 +15,6 @@ import (
 	"net/http"
 )
 
-func UnstorableQuery(raw string) *apicode.Refused {
-	_, refusal := unstorableKey(raw)
-	return refusal
-}
-
 func unstorableKey(raw string) (key string, refusal *apicode.Refused) {
 	if strings.IndexByte(raw, '%') < 0 && text.Storable(raw) {
 		return "", nil
