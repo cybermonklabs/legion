@@ -222,16 +222,17 @@ A table can come back open to `dispatch_app` or with an older primary key, a col
 Before you run a down file, look for each object that it drops, replaces or alters, or whose rights it changes, such as a table, a column with its constraints, a function or a policy.
 Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` with the bare name, without its schema and without quotes, since the files write a name in more than one way.
 For a column, a trigger, a policy or a constraint, only the files that name its table too count.
-Of the files with a higher number than the down file, a baseline left out, read each one.
+Of the files with a higher number than the down file, read each one that has a row in `schema_migrations`, a baseline left out.
 It matters where one of its statements changes the object, and not where it only reads or calls it:
 
 - Where the file has a down file of its own, run that one first, the newest of them before the others.
   Look for its objects in the same way, and count from its number: the work of a file before it still stands.
   PostgreSQL refuses a down file while another object depends on what it drops: the down file of the migration that last made or replaced that object then goes first too.
   Where a down file stops with a message of its own, do what the message says, and run no other down file while it still stops.
-  Run no further down file unless the whole release goes back, because a down file can drop a table with its rows.
+  Beside these, run no down file unless the whole release goes back, because a down file can drop a table with its rows.
 
-- Where it has none, leave its row, and after the next `envoy-dispatch migrate` run by hand the statements of the file that change the object, in the order of the files.
+- Where it has none, leave its row.
+  After the next `envoy-dispatch migrate`, run by hand the statements of the file that change the object, in the order of the files.
   Run earlier, they do not last, because `migrate` makes the object again.
   Leave out a statement whose result a later file replaces, such as an older text of a function or of a policy.
   Do not run such a file again as a whole: it can fail, write rows again or bring back an older text of a function that the rollback did not touch.
