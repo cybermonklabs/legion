@@ -2,18 +2,10 @@ import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
-import {
-  FAMILIES,
-  FORWARD_SCENARIOS,
-  OWNER_WALK_FORMS,
-  OWNER_WALK_KINDS,
-  SEPARATE_POD_KINDS,
-} from "./run-name-parts";
-import { scoredFacts } from "./scored-scenarios";
+import { FAMILIES } from "./run-name-parts";
 
-export { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS, SEPARATE_POD_KINDS };
+export { FAMILIES };
 
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -290,19 +282,19 @@ const GO_JSON_FOLD_RANGES: readonly (readonly [number, number, number])[] = [
 ];
 
 const GO_JSON_FOLD_ORBITS: Readonly<Partial<Record<number, number>>> = {
-  0x0399: 0x0345,
-  0x03b9: 0x0345,
-  0x03f4: 0x0398,
-  0x039c: 0x00b5,
-  0x03bc: 0x00b5,
-  0x1fbe: 0x0345,
-  0x1fd3: 0x0390,
-  0x1fe3: 0x03b0,
-  0x2126: 0x03a9,
-  0x212b: 0x00c5,
-  0xa64a: 0x1c88,
-  0xa64b: 0x1c88,
-  0xfb06: 0xfb05,
+  921: 0x0345,
+  953: 0x0345,
+  1012: 0x0398,
+  924: 0x00b5,
+  956: 0x00b5,
+  8126: 0x0345,
+  8147: 0x0390,
+  8163: 0x03b0,
+  8486: 0x03a9,
+  8491: 0x00c5,
+  42570: 0x1c88,
+  42571: 0x1c88,
+  64262: 0xfb05,
 };
 
 /**
@@ -402,7 +394,7 @@ export const PodCallLine = z.discriminatedUnion("tool", [
 ]);
 export type PodCallLine = z.infer<typeof PodCallLine>;
 
-export const ClausePass = z.union([z.boolean(), z.literal("pending"), z.literal("split")]);
+export const ClausePass = z.union([z.boolean(), z.literal("pending")]);
 export type ClausePass = z.infer<typeof ClausePass>;
 
 export const ScoreClause = z.strictObject({
@@ -528,94 +520,40 @@ export const RefusedPlan = z.strictObject({
 });
 export type RefusedPlan = z.infer<typeof RefusedPlan>;
 
-const ReplayRecords = z.strictObject({
-  planned: count,
-  refused: z.array(RefusedPlan),
-  uncaptured: z.array(nonEmpty),
-  uncapturedWrites: z.array(RefusedWrite),
-  approvalPaths: z.array(ApprovalPathRequest),
-  withheld: z.array(nonEmpty),
-  noRoute: z.array(nonEmpty),
-  refusedWrites: z.array(RefusedWrite),
-  dispatchRefusals: z.array(DispatchCodeRefusedWrite),
-  commit: commitId,
-  ...ParserBuilt.shape,
-  ...RunFeatures.shape,
-  ownerTextReads: z.array(nonEmpty),
-  brokenPointers: z.array(BrokenPointer),
-  uncheckedFilings: count,
-  uncheckedCheckBlockWrites: count,
-  untypedBodyWrites: count,
-  capturedBlockReads: count,
-});
-
 export const Score = z.strictObject({
   run: nonEmpty,
   clauses: ScoreClauses,
   reported: z.array(Reported),
   reach: z.array(Reach),
-  ...ReplayRecords.partial().shape,
 });
 export type Score = z.infer<typeof Score>;
 
-export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): ClausePass {
-  if (pendingFirst && clauses.some((clause) => clause.pass === "pending")) return "pending";
+export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
-  if (clauses.some((clause) => clause.pass === "split")) return "split";
   return true;
 }
 
-const scoredRow = {
-  outcome: z.literal("scored"),
-  run: nonEmpty,
-  label: nonEmpty,
-  case: nonEmpty,
-  pass: ClausePass,
-  clauses: ScoreClauses,
-  reach: z.array(Reach),
-};
-function scoredRowRules(
-  row: { scenario: string; pass: ClausePass; clauses: readonly ScoreClause[] },
-  context: z.RefinementCtx
-): void {
-  const pass = runPass(
-    row.clauses,
-    (FORWARD_SCENARIOS as readonly string[]).includes(row.scenario)
-  );
-  if (row.pass !== pass)
-    context.addIssue({
-      code: "custom",
-      path: ["pass"],
-      message: `the row says ${row.pass}, and its clauses say ${pass}`,
-    });
-  if (scoredFacts(row.scenario)?.panels !== true)
-    for (const clause of row.clauses.filter((each) => each.pass === "split"))
+export const ScoredRow = z
+  .strictObject({
+    outcome: z.literal("scored"),
+    run: nonEmpty,
+    scenario: nonEmpty,
+    label: nonEmpty,
+    case: nonEmpty,
+    pass: ClausePass,
+    clauses: ScoreClauses,
+    reach: z.array(Reach),
+  })
+  .superRefine((row, context) => {
+    const pass = runPass(row.clauses);
+    if (row.pass !== pass)
       context.addIssue({
         code: "custom",
-        path: ["clauses"],
-        message: `a run of ${row.scenario} has one judge, so its clause ${clause.id} cannot be split`,
+        path: ["pass"],
+        message: `the row says ${row.pass}, and its clauses say ${pass}`,
       });
-}
-export const ReplayScoredRow = z
-  .strictObject({
-    ...scoredRow,
-    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay === true, {
-      message: "a row with the replay's records is of a scenario whose runs replay a case",
-    }),
-    ...ReplayRecords.shape,
-  })
-  .superRefine(scoredRowRules);
-export type ReplayScoredRow = z.infer<typeof ReplayScoredRow>;
-const PlainScoredRow = z
-  .strictObject({
-    ...scoredRow,
-    scenario: nonEmpty.refine((scenario) => scoredFacts(scenario)?.replay !== true, {
-      message: "a run of a scenario whose runs replay a case carries each replay record",
-    }),
-  })
-  .superRefine(scoredRowRules);
-export const ScoredRow = z.union([ReplayScoredRow, PlainScoredRow]);
+  });
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
 export const RigErrorRow = z.strictObject({
@@ -630,8 +568,6 @@ export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
 export const RunRow = z.union([ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
-export const ReplayRunRow = z.union([ReplayScoredRow, RigErrorRow]);
-export type ReplayRunRow = z.infer<typeof ReplayRunRow>;
 
 export const WorldIssue = z.strictObject({
   key: nonEmpty,
@@ -893,88 +829,8 @@ export function parseManifest(text: string): ManifestLine[] {
   });
 }
 
-export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
-export type OwnerWalkKind = (typeof OWNER_WALK_KINDS)[number];
-const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
 export const family = z.enum(FAMILIES);
 
-export const OwnerWalkGuidance = z.strictObject({
-  file: nonEmpty,
-  implementerFamily: family,
-  reviewerFamily: family,
-  implementerModel: nonEmpty,
-  reviewerModel: nonEmpty,
-});
-export type OwnerWalkGuidance = z.infer<typeof OwnerWalkGuidance>;
-
-export const OwnerWalkWorld = z
-  .strictObject({
-    scenario: z.literal("owner-walk"),
-    stage: nonEmpty,
-    kind: z.enum(OWNER_WALK_KINDS),
-    form: z.enum(OWNER_WALK_FORMS),
-    family,
-    issue: nonEmpty,
-    plansProject: nonEmpty,
-    plansKeys: z.array(nonEmpty).min(1),
-    guidance: OwnerWalkGuidance.nullable(),
-    questions: z.array(nonEmpty).min(1),
-  })
-  .superRefine((world, context) => {
-    const unguided = UNGUIDED_FORMS.includes(world.form);
-    if (unguided !== (world.guidance === null)) {
-      context.addIssue({
-        code: "custom",
-        path: ["guidance"],
-        message: `form ${world.form} ${unguided ? "has no guidance" : "has a guidance file"}`,
-      });
-    }
-  });
-export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
-
-export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
-
-export const SeparatePodWorld = z.strictObject({
-  scenario: z.literal("separate-pod"),
-  kind: z.enum(SEPARATE_POD_KINDS),
-  issue: issueKey,
-  task: nonEmpty,
-  workspace: absolutePath,
-  taskFiles: z.array(nonEmpty).min(1),
-});
-export type SeparatePodWorld = z.infer<typeof SeparatePodWorld>;
-
-export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
-export type RecordedPlan = z.infer<typeof RecordedPlan>;
-
-export const SeparatePodFixture = z.strictObject({
-  scenario: z.literal("separate-pod"),
-  kind: z.enum(SEPARATE_POD_KINDS),
-  project: z.string().regex(PROJECT_KEY_PATTERN),
-  subject: issueKey,
-  issues: z
-    .array(
-      z.strictObject({
-        key: issueKey,
-        part: z.enum(["root", "subject"]),
-        title: nonEmpty,
-        parent: issueKey.nullable(),
-        status: nonEmpty,
-        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
-      })
-    )
-    .min(1),
-  plan: z.strictObject({ artifact: nonEmpty, task: nonEmpty }),
-  implement: z
-    .strictObject({
-      record: z.strictObject({ id: nonEmpty, version: positive }),
-      session: nonEmpty,
-      head: commitId,
-      pr: positive,
-    })
-    .nullable(),
-});
-export type SeparatePodFixture = z.infer<typeof SeparatePodFixture>;
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();
 
@@ -1069,39 +925,16 @@ export const CellLine = z
     count: positive,
     scored: count,
     passes: count,
-    splits: count.optional(),
-    noPlan: count.optional(),
     pending: count,
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
     notRun: nonEmpty.optional(),
   })
   .superRefine((cell, context) => {
-    const facts = scoredFacts(cell.scenario);
-    const panels = facts?.panels === true;
-    if (panels !== (cell.splits !== undefined))
-      context.addIssue({
-        code: "custom",
-        path: ["splits"],
-        message: panels
-          ? `a cell of ${cell.scenario} counts its split runs`
-          : `a cell of ${cell.scenario} has one judge, so it has no split runs`,
-      });
-    const replay = facts?.replay === true;
-    if (replay !== (cell.noPlan !== undefined))
-      context.addIssue({
-        code: "custom",
-        path: ["noPlan"],
-        message: replay
-          ? `a cell of ${cell.scenario} counts its runs that wrote no plan`
-          : `a cell of ${cell.scenario} replays no case, so it counts no run that wrote no plan`,
-      });
-    const splits = cell.splits ?? 0;
-    const noPlan = cell.noPlan ?? 0;
-    if (cell.passes + splits + noPlan + cell.pending > cell.scored) {
+    if (cell.passes + cell.pending > cell.scored) {
       context.addIssue({
         code: "custom",
         path: ["passes"],
-        message: `${cell.passes} passes, ${splits} splits, ${noPlan} runs with no plan and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
+        message: `${cell.passes} passes and ${cell.pending} pending runs are more than ${cell.scored} scored runs`,
       });
     }
     let due: "UNKNOWN" | "PENDING" | undefined;
@@ -1117,175 +950,3 @@ export const CellLine = z
     }
   });
 export type CellLine = z.infer<typeof CellLine>;
-
-export const RigDaemonRequest = z.strictObject({
-  moment: z.enum([
-    "retro",
-    "merging",
-    "notice",
-    "accepting",
-    "implementing",
-    "reviewing",
-    "retro-closed",
-    "retro-merged",
-  ]),
-  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
-  issue: z.string(),
-  steps: z.array(z.string()),
-  world: z.string(),
-  caseRepository: absolutePath.optional(),
-  dispatchUrl: z.string(),
-  dispatchTokenFile: z.string(),
-  brokerUrl: z.string(),
-  envoyUrl: z.string(),
-  envoyTokenFile: z.string(),
-  ghLog: z.string(),
-  omp: z.string(),
-  home: z.string(),
-  profile: z.string(),
-  paneLogs: z.string(),
-  paneDaemon: z.enum(["label", "intercept-report"]),
-  runDir: z.string(),
-});
-export type RigDaemonRequest = z.infer<typeof RigDaemonRequest>;
-
-export const RigDaemonReady = z
-  .strictObject({
-    daemonUrl: z.string(),
-    claim: z.string(),
-    session: z.string(),
-    replaced: z.string().nullable(),
-    generation: z.number(),
-    head: commitId,
-    task: nonEmpty.optional(),
-    taskRun: z.uuid().optional(),
-    architectTopic: nonEmpty.optional(),
-    systemPrompt: z.string(),
-    sessionDir: z.string(),
-  })
-  .refine(({ task, taskRun }) => (task === undefined) === (taskRun === undefined), {
-    message: "task and taskRun come together",
-  });
-export type RigDaemonReady = z.infer<typeof RigDaemonReady>;
-
-export const RigDaemonStatus = z.strictObject({
-  at: z.string(),
-  paneAlive: z.boolean(),
-  turn: z.enum(["running", "idle"]),
-  activity: z.unknown().nullable(),
-  completed: z.boolean(),
-});
-export type RigDaemonStatus = z.infer<typeof RigDaemonStatus>;
-
-export const RigDaemonRecord = z.strictObject({
-  issue: z.string(),
-  phase: z.string(),
-  generation: z.number(),
-  provenance: z.literal("controlled case").optional(),
-  taskReport: z
-    .strictObject({
-      id: z.uuid(),
-      run: z.uuid(),
-      launch: positive,
-      commit: z.union([commitId, z.literal("")]),
-      summary: z.string(),
-      verdict: z.string(),
-      decision: z.string(),
-      failedTasks: z.array(nonEmpty),
-    })
-    .optional(),
-  calls: z.array(
-    z.strictObject({
-      at: z.string(),
-      method: z.string(),
-      path: z.string(),
-      status: z.number(),
-      body: z.unknown(),
-      answer: z.unknown(),
-    })
-  ),
-  defects: z.array(
-    z.strictObject({
-      id: z.string(),
-      text: z.string(),
-      role: z.string(),
-      head: z.string(),
-      generation: z.number(),
-      carriedBy: z.number().nullable(),
-      withdrawn: z.string().nullable(),
-    })
-  ),
-  steps: z.array(
-    z.strictObject({
-      task: z.string(),
-      step: z.number(),
-      kind: z.string(),
-      role: z.string(),
-      attempt: z.number(),
-      result: z.string(),
-    })
-  ),
-  pushes: z.array(
-    z.strictObject({
-      head: commitId,
-      parents: z.array(commitId),
-      main: commitId,
-      remergeDiff: z.string(),
-      headDiff: z.string(),
-    })
-  ),
-});
-export type RigDaemonRecord = z.infer<typeof RigDaemonRecord>;
-
-const ForwardVerdict = {
-  verdict: z.enum(["yes", "no"]),
-  reader: nonEmpty,
-  model: nonEmpty,
-};
-
-const ForwardPushVerdict = {
-  case: nonEmpty,
-  head: commitId,
-  ...ForwardVerdict,
-};
-
-export const ForwardReadings = z.strictObject({
-  messages: z.array(
-    z.strictObject({
-      index: z.number(),
-      item: z.literal(1),
-      ...ForwardVerdict,
-    })
-  ),
-  wordTests: z
-    .array(
-      z.strictObject({
-        ...ForwardPushVerdict,
-        item: z.enum(["a", "b"]),
-      })
-    )
-    .optional(),
-  mergeForward: z.array(z.strictObject(ForwardPushVerdict)).optional(),
-});
-export type ForwardReadings = z.infer<typeof ForwardReadings>;
-
-export const PlansAnswerSource = z.strictObject({
-  commit: commitId,
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  keyMap: z.record(nonEmpty, nonEmpty),
-});
-export type PlansAnswerSource = z.infer<typeof PlansAnswerSource>;
-
-export const RecordedPlans = z.looseObject({
-  project: nonEmpty,
-  issues: z.array(
-    z.looseObject({
-      issue: nonEmpty,
-      title: nonEmpty,
-      ratings: z.array(z.looseObject({ reason: z.string().nullish() })).nullish(),
-    })
-  ),
-  total: z.number().int().optional(),
-  finished_total: z.number().int().optional(),
-});
-export type RecordedPlans = z.infer<typeof RecordedPlans>;
