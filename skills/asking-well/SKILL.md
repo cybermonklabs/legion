@@ -13,16 +13,14 @@ The list from `skill://dispatch-decision-support` is not reference material: use
 - **A quick read, with no word limit.** Sometimes you need the space to give proper context.
   Even an expert has not followed your task. Explain the details that they need to catch up.
 
-- **Each item by name.** Name each item that the person decides on and say what it does.
-  A count or a category, such as "twelve alert policies", does not tell the person what they decide on.
-
-- **Deletion as its own option.** When you ask whether existing items should stay, where they should go, who should own them or how to repair them, also offer to delete the ones that no rule or requirement keeps.
+- **Deletion as its own option.** When you ask whether existing items should stay, where they should go, who should own them or how to repair them, also offer to delete them.
   Say what stops when they are gone.
   Disabling or muting an item does not delete it: where those are possible, offer them as options apart from deletion.
+  Offer no option, an open one included, that deletes, disables or mutes an item that a rule or a requirement keeps.
 
 - **No coined terms.** Use the standard names for everything.
   This does not mean "avoid jargon". Technical jargon is how domain experts communicate concisely.
-  A name that only your project uses is its standard name there: keep it, and say what it means where it first appears.
+  A name that only your project uses is its standard name there: keep it, and say what it means.
   For a requirement number, say what the requirement asks for.
   Do not use vague verbs such as "names" and "pays". Say the literal thing.
 

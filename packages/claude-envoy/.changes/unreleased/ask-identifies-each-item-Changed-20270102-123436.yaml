@@ -1,11 +1,11 @@
 kind: Changed
 body: |-
-  The `asking-well` skill asks the writer to name each item that the person decides on and say what
-  it does, not give a count or a category. When an ask is about whether existing items stay, where they
-  go, who owns them or how to repair them, it also offers to delete the ones that no rule or requirement
-  keeps. It says what stops when they are gone, and offers disabling or muting apart from deletion. A
-  name that only the project uses stays, and gets its meaning where it first appears. A requirement
-  number gets what the requirement asks for. Standard technical terms stay as they are.
+  The `asking-well` skill asks the writer to offer deletion as its own option when an ask is about
+  whether existing items stay, where they go, who owns them or how to repair them, and to say what
+  stops when they are gone. Disabling or muting is offered apart from deletion where it is possible. No
+  option, an open one included, may delete, disable or mute an item that a rule or a requirement keeps.
+  A name that only the project uses stays, and the ask says what it means; a requirement number gets
+  what the requirement asks for. Standard technical terms stay as they are.
 time: 2027-01-02T12:34:36Z
 custom:
     Issue: ask-identifies-each-item
