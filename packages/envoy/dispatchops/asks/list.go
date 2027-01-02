@@ -26,7 +26,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED, and keeps no ask for a limited member), and waiting_on=none the asks no step names anybody for. " +
-			"author_session=<session> keeps one session's own asks. " +
+			"agent=<session> keeps the asks of one agent, and author_session= is its older name (both in one request are 400 INVALID_QUERY). " +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
 			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +
 			"the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version " +
@@ -52,11 +52,11 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Sight:  routing.SightFiltered,
 		Read: routing.Read{
 			Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers,
-			AtACut: "At a cut the list holds the asks that were open then, of one project (one project=) or of one session " +
-				"(author_session=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. " +
+			AtACut: "At a cut the list holds the asks that were open then, of one project (one project=) or of one agent " +
+				"(agent= or author_session=), each at its newest state event at or before the cut, with its newest reply then; include=thread gives each thread as it stood at the cut. " +
 				"total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: " +
 				"every other sort, the default among them, is 400 " + contracts.DispatchAsOfNotServed + ", and so are waiting_on, source, from, to, a state other than open, " +
-				"and a request that names neither a project nor a session, both, or more than one project.",
+				"and a request that names neither a project nor an agent, both, or more than one project.",
 		},
 		AbsentFields: absent.AskV2Fields("/items/*"),
 		Authorities: []routing.AuthorityRule{
@@ -86,6 +86,7 @@ type ListInput struct {
 	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project,explode"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
+	Agent         string                      `query:"agent"`
 	AuthorSession string                      `query:"author_session"`
 	Source        string                      `query:"source"`
 	From          routing.Optional[time.Time] `query:"from"`
