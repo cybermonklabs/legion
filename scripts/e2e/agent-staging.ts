@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
@@ -1233,7 +1233,10 @@ function runAsController(words: string[]) {
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
-    env.LEGION_BOOT_TOKEN_FILE = `/proc/${pid}/root${env.LEGION_BOOT_TOKEN_FILE}`;
+    env.LEGION_BOOT_TOKEN_FILE = env.LEGION_BOOT_TOKEN_FILE.replace(
+      /\/private\/(?=[^/]+\/[^/]+$)/,
+      "/roles/controller/private/"
+    );
     const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
     const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
     process.stdout.write(stdout);
@@ -2507,12 +2510,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const asleep = async (env: Record<string, string>, ...within: string[]) => {
-    const process = Bun.spawn([...within, "sleep", "900"], { env, detached: true });
+  const asleep = async (env: Record<string, string>) => {
+    const process = Bun.spawn(["sleep", "900"], { env, detached: true });
     while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
     return process;
   };
-  const sleeping = await Promise.all([claude, home("architect"), {}].map((env) => asleep(env)));
+  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
   const listed = await run(["bun", "-e", listing])
     .then(processesIn)
     .finally(() => {
@@ -2553,22 +2556,20 @@ async function selfTest() {
     noController = String(error);
   });
   same("an order without a controller", /no controller runs in its pod/.test(noController), true);
-  const asRole = join(daemonFiles, "role");
-  mkdirSync(asRole);
+  const ofStart = join("private", "g1", "LEGION_BOOT_TOKEN");
+  const secret = join(daemonFiles, "roles", "controller", ofStart);
+  mkdirSync(dirname(secret), { recursive: true });
+  writeFileSync(secret, "start\n");
   writeFileSync(
     join(daemonFiles, "legion"),
     '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
   );
-  const secret = join(asRole, "start");
-  const view = ["sh", "-c", 'mount -t tmpfs none "${1%/*}"; echo start >"$1"; shift; exec "$@"'];
-  const apart = ["unshare", "-Urm"];
-  const within = Bun.spawnSync([...apart, "true"]).exitCode === 0 ? [...apart, ...view] : view;
   const settingsOfController = {
     LEGION_CONTROLLER: "1",
-    LEGION_BOOT_TOKEN_FILE: secret,
+    LEGION_BOOT_TOKEN_FILE: join(daemonFiles, ofStart),
     PATH: `${daemonFiles}:${process.env.PATH}`,
   };
-  const started = await asleep(settingsOfController, ...within, "sh", secret);
+  const started = await asleep(settingsOfController);
   same("an order of the controller", (await run(ordered)).split("\n"), [
     "controller",
     "delete-pod",
