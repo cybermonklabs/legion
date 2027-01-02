@@ -565,8 +565,8 @@ func readReplayColumns(path string, columns map[string]bool) error {
 	}
 	for _, line := range strings.Split(lines, "\n") {
 		column, err := strconv.Unquote(line)
-		if err != nil || !strings.HasPrefix(line, `"`) {
-			return fmt.Errorf("the rollback replay's template columns in %s hold %q, which is not a quoted <table>.<column>", path, line)
+		if err != nil || !strings.HasPrefix(line, `"`) || !strings.Contains(column, ".") {
+			return fmt.Errorf("the rollback replay's template columns in %s hold %q, which is not a quoted <table>.<column>, or a quoted <relation> and a dot", path, line)
 		}
 		columns[column] = true
 	}
