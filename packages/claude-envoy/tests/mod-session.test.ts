@@ -576,6 +576,57 @@ test.each([
   expect(await Promise.race([end, settled().then(() => "never")])).toBe(row.ended)
 })
 
+test("a card for the session after a /clear ends with that session, also where the plugin has not named it yet", async () => {
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        requestOptions?.taken?.(0)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    sessionId: () => "session-b",
+    warn: () => undefined,
+  })
+  session.observe({
+    claudeVersion: "2.1.355",
+    interactive: true,
+    kind: "hello",
+    sessionId: "session-a",
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  session.observe({ kind: "session-end", reason: "clear", sessionId: "session-b" })
+  session.observe({ kind: "session-id", sessionId: "session-c" })
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe("never")
+})
+
+test("a Stop ends the sending that came back of a message sent twice, and leaves the other one open", async () => {
+  const tokens: (string | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, args) {
+        tokens.push((args as { readonly attributionToken?: string }).attributionToken)
+        return { as: "prompt", waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const sent = async (eventId: string) => {
+    const message = { content: BLOCKS, eventId, messageId: MESSAGE, text: "ship it" }
+    return (await session.deliver({ ...message, attribute: async () => undefined })).end
+  }
+  const ends = [await sent(EVENT), await sent("evt-43")]
+  const [, back] = tokens
+  if (back === undefined) throw new Error("the second sending has no token")
+  const stop = { token: "turn", withdrawn: [], letGo: [back] }
+  session.observe({ kind: "turn-complete", turnId: "turn", stopReason: "aborted", stop })
+  const endOf = async (end: Promise<unknown> | undefined) =>
+    await Promise.race([end, settled().then(() => "open")])
+  expect(await Promise.all(ends.map(endOf))).toEqual(["open", "let go"])
+})
+
 test.each([
   { id: "Claude Code's own", followsSessionId: true, named: "session-a" },
   { id: "one set by hand", followsSessionId: false, named: undefined },

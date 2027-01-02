@@ -27,6 +27,7 @@ import {
 } from "./mod-protocol"
 
 const PROMPT_ROW_MS = 2_000
+const UNANSWERED_ROW_MS = 10_000
 
 const TURN_START_MS = 2_000
 const WAKE_PAUSE_MS = 1_000
@@ -391,11 +392,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const overOrPassed = async (
     run: Promise<unknown>,
-    write: UnwrittenMessage | undefined,
+    write: Pick<UnwrittenMessage, "passed">,
   ): Promise<void> => {
     try {
-      await (write === undefined ? run : Promise.race([run, write.passed.promise]))
+      await Promise.race([run, write.passed.promise])
     } catch {}
+  }
+
+  const limited = (waiting: UnwrittenMessage | undefined) => {
+    if (waiting !== undefined) return { passed: waiting.passed, starts: () => undefined }
+    const passed = Promise.withResolvers<void>()
+    return { passed, starts: () => void sleep(UNANSWERED_ROW_MS).then(passed.resolve) }
   }
 
   const goesBackUnseen = (name: WriteName | undefined): boolean => {
@@ -705,10 +712,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     id?: string,
     waiting?: UnwrittenMessage,
   ): Promise<Answer | undefined> => {
+    const limit = limited(waiting)
     const run = appending.then(async () => {
       if (isOver?.() === true) return undefined
+      limit.starts()
       const answered = Promise.withResolvers<void>()
-      const over = overOrPassed(answered.promise, waiting)
+      const over = overOrPassed(answered.promise, limit)
       if (waiting !== undefined) unwritten.delete(waiting)
       if (waiting?.personMessageId !== undefined) personAppending = over
       const row = { text: contentText(content), id }
@@ -722,7 +731,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (personAppending === over) personAppending = undefined
       }
     })
-    appending = overOrPassed(run, waiting)
+    appending = overOrPassed(run, limit)
     return run
   }
 
@@ -733,6 +742,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     { goesAnew, waiting }: AttributedFrom = {},
   ): Promise<Answer | MessageResult> => {
     if (name?.token === undefined) return write()
+    const limit = limited(waiting)
     const run = attributing.then(async (): Promise<Answer | MessageResult> => {
       for (;;) {
         const ahead = appending
@@ -748,10 +758,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           if (!isWithdrawn() && goesAnew?.() === true) return ENDED
         }
         if (!saved || ahead !== appending) continue
+        limit.starts()
         return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
       }
     })
-    attributing = overOrPassed(run, waiting)
+    attributing = overOrPassed(run, limit)
     return run
   }
 
@@ -1337,7 +1348,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (prompt.name?.isRecorded === true) turnPrompts.delete(prompt)
         else void endPrompt(engine, prompt)
       }
-      return answered()
+      const letGo = dropped.flatMap(({ message, name }) =>
+        name?.token !== undefined && mayRun.has(message.messageId) ? [name.token] : [],
+      )
+      return { ...answered(), ...(letGo.length === 0 ? {} : { letGo }) }
     }
     const unnoted = (error: string): ModWithdrawal => {
       for (const prompt of dropped) {
@@ -1352,7 +1366,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (!dropped.includes(prompt)) mayRun.add(prompt.message.messageId)
       if (noted.length === 0) return finished()
       const text = `The person withdrew ${noted.length} ${noted.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
-      const written = appendRow(engine, [{ type: "text", text }], (stored) => stored)
+      const written = Promise.race([
+        appendRow(engine, [{ type: "text", text }], (stored) => stored),
+        sleep(UNANSWERED_ROW_MS).then((): never => {
+          throw new Error("Claude Code gave no answer to the withdrawal note")
+        }),
+      ])
       if (rows.length === 0) {
         const ended = written.then(
           () => undefined,

@@ -202,6 +202,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
   A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
+  Where another session has handled the message since, that line cannot say so any more, and a note of its own names the message (`noteHandled` in `src/claude-mail-harness.ts`).
   Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.

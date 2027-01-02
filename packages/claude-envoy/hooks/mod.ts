@@ -1301,7 +1301,7 @@ function createLink(): SessionLink {
     sessionEnded(reason, sessionId) {
       const socket = modSocketPath(sessionId, environment)
       if (socket !== undefined) sockets.add(socket)
-      send({ kind: "session-end", reason })
+      send({ kind: "session-end", reason, sessionId })
       if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()
       endedSessions.add(sessionId)

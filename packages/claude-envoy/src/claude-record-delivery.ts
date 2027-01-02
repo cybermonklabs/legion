@@ -155,7 +155,7 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   ): Promise<HostWrite>
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
-  findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  findHeldRow?(identity: HandledIdentity): Promise<HostRead<{ readonly text: string }>>
   isFirstStart?(): Promise<HostRead<boolean>>
   carried?(identity: HandledIdentity): void
 }
@@ -209,6 +209,7 @@ export interface ClaudeRecordRuntime {
     isHeld?: boolean,
   ): Promise<DurableEffect>
   isHeld(identity: HandledIdentity): Promise<boolean>
+  heldWords(identity: HandledIdentity): Promise<string | undefined>
   stopBegins(): void
   stoppedAt(): number | undefined
   carried(identity: HandledIdentity): void
@@ -667,12 +668,12 @@ export function createClaudeRecordRuntime(
       stoppedAt = now() - (options.clockOffset?.() ?? 0)
     },
     stoppedAt: () => stoppedAt,
-    async isHeld(identity) {
+    isHeld: async (identity) => (await runtime.heldWords(identity)) !== undefined,
+    async heldWords(identity) {
       const { findHeldRow } = store
-      return (
-        findHeldRow !== undefined &&
-        (await ask(() => during(calls, findHeldRow(identity)))).kind === "found"
-      )
+      if (findHeldRow === undefined) return undefined
+      const held = await ask(() => during(calls, findHeldRow(identity)))
+      return held.kind === "found" ? held.value.text : undefined
     },
     wasCarried: (identity) => carried.some((earlier) => joins(earlier, identity)),
     carried(identity) {
