@@ -7,7 +7,7 @@ import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueS
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { expectTimeout } from "./expect-timeout";
 import { listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
-import { nextFrames } from "./frames";
+import { armScrollEnd, nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import {
   expectReadWhileHeld,
@@ -559,15 +559,6 @@ async function snapOffsets(scroller: Locator): Promise<{ lefts: number[]; scroll
       scrollLeft: element.scrollLeft,
     };
   });
-}
-
-async function armScrollEnd(scroller: Locator): Promise<() => Promise<void>> {
-  const armed = await scroller.evaluateHandle((element) => {
-    const ended = Promise.withResolvers<void>();
-    element.addEventListener("scrollend", () => ended.resolve(), { once: true });
-    return { ended: ended.promise };
-  });
-  return () => armed.evaluate((scroll) => scroll.ended);
 }
 
 async function armPageScrollEnd(page: Page): Promise<() => Promise<void>> {
