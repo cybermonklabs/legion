@@ -60,3 +60,7 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - 05:10Z: last-size2 (corrected recipe): the version-16 build's steps pass, then today's Dispatch refuses that build's database ("migrations refused": baseline #20938 needs release legion-envoy-v91.0.0 in between). So plan-task-size.sh cannot pass on main, with or without this change. last-size3 runs the same proof with the version-18 build as LEGION_E2E_SIZE_V16_BINARY (bin/size18.sh) to run the moved calls.
 - 05:11Z: control base-states: check-states.sh fails on main 454c76d704 without the change. One row fails, "named", at stored-set: Dispatch names checks [k6 k1] on acme/legion#220, want [k6]. Compare last-states with this.
 - 05:12Z: last-states (2aaf30800f) ended: the same 39 rows as on main, 36 ok, only `named` (and the summary lines) FAIL. The change did not break check-states.sh.
+- 05:13Z: last-live ran check-states (see above), goal-context-reader, goal-context-recovery, handoff-records (all three pass). left-session-claims fails: three cases wait 300 s. first-message-receipt, -phase, -scope and goal-check-live --stage-only stopped at the setup (pinned listener commit without its files in the Job's checkout). bin/five.sh repeats these five on 2aaf30800f (last-five) and on main (base-five).
+- last-five: 
+- base-five: 
+- last-size3: 20270102T051115Z-2aaf30800f1b-65ff
