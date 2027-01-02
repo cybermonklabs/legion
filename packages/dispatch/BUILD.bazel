@@ -573,6 +573,19 @@ bun_test(
 )
 
 bun_test(
+    name = "process_exit_test",
+    size = "small",
+    srcs = [
+        "e2e/process-exit.test.ts",
+        "e2e/process-exit.ts",
+    ],
+    bun_args = ["e2e/process-exit.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
+    script = "test:harness",
+    tools = ["node"],
+)
+
+bun_test(
     name = "browser_imports_test",
     size = "small",
     srcs = [
