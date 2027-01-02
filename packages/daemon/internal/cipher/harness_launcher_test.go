@@ -461,8 +461,13 @@ func harnessLauncherTLS(t *testing.T) (*tls.Conn, *cipherclient.HarnessEnrollmen
 		t.Fatalf("the harness dialled no verified connection to %s: %v", harnessTestDaemonName, err)
 	}
 	t.Cleanup(func() { _ = harness.Conn().Close() })
-	if err := <-served; err != nil {
-		t.Fatalf("the daemon's handshake: %v", err)
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("the daemon's handshake: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon's handshake did not end within 10s of the harness's dial")
 	}
 	return daemon, harness
 }

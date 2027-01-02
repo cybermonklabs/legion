@@ -172,6 +172,23 @@ func harnessServe(t *testing.T, raw net.Conn, cfg *tls.Config) (*tls.Conn, <-cha
 	return server, served
 }
 
+// harnessHandshakeBound bounds the wait for the server end's handshake, so that a dial that
+// leaves its connection open fails its own test rather than the test binary's deadline.
+const harnessHandshakeBound = 10 * time.Second
+
+// harnessServed is the result of the server handshake that served reports. A dial that ended,
+// with a connection or a refusal, has finished or closed its end, so the result comes at once.
+func harnessServed(t *testing.T, served <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-served:
+		return err
+	case <-time.After(harnessHandshakeBound):
+		t.Fatalf("the server's handshake did not end within %s of the dial: the dial left its connection open", harnessHandshakeBound)
+		return nil
+	}
+}
+
 // harnessPair runs a TLS handshake between tls.Server and tls.Client over loopback, without
 // DialHarnessEnrollmentConn, and returns both ends.
 func harnessPair(t *testing.T, serverCfg, clientCfg *tls.Config) (server, client *tls.Conn) {
@@ -183,7 +200,7 @@ func harnessPair(t *testing.T, serverCfg, clientCfg *tls.Config) (server, client
 	if err := client.HandshakeContext(t.Context()); err != nil {
 		t.Fatalf("client handshake: %v", err)
 	}
-	if err := <-served; err != nil {
+	if err := harnessServed(t, served); err != nil {
 		t.Fatalf("server handshake: %v", err)
 	}
 	return server, client
@@ -200,7 +217,7 @@ func harnessDial(t *testing.T, pki harnessPKI) (*tls.Conn, *HarnessEnrollmentCli
 		t.Fatalf("dial %s: %v", harnessDaemonName, err)
 	}
 	t.Cleanup(func() { _ = client.Conn().Close() })
-	if err := <-served; err != nil {
+	if err := harnessServed(t, served); err != nil {
 		t.Fatalf("server handshake: %v", err)
 	}
 	return server, client
@@ -218,7 +235,7 @@ func harnessDialRefused(t *testing.T, certificate tls.Certificate, serverMax uin
 	if conn != nil || err == nil {
 		t.Fatalf("the dial of %q gave a connection, %v; want a refusal", serverName, err)
 	}
-	return err, <-result
+	return err, harnessServed(t, result)
 }
 
 func harnessNonce(t *testing.T, conn *tls.Conn, claim string) string {
@@ -276,7 +293,7 @@ func TestSignHarnessEnrollmentProofSignsOverTheConnectionItDialled(t *testing.T)
 		t.Fatalf("dial %s with the test CA: %v", harnessDaemonName, err)
 	}
 	t.Cleanup(func() { _ = conn.Conn().Close() })
-	if err := <-served; err != nil {
+	if err := harnessServed(t, served); err != nil {
 		t.Fatalf("server handshake: %v", err)
 	}
 	if cfg.ServerName != "" || cfg.MinVersion != tls.VersionTLS12 {
@@ -476,7 +493,7 @@ func TestDialHarnessEnrollmentConnRefusesAServerThatStopsAtTLS12(t *testing.T) {
 func TestDialHarnessEnrollmentConnChecksTheServerCertificateAtTheRealTime(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	expired := newHarnessPKIValid(t, now.Add(-3 * time.Hour), now.Add(-time.Hour))
+	expired := newHarnessPKIValid(t, now.Add(-3*time.Hour), now.Add(-time.Hour))
 	// The config's clock reads a time inside the certificates' validity, so only the real time that
 	// the dial checks at refuses them.
 	cfg := &tls.Config{RootCAs: expired.roots, Time: func() time.Time { return now.Add(-2 * time.Hour) }}
@@ -506,7 +523,7 @@ func TestDialHarnessEnrollmentConnWritesNoKeyLog(t *testing.T) {
 		t.Fatalf("dial %s: %v", harnessDaemonName, err)
 	}
 	t.Cleanup(func() { _ = client.Conn().Close() })
-	if err := <-served; err != nil {
+	if err := harnessServed(t, served); err != nil {
 		t.Fatalf("server handshake: %v", err)
 	}
 	if keyLog.Len() != 0 {
