@@ -227,4 +227,5 @@ var ServerFenceDaemonWritesForTest = func(s *server, route apicore.ApiRoute, han
 var (
 	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
 	RecoveredNamingWritesForTest = recoveredNamingWrites
+	MisplacedNeverKeyedForTest   = misplacedNeverKeyed
 )

@@ -151,6 +151,9 @@ func sentToEachForm() map[routing.OperationRef][]sentPaint {
 			{why: "the present", status: http.StatusOK,
 				starting: `{"name":"ACME red","at":"","viewers":2}`},
 		},
+		scratchops.OrderPaint.Ref(): {
+			written("a write that can be tried", scratchops.NewOrder{Paint: "red"}, http.StatusOK, `{"paint":"red","stored":`),
+		},
 		scratchops.StripPaints.Ref(): {
 			{why: "a test hook", status: http.StatusOK, starting: `{"name":"bare",`},
 		},

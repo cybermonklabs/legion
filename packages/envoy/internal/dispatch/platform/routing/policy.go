@@ -92,7 +92,10 @@ const (
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
-// /api/v1 path and at a twin under /api/v2/_test.
+// /api/v1 path and at a twin under /api/v2/_test. NeverKeyed names a true-or-false query key
+// of a write, such as dry_run. A request that gives it as true only tries the write out: it runs each
+// time, and its Idempotency-Key is neither looked up nor claimed, so the write itself can follow under
+// the same key.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -133,6 +136,7 @@ type Policy struct {
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
 	KeptAnswer              KeptAnswer
+	NeverKeyed              string
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool

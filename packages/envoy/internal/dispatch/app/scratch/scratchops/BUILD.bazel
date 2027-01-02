@@ -4,6 +4,7 @@ go_library(
     name = "scratchops",
     srcs = [
         "answers.go",
+        "orders.go",
         "past.go",
         "requests.go",
         "scratchops.go",

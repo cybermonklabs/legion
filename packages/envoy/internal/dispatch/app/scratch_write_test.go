@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -74,6 +75,55 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 	want := scratchops.Coat{State: "wet", Name: "red", Finish: scratchops.Finish{Gloss: true}, Tags: []string{"a", "b"}, Version: 2, By: "alice"}
 	if err != nil || answer.Status != http.StatusCreated || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
 		t.Errorf("the called operation answered %d %+v with the recipients %s, %v, want 201 %+v with its recipients", answer.Status, answer.Output, answer.WriteRecipients, err, want)
+	}
+}
+
+// TestATrialIsNeverKeptUnderItsKey sends trials of a write and the write itself under one key, to the
+// operation and to its row, without an invocation and in one. Each trial runs, before the write and
+// after it, and stores no order. The write runs once, and only its repeat gets a kept answer.
+func TestATrialIsNeverKeptUnderItsKey(t *testing.T) {
+	t.Parallel()
+	forms := newScratchForms(t)
+	const trial, write = "?dry_run=true", ""
+	stored, tried := 0, 0
+	for index, sender := range []struct {
+		why, prefix string
+		headers     []string
+	}{
+		{"/api/v1", "/api/v1", nil},
+		{"/api/v2", "/api/v2", nil},
+		{"/api/v2 in an invocation", "/api/v2", []string{"Dispatch-Invocation-Id", "an-invocation", "Dispatch-Invocation-Digest", strings.Repeat("a", 64)}},
+	} {
+		order := func(query, key string) scratchRequest {
+			return scratchRequest{
+				method: http.MethodPost, path: sender.prefix + "/projects/ACME/scratch-orders" + query, person: "alice", body: `{"paint":"red"}`,
+				headers: append([]string{"Idempotency-Key", key}, sender.headers...),
+			}
+		}
+		key := fmt.Sprintf("an-order-%d", index)
+		for _, sent := range []struct {
+			why, query string
+			kept       bool
+		}{
+			{"a trial", trial, false},
+			{"the trial again", trial, false},
+			{"the write", write, false},
+			{"the write again", write, true},
+			{"a trial after the write", trial, false},
+		} {
+			switch {
+			case sent.query == trial:
+				tried++
+			case !sent.kept:
+				stored++
+			}
+			why := sender.why + ", " + sent.why
+			answer := forms.answers(t, why, order(sent.query, key), http.StatusOK, fmt.Sprintf(`{"paint":"red","stored":%d,"tried":%d,`, stored, tried))
+			if kept := answer.Header().Get("Idempotency-Replayed") == "?1"; kept != sent.kept {
+				t.Errorf("%s: the row answered with a kept answer: %t, want %t", why, kept, sent.kept)
+			}
+		}
+		forms.answers(t, sender.why+", a trial whose key has no form of a key", order(trial, "an order"), http.StatusBadRequest, `{"code":"KEY_INVALID",`)
 	}
 }
 

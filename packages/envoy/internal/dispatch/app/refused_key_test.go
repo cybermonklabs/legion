@@ -272,3 +272,62 @@ func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
 		}
 	}
 }
+
+type triedWriteInput struct {
+	Project string `path:"key"`
+	DryRun  bool   `query:"dry_run"`
+}
+
+type triedWriteOutput struct {
+	Body struct {
+		Stored int32 `json:"stored"`
+		Tried  int32 `json:"tried"`
+	}
+}
+
+// TestATrialThatHumaReadsIsNeverKeptUnderItsKey sends trials of a write and the write itself under one
+// Idempotency-Key to an operation that Huma reads.
+func TestATrialThatHumaReadsIsNeverKeptUnderItsKey(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`); err != nil {
+		t.Fatal(err)
+	}
+	var stored, tried atomic.Int32
+	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[triedWriteInput, triedWriteOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-tried", Description: "Count a write, or try it."},
+		Policy: routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2, NeverKeyed: "dry_run",
+		},
+	})
+	server := apptest.New(t, apptest.WithDatabase(database), apptest.WithModule(apptest.Serving("scratch", routing.Bind(operation,
+		func(_ context.Context, in *triedWriteInput) (*triedWriteOutput, error) {
+			if in.DryRun {
+				tried.Add(1)
+			} else {
+				stored.Add(1)
+			}
+			output := &triedWriteOutput{}
+			output.Body.Stored, output.Body.Tried = stored.Load(), tried.Load()
+			return output, nil
+		}, scratchHooks))))
+	for _, sent := range []struct {
+		why, query    string
+		stored, tried int
+		kept          bool
+	}{
+		{"a trial", "?dry_run=true", 0, 1, false},
+		{"the trial again", "?dry_run=true", 0, 2, false},
+		{"the write", "", 1, 2, false},
+		{"the write again", "", 1, 2, true},
+		{"a trial after the write", "?dry_run=true", 1, 3, false},
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/projects/ACME/scratch-tried"+sent.query, nil)
+		request.Header.Set(identity.UserHeader, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "a-tried-write")
+		response := httptest.NewRecorder()
+		server.Mux.ServeHTTP(response, request)
+		remarkAnswered(t, sent.why, response, http.StatusOK, fmt.Sprintf(`"stored":%d,"tried":%d`, sent.stored, sent.tried), sent.kept)
+	}
+}

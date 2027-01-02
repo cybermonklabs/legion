@@ -36,6 +36,7 @@ func Forms(hooks routing.Hooks) []Form {
 		{routing.Bind(scratchops.AddSwatch, addSwatch, hooks), addSwatchRow},
 		{routing.Bind(scratchops.ReadDrying, readDrying, hooks).WithInputReader(dryingWindowOf), readDryingRow},
 		{routing.Bind(scratchops.RecallPaint, recallPaint, hooks), recallPaintRow},
+		{routing.Bind(scratchops.OrderPaint, new(orderBook).order, hooks), new(orderBook).orderRow},
 		{routing.Bind(scratchops.StripPaints, stripPaints, hooks), stripPaintsRow},
 	}
 }

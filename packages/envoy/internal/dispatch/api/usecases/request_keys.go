@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -36,6 +37,11 @@ func KeyedMethod(route core.ApiRoute) bool {
 		return route.V2Bound()
 	}
 	return false
+}
+
+func triesOut(r *http.Request, key string) bool {
+	decoded, read := core.DecodedV2(r)
+	return read && key != "" && routing.SoleValue(decoded.Values[key]) == "true"
 }
 
 func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -73,6 +79,9 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
 			}
+		}
+		if triesOut(r, mounted.NeverKeyed) {
+			route = core.KeyedRoute{Unkeyed: true, NeverKeyed: true}
 		}
 		if prepared == nil {
 			invocation, invocationErr := requestkit.ParseInvocation(r)

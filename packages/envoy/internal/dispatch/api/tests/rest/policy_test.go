@@ -35,8 +35,9 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{
 		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: core.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
+		NeverKeyed: "dry_run",
 	}))
-	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
+	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "NeverKeyed", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}

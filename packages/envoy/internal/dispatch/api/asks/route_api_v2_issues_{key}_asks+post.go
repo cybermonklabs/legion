@@ -43,9 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: compare.Verdict{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{Unkeyed: true, NeverKeyed: true}, core.V2Query[askroutes.CreateAskQuery](r).DryRun
-		},
+		NeverKeyed: "dry_run",
 		Refusals: AskOpenRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.RetiredDecisionsWrittenRefusal,
 			conversationkit.UnderRefusal, conversationkit.AfterRefusal, conversationkit.RespondsToRefusal,

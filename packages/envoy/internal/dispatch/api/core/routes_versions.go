@@ -80,6 +80,7 @@ type RouteRow struct {
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
 	KeptAnswer             routing.KeptAnswer
+	NeverKeyed             string
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool

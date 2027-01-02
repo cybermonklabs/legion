@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -775,5 +776,49 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {
 		t.Errorf("the start refuses %v, want none: the gate reads the row of its path", refused)
+	}
+}
+
+// TestANeverKeyedThatNoLayerObeysIsRefused states NeverKeyed on routes whose trials the layer of request
+// keys cannot tell, or learns of after another layer has read the key, and on three that it can obey.
+func TestANeverKeyedThatNoLayerObeysIsRefused(t *testing.T) {
+	t.Parallel()
+	type tryQuery struct {
+		DryRun bool   `query:"dry_run"`
+		Tries  bool   `query:"tries" default:"true"`
+		Why    string `query:"why"`
+	}
+	route := func(method, pattern string, change func(*core.ApiRouteForTest)) core.ApiRouteForTest {
+		stated := core.ApiRouteForTest{
+			Method: method, Pattern: pattern, Version: core.ApiV2, Columns: true, Query: tryQuery{},
+			NeverKeyed: "dry_run",
+		}
+		if change != nil {
+			change(&stated)
+		}
+		return stated
+	}
+	refused := api.MisplacedNeverKeyedForTest([]core.ApiRouteForTest{
+		route(http.MethodPost, "/write", nil),
+		route(http.MethodPut, "/v1-twin", func(r *core.ApiRouteForTest) { r.Version = core.ApiV1 }),
+		route(http.MethodPost, "/states-none", func(r *core.ApiRouteForTest) { r.NeverKeyed, r.Query = "", nil }),
+		route(http.MethodPost, "/huma-reads", func(r *core.ApiRouteForTest) { r.HumaReads = true }),
+		route(http.MethodGet, "/read", nil),
+		route(http.MethodPost, "/no-key", func(r *core.ApiRouteForTest) { r.NoRequestKey = true }),
+		route(http.MethodPost, "/own-reader", func(r *core.ApiRouteForTest) { r.Undecoded = true }),
+		route(http.MethodPost, "/no-query", func(r *core.ApiRouteForTest) { r.Query = nil }),
+		route(http.MethodPost, "/no-such-key", func(r *core.ApiRouteForTest) { r.NeverKeyed = "dryrun" }),
+		route(http.MethodPost, "/no-such-key-of-huma", func(r *core.ApiRouteForTest) { r.NeverKeyed, r.HumaReads = "dryrun", true }),
+		route(http.MethodPost, "/a-text", func(r *core.ApiRouteForTest) { r.NeverKeyed = "why" }),
+		route(http.MethodPost, "/true-unless-given", func(r *core.ApiRouteForTest) { r.NeverKeyed = "tries" }),
+		route(http.MethodPost, "/upload", func(r *core.ApiRouteForTest) { r.Body.Kind = routing.BodyUpload }),
+		route(http.MethodPost, "/closed-owner", func(r *core.ApiRouteForTest) { r.RefusesClosedOwner = true }),
+	})
+	want := []string{
+		"GET /read", "POST /no-key", "POST /own-reader", "POST /no-query", "POST /no-such-key", "POST /no-such-key-of-huma", "POST /a-text",
+		"POST /true-unless-given", "POST /upload", "POST /closed-owner",
+	}
+	if !slices.Equal(refused, want) {
+		t.Errorf("the start refuses %v, want %v", refused, want)
 	}
 }

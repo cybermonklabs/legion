@@ -1,6 +1,8 @@
 package api
 
 import (
+	"reflect"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
@@ -34,4 +36,30 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 		}
 	}
 	return refused
+}
+
+func misplacedNeverKeyed(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if route.NeverKeyed == "" {
+			continue
+		}
+		takesKey := requestkit.RouteWrites(route) && !route.NoRequestKey
+		keyReadBefore := route.Body.Kind == routing.BodyUpload || route.RefusesClosedOwner
+		if !takesKey || keyReadBefore || !route.Decoded() || !saysTrueOrFalse(route, route.NeverKeyed) {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
+
+func saysTrueOrFalse(route core.ApiRoute, key string) bool {
+	query, err := route.QuerySchema()
+	field, declared := query.Field(key)
+	if err != nil || !declared {
+		return false
+	}
+	stated := query.Type.FieldByIndex(field.Index)
+	_, defaults := stated.Tag.Lookup("default")
+	return stated.Type.Kind() == reflect.Bool && !defaults
 }
