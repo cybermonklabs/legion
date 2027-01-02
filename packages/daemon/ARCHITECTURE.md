@@ -82,11 +82,16 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
   A report without an answer goes to Dispatch in the middle of the turn too, one to two minutes after it was saved.
-  A saved wait holds an end back in the same way until it is over.
-  It is over when the agent has another launch or none, when its time has come, when a later wait or report of the same launch is saved, or, for a job of the agent's own, when the program of the agent has ended, and then nobody sends it any more.
-  One function says that (`whyOver`), from the files and the time at the moment of each use, and nothing keeps its answer.
+
+- A saved wait holds the end of its turn back in the same way until it is over.
+  It is over when the agent has another launch or none, when its time has come, when a later wait or report of the same launch is saved, when a later turn of the agent has asked the model, or, for a job of the agent's own, when the program of the agent has ended, and then nobody sends it any more.
+  A compaction and a command that the program answers itself end no wait, as in the daemon.
+  Dispatch can still take such a wait late, from a request that was on its way when the later turn began.
+  So the launcher then gives the daemon the end of the turn that saved the wait, and the daemon ends exactly that wait as interrupted.
+  One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
-  When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -1291,6 +1296,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
   The daemon takes no epoch from the listener's own answers, so without `role_service` the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
+  A retry in a new session of a worker that a task holds makes that write before it starts the worker past its stop, so a refused clear leaves the worker stopped and with its session.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
   The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
