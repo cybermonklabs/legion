@@ -515,13 +515,13 @@ func TestAPostDeletedBeforeItsSendTurnIsNotSent(t *testing.T) {
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			stamp := storetest.NewStatementGate()
-			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = stamp })
+			clockRead := storetest.NewStatementGate()
+			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = clockRead })
 			post := rig.seed(t, kind)
 			rig.reads.set(holds(roleHolder, "steer"))
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 			var deleted bool
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			clockRead.Arm(readsTheSendClock, func(context.Context, *pgx.Conn) {
 				deleted = true
 				if response := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/"+kind+"s/"+post.ID, nil, "alice"); response.Code != http.StatusOK {
 					t.Errorf("delete the %s before its send: status=%d body=%s", kind, response.Code, response.Body.String())
@@ -529,7 +529,7 @@ func TestAPostDeletedBeforeItsSendTurnIsNotSent(t *testing.T) {
 			})
 			outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{})
 			if !deleted {
-				t.Fatal("the relay did not reach the first-try write")
+				t.Fatal("the relay did not read the clock before its first-try write")
 			}
 			if err != nil || !outcome.Unsent {
 				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
