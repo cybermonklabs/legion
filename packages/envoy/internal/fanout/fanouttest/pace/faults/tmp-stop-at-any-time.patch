@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/record.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/record.go
+@@ -55,7 +55,7 @@
+ 	switch l := rec.Loaded; {
+ 	case !back.After(at):
+ 		return fmt.Errorf("the stop of %s: it was back at %s, which is not after %s", parts[0], parts[2], parts[1])
+-	case l == nil || at.Before(l.Began) || at.After(l.Ended):
++	case l == nil:
+ 		return fmt.Errorf("the stop of %s: no load was played at %s", parts[0], parts[1])
+ 	}
+ 	rec.stop = &fanouttest.ServerStop{Server: parts[0], At: at, Back: back}

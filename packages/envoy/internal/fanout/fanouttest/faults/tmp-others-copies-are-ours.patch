@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -690,7 +690,7 @@
+ 	bySession := map[string][]StoredCopy{}
+ 	for _, c := range stored {
+ 		if j.l.Shared && c.LogSeq != 0 {
+-			if _, ours := slices.BinarySearch(j.l.Seqs, c.LogSeq); !ours {
++			if false {
+ 				j.out.OfOthers++
+ 				continue
+ 			}

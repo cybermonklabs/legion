@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -678,7 +678,7 @@
+ }
+ 
+ func (j *judge) ownContext(c StoredCopy) (own, known bool) {
+-	if j.terms.Hosts == nil {
++	if true {
+ 		return c.Context == FixtureContext(c.Session), c.Context != ""
+ 	}
+ 	return j.terms.Hosts.ownContext(c)

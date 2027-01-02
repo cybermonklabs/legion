@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/lists.go
++++ b/packages/envoy/internal/fanout/fanouttest/lists.go
+@@ -200,7 +200,7 @@
+ 			next := uint64(0)
+ 			for _, c := range slices.Backward(changes[1:]) {
+ 				if of := &seqs[c.place*sets+set]; *of == 0 {
+-					*of = next
++					*of = 0
+ 				}
+ 				if next = seqs[c.place*sets+set]; next == 0 {
+ 					absent++

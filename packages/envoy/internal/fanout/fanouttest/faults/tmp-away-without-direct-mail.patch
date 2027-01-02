@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/lists.go
++++ b/packages/envoy/internal/fanout/fanouttest/lists.go
+@@ -81,7 +81,7 @@
+ 			to = append(to, f.by[w.form]...)
+ 		}
+ 	}
+-	if session, isDirect := addresseeOf(subject); isDirect {
++	if session, isDirect := addresseeOf(subject); false && isDirect {
+ 		if i, isListed := f.listed[session]; isListed {
+ 			to = append(to, i)
+ 		}

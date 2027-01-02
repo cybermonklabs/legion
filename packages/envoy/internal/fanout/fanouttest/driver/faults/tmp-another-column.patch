@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/driver/record.go
++++ b/packages/envoy/internal/fanout/fanouttest/driver/record.go
+@@ -40,7 +40,7 @@
+ 		name  string
+ 		names []any
+ 	}{
+-		{&r.messages, MessagesFile, []any{"session", "log_seq", "got_ns", "receipt_ns", "message_id", "mailbox_seq"}},
++		{&r.messages, MessagesFile, []any{"session", "log", "got_ns", "receipt_ns", "message_id", "mailbox_seq"}},
+ 		{&r.signIns, SignInsFile, []any{"session", "at_ns", "rights"}},
+ 		{&r.returns, ReturnsFile, []any{"session", "asked_ns", "all_ns", "receipt_ns"}},
+ 		{&r.words, WordsFile, []any{"session", "at_ns", "word", "about"}},
