@@ -1,0 +1,210 @@
+package server_test
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
+)
+
+var bothWays = []rolelease.Side{rolelease.SideService, rolelease.SideListener}
+
+func TestAGroupMovesAndComesBack(t *testing.T) {
+	t.Parallel()
+	b := startMoveBench(t)
+	for _, goal := range bothWays {
+		b.goesOn(t)
+		b.finishes(t, b.newMover(goal))
+	}
+	b.goesOn(t)
+	b.requireNothingLost(t)
+}
+
+// TestAMoveIsKilledAtEachStep lets a mover die at each kind of write of each step, there and back, and a new one starts
+// with an empty memory. The last writes of the dead one are done, or they arrive once the new one has begun.
+func TestAMoveIsKilledAtEachStep(t *testing.T) {
+	t.Parallel()
+	for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := startMoveBench(t)
+			killed := map[rolelease.Side]map[string]bool{rolelease.SideService: {}, rolelease.SideListener: {}}
+			for alive := map[rolelease.Side]bool{}; !alive[rolelease.SideService] || !alive[rolelease.SideListener]; {
+				for _, goal := range bothWays {
+					b.goesOn(t)
+					alive[goal] = !b.dies(t, goal, killed[goal], late)
+				}
+			}
+			b.goesOn(t)
+			b.requireNothingLost(t)
+			t.Logf("killed on the way to the service at %d points, and on the way back at %d", len(killed[rolelease.SideService]), len(killed[rolelease.SideListener]))
+		})
+	}
+}
+
+// moveBench is two listeners, the role service and a hub, with agents that hold roles of the group rest and get mail.
+type moveBench struct {
+	p, second   *programs
+	here, there *agent
+	free        string
+	traffic     *traffic
+	stores      *moveStores
+	helper      *groupMover
+}
+
+func startMoveBench(t *testing.T) *moveBench {
+	t.Helper()
+	p := startPrograms(t)
+	b := &moveBench{p: p, second: p.startSecondListener(t)}
+	b.here, b.there, b.free = p.newAgent(t, "ses_here"), b.second.newAgent(t, "ses_there"), p.role(openProject)
+	b.here.takesRole(t, p.role(openProject))
+	b.there.takesRole(t, p.role(openProject))
+	b.traffic = newTraffic(t)
+	for _, role := range []string{b.here.role, b.there.role, b.free} {
+		b.traffic.sends(t, p, role)
+		b.traffic.sends(t, b.second, role)
+	}
+	b.traffic.watches(t, b.here, p, b.second)
+	b.traffic.watches(t, b.there, p, b.second)
+	agents := []*agent{b.here, b.there}
+	b.stores = &moveStores{t: t, p: p, agents: agents}
+	b.helper = &groupMover{
+		p: p, listeners: []*programs{p, b.second}, agents: agents, roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
+	}
+	return b
+}
+
+func (b *moveBench) goesOn(t *testing.T) {
+	t.Helper()
+	b.traffic.goesOn(t, b.here, b.there)
+}
+
+func (b *moveBench) requireNothingLost(t *testing.T) {
+	t.Helper()
+	b.traffic.ends()
+	late := b.second.newAgent(t, "ses_late")
+	late.takesRole(t, b.free)
+	b.helper.agents = append(b.helper.agents, late)
+	b.helper.note = b.p.group(t, bus.RoleGroupRest)
+	b.traffic.requireEachOnce(t, b.helper)
+	require.Zero(t, b.traffic.again.Load(), "the calls that were refused because of a move")
+}
+
+func (b *moveBench) newMover(goal rolelease.Side) *rolemove.Mover {
+	return &rolemove.Mover{
+		Notes: moveNotes{b.stores}, Listener: listenerSide{b.stores}, Service: serviceSide{b.stores},
+		State: rolemove.State{Group: bus.RoleGroupRest, Goal: goal, Key: bytes.Repeat([]byte{7}, 32)},
+	}
+}
+
+func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
+	t.Helper()
+	end := b.runs(t, m, func(rolemove.Decision) bool { return false })
+	require.Equal(t, rolemove.EndDone, end.End, "%s", end.Cause)
+	require.False(t, end.Alarm, "%s", end.Cause)
+}
+
+// runs carries out the decisions of a mover until it ends, or until one of them stops it. That one is not carried out.
+func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
+	t.Helper()
+	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
+	for {
+		d := m.Decide(ctx, time.Now)
+		if d.End != "" || stops(d) {
+			return d
+		}
+		if d.Cause != "" {
+			t.Logf("the mover to the %s: %s", m.State.Goal, d.Cause)
+		}
+		if wait := time.Until(d.Until); wait > 0 {
+			if m.State.Step == rolemove.StepAhead && paced != m.State.Own.Number {
+				paced = m.State.Own.Number
+				b.helper.note = m.State.Own
+				b.helper.awaitNote(t)
+			}
+			b.passes(t, m, time.Until(d.Until))
+		}
+		if len(d.Actions) > 0 {
+			m.Act(ctx)
+		}
+		switch moving := m.State.Own.Side == roles.GroupMoving; {
+		case moving && stoppedAt.IsZero():
+			stoppedAt = m.State.StopAt
+		case !moving && !stoppedAt.IsZero():
+			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
+			stoppedAt = time.Time{}
+		}
+	}
+}
+
+// longestRealWait is above each wait of a mover that other programs have to live through, and below the other ones.
+const longestRealWait = 2 * time.Second
+
+// passes lets a wait of the mover be over: a long one by what the mover remembers, since its clock also writes records.
+func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) {
+	t.Helper()
+	if wait <= longestRealWait {
+		end := time.Now().Add(wait)
+		testwait.Eventually(t, "a wait of the mover to be over", func() bool { return !time.Now().Before(end) })
+		return
+	}
+	for _, at := range []*time.Time{&m.State.BeganAt, &m.State.CutAt, &m.State.GaveUpAt, &m.State.CleanAt} {
+		if !at.IsZero() {
+			*at = at.Add(-wait)
+		}
+	}
+}
+
+// dies lets a mover die at the first kind of write at which none has died yet, and a new one finish its move. It is
+// false where the first one came to its end.
+func (b *moveBench) dies(t *testing.T, goal rolelease.Side, killed map[string]bool, late bool) bool {
+	t.Helper()
+	old, where := b.newMover(goal), ""
+	last := b.runs(t, old, func(d rolemove.Decision) bool {
+		if len(d.Actions) == 0 {
+			return false
+		}
+		where = fmt.Sprintf("step %d, write %d to the %s", d.State.Step, d.Actions[0].Kind, d.Actions[0].Side)
+		return !killed[where]
+	})
+	if last.End != "" {
+		require.Equal(t, rolemove.EndDone, last.End, "%s", last.Cause)
+		return false
+	}
+	killed[where] = true
+	t.Logf("the mover to the %s dies at %s", goal, where)
+	next := b.newMover(goal)
+	if !late {
+		old.Act(testwait.Context(t))
+		b.finishes(t, next)
+		return true
+	}
+	writes := 0
+	end := b.runs(t, next, func(d rolemove.Decision) bool {
+		if len(d.Actions) > 0 {
+			writes++
+		}
+		return writes == 2
+	})
+	old.Act(testwait.Context(t))
+	if end.End == "" {
+		next.Act(testwait.Context(t))
+		b.finishes(t, next)
+	}
+	return true
+}
+
+func (b *moveBench) heardBy(t *testing.T, asks *session, role string) int {
+	t.Helper()
+	status, _ := b.p.call(t, asks, http.MethodGet, "/v1/roles/"+role, nil)
+	return status
+}
