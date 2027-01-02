@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  A link for an executor in an issue pod: it dials the harness over TLS 1.3, proves itself with an
+  enrolment proof bound to the connection, and then carries the executor protocol and the
+  executor's log calls over HTTP/2, so the pod holds no database credential.
+time: 2027-01-02T04:38:55Z
+custom:
+  Issue: INFRA-9156
