@@ -149,10 +149,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				page := []events.RelayedEvent{event}
-				if !access.SeesEveryRow(delivery.viewer) {
-					page = withWaitingEvents(page, subscription.Events)
-				}
+				page := withWaitingEvents([]events.RelayedEvent{event}, subscription.Events)
 				if !delivery.sendPage(ctx, after, page, nil) {
 					return
 				}
@@ -244,7 +241,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, page []
 			judgedEpoch = d.epoch
 		}
 		event := page[index]
-		event.Subscribed = d.subscribed
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
@@ -258,7 +254,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, page []
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
-		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+		if d.stream.SendWait(ctx, d.frameOf(event)) != nil {
 			return false
 		}
 		after = event.Event.ID
@@ -418,6 +414,12 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil
+	}
+	if access.SeesEveryRow(d.viewer) {
+		// A shared read that failed falls back to this page's own, so one failure does not end every open page at once.
+		if restrictions, err := Of(d.server).restrictionsFromNow(d.ctx); err == nil && !restrictions.HideFrom(d.viewer) {
+			return d.viewer, nil
+		}
 	}
 	return d.server.ViewerOf(d.ctx, caller)
 }
@@ -797,12 +799,12 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 	}
 }
 
-func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
+func (d *socketEventDelivery) frameOf(event events.RelayedEvent) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:       liveEventFrame(sub, event),
-		Epoch:      epoch,
+		Wire:       liveEventFrame(d.sub, event),
+		Epoch:      d.epoch,
 		Position:   event.Event.ID,
 		CreatedAt:  event.Event.CreatedAt,
-		Subscribed: event.Subscribed,
+		Subscribed: d.subscribed,
 	}
 }

@@ -130,7 +130,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 func backOffIn(t *testing.T, database *store.Store, id int64, attempts int, wait time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
+		update event_delivery_state set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
 	`, id, attempts, wait.Milliseconds()); err != nil {
 		t.Fatalf("back event %d off: %v", id, err)
 	}
@@ -232,7 +232,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 	publisher := &replacedConnection{sending: make(chan struct{}, 1), replaced: make(chan struct{})}
 	replace := sync.OnceFunc(func() { close(publisher.replaced) })
 	defer replace()
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	outbox := holding(t, Deps{Store: tracedStore(t, messageToSend(t), tracer), Publisher: publisher})
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	ended := make(chan scanEnd, 1)
@@ -241,7 +241,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 
 	outbox.wake <- struct{}{}
 	testwait.Until(t, "the second batch to read beside the first", func() (int, bool) {
-		reads := len(tracer.matching(readBatchSQL))
+		reads := len(tracer.Matching(readBatchSQL))
 		return reads, reads == 2
 	})
 	replace()
@@ -343,13 +343,15 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
-	before := eventUpdates(t, database)
+	statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
-	if written := eventUpdates(t, database) - before; written != 3 {
-		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
+	states, eventRows := deliveryUpdates(t, database)
+	if recorded, rewritten := states-statesBefore, eventRows-eventRowsBefore; recorded != 3 || rewritten != 0 {
+		t.Fatalf("the batch updated event_delivery_state %d times and events %d times for its 3 events, want one record each and no write of an event; the outbox logged:\n%s",
+			recorded, rewritten, logged.String())
 	}
 	reached := []string{contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)

@@ -440,23 +440,31 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 }
 
 // Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
-// With an empty identity no item counts as current.
+// With an empty identity no item counts as current. It reads as the tables' owner, so a route that calls it declares
+// store.OwnerReadsSearchCoverage.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
 
 func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		store.StatementTimeoutSetting(coverageStatementTimeout), store.OwnerReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
-	}
-	defer store.RollbackDetached(ctx, tx)
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
-	}
-	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
+	defer store.RollbackDetached(ctx, tx)
+	var report model.SearchCoverage
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
+		var err error
+		report, err = readCoverageAsOwner(ctx, tx, identity, checkKept)
+		return err
+	}); err != nil {
+		return model.SearchCoverage{}, err
+	}
+	return report, nil
+}
+
+func readCoverageAsOwner(ctx context.Context, tx pgx.Tx, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)

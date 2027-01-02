@@ -107,7 +107,7 @@ func TestADocumentIsFoundByItsFileNameOnTheOneKeywordList(t *testing.T) {
 	aDocumentIsFoundByItsFileName(t, oneList)
 }
 
-func aDocumentIsFoundByItsFileName(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aDocumentIsFoundByItsFileName(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RFILE"
@@ -278,7 +278,9 @@ func TestEveryKindAloneAndEveryPairOfKindsAnswersAWordAndAFileName(t *testing.T)
 					}
 				} else {
 					for _, kind := range chosen {
-						want = append(want, kind+"/"+holders[kind])
+						for _, id := range holders[kind] {
+							want = append(want, hitKind(kind)+"/"+id)
+						}
 					}
 				}
 				for _, id := range want {
@@ -287,7 +289,7 @@ func TestEveryKindAloneAndEveryPairOfKindsAnswersAWordAndAFileName(t *testing.T)
 					}
 				}
 				for _, result := range body.Results {
-					if !slices.Contains(chosen, result.Kind) {
+					if !slices.ContainsFunc(chosen, func(kind string) bool { return hitKind(kind) == result.Kind }) {
 						t.Errorf("kind=%v keywords_only=%s q=%s answers %v; want no %s", chosen, mode, q, hits, result.Kind)
 					}
 				}
@@ -518,7 +520,7 @@ func TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList(t
 	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, oneList)
 }
 
-func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RSPLIT"
@@ -560,7 +562,7 @@ func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywor
 	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, oneList)
 }
 
-func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RBOUND"
@@ -572,7 +574,7 @@ func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lis
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
 	documents, _ := search.ParseSearchKindsForTest([]string{"document"})
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	titles := func(read string) []string {

@@ -33,6 +33,7 @@ go_library(
         "apply.go",
         "check.go",
         "create.go",
+        "denials.go",
         "filestore.go",
         "identity.go",
         "lanes.go",
@@ -58,6 +59,7 @@ go_test(
     srcs = [
         "byte_cap_test.go",
         "create_test.go",
+        "denials_test.go",
         "export_test.go",
         "identity_test.go",
         "isolation_test.go",

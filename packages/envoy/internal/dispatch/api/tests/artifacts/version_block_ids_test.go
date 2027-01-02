@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -126,48 +128,29 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 	}
 }
 
-func versionRoutePatterns() []string {
-	var patterns []string
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method == http.MethodGet && strings.HasSuffix(declaration.Pattern, "/versions/{number}") {
-			patterns = append(patterns, declaration.Method+" "+declaration.Pattern)
-		}
-	}
-	for _, row := range api.ServerRouteRowsForTest(&api.ServerForTest{Server: &core.Server{}}) {
-		if row.Method != http.MethodGet || !strings.HasSuffix(row.Pattern, "/versions/{number}") {
-			continue
-		}
-		if row.Versions != core.OnlyV2ForTest {
-			patterns = append(patterns, row.Method+" /api/v1"+row.Pattern)
-		}
-		patterns = append(patterns, row.Method+" /api/v2"+row.Pattern)
-	}
-	slices.Sort(patterns)
-	return patterns
+func answersANumberedVersion(route core.ApiRouteForTest) bool {
+	return route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}")
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
-	wantRoutes := []string{
-		"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
-		"GET /api/v1/artifacts/{id}/versions/{number}",
-		"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
-		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
-		"GET /api/v2/artifacts/{id}/versions/{number}",
+	server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), Register: apptest.RegisterModules})
+	visits := apptest.VisitsOfEntries(t, false, answersANumberedVersion)
+	var served string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server.ServeHTTP(w, r)
+		served = r.Pattern
+	})
+	stableIDs := func(what, target string) map[string]string {
+		t.Helper()
+		ids := requireStableVersionIDs(t, handler, what, target)
+		visits.AddNamed(served)
+		return ids
 	}
-	served := versionRoutePatterns()
-	for _, pattern := range served {
-		if !slices.Contains(wantRoutes, pattern) {
-			t.Fatalf("%s answers a numbered version and no reading below covers it; cover it here or say why it carries no tree", pattern)
-		}
+	onlyACase := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodGet, "/artifacts/{id}/versions/{number}")
+	if !slices.ContainsFunc(core.RoutesAndEntries(requestkit.MountRowForTest(onlyACase)), answersANumberedVersion) {
+		t.Fatal("a numbered version that only a case serves is not among the routes that the walk must reach")
 	}
-	for _, pattern := range wantRoutes {
-		if !slices.Contains(served, pattern) {
-			t.Fatalf("the route table no longer serves %s; the table serves %v", pattern, served)
-		}
-	}
-
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"
@@ -182,7 +165,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	first := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		builds := pmdoc.DisplayTreeBuilds()
-		first[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("version %d", number), byID(number))
+		first[number-1] = stableIDs(fmt.Sprintf("version %d", number), byID(number))
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 			t.Errorf("the first read of version %d made %d display trees, want 1", number, built)
 		}
@@ -194,7 +177,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"the v2 route":    "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number),
 			"the by-id route": byID(number),
 		} {
-			again := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d on %s", number, what), target)
+			again := stableIDs(fmt.Sprintf("version %d on %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d read again on %s", number, what), first[number-1], again)
 		}
 		if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
@@ -222,7 +205,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 			"blocks=true":    byID(number) + "?blocks=true",
 			"include=blocks": "/api/v2/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + "?include=blocks",
 		} {
-			withBlocks := requireStableVersionIDs(t, handler, fmt.Sprintf("version %d with %s", number, what), target)
+			withBlocks := stableIDs(fmt.Sprintf("version %d with %s", number, what), target)
 			requireSameIDs(t, fmt.Sprintf("version %d with %s", number, what), first[number-1], withBlocks)
 		}
 	}
@@ -235,7 +218,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	nested := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		target := "/api/v2/artifacts/" + checksID + "/versions/" + strconv.Itoa(number)
-		nested[number-1] = requireStableVersionIDs(t, handler, fmt.Sprintf("checks.md version %d", number), target)
+		nested[number-1] = stableIDs(fmt.Sprintf("checks.md version %d", number), target)
 		shape := make(map[string]string)
 		for _, block := range versionBlocksOf(readVersionTree(t, handler, target).Tree) {
 			shape[block.path] = block.node
@@ -275,13 +258,13 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		apitest.UploadDocument(t, handler, project, "notes.md", text)
 	}
 	builds := pmdoc.DisplayTreeBuilds()
-	owned := requireStableVersionIDs(t, handler, "the project document's version 2", project+"/artifacts/notes-md/versions/2")
+	owned := stableIDs("the project document's version 2", project+"/artifacts/notes-md/versions/2")
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the first read of the project document's version 2 made %d display trees, want 1", built)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
 	requireSameIDs(t, "the project document's version 2 read again", owned,
-		requireStableVersionIDs(t, handler, "the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
+		stableIDs("the project document's version 2 again", project+"/artifacts/notes-md/versions/2"))
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("reading the project document's version 2 again made %d display trees, want none", built)
 	}
@@ -297,6 +280,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		t.Errorf("the conversation's version answers %d bytes of %s, want the picture's own bytes",
 			file.Body.Len(), file.Header().Get("Content-Type"))
 	}
+	visits.AddNamed(served)
 }
 
 func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {
@@ -397,7 +381,7 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
-func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
+func TestAStoredTreeIsAnsweredAsItStandsWithItsIDs(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + apitest.UnshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
@@ -409,7 +393,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("the version answers no markdown")
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
+	if err := json.Unmarshal(pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(stored), stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
 	}
 	content, _ := tree["content"].([]any)
@@ -434,7 +418,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("encode the tree another build stored: %v", err)
 	}
 	if err := texttrees.For(database).StoreModeTrees(t.Context(), []texttrees.ModeTree{{
-		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Tree: encoded,
+		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Schema: pmdoc.ServedSchema(), Tree: encoded,
 	}}); err != nil {
 		t.Fatalf("store the tree another build wrote: %v", err)
 	}

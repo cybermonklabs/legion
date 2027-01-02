@@ -1,12 +1,12 @@
+import type { ArtifactText } from "@legion/contracts";
 import { hashKey, type QueryClient, queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-
 import { api } from "../../api/client";
 import { newVersionTargets } from "../../api/event-refresh";
-import { readOut } from "../../api/query-client";
+import { readOut, signedInLogin } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import { sameRead } from "../../api/read-purpose";
-import type { ArtifactText, AuthenticatedUser, ShownArtifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -40,7 +40,7 @@ export async function readLiveTextAnew(
 
 export function refreshReadsBesideText(queryClient: QueryClient, artifact: ShownArtifact): void {
   const text = hashKey(liveTextQueryOptions(artifact.id).queryKey);
-  const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+  const viewer = signedInLogin(queryClient);
   refreshQueries(
     queryClient,
     newVersionTargets(artifact, viewer).map(

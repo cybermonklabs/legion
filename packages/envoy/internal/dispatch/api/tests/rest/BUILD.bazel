@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -50,6 +51,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/locksteps",
+        "//packages/envoy/internal/dispatch/api/apitest/resttest",
+        "//packages/envoy/internal/dispatch/api/apitest/routedrives",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -67,6 +71,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+        "//packages/envoy/internal/dispatch/api/issues/lists",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
+        "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
@@ -105,6 +112,7 @@ go_test(
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/threadpage",
@@ -119,6 +127,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/rolesend",
+        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
@@ -136,6 +145,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

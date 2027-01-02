@@ -40,7 +40,16 @@
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101",
-      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Select affected targets", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        {
+          "name": "Select affected targets",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2
+        },
+        { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }
+      ]
     },
     {
       "id": 4,
@@ -48,7 +57,11 @@
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104",
-      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Judge jobs", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        { "name": "Judge jobs", "status": "completed", "conclusion": "success", "number": 2 },
+        { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }
+      ]
     },
     {
       "id": 5,
@@ -56,7 +69,11 @@
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/105",
-      "steps": [{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 }, { "name": "Run Go tests", "status": "completed", "conclusion": "success", "number": 2 }, { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }]
+      "steps": [
+        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1 },
+        { "name": "Run Go tests", "status": "completed", "conclusion": "success", "number": 2 },
+        { "name": "Complete job", "status": "completed", "conclusion": "success", "number": 3 }
+      ]
     },
     {
       "id": 6,
@@ -64,7 +81,9 @@
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106",
-      "steps": [{ "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }]
+      "steps": [
+        { "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }
+      ]
     },
     {
       "id": 7,
@@ -72,7 +91,9 @@
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107",
-      "steps": [{ "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }]
+      "steps": [
+        { "name": "Build and test", "status": "completed", "conclusion": "success", "number": 1 }
+      ]
     },
     {
       "id": 8,

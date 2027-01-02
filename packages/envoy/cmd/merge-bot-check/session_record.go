@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -20,7 +21,7 @@ import (
 const (
 	defaultRecordIssue    = "INFRA-7964"
 	defaultRecordArtifact = "merge-bot-record-json"
-	sessionRecordHelp     = `The merge-bot session's record: the merge train's session writes it as an uploaded JSON file on Dispatch, artifact --record-artifact (default ` + defaultRecordArtifact + `) of issue --record-issue (default ` + defaultRecordIssue + `), with one train_merges entry per UTC day. A run reads its newest version, as dispatch doc-read does: GET /api/v1/issues/<issue> for the artifact's newest version and its SHA-256, then GET /api/v1/artifacts/<id>/versions/<n> for its bytes, with DISPATCH_URL and DISPATCH_TOKEN. --record saves the version, the SHA-256 of the bytes and the JSON read, so --from-file judges the same record. No such artifact, bytes that differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset DISPATCH_URL or a refused read is UNKNOWN naming the issue and the artifact. --session FILE, a test override, is read in place of the artifact.`
+	sessionRecordHelp     = `The merge-bot session's record: the merge train's session writes it as an uploaded JSON file on Dispatch, artifact --record-artifact (default ` + defaultRecordArtifact + `) of issue --record-issue (default ` + defaultRecordIssue + `), with one train_merges entry per UTC day. A run reads its newest version: GET /api/v2/issues/<issue> for the artifact's id and newest version, GET /api/v2/artifacts/<id>?version=<n> for that version's SHA-256, then GET /api/v2/artifacts/<id>/versions/<n> for its bytes, with DISPATCH_URL and DISPATCH_TOKEN. --record saves the version, the SHA-256 of the bytes and the JSON read, so --from-file judges the same record. No such artifact, bytes that differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset DISPATCH_URL or a refused read is UNKNOWN naming the issue and the artifact. --session FILE, a test override, is read in place of the artifact.`
 )
 
 type sessionRecord struct {
@@ -81,15 +82,12 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (sessionRe
 	}
 	var listed struct {
 		Artifacts []struct {
-			ID       string `json:"id"`
-			Slug     string `json:"slug"`
-			Versions []struct {
-				Number int    `json:"number"`
-				SHA256 string `json:"sha256"`
-			} `json:"versions"`
+			ID            string `json:"id"`
+			Slug          string `json:"slug"`
+			LatestVersion int    `json:"latest_version"`
 		} `json:"artifacts"`
 	}
-	err := c.dispatchAnswer(ctx, "/api/v1/issues/"+url.PathEscape(issue), "issue "+issue, url.Values{}, func(body io.Reader) error {
+	err := c.dispatchAnswer(ctx, "/api/v2/issues/"+url.PathEscape(issue), "issue "+issue, url.Values{}, func(body io.Reader) error {
 		if err := json.NewDecoder(io.LimitReader(body, inputLimit)).Decode(&listed); err != nil {
 			return fmt.Errorf("the answer for issue %s is not JSON", issue)
 		}
@@ -98,16 +96,10 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (sessionRe
 	if err != nil {
 		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
 	}
-	id, version, listedSHA := "", 0, ""
+	id, version := "", 0
 	for _, artifact := range listed.Artifacts {
-		if artifact.Slug != slug {
-			continue
-		}
-		id = artifact.ID
-		for _, v := range artifact.Versions {
-			if v.Number > version {
-				version, listedSHA = v.Number, v.SHA256
-			}
+		if artifact.Slug == slug {
+			id, version = artifact.ID, artifact.LatestVersion
 		}
 	}
 	switch {
@@ -116,9 +108,17 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (sessionRe
 	case version == 0:
 		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s has no version", what)
 	}
+	route, name := "/api/v2/artifacts/"+url.PathEscape(id), fmt.Sprintf("artifact %s version %d", slug, version)
+	var stored struct {
+		SelectedVersion struct {
+			SHA256 string `json:"sha256"`
+		} `json:"selected_version"`
+	}
+	if err := c.dispatchReadAt(ctx, route, name, url.Values{"version": {strconv.Itoa(version)}}, &stored); err != nil {
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
+	}
 	var raw []byte
-	name := fmt.Sprintf("artifact %s version %d", slug, version)
-	err = c.dispatchAnswer(ctx, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", url.PathEscape(id), version), name, url.Values{}, func(body io.Reader) error {
+	err = c.dispatchAnswer(ctx, fmt.Sprintf("%s/versions/%d", route, version), name, url.Values{}, func(body io.Reader) error {
 		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
 		if err != nil || len(b) > inputLimit {
 			return fmt.Errorf("the bytes of %s are unreadable", name)
@@ -132,7 +132,7 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (sessionRe
 	source := fmt.Sprintf("%s version %d", what, version)
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
-	if listedSHA != "" && digest != listedSHA {
+	if listedSHA := stored.SelectedVersion.SHA256; listedSHA != "" && digest != listedSHA {
 		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s has SHA-256 %s, not %s as Dispatch lists it", source, digest, listedSHA)
 	}
 	session, g := decodeStrict[sessionRecord](source, raw, true)

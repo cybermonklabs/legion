@@ -53,6 +53,11 @@ func windowStagingOf(t *testing.T, w *stagingWindowRecord, id string) *stagingRe
 	return nil
 }
 
+// testedAtEnd gives staging s the verdict v, a pass the bot stored at the staging's end.
+func testedAtEnd(s *stagingRead, v string) {
+	s.Verdict, s.TestedAt = v, s.EndedAt
+}
+
 func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	r.Jobs[0].Conclusion = jobConclusion
 	for i, step := range r.Jobs[0].Steps {
@@ -157,7 +162,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
 			addWindowPackageJobs(entry)
 		}, 1, "shows no failed step before"},
-		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
+		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "lands") }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
 		{"cause-verdict-not-ready", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "not_ready" }, 0, "not_ready 1"},
@@ -256,7 +261,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
-		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
+		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "passed") }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's commit has no pass by its listed checks: listed check ci failed at staging commit " + windowRedSHA},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
 			"the journal records staging " + windowS1 + "'s verdict splits, but every listed check passed at run 9001's commit " + windowSHA},
@@ -376,8 +381,8 @@ func TestStagingWindowFromFile(t *testing.T) {
 			}
 			code, text := runStagingWindow(t, w)
 			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			// Each re-pushed push gives its UNKNOWN beside the outcome (windowRepushLine), which is
-			// no finding of the case.
+			// A case that gives a staging a later push gives the earlier push's line beside the outcome
+			// (windowRepushLine), which is no finding of the case.
 			if fails, unknowns, _ := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
 				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, len(fails)+len(unknowns), text)
 			}
@@ -907,6 +912,46 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 			}
 			if recorded.SharedCache != tc.recorded {
 				t.Errorf("record names shared cache %q, want %q", recorded.SharedCache, tc.recorded)
+			}
+		})
+	}
+}
+
+// TestStagingWindowLiveRecordsItsCheckWait: a live window takes the deployment's wait for a listed
+// check from --check-wait, the bot's 10 minutes by default, and records it, so that its replay
+// judges each push that another push of its staging followed by the same wait.
+func TestStagingWindowLiveRecordsItsCheckWait(t *testing.T) {
+	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
+	for _, tc := range []struct {
+		name, want string
+		flags      []string
+	}{
+		{"the bot's default", "10m0s", nil},
+		{"the deployment's wait", "12m0s", []string{"--check-wait", "12m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer((&windowStandIn{}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			args := append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, 0, "PASS: staging"}, code, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded struct {
+				CheckWait string `json:"check_wait"`
+			}
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded.CheckWait != tc.want {
+				t.Errorf("record names check wait %q, want %q", recorded.CheckWait, tc.want)
 			}
 		})
 	}

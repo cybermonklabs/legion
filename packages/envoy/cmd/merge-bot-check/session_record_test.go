@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -17,20 +18,21 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// The merge-bot session's record is artifact merge-bot-record-json of INFRA-7964, read as dispatch
-// doc-read reads an uploaded file: the issue's artifacts, then the bytes of the newest version.
+// The merge-bot session's record is artifact merge-bot-record-json of INFRA-7964. A run finds it among
+// the issue's artifacts, and reads the SHA-256 and the bytes of its newest version.
 func TestSessionRecordFromDispatch(t *testing.T) {
 	t.Parallel()
 	const good = `{"train_merges":{"2026-12-09":["2026-12-09T10:00:00Z"]}}`
 	const source = "the merge-bot session's record, artifact merge-bot-record-json of INFRA-7964"
 	for _, tc := range []struct {
-		name, slug, body, listed string
-		status                   int
-		unset                    bool
-		want, also               string
+		name, slug, body, listed, newest string
+		status                           int
+		unset                            bool
+		want, also                       string
 	}{
 		{name: "present", slug: "merge-bot-record-json", body: good},
 		{name: "missing", slug: "other-json", body: good, want: "issue INFRA-7964 holds no artifact merge-bot-record-json, the merge-bot session's record"},
+		{name: "no-version", slug: "merge-bot-record-json", newest: "null", want: source + " has no version"},
 		{name: "refused", slug: "merge-bot-record-json", body: good, status: http.StatusNotFound, want: source + ", was not read: Dispatch issue INFRA-7964: HTTP 404"},
 		{name: "unreadable-json", slug: "merge-bot-record-json", body: "{", want: source + " version 2:", also: "is not JSON"},
 		{name: "unknown-key", slug: "merge-bot-record-json", body: `{"train_merges":{},"passed":["s1"]}`, want: source + " version 2:", also: "passed is a key the shape does not hold"},
@@ -45,18 +47,20 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 					t.Errorf("read %s without the Dispatch token", r.URL)
 				}
 				switch r.URL.Path {
-				case "/api/v1/issues/INFRA-7964":
+				case "/api/v2/issues/INFRA-7964":
 					if tc.status != 0 {
 						http.Error(w, "not found", tc.status)
 						return
 					}
-					listed := tc.listed
-					if listed == "" {
-						listed = sha256Hex(tc.body)
+					_, _ = fmt.Fprintf(w, `{"key":"INFRA-7964","artifacts":[{"id":"spec-1","slug":"spec","kind":"doc","latest_version":null},`+
+						`{"id":"rec-1","slug":%q,"kind":"file","latest_version":%s}]}`, tc.slug, cmp.Or(tc.newest, "2"))
+				case "/api/v2/artifacts/rec-1":
+					if r.URL.RawQuery != "version=2" {
+						t.Errorf("read %s, not version 2 of the artifact", r.URL)
 					}
-					_, _ = fmt.Fprintf(w, `{"key":"INFRA-7964","artifacts":[{"id":"spec-1","slug":"spec","kind":"doc","versions":[]},`+
-						`{"id":"rec-1","slug":%q,"kind":"file","versions":[{"number":2,"sha256":%q},{"number":1,"sha256":%q}]}]}`, tc.slug, listed, sha256Hex("old"))
-				case "/api/v1/artifacts/rec-1/versions/2":
+					_, _ = fmt.Fprintf(w, `{"id":"rec-1","slug":%q,"kind":"file","latest_version":2,"selected_version":{"number":2,"sha256":%q}}`,
+						tc.slug, cmp.Or(tc.listed, sha256Hex(tc.body)))
+				case "/api/v2/artifacts/rec-1/versions/2":
 					_, _ = w.Write([]byte(tc.body))
 				default:
 					t.Errorf("unexpected read %s", r.URL)

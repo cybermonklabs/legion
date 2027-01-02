@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. The first end of a task wait stands with its reason.",
+    "description": "The current proven architect acknowledges the first matching answer or deadline. For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. The first end of a task wait stands with its reason. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "putApiV2IssuesByKeyWorkflowWaitsByIdAcknowledgement",
     "parameters": [
       {
@@ -182,6 +182,7 @@
       "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "RUN_REPORT_CONFLICT": 409,

@@ -143,6 +143,7 @@ export async function bootConsumer(
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
+    readonly consumerStart?: number;
     readonly dispatchCredential?: "broker" | "written";
   } = {}
 ) {
@@ -207,10 +208,13 @@ export async function bootConsumer(
         dir: body.dir,
         topics: body.topics,
         ...(options.directReplies === undefined ? {} : { subagent_direct: true }),
-        delivery: consumerDelivery(SESSION, {
-          streamID: STREAM,
-          gap: options.gap === true && registrations.length === 1,
-        }),
+        delivery: {
+          ...consumerDelivery(SESSION, {
+            streamID: STREAM,
+            gap: options.gap === true && registrations.length === 1,
+          }),
+          ...(options.consumerStart !== undefined ? { consumer_start: options.consumerStart } : {}),
+        },
       });
     }
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
@@ -237,7 +241,7 @@ export async function bootConsumer(
     }
     const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
-    return noCheckIns(url.pathname) ?? response({});
+    return noCheckIns(url) ?? response({});
   }) as typeof fetch;
   const listenerClock = options.listenerClock;
   globalThis.fetch =
@@ -385,6 +389,7 @@ export async function bootConsumer(
         readonly delivered?: number;
         readonly storedAt?: Date;
         readonly streamID?: string;
+        readonly gap?: boolean;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -398,6 +403,7 @@ export async function bootConsumer(
         [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
+        ...(frame.gap ? { [RelayHeader.gap]: "true" } : {}),
       });
       return inbox;
     },

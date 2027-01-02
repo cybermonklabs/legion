@@ -43,9 +43,6 @@ func (r Reads) MergeGroupRuns(ctx context.Context, repo, sha string) ([]mergebot
 		}
 		r.attempts.pruneAt = now.Add(mergebot.OutcomeReach)
 	}
-	if runs, ok := r.storedGroupRuns(ctx, repo, sha, now); ok {
-		return runs, nil
-	}
 	fetched, err := delivery.ListMergeGroupRuns(ctx, r.clock, r.client, owner, name, sha)
 	if err != nil {
 		return nil, err

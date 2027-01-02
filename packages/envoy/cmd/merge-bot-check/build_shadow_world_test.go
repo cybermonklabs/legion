@@ -938,7 +938,7 @@ func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, recor
 	record = filepath.Join(t.TempDir(), "record.json")
 	var stdout, stderr bytes.Buffer
 	args := append(append(w.args(served.queries), "--record", record), extra...)
-	code = runWith(t.Context(), args, &stdout, &stderr, served.client, served.stub.run)
+	code = runWith(t.Context(), args, &stdout, &stderr, liveStandIns{client: served.client, command: served.stub.run})
 	return code, stdout.String() + stderr.String(), record, served
 }
 

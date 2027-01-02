@@ -36,15 +36,16 @@ func TestGroupTargetsFromFile(t *testing.T) {
 		e["target"] = "//e:e_test"
 		recordAppend(r, e, "batches", 0, "reports")
 	}
-	idlePart := func(r map[string]any, share []any) {
-		const name = "mbb-01a2a77e-1-k3x9q2-p3"
-		job := recordCopy(r, "push", "build", "jobs", 2)
-		job["name"], job["run"], job["part"], job["manager_uid"], job["group_exit"] = name, name, 3, "uid-"+name, "4"
-		job["objects"] = job["objects"].([]any)[:4]
-		recordAppend(r, job, "push", "build", "jobs")
-		recordAppend(r, map[string]any{"job": name, "exit": 4, "share": share, "bep": map[string]any{
-			"complete": false, "empty": true, "command": "", "commit": "", "base": "", "options": map[string]any{}, "built": []any{}, "tests": map[string]any{},
-		}}, "group", "parts")
+	emptyPart := func(share []any) func(r map[string]any) {
+		return func(r map[string]any) {
+			const name = "mbb-01a2a77e-1-k3x9q2-p3"
+			job := recordCopy(r, "push", "build", "jobs", 2)
+			job["name"], job["part"] = name, 3
+			recordAppend(r, job, "push", "build", "jobs")
+			recordAppend(r, map[string]any{"job": name, "share": share, "exit": 4, "bep": map[string]any{
+				"empty": true, "options": map[string]any{}, "built": []any{}, "failed": map[string]any{}, "tests": map[string]any{},
+			}}, "group", "parts")
+		}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -117,8 +118,11 @@ func TestGroupTargetsFromFile(t *testing.T) {
 			"the bazel query run that listed //... was not recorded with its commit, exit and target count (--query-run)"},
 		{"query-list-partial", func(r map[string]any) { stackDrop(r, 1, "query") }, 3,
 			"the list of //... holds 4 targets, but bazel query listed 5: the list is partial"},
-		{"part-that-tested-nothing", func(r map[string]any) { idlePart(r, []any{}) }, 0, "PASS: group-targets"},
-		{"part-with-a-share-and-an-empty-bep", func(r map[string]any) { idlePart(r, []any{"//a:a_test"}) }, 3,
+		// A third part that the bot gave no target (part.json's share is empty) ran no Bazel: it
+		// exits 4 and stores a bep.json of 0 bytes and no test.xml, so it tested nothing. An empty
+		// bep.json beside a share is not read whole.
+		{"part-given-no-target", emptyPart([]any{}), 0, "4 test targets of //..., 4 reports at " + sha("5a5a")},
+		{"empty-bep-beside-a-share", emptyPart([]any{"//a:a_test"}), 3,
 			"part mbb-01a2a77e-1-k3x9q2-p3's BEP and test.xml files were not read whole"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

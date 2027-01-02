@@ -125,7 +125,7 @@ func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord) 
 
 func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseRecord) ([]CloseReasonDetail, error) {
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `
+	defects, err := CollectDefectsAsOwner(ctx, q, `
 		select listed.id::text, coalesce(result.issue_key, $2)
 		from unnest($1::uuid[]) with ordinality listed(id, place)
 		left join check_results result on result.id = listed.id
@@ -133,15 +133,27 @@ func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseReco
 	if err != nil {
 		return nil, fmt.Errorf("read whose defects the refusal of %s lists: %w", record.Issue, err)
 	}
-	return pgx.CollectRows(rows, ScanDefect)
+	return defects, nil
 }
 
 var defectID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
-func ScanDefect(row pgx.CollectableRow) (CloseReasonDetail, error) {
-	var id, recordedOn string
-	err := row.Scan(&id, &recordedOn)
-	return CloseReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
+// CollectDefectsAsOwner are the failing results that sql answers by id and by the issue that recorded each, those that the
+// request may not see included (store.OwnerJudgesChecks). A reason names the ones whose project its reader sees.
+func CollectDefectsAsOwner(ctx context.Context, q Queryer, sql string, args ...any) (defects []CloseReasonDetail, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		defects, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (CloseReasonDetail, error) {
+			var id, recordedOn string
+			err := row.Scan(&id, &recordedOn)
+			return CloseReasonDetail{Key: id, Project: LegionProjectOf(recordedOn)}, err
+		})
+		return err
+	})
+	return defects, err
 }
 
 func (c *IssueCloseRequest) ReadHeld(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool, error) {
@@ -176,17 +188,16 @@ type IssueCloseRequest struct {
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	Sees       func(project string) bool             `json:"-" dispatch:"private"`
 	Record     *IssueCloseRecord                     `json:"-" dispatch:"private"`
-	// RepeatsCheckRefusal is true for a repeat of a request that was refused for the issue's checks
-	// (RefusedForChecks): such a repeat is judged again instead of returned at once.
-	RepeatsCheckRefusal bool `json:"-" dispatch:"private"`
+	// RechecksRefusal reports whether a repeat will judge the stored refusal again.
+	RechecksRefusal bool `json:"-" dispatch:"private"`
 }
 
-// StoredAnswer reads the answer stored for a repeat that is judged again (RepeatsCheckRefusal). A
+// StoredAnswer reads the answer stored for a repeat that is judged again (RechecksRefusal). A
 // repeat that cannot be judged again returns it, as a repeat of any other answer does, so a failed
 // read changes no answer the request already had. It reads the store, not the early lookup's copy: a
 // close whose commit did not report back may have replaced the refusal.
 func (c *IssueCloseRequest) StoredAnswer(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool) {
-	if !c.RepeatsCheckRefusal {
+	if !c.RechecksRefusal {
 		return IssueCloseRecord{}, false
 	}
 	held, found, err := c.ReadHeld(ctx, q, issue)
@@ -199,7 +210,7 @@ func (c *IssueCloseRequest) NeedsManagingParent() bool {
 
 // Admit reads the close stored under the request's ID, checks that writer may make the close, and
 // refuses a request_id reused for another close. It returns the stored close when there is one; the
-// caller decides whether it answers the request or is judged again (RefusedForChecks).
+// caller decides whether it answers the request or is judged again (RecheckableRefusal).
 func (c *IssueCloseRequest) Admit(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string) (IssueCloseRecord, bool, error) {
 	held, found, err := c.ReadHeld(ctx, q, key)
 	if err != nil {
@@ -238,12 +249,11 @@ func (c *IssueCloseRequest) Mark(actor model.Actor) *model.IssueCloseMark {
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.RequestID, Actor: actor}
 }
 
-// RefusedForChecks reports a refusal for the issue's checks. A write of the project's gated steps
-// can change which checks verified close counts without a new revision of the issue, so a repeat of
-// its request is judged again (judgeCheckRefusalAgain).
-func (record *IssueCloseRecord) RefusedForChecks() bool {
+// RecheckableRefusal reports whether Dispatch rechecks this refusal on a repeat at the same revision.
+func (record *IssueCloseRecord) RecheckableRefusal() bool {
 	return record.Outcome == closeOutcomeRefused && record.Code != nil &&
-		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name())
+		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name() ||
+			*record.Code == apicode.CloseDeliveryMissing.Name())
 }
 
 func (record *IssueCloseRecord) Refuse(code apicode.Code, reason string) {
@@ -322,7 +332,7 @@ func CloseJoinWait(hidden bool) string {
 // RetainedCheckDefects are the failing results recorded on issue's checks after its verified close, each by
 // its id with the project of the issue that recorded it.
 func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []string, includeRetracted bool) ([]CloseReasonDetail, error) {
-	rows, err := q.Query(ctx, `
+	defects, err := CollectDefectsAsOwner(ctx, q, `
 		select result.id::text, result.issue_key
 		from check_results result
 		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
@@ -345,7 +355,7 @@ func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []
 	if err != nil {
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
 	}
-	return pgx.CollectRows(rows, ScanDefect)
+	return defects, nil
 }
 
 // CheckDefectNoticeKeyPrefix begins the dedupe id of the notice that tells an issue's architect of a

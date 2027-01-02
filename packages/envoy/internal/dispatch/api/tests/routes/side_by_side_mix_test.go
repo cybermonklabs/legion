@@ -77,7 +77,7 @@ var mixItems = map[string]struct {
 	"artifacts/{id}": {list: `select id::text from artifacts where issue_key is not null or project_key is not null order by created_at, id`},
 	"asks/{id}":      {list: `select id::text from asks order by created_at, id`},
 	"comments/{id}":  {list: `select id::text from comments order by created_at, id`},
-	"messages/{id}":  {list: `select id::text from messages order by created_at, id`},
+	"messages/{id}":  {list: `select id::text from comments order by created_at, id`},
 	"issues/{key}/artifacts/{slug}": {of: []string{"key"},
 		list: `select slug from artifacts where issue_key = $1 order by created_at, id`},
 	"projects/{key}/artifacts/{slug}": {of: []string{"key"},
@@ -91,7 +91,7 @@ var mixItems = map[string]struct {
 	"me/documents/{id}": {list: `select id::text from artifacts where issue_key is not null or project_key is not null order by created_at, id`},
 	"handoffs/{id}":     {list: `select id::text from handoffs order by created_at, id`},
 	"issues/{key}/messages/{id}": {of: []string{"key"},
-		list: `select id::text from messages where issue_key = $1 order by created_at, id`},
+		list: `select id::text from comments where issue_key = $1 order by created_at, id`},
 	"issues/{key}/handoffs/{phase}": {of: []string{"key"},
 		list: `select phase from handoffs where issue_key = $1 group by phase order by min(created_at), phase`},
 	"definitions/{id}": {list: `select id::text from definitions where person = 'alice' order by id`},
@@ -101,8 +101,7 @@ var mixItems = map[string]struct {
 	"/ws/doc/{room}": {list: `select id::text from artifacts where kind = 'doc' and (issue_key is not null or project_key is not null) order by created_at, id`},
 	"agents/{session_id}": {list: `select session from (
 		select author ->> 'id' as session, created_at from comments where author ->> 'kind' = 'session'
-		union all select author ->> 'id', created_at from asks where author ->> 'kind' = 'session'
-		union all select author ->> 'id', created_at from messages where author ->> 'kind' = 'session') written group by session order by min(created_at), session`},
+		union all select author ->> 'id', created_at from asks where author ->> 'kind' = 'session') written group by session order by min(created_at), session`},
 }
 
 var mixUnlisted = map[string]string{
@@ -333,55 +332,15 @@ func mixedSearch(mount callerfixture.CallerMount, target, project, cut, name str
 // own item and caller, and names the tag that the same read gave that caller; where the read gives
 // none, it is sent without a condition and named with the reason. A read that only the session it names
 // may do goes with that session's token, whichever session its rank gives.
-func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
+func TestTheRecorderSendsAPlansReadsInItsShares(t *testing.T) {
 	t.Parallel()
-	const read, write = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
-	const own, ranked = "GET /api/v2/agents/{session_id}/unsubscribe-requests", "two sessions, each half of the reads"
+	const read, own, ranked, halved, refused = planRead, planOwn, planRanked, planHalved, planRefused
 	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
-	shares := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
-		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
-	const halved, refused = "two items, each half of the reads", "a caller no read admits"
 	send := func(w *callerfixture.CallerWorld, name string, beside ...string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 		t.Helper()
-		route := shares
-		route.Method, route.Pattern, _ = strings.Cut(name, " ")
-		if route.Method != http.MethodGet {
-			route.NotModified = 0
-		}
-		return recordMounts(t, w, append(beside, name), func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
-			if mount.Name() == own {
-				rec.drive(t, own, ranked, false)
-				rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.Method, Pattern: mount.Pattern,
-					Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests)
-				return
-			}
-			answers := rec.Callers(t, w, mount, request, callerfixture.CapturedCallers())
-			rec.mix(t, w, mount, request, route, answers, mixRequests)
-			if mount.Writes() {
-				return
-			}
-			route.NotModified = 0.5
-			route.Holes, route.Callers = []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.5}}}, map[string]float64{"user": 1}
-			rec.drive(t, mount.Name(), halved, false)
-			rec.mix(t, w, mount, request, route, answers, mixRequests)
-			route.Holes, route.Callers = nil, map[string]float64{"anonymous": 1}
-			rec.drive(t, mount.Name(), refused, false)
-			rec.mix(t, w, mount, request, route, answers, 2)
-		})
+		return sendPlanShares(t, w, name, beside...)
 	}
-	count := func(lines []sidebyside.Request) (targets, callers map[string]int, statuses map[int]int, planned int) {
-		targets, callers, statuses = map[string]int{}, map[string]int{}, map[int]int{}
-		for _, line := range lines {
-			if line.Kind != sidebyside.KindMix || line.Step != "" || line.Setup > 0 || !line.Sent() {
-				continue
-			}
-			planned++
-			targets[line.Target]++
-			callers[line.Caller]++
-			statuses[line.Answer.Status]++
-		}
-		return targets, callers, statuses, planned
-	}
+	count := countPlanned
 	reads, unmade := send(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), read, own)
 	targets, callers, statuses, planned := count(reads)
 	most := 0
@@ -444,11 +403,68 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	if len(sessions) != 2 {
 		t.Errorf("the reads of a session's own requests name %v, want 2 sessions", sessions)
 	}
-	writes, _ := send(callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), write)
-	targets, _, statuses, planned = count(writes)
+}
+
+// The plan's writes go in their shares too, in a world of their own.
+func TestTheRecorderSendsAPlansWritesInItsShares(t *testing.T) {
+	t.Parallel()
+	writes, _ := sendPlanShares(t, callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet), planWrite)
+	targets, _, statuses, planned := countPlanned(writes)
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
 	}
+}
+
+const (
+	planRead, planWrite     = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
+	planOwn, planRanked     = "GET /api/v2/agents/{session_id}/unsubscribe-requests", "two sessions, each half of the reads"
+	planHalved, planRefused = "two items, each half of the reads", "a caller no read admits"
+)
+
+// sendPlanShares records the requests of the plan of the route name, and of the routes beside it, in w.
+func sendPlanShares(t *testing.T, w *callerfixture.CallerWorld, name string, beside ...string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	route := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
+		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
+	route.Method, route.Pattern, _ = strings.Cut(name, " ")
+	if route.Method != http.MethodGet {
+		route.NotModified = 0
+	}
+	return recordMounts(t, w, append(beside, name), func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+		if mount.Name() == planOwn {
+			rec.drive(t, planOwn, planRanked, false)
+			rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.Method, Pattern: mount.Pattern,
+				Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests)
+			return
+		}
+		answers := rec.Callers(t, w, mount, request, callerfixture.CapturedCallers())
+		rec.mix(t, w, mount, request, route, answers, mixRequests)
+		if mount.Writes() {
+			return
+		}
+		route.NotModified = 0.5
+		route.Holes, route.Callers = []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.5}}}, map[string]float64{"user": 1}
+		rec.drive(t, mount.Name(), planHalved, false)
+		rec.mix(t, w, mount, request, route, answers, mixRequests)
+		route.Holes, route.Callers = nil, map[string]float64{"anonymous": 1}
+		rec.drive(t, mount.Name(), planRefused, false)
+		rec.mix(t, w, mount, request, route, answers, 2)
+	})
+}
+
+// countPlanned counts the plan's requests of lines by their target, caller and answer.
+func countPlanned(lines []sidebyside.Request) (targets, callers map[string]int, statuses map[int]int, planned int) {
+	targets, callers, statuses = map[string]int{}, map[string]int{}, map[int]int{}
+	for _, line := range lines {
+		if line.Kind != sidebyside.KindMix || line.Step != "" || line.Setup > 0 || !line.Sent() {
+			continue
+		}
+		planned++
+		targets[line.Target]++
+		callers[line.Caller]++
+		statuses[line.Answer.Status]++
+	}
+	return targets, callers, statuses, planned
 }
 
 // A drive makes a write's target for a person. A session that production answers 2xx on such a write owns

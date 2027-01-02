@@ -7,13 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightFiltered,
-		Read:  core.ReadNoHistory,
+		Internal: core.InternalAddress{Programs: []core.Program{core.SearchMeasure, core.CoverageProbe}},
+		Sight:    routing.SightFiltered, OnRequestPool: true,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCoverage},
+		Read:       core.ReadNoHistory,
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +
 			"with none configured; then, in total and for each kind (issue, document_block, comment_block, " +
@@ -31,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no longer work. More than 100,000 relevant unapplied marks or unfolded deltas returns 503 " +
 			"SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
-			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
+			"project and is no limited member; any other caller, a limited member who sees every project too, is " +
+			"answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  (&Server{Server: s}).searchCoverage,
 		Resource: "search-coverage", Kind: routing.KindReport,
 		Shape: core.RouteShape{

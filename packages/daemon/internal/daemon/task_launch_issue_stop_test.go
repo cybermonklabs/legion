@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -35,7 +34,7 @@ func TestTaskLaunchDoesNotSpawnAfterItsIssueStopsDuringConfirmation(t *testing.T
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil && !errors.Is(err, runtime.ErrProjectReleased) {
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil && !errors.Is(err, errTaskLaunchHeld) {
 		t.Fatal(err)
 	}
 	if client.confirmations != 2 {

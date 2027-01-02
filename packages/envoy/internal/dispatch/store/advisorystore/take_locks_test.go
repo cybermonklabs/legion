@@ -1,13 +1,5 @@
 package advisorystore
 
-import "strings"
-
-func LockMachineLoginApprovals(email string, mode Mode) Take {
-	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
-	t.spelled = email
-	return t
-}
-
 func LockProjectArtifacts(project string) Take {
 	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }

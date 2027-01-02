@@ -26,9 +26,9 @@ keep it private and delete it after the run.
 | `a-grouping` | One host, `<owner>-devpods`, lists the three running sessions, each with its title, a running state and its link `/agents/<id>/live`, and no other host lists any of the three. A session that the registry does not read as `live` is `UNKNOWN`. | `@running` | task 3 |
 | `a-message` | A message sent from the first running session's page is answered: an assistant turn or a reply through Dispatch carries the message's identifier. | `@running` | task 3 |
 | `b-suspended` | A suspended session is listed as suspended (`Suspended since`), and a message wakes it (the registry reads it `live`) and is answered. | `@suspended` | task 4 |
-| `c-long-suspended` | A session suspended more than 1 hour ago, after its Envoy presence ended, is still listed as suspended with the link recorded at its suspend, and a message wakes it and is answered. The case needs the two records that the person makes after the restore (`mark_after_restore` and `presence_gone_at`, below). Without them, or where the owner's mark no longer stands at the recorded time, the case is `UNKNOWN`: the prepared session did not stay suspended. With them, a session that Dispatch does not list, lists in another state or lists as suspended since another time fails. | `@suspended` | task 4 |
-| `d-turned-private` | A suspended session whose token named a project that then turned private shows to the person, who can read the project, and the second viewer, who cannot read it, sees no entry (no registry row, no row under the host). The person records the suspend, a read of the project as public after it, and the change to private (below); without those three times in that order, or where the registry reads another suspend time, the case is `UNKNOWN`. | `@suspended` | task 4 |
-| `e-unreadable-projects` | A suspended session whose owner's record names no project Dispatch can read shows to its own person, and the second viewer sees no entry. `GET /auth/whoami` must read the first sign-in as the session's person (`unreadable_projects.owner`) and the second as another person, or the case is `UNKNOWN`. | `@suspended` | task 4 |
+| `c-long-suspended` | A session suspended more than 1 hour ago, after its Envoy presence ended, is still listed as suspended with the link recorded at its suspend, and a message wakes it and is answered. The case is `UNKNOWN` for as long as the test cannot read the owner's record of the session. It is also `UNKNOWN` without the record that the person makes after the restore (`presence_gone_at`, below). With both records, a session that Dispatch does not list, lists in another state or lists as suspended since another time fails. | `@suspended` | task 4 |
+| `d-turned-private` | A suspended session whose token named a project that then turned private shows to the person, who can read the project, and the second viewer, who cannot read it, sees no entry (no registry row, no row under the host). The case is `UNKNOWN` for as long as the test cannot read the owner's record of the session. The person records the suspend, a read of the project as public after it, and the change to private (below); without those three times in that order, or where the registry reads another suspend time, the case is also `UNKNOWN`. | `@suspended` | task 4 |
+| `e-unreadable-projects` | A suspended session whose owner's record names no project Dispatch can read shows to its own person, and the second viewer sees no entry. The case is `UNKNOWN` for as long as the test cannot read the owner's record of the session. `GET /auth/whoami` must read the first sign-in as the session's person (`unreadable_projects.owner`) and the second as another person, or the case is also `UNKNOWN`. | `@suspended` | task 4 |
 
 Task 3 runs `--grep @running` against agent-infra #21272's staging deployment. Task 4 runs
 `--grep @suspended` with the Dispatch build of legion `INFRA-9380/s2-dispatch-suspended` deployed;
@@ -55,13 +55,6 @@ that the table names, and a case whose key is absent is `UNKNOWN`:
     "title": "Prepared",
     "link": "/agents/prepared-id/live",
     "suspended_since": "2027-01-01T00:00:00.000000000Z",
-    "mark_after_restore": {
-      "state": "stands",
-      "id": "0123456789abcdef0123456789abcdef",
-      "at": "2027-01-01T00:00:00.000000000Z",
-      "host": "example-devpods",
-      "title": "Prepared"
-    },
     "presence_gone_at": "2027-01-01T03:00:00Z"
   },
   "turned_private": {
@@ -82,15 +75,10 @@ that the table names, and a case whose key is absent is `UNKNOWN`:
 - `control` is a fourth running session, restarted with its machine label set to `control-devpods`
   before the run.
 - `long_suspended` records the prepared session when the earlier run suspended it: its link and the
-  `suspended_since` that `GET /api/v1/agents` read for it then. The test cannot read the owner's
-  marks or Envoy's presence, so after the restore of `main`, just before the run, the person adds
-  two records:
-  - `mark_after_restore`: the owner's mark of the session, as
-    `nats kv get envoy_session_marks mark.<owner>.<id> --raw` prints it, where `<owner>` is the mark
-    owner that Dispatch's `ENVOY_MARK_OWNERS` names. It must read `"state": "stands"` with the
-    recorded `suspended_since` as its `at`.
-  - `presence_gone_at`: the time at which `nats kv ls envoy_presence` listed no key that starts
-    with `<id>.`. Envoy removes a session's presence one hour after its last report.
+  `suspended_since` that `GET /api/v1/agents` read for it then. The test cannot read Envoy's
+  presence, so after the restore of `main`, just before the run, the person adds
+  `presence_gone_at`: the time at which `nats kv ls envoy_presence` listed no key that starts with
+  `<id>.`. Envoy removes a session's presence one hour after its last report.
 - `turned_private.project` is the project key the session's token names. The person must be able
   to read it and the second viewer must not, or the case is `UNKNOWN`. Make the case in this order
   and record each time: create the project as public; start the session with a token that names
@@ -102,12 +90,9 @@ that the table names, and a case whose key is absent is `UNKNOWN`:
   `GET /auth/whoami` answers for their sign-in.
 - `second_viewer_storage_state` is a saved sign-in of a second person, made as below. Cases (d) and
   (e) need it.
-- The test cannot read which projects the owner's record names. Keep a copy of the owner's record
-  of the (d) and (e) sessions with the run's evidence
-  (`nats kv get envoy_fanout projects.<owner>.<id> --raw`, read for (d) when you read the project
-  as public): it shows that the (d) session's token names `turned_private.project`, and that the
-  (e) session's record names no project Dispatch can read. Without that copy, a pass of (d) or (e)
-  does not show its case.
+- The test cannot read the owner's record of a session. Without it, the test cannot tell whether
+  the session of (c) stayed suspended, or which projects the records of the (d) and (e) sessions
+  name. So these three cases are `UNKNOWN` whatever the fixture holds.
 
 ### The person step
 
@@ -145,7 +130,7 @@ dispatch:local`): with it, `DISPATCH_MACHINES_URL` must be `http://127.0.0.1:<po
 origin is refused. Without it, an `http` origin is refused. Seed the fake Envoy with the fixture's
 sessions (`PUT /__fixture/sessions`), save the sign-ins from the dev sign-in route
 (`/auth/_dev/signin?login=alice`, then `bob` for the second viewer), and answer each message as the
-session would (`POST /api/v1/messages/{id}/reply`). The suspended cases need a Dispatch that lists
+session would (`POST /api/v1/comments/{id}/direct-replies`). The suspended cases need a Dispatch that lists
 suspended sessions and a fake Envoy that serves them.
 
 ## Acceptance drivers

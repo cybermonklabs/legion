@@ -71,6 +71,7 @@ type backfillInstallation struct {
 	unread        int
 
 	mu               sync.Mutex
+	token            string
 	stop             error
 	last             time.Time
 	limit, remaining int
@@ -95,6 +96,14 @@ func (inst *backfillInstallation) sent(at time.Time) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	inst.last = at
+}
+
+func (inst *backfillInstallation) signed(req *http.Request) *http.Request {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+inst.token)
+	return req
 }
 
 func (inst *backfillInstallation) observe(header http.Header) {
@@ -191,10 +200,14 @@ func newBackfillWire(base http.RoundTripper, clk clock.Clock) *backfillWire {
 	return &backfillWire{base: base, clock: clk, tokens: map[string]*backfillInstallation{}}
 }
 
+// register has RoundTrip send token in place of each earlier one of inst.
 func (w *backfillWire) register(token string, inst *backfillInstallation) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tokens[token] = inst
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	inst.token = token
 }
 
 func (w *backfillWire) lastCall() (time.Time, bool) {
@@ -222,6 +235,7 @@ func (w *backfillWire) RoundTrip(req *http.Request) (*http.Response, error) {
 	w.mu.Unlock()
 	if inst != nil {
 		inst.sent(at)
+		req = inst.signed(req)
 	}
 	response, err := w.base.RoundTrip(req)
 	if inst != nil && err == nil {

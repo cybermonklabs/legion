@@ -1,2 +1,0 @@
-v2 problem v2 CHECK_IN_THREAD_KIND 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_in_thread_kind","title":"Bad Request","status":400,"detail":"m","code":"CHECK_IN_THREAD_KIND","error":"m"}
-v2 v2 CHECK_IN_THREAD_KIND 400, v1 none	400	application/json	{}	{"code":"CHECK_IN_THREAD_KIND","error":"m"}

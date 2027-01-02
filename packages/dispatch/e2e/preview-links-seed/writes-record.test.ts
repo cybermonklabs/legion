@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { allMet, seededLine, standInSummary } from "../preview-links-seed";
 import { parseReferencesAnswer } from "../referenced-by-reading";
 import { compareCounts, PRIVATE_STAND_IN, withPrivateDocument } from "./plan";

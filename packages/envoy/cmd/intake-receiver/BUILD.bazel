@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/metrics",
@@ -48,13 +47,13 @@ go_test(
     name = "intake-receiver_test",
     size = "small",
     srcs = [
-        "backlog_test.go",
         "cli_test.go",
         "cloudrun_test.go",
         "contract_test.go",
         "dependencies_test.go",
         "drain_test.go",
         "event_lines_test.go",
+        "publish_test.go",
         "settings_test.go",
     ],
     data = [
@@ -89,13 +88,12 @@ go_test(
     deps = [
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
-        "//packages/envoy/internal/intake/reader",
         "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
