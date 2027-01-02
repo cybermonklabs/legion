@@ -410,8 +410,10 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
-var agentAdapterArgv = []string{"/usr/local/bin/node",
-	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
+var agentAdapters = map[string][]string{
+	shimwire.AgentProgramClaudeCode: {"/usr/local/bin/node", "/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"},
+	shimwire.AgentProgramCodex:      {"/usr/local/bin/node", "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"},
+}
 
 const skillInstaller = "/opt/legion/bin/activate-role"
 
@@ -422,9 +424,12 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
-	if l.runsOMP() {
+	switch {
+	case l.runsOMP():
 		order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
-	} else {
+	case l.runsCodex():
+		orderCodex(l, &order)
+	default:
 		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
 		order.PluginDirs = []string{claudePluginDir}
 		if l.claude.resume {
@@ -442,8 +447,20 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	return &order
 }
 
+func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
+	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, CommandFile: l.codex.commandFile}
+	if l.codex.commandFile == "" {
+		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile
+	}
+	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
+	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
+		Args: runtime.CodexRoleArgs(codexInstall.Plugin+"/dist/envoy-channel.js", "--host", "codex")}}
+}
+
 func takesEnvoyProgram(l launch, env []string) bool {
-	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex ||
+		shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
 		return false
 	}
 	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
@@ -520,8 +537,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" && !l.runsOMP() {
-		agent = slices.Clone(agentAdapterArgv)
+	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
+		agent = slices.Clone(adapter)
 	}
 	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))

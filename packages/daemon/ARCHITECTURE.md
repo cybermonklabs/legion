@@ -39,9 +39,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
+- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
-  Otherwise the plugin receives: exactly one of the two does, so that no message is lost or comes twice.
+  Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
+  Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).

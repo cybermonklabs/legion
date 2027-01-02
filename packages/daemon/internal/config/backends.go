@@ -52,34 +52,56 @@ func (c Config) Backends() []runtime.Backend {
 	return backends
 }
 
+// CheckCodex checks the settings of each role on Codex. The launcher runs Codex for a role in acp_roles, and the
+// daemon's own bridge runs it for the implementer alone.
 func (c Config) CheckCodex() error {
-	field := "worker_backends.implementer"
-	scoped := len(c.CodexIssues) != 0
-	if scoped {
-		field = codexIssuesKey
+	if len(c.CodexIssues) != 0 {
 		if err := c.checkScopedCodex(); err != nil {
 			return err
 		}
-	} else if c.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
-		return nil
+		return c.checkCodexRole(codexIssuesKey, true, false)
 	}
+	codex := runtime.Backends[runtime.BackendCodex]
+	for _, role := range claim.Roles {
+		if c.BackendFor(role) != runtime.BackendCodex {
+			continue
+		}
+		field := "worker_backends." + string(role)
+		if !c.ACPRole(role) && !codex.Runs(role) {
+			return fmt.Errorf("%s is %s: %s. Name %s in %s, or take it off %s",
+				field, runtime.BackendCodex, codex.Why, role, acpRolesKey, runtime.BackendCodex)
+		}
+		if err := c.checkCodexRole(field, false, c.ACPRole(role)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Config) checkCodexRole(field string, scoped, launched bool) error {
 	var env map[string]string
 	switch {
 	case c.Runtime.Kubernetes != nil:
 		block := c.Runtime.Kubernetes
 		env = block.Pod.Env
 		sandbox := block.Sandbox
-		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
+		if !scoped && !launched && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
 			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
 		}
-		if !scoped && sandbox.MicroVM.KeepVolumeLimit != nil {
+		if !scoped && !launched && sandbox.MicroVM.KeepVolumeLimit != nil {
 			return fmt.Errorf("%s: Kubernetes Codex needs a kept volume for every issue, and runtime.kubernetes.sandbox.microvm.keep_volume_limit would make some issue Sandboxes without one", field)
 		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
-		if !codexGatewayProjection(block.Pod) {
+		projected := codexGatewayProjection(block.Pod)
+		switch {
+		case launched && !projected && c.ModelKeyCommand == "":
+			return fmt.Errorf("%s: Codex has no key for its model gateway: set model_key_command to a command that prints one, or project a rotating service account token at %s", field, runtime.CodexPodTokenFile)
+		case !launched && !projected:
 			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", field, runtime.CodexPodTokenFile)
+		case launched && env["NATS_AUTH"] != "broker":
+			return fmt.Errorf("%s: only Envoy's own program brings this Codex its messages, and it needs runtime.kubernetes.pod.env.NATS_AUTH: broker", field)
 		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
@@ -101,6 +123,11 @@ func (c Config) CheckCodex() error {
 func (c Config) checkScopedCodex() error {
 	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
+	}
+	for _, role := range claim.Roles {
+		if c.BackendFor(role) == runtime.BackendCodex {
+			return fmt.Errorf("%s runs Codex in a way of its own, and worker_backends.%s is %s: take one of the two settings out", codexIssuesKey, role, runtime.BackendCodex)
+		}
 	}
 	if c.Runtime.Kubernetes == nil {
 		return fmt.Errorf("%s requires Kubernetes to retain the selected issue's workspace", codexIssuesKey)
@@ -206,7 +233,7 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case claim.IsRole(role) && !info.Runs(role):
+		case claim.IsRole(role) && !info.Runs(role) && !info.RunsByProgram(role):
 			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
 		}
 		backends[role] = backend

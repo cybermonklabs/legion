@@ -33,7 +33,7 @@ func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		paths := map[string]string{"the Claude Code part": composer.Part("claude-mechanics.md")}
+		paths := map[string]string{"the Claude Code part": composer.Part("claude-mechanics.md"), "the Codex part": composer.Part("codex-mechanics.md")}
 		for _, role := range workersByCommand {
 			composed, err := composer.Compose(role, false)
 			if err != nil {
@@ -67,7 +67,7 @@ func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 		if len(named(today[name])) == 0 {
 			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
 		}
-		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch task start`") {
+		if name != "the Claude Code part" && name != "the Codex part" && !strings.Contains(text, "`dispatch task start`") {
 			t.Errorf("%s for a task by command does not name `dispatch task start`", name)
 		}
 		if prefixed := pluginsName.FindString(text); prefixed != "" {

@@ -18,10 +18,11 @@ const (
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
-// acp_roles names the role, and is empty for a backend that the launcher does not run.
+// acp_roles names the role. ProgramRoles are the roles that run on the backend only there, beside Roles.
 type BackendInfo struct {
 	Name         string
 	Roles        []claim.Role
+	ProgramRoles []claim.Role
 	Why          string
 	Runtimes     []string
 	PromptPart   string
@@ -41,11 +42,13 @@ var Backends = map[Backend]BackendInfo{
 		AgentProgram: shimwire.AgentProgramClaudeCode,
 	},
 	BackendCodex: {
-		Name:       "Codex",
-		Roles:      []claim.Role{claim.RoleImplementer},
-		Why:        "native Codex is enabled for the built-in implementation phase",
-		Runtimes:   []string{"tmux", "kubernetes"},
-		PromptPart: "codex-mechanics.md",
+		Name:         "Codex",
+		Roles:        []claim.Role{claim.RoleImplementer},
+		ProgramRoles: []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
+		Why:          "the launcher runs Codex for the roles that acp_roles names, and without it only the implementer runs on Codex",
+		Runtimes:     []string{"tmux", "kubernetes"},
+		PromptPart:   "codex-mechanics.md",
+		AgentProgram: shimwire.AgentProgramCodex,
 	},
 }
 
@@ -83,8 +86,13 @@ func (b BackendInfo) Runs(role claim.Role) bool {
 	return b.Roles == nil || slices.Contains(b.Roles, role)
 }
 
+// RunsByProgram says whether the launcher can run the backend's program for role.
+func (b BackendInfo) RunsByProgram(role claim.Role) bool {
+	return b.AgentProgram != "" && (b.Runs(role) || slices.Contains(b.ProgramRoles, role))
+}
+
 func (b BackendInfo) RunsWhat() string {
-	return JoinRoles(b.Roles)
+	return JoinRoles(slices.Concat(b.Roles, b.ProgramRoles))
 }
 
 func (b BackendInfo) LaunchedBy(runtime string) bool {
