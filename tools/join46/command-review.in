@@ -32,10 +32,10 @@ stage build go build -gcflags=-e ./internal/dispatch/docs ./cmd/dispatch || fini
 stage vet go vet -tags testhooks ./internal/dispatch/docs || finish
 stage vet-plain go vet ./internal/dispatch/docs
 stage marks go test -tags testhooks -count=1 -skip 'Linear|HeavyBodies|NLogN|Quickly|BoundedTime|Counted' ./internal/dispatch/pmdoc
-stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|Resync|Deletion' ./internal/dispatch/docs
+stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|TestARefusalThatFollows|Resync|Deletion' ./internal/dispatch/docs
 shipped() {
 	sed -i 's/service.recordsMessageFacts = true/service.recordsMessageFacts = false/' internal/dispatch/docs/service_test.go internal/dispatch/docs/settlement_credit_test.go
-	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestAPagesLongEdits' -skip 'TestAPageWithoutItsProject/a_block' ./internal/dispatch/docs; local rc=$?
+	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestARefusalThatFollows|TestAPagesLongEdits' -skip 'TestAPageWithoutItsProject/a_block' ./internal/dispatch/docs; local rc=$?
 	git checkout -q -- internal/dispatch/docs; return "$rc"
 }
 stage shipped shipped
@@ -93,6 +93,145 @@ func zzFallen(from map[crdt.ClientID]uint64, edits [][]guardedRange, stands func
 		}
 	}
 	return slices.Sorted(maps.Keys(fallen))
+}
+
+func zzAfter(ranges []guardedRange, item crdt.ID) []guardedRange {
+	own := slices.DeleteFunc(slices.Clone(ranges), func(span guardedRange) bool { return span.client != item.Client })
+	return rangesFrom(own, crdt.StateVector{item.Client: item.Clock})
+}
+
+func zzRefused(d refusalDecision, messages []waitingMessage, landed crdt.StateVector) (map[crdt.ClientID]uint64, []waitingMessage) {
+	from := refusedClocks(firstClocks(rangesFrom(d.rest, landed)))
+	for _, item := range d.items {
+		left := []crdt.ID{item}
+		if waits, open := d.waits[item]; open {
+			left = firstClocks(rangesFrom(waits, landed))
+		} else if version, stored := d.stored[item]; stored {
+			left = nil
+			for _, message := range messages {
+				if message.version == version {
+					left = firstClocks(zzAfter(message.ranges, item))
+				}
+			}
+		}
+		lowerRefusedClocks(from, left)
+	}
+	for more := true; more; {
+		more = false
+		messages = slices.DeleteFunc(messages, func(message waitingMessage) bool {
+			left := rangesFrom(message.ranges, d.applied)
+			if !slices.Contains(d.versions, message.version) {
+				if !anyRefused(from, left) {
+					return false
+				}
+				if ids := idsForRanges(message.ranges); d.alone && !message.unfinished() && slices.ContainsFunc(d.items, ids.HasID) {
+					return false
+				}
+			}
+			lowerRefusedClocks(from, firstClocks(left))
+			more = true
+			return true
+		})
+	}
+	return from, messages
+}
+
+func zzNote(d *refusalDecision, waiting, fallen []*waitingMessage) (beside []int) {
+	d.stored, d.waits = make(map[crdt.ID]int64), make(map[crdt.ID][]guardedRange)
+	from := refusedClocks(d.items)
+	for index, message := range waiting {
+		if !anyRefused(from, message.ranges) {
+			continue
+		}
+		held, version, holds := guardedRangesOf(idsForRanges(message.ranges)), message.record.version.Load(), false
+		for _, item := range d.items {
+			if !hasClock(held, item) {
+				continue
+			}
+			holds = true
+			if version != 0 {
+				d.stored[item] = version
+			} else {
+				d.waits[item] = zzAfter(message.ranges, item)
+			}
+		}
+		if holds && d.alone && !slices.Contains(fallen, message) {
+			beside = append(beside, index)
+		}
+	}
+	return beside
+}
+
+func TestZZRefused(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 4))
+	some := func(most int) []guardedRange {
+		ids := crdt.NewIDSet()
+		for range 1 + random.IntN(most) {
+			ids.Add(crdt.ClientID(random.IntN(5)), uint64(random.IntN(12)), uint64(1+random.IntN(6)))
+		}
+		ranges := guardedRangesOf(ids)
+		random.Shuffle(len(ranges), func(a, b int) { ranges[a], ranges[b] = ranges[b], ranges[a] })
+		return ranges
+	}
+	vector := func() crdt.StateVector {
+		clocks := crdt.StateVector{}
+		for client := range crdt.ClientID(5) {
+			if random.IntN(3) == 0 {
+				clocks[client] = uint64(random.IntN(9))
+			}
+		}
+		return clocks
+	}
+	fell, stood, trimmed := 0, 0, 0
+	for range 300_000 {
+		var waiting, fallen []*waitingMessage
+		var rows []waitingMessage
+		decision := refusalDecision{items: firstClocks(some(4)), alone: random.IntN(2) == 0, applied: vector()}
+		if random.IntN(3) == 0 {
+			decision.rest = some(2)
+		}
+		for index := range random.IntN(6) {
+			message := &waitingMessage{ranges: some(4), record: new(messageRecord)}
+			if random.IntN(3) > 0 {
+				message.record.version.Store(int64(index + 1))
+				rows = append(rows, waitingMessage{version: int64(index + 1), ranges: message.ranges})
+				if random.IntN(4) == 0 {
+					decision.versions = append(decision.versions, int64(index+1))
+				}
+			}
+			waiting = append(waiting, message)
+			if random.IntN(4) == 0 {
+				fallen = append(fallen, message)
+			}
+		}
+		landed, old := vector(), decision
+		beside := zzNote(&old, waiting, fallen)
+		decision.noteWaiting(waiting, fallen)
+		for index, message := range waiting {
+			if (message.record.beside.Load() != nil) != slices.Contains(beside, index) {
+				t.Fatalf("edit %d stands beside %t", index, message.record.beside.Load() != nil)
+			}
+		}
+		wantFrom, wantLeft := zzRefused(old, slices.Clone(rows), landed)
+		gotFrom, gotLeft := decision.refused(slices.Clone(rows), landed)
+		versions := func(messages []waitingMessage) (of []int64) {
+			for _, message := range messages {
+				of = append(of, message.version)
+			}
+			return of
+		}
+		if !maps.Equal(wantFrom, gotFrom) || !slices.Equal(versions(wantLeft), versions(gotLeft)) {
+			t.Fatalf("items %v rest %v versions %v applied %v landed %v rows %v: %v %v, want %v %v", decision.items, decision.rest, decision.versions, decision.applied, landed, rows, gotFrom, versions(gotLeft), wantFrom, versions(wantLeft))
+		}
+		if len(rows)-len(gotLeft) > 1 {
+			fell++
+		}
+		stood += len(beside)
+		if !maps.Equal(wantFrom, refusedClocks(decision.items)) {
+			trimmed++
+		}
+	}
+	t.Logf("measured: of 300,000 refusals %d take out more than one edit, %d edits stand beside, %d move a clock", fell, stood, trimmed)
 }
 
 func TestZZLoops(t *testing.T) {
@@ -188,6 +327,8 @@ PY
 	[[ $got == "$want" ]]
 }
 stage control-compare control compare TestAnEditThatMakesATextRender 1 measured_text.go 'return before.size, after.size' 'return r.textBytes(), after.size'
+stage control-front control front TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect 2 inserted_content.go 'visible > 0 && !plain {' 'visible > 0 && (!plain || true) {'
+stage control-follows control follows TestARefusalThatFollows 1 refused_clients.go 'if err := write.awaitCause(decision.cause); err != nil {' 'if err := error(nil); err != nil {'
 stage control-repair control repair TestATextThatDoesNotRenderKeepsItsSizeLimit 1 measured_text.go '(r.rendering != nil || after.rendering != nil)' 'r.rendering != nil'
 LIMIT=90s
 stage control-access control access TestAPageWithoutItsProject 2 page_update_check.go ', sender: socketAdmissionOf(info.Context)})' '})'
@@ -201,6 +342,7 @@ stage control-once control once TestEachOfMany 3 guarded_refusals.go 'waiting []
 		return zzFallen(from, edits, stands)
 	}'
 rm internal/dispatch/docs/zz_loops_test.go
+stage control-after control after TestEachOfMany 3 guarded_refusals.go 'clockFrom(ranges, item.Client, item.Clock)' 'clockFrom(guardedRangesOf(idsForRanges(ranges)), item.Client, item.Clock)'
 LIMIT=10m
 stage control-bytes control bytes 'TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect' 5 inserted_content.go 'return len(kind.NodeName)@@return unmeasuredName@@	case *crdt.ContentDeleted:
 		return size@@!linked(view, node)' 'return 0 * len(kind.NodeName)@@return 0@@	case *crdt.ContentDeleted:

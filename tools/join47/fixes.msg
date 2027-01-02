@@ -2,7 +2,8 @@ fix(dispatch): the size limit of a browser edit, after its review (INFRA-7364)
 
 - An edit that makes a document render again is held to the size of the text that it leaves.
 - Each edit that waits is looked at once when another edit is refused.
-- The store of a refusal asks for the same access as the store of an edit.
+- The store of a refusal asks for the same access as the store of an edit. A refusal that follows
+  from another one is stored only after that one.
 - More of what an edit brings and the text does not show is counted.
 - A message that needs too much work takes out an older edit that waits only where it repeats
   all of that edit.
