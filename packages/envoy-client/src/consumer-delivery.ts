@@ -109,6 +109,7 @@ export interface ConsumerDeliveryHost {
   readonly judgesUnfollowed?: boolean;
   /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
   withheld?(): void;
+  mayBeListed?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
 }
 
@@ -677,6 +678,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
     const unfollowed = mail === undefined || !(host.judgesUnfollowed === true || isFollowed(mail));
+    const isOfFollowedTopic = mail !== undefined && isFollowed({ ...mail, storedAtMs: undefined });
+    if (mail !== undefined && !isOfFollowedTopic && host.mayBeListed?.(mail) === true) {
+      send(frame.reply, "nak");
+      return;
+    }
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");

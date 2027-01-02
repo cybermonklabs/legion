@@ -125,6 +125,36 @@ func TestAFormerOwnerStoresNothingThatTheNewOneHasNotRead(t *testing.T) {
 
 }
 
+func TestATakeoverFindsAValueThatItsFormRefusesAndALostPlace(t *testing.T) {
+	rig := newRig(t)
+	rig.begun()
+	session := rig.name(0)
+	rig.list(session)
+	mark, err := native.FanoutBehindKey(rig.slice, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		what, key string
+		taken     bool
+		found     Fault
+	}{{"row", rig.rowKey(session), true, FormRefused}, {"mark", mark, false, FormRefused}, {"place", rig.placeKey(), false, FormRefused}, {"lost place", "", true, PlaceLost}} {
+		if c.key != "" {
+			rig.send(&nats.Msg{Subject: "$KV." + native.FanoutBucket + "." + c.key, Data: []byte("no form")})
+		}
+		var found []Fault
+		d := rig.takeover("first")
+		d.Finds = func(fault Fault) { found = append(found, fault) }
+		_, err := Take(rig.ctx, Config{Slice: rig.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, d)
+		if (err == nil) != c.taken || !slices.Equal(found, []Fault{c.found}) {
+			t.Errorf("%s: the takeover finds %v and ends with %v, want %v and the slice taken: %t", c.what, found, err, c.found, c.taken)
+		}
+		if c.key != "" {
+			rig.forget(c.key)
+		}
+	}
+}
+
 func TestATakeoverWaitsWhileTheStoresCannotBeTrusted(t *testing.T) {
 	rig := newRig(t)
 	seq := rig.mail(rig.foreign(), "at the place")

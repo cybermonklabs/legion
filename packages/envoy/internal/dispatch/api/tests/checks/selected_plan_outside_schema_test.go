@@ -17,7 +17,8 @@ import (
 // A reviewer's pass where the check's job did not run counts by the roles of the plan that the issue
 // selected, so a read of the issue's checks reads that plan's stored text. Where the text is outside
 // the schema, /api/v2 answers that the stored document is at fault and names the plan and the block.
-// /api/v1 keeps its 400 for a block's pointer and its 500 for any other fault.
+// /api/v1 keeps its 400 for a block's pointer and its 500 for any other fault. The issue's timeline
+// reads the plan's text too, and its answer names the block alone.
 func TestTheChecksOverASelectedPlanOutsideTheSchemaAnswerByTheirAddress(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -40,7 +41,8 @@ func TestTheChecksOverASelectedPlanOutsideTheSchemaAnswerByTheirAddress(t *testi
 		apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})), http.StatusCreated)
 
 	old, current := "/api/v1/issues/"+issue.Key+"/results", "/api/v2/issues/"+issue.Key+"/checks"
-	for _, path := range []string{old, current} {
+	timeline := "/api/v2/issues/" + issue.Key + "?exclude=artifacts&include=timeline"
+	for _, path := range []string{old, current, timeline} {
 		apitest.WantStatus(t, path+" over a sound plan", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
 	}
 	read := fmt.Sprintf("read roles of the selected plan %s at version 1: ", plan.ID)
@@ -63,13 +65,15 @@ func TestTheChecksOverASelectedPlanOutsideTheSchemaAnswerByTheirAddress(t *testi
 					t.Errorf("answered %d %s %q, want %d %s %q", refused.Code, code, words, fault.status, fault.code, fault.words)
 				}
 			})
-			t.Run("v2", func(t *testing.T) {
-				refused := apitest.DispatchRequest(t, handler, http.MethodGet, current, nil, "alice")
-				want := "document is outside the Proof schema: " + fault.block + read + fault.cause
-				if code, words := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOC_SCHEMA" || !strings.HasPrefix(words, want) {
-					t.Errorf("answered %d %s %q, want 409 DOC_SCHEMA %q", refused.Code, code, words, want)
-				}
-			})
+			for _, at := range []struct{ name, path, read string }{{"v2", current, read}, {"the timeline at v2", timeline, ""}} {
+				t.Run(at.name, func(t *testing.T) {
+					refused := apitest.DispatchRequest(t, handler, http.MethodGet, at.path, nil, "alice")
+					want := "document is outside the Proof schema: " + fault.block + at.read + fault.cause
+					if code, words := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOC_SCHEMA" || !strings.HasPrefix(words, want) {
+						t.Errorf("answered %d %s %q, want 409 DOC_SCHEMA %q", refused.Code, code, words, want)
+					}
+				})
+			}
 		})
 	}
 }
