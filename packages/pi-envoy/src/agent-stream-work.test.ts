@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import type { AgentStreamSubagent } from "@legion/contracts/agent-stream";
-import { latestPlan, recordedEnd, SessionSubagents, SessionWork } from "./agent-stream-work";
+import type { AsyncJob } from "@legion/pi-shared/pi-types";
+import { latestPlan, SessionSubagents, SessionWork } from "./agent-stream-work";
+import { recordedEnd } from "./omp-job-ends";
 
 const PARENT = "/sessions/2026-12-28T20-22-40-349Z_parent.jsonl";
 
@@ -1185,6 +1187,42 @@ describe("a session's subagents in each order its records reach the plugin", () 
       const { published, session } = opened(undefined);
       session.restore(() => [person(0), ...records, answer(95)], true);
       expect(listed(published.at(-1))).toEqual(shown);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a restart shows the end that only the host's job list holds, and no end of an earlier run", () => {
+    const settled = (from: number, to: number): AsyncJob => ({
+      agentId: "Scout",
+      endTime: t + to,
+      id: "Scout-2",
+      label: "Scout",
+      startTime: t + from,
+      status: "failed",
+      type: "task",
+    });
+    const first = result(40, "wait", { jobs: [timed("completed", 1, 30)] });
+    const shown = (records: readonly unknown[], jobs: readonly AsyncJob[]) => {
+      const lists: string[][] = [];
+      const session = new SessionWork({
+        publish: (_plan, subagents) => lists.push(listed(subagents) ?? []),
+        sessionFile: () => PARENT,
+        failed: (_action, error) => {
+          throw error;
+        },
+        settledJobs: () => jobs,
+      });
+      session.restore(() => [person(0), ...records], true);
+      return lists.at(-1) ?? [];
+    };
+    try {
+      setSystemTime(new Date(t + 100_000));
+      expect([
+        shown([spawned(4)], [settled(1, 60)]),
+        shown([spawned(4), first, spawned(50)], [settled(1, 30)]),
+        shown([spawned(4), first, spawned(50)], [settled(48, 80)]),
+      ]).toEqual([["Scout:failed:1:60"], ["Scout:incomplete:50:100000"], ["Scout:failed:48:80"]]);
     } finally {
       setSystemTime();
     }

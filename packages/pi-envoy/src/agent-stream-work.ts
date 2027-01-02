@@ -6,8 +6,11 @@ import {
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
 } from "@legion/contracts/agent-stream";
+import { workEndedAt } from "@legion/pi-shared/agent-stream-tools";
 import { grownFold } from "@legion/pi-shared/grown-fold";
+import type { AsyncJob } from "@legion/pi-shared/pi-types";
 import { readOnce } from "@legion/pi-shared/read-once";
+import { childEnds, hostEnds, recordedEnd, type TimedEnd, timedEnds } from "./omp-job-ends";
 import { fields } from "./transcript-messages";
 
 export const SUBAGENT_LIFECYCLE = "task:subagent:lifecycle";
@@ -25,13 +28,6 @@ export function endsEval(message: unknown): boolean {
 export function runsTodoCommand(input: string): boolean {
   return /^\/todo[\s:]/.test(input);
 }
-
-const ENDS = new Map<unknown, AgentStreamSubagentState>([
-  ["completed", "completed"],
-  ["failed", "failed"],
-  ["aborted", "incomplete"],
-  ["cancelled", "incomplete"],
-]);
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
@@ -70,31 +66,16 @@ function reply(raw: unknown): unknown {
 
 type Frame = Readonly<Record<string, unknown>>;
 
-export interface RecordedEnd {
-  readonly id: string;
-  readonly state: AgentStreamSubagentState;
-}
-
-export function recordedEnd(job: unknown): RecordedEnd | undefined {
-  const end = fields(job);
-  const id = text(end?.agentId) ?? text(end?.agentUrlId) ?? text(end?.jobId) ?? text(end?.id);
-  const state = ENDS.get(end?.status);
-  return id === undefined || state === undefined ? undefined : { id, state };
-}
-
-type TimedEnd = RecordedEnd & { readonly at?: unknown; readonly took?: unknown };
-
 function runOf(
   end: TimedEnd,
   startedAt: number,
   recordedAt: number
 ): { readonly startedAt: number; readonly endedAt: number } {
-  const took = finite(end.took);
-  const endedAt = Math.min(
-    finite(end.at) ?? (took === undefined ? recordedAt : startedAt + took),
-    recordedAt
-  );
-  return { endedAt, startedAt: took === undefined ? Math.min(startedAt, endedAt) : endedAt - took };
+  const endedAt = workEndedAt({ ...end, at: recordedAt }, startedAt);
+  return {
+    endedAt,
+    startedAt: end.took === undefined ? Math.min(startedAt, endedAt) : endedAt - end.took,
+  };
 }
 
 interface ChildRecord {
@@ -108,20 +89,6 @@ interface ChildRecord {
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-const jobEnds = readOnce((holder) => {
-  const details = fields(fields(holder)?.details);
-  const proc = fields(details?.proc);
-  const killed = proc?.op === "cancel" ? proc : undefined;
-  const report = fields(holder)?.toolName === "write" ? killed : details;
-  const jobs = list(report?.jobs).map(fields);
-  const ids = new Set(jobs.map((job) => job?.id));
-  const jobless = list(report?.cancelled).map(fields);
-  return [...jobs, ...jobless.filter((agent) => !ids.has(agent?.id))].flatMap((job): TimedEnd[] => {
-    const end = (job?.type ?? "task") === "task" ? recordedEnd(job) : undefined;
-    return end === undefined ? [] : [{ ...end, at: job?.settledAtMs, took: job?.durationMs }];
-  });
-});
-
 const taskChildren = readOnce((message) => {
   const details = fields(fields(message)?.details);
   const parentToolCallId = fields(message)?.toolCallId;
@@ -132,8 +99,7 @@ const taskChildren = readOnce((message) => {
     const id = text(item?.id);
     if (id === undefined) continue;
     starts.set(id, { id, agent: item?.agent, description: item?.description, parentToolCallId });
-    const end = recordedEnd(item);
-    if (end !== undefined) ends.set(id, { ...end, took: item?.durationMs });
+    for (const end of timedEnds([item])) ends.set(id, end);
   }
   for (const raw of list(details?.results)) {
     const result = fields(raw);
@@ -142,8 +108,8 @@ const taskChildren = readOnce((message) => {
     starts.set(id, { id, agent: result?.agent, parentToolCallId, ...starts.get(id) });
     const succeeded = result?.exitCode === 0 && text(result.error) === undefined;
     const status = result?.aborted === true ? "aborted" : succeeded ? "completed" : "failed";
-    const end = recordedEnd({ id, status });
-    if (end !== undefined) ends.set(id, { ...end, took: result?.durationMs });
+    for (const end of timedEnds([{ id, status, durationMs: result?.durationMs }]))
+      ends.set(id, end);
   }
   return { starts: [...starts.values()], ends: [...ends.values()] };
 });
@@ -320,7 +286,7 @@ export class SessionSubagents {
       }
       const jobs =
         record.jobs !== undefined && this.list().some(({ state }) => state === "running")
-          ? jobEnds(record.jobs)
+          ? childEnds(record.jobs)
           : undefined;
       for (const end of [...record.ends, ...(jobs ?? [])]) {
         const row = this.#rows.get(end.id);
@@ -478,6 +444,7 @@ export interface SessionWorkDeps {
   readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
   readonly cleared?: SessionSubagentsDeps["cleared"];
   readonly agents?: () => readonly HostAgent[];
+  readonly settledJobs?: () => readonly AsyncJob[];
 }
 
 export class SessionWork {
@@ -526,7 +493,9 @@ export class SessionWork {
     const children = fork
       ? undefined
       : this.#attempt("read", () => {
-          const records = childRecords(entries()).records;
+          const ends = hostEnds(this.#deps.settledJobs?.() ?? []);
+          const settled = { at: Date.now(), turn: false, activation: false, starts: [], ends };
+          const records = [...childRecords(entries()).records, settled];
           const agents = this.#deps.agents?.() ?? [];
           return moved
             ? this.#subagents.restore(records, agents)

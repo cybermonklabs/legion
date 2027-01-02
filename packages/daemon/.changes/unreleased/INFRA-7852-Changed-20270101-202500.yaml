@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The repository cache logs one line when its first fetch since it started, and the check of the history after it, have ended: `the first fetch and the check after it ended: the next fetch starts no sooner than <time>`.
+  The cache reports ready before that check ends, and until the time the line names, no push notice or reader's tip starts a fetch.
+time: 2027-01-01T20:25:00Z
+custom:
+  Issue: INFRA-7852

@@ -25,9 +25,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
+	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -104,13 +104,10 @@ func (c *cluster) prepare(t testing.TB, p process) *launch {
 
 func (l *launch) prepareDispatch(t testing.TB, token string) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Fatalf("%s names no Postgres server, and Dispatch needs a database", storetest.DatabaseURLEnv)
-	}
 	key, pem := githubtest.Key(t)
 	l.listener = newListenerAPI(t)
 	maps.Copy(l.env, map[string]string{
-		"DATABASE_URL":                     storetest.Open(t).Pool.Config().ConnString(),
+		"DATABASE_URL":                     testpg.URL(t),
 		"DISPATCH_APP_PEM_B64":             base64.StdEncoding.EncodeToString([]byte(pem)),
 		"DISPATCH_GITHUB_API_BASE":         githubtest.NewWebhook(t, &key.PublicKey, appClientID, nil).URL(),
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",

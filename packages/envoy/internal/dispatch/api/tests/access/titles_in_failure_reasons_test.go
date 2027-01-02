@@ -143,7 +143,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
 		apitest.SeedExec(t, rig.Database, "the open agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
 			on conflict (id) do update set person = excluded.person`, reasonOpenAgent, apitest.SightRestricted)
-		apitest.SeedExec(t, rig.Database, "tie the open agent to a person", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightOutsider)
+		apitest.SeedExec(t, rig.Database, "the limited member signed in to the open agent", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightRestricted)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		}
@@ -421,7 +421,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
 	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}

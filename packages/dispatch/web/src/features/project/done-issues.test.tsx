@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
 import {
@@ -25,12 +25,11 @@ import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refres
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -778,6 +777,30 @@ test("Clear filters in Done leaves every done issue, newest close first", async 
   await user.click(screen.getByRole("button", { name: "Clear filters" }));
   await waitFor(() => expect(keysShown()).toEqual(["CORE-3", "CORE-2", "CORE-1"]));
   expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues\?view=done$/);
+});
+
+test("Done draws none of the List's own filters, and the tab Open brings them back", async () => {
+  answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  const filter = () => screen.getByRole("button", { name: /^Filter( · \d+)?$/ });
+  await rowShown("CORE-1");
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Filter Status/ })).toBeNull();
+  await user.click(filter());
+  const panel = await screen.findByRole("dialog", { name: "Filter" });
+  expect(within(panel).queryAllByRole("button", { name: /^Remove / })).toEqual([]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull());
+
+  await user.click(screen.getByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  expect(screen.getByRole("button", { name: /^Filter Status: \d+ picked$/ })).toBeVisible();
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(

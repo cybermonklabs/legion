@@ -51,6 +51,7 @@ export interface FilterFields {
   readonly actionName?: string;
   readonly count: number;
   readonly fields: () => readonly MenuField[];
+  readonly focusOnOpen?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly switch?: SegmentedControlProps;
@@ -678,6 +679,7 @@ export function ControlRow<TData = unknown>({
           appearance={filterLook}
           count={filter.count}
           fields
+          focusOnOpen={filter.focusOnOpen}
           handOffOnPress={false}
           label={FILTER_WORD}
           onOpenChange={filter.onOpenChange}

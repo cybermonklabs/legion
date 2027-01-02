@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
@@ -204,6 +206,30 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
+}
+
+// ReadBoundPullHead reads the current head of the same GitHub pull and source repository that the task bound.
+func (a *Attributor) ReadBoundPullHead(ctx context.Context, client *githubapp.Client, repository string, number int, repositoryID, pullID int64) (string, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
+	if err != nil {
+		return "", err
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	pull, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
+	if err != nil {
+		return "", err
+	}
+	if pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
+		return "", fmt.Errorf("GitHub did not identify the requested pull %s#%d", repository, number)
+	}
+	if pull.Base.Repo.ID != repositoryID || pull.ID != pullID || pull.Head.Repo == nil ||
+		pull.Head.Repo.ID != repositoryID || !commitid.Valid(pull.Head.SHA) || commitid.Zero(pull.Head.SHA) {
+		return "", fmt.Errorf("GitHub did not verify the head of the original pull %s#%d", repository, number)
+	}
+	return pull.Head.SHA, nil
 }
 
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {

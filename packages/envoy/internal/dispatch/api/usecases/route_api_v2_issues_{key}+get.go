@@ -47,7 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"a route whose holder the caller may not see reads no_holder, and where they may not see the session that " +
+			"a route reads no_holder where the caller may not see its holder or the project of its role, and where they may not see the session that " +
 			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
 			"now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
@@ -84,7 +84,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
 			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
 			"milestones gives the current milestones by order then id, [] when none. Each milestone keeps its ordered " +
-			"task keys and lists the ones that have left the selected plan in missing_tasks. Dispatch reads these " +
+			"task keys and lists the ones that have left the selected plan in missing_tasks. issues lists readable " +
+			"member keys and issue_details gives their summaries. omitted_issues counts unreadable members. " +
+			"waits_for gives milestone IDs, readable issue keys and readable ask IDs, with omitted_issues and " +
+			"omitted_asks for unreadable waits. ask_details gives the current title, state, recipient and issue for " +
+			"each readable ask wait. expected_at, expected_first_at, expected_set_at and expected_set_by give " +
+			"the current delivery estimate, first estimate, recording time and writer. Dispatch reads these " +
 			"members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +

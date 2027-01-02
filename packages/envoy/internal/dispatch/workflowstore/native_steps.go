@@ -51,7 +51,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 			if attempt.PlanID == "" || w.attemptVisible(attempt, visible) {
 				continue
 			}
-			if launch := nativeStepLaunch(attempt); launch != nil && launch.Session != "" {
+			if launch := shownLaunch(attempt); launch != nil && launch.Session != "" {
 				if pull := nativeStepPull(attempt, launch); pull != nil {
 					hiddenPull(attempt.Task, *pull)
 				}
@@ -226,13 +226,6 @@ func nativeStepPlacement(taskKey string) (kind string, place int) {
 	return StepKindStep, 1
 }
 
-func nativeStepLaunch(attempt *TaskAttempt) *AttemptLaunch {
-	if attempt.Report == nil {
-		return attempt.LatestLaunch()
-	}
-	return reportingTaskLaunch(attempt)
-}
-
 func nativeStepPull(attempt *TaskAttempt, launch *AttemptLaunch) *StepPullRequest {
 	if attempt.Report != nil && attempt.Report.PullRequest != nil {
 		pull := attempt.Report.PullRequest
@@ -281,7 +274,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if !known || plan.Generation <= 0 {
 			continue
 		}
-		launch := nativeStepLaunch(a)
+		launch := shownLaunch(a)
 		if launch == nil || launch.Session == "" {
 			continue
 		}

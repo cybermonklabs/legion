@@ -52,4 +52,8 @@ func TestAStartNamesTheFileItsImageLacks(t *testing.T) {
 	if err := m.agentFilesOfTheImage(order, []string{"node", "dist/index.js"}); err != nil {
 		t.Fatalf("a command of relative names is for the role's own PATH to find: %v", err)
 	}
+	unwritten := filepath.Join(dir, "private", "g1", "omp-rules")
+	if err := m.agentFilesOfTheImage(order, []string{"/bin/sh", "acp", "--extension", unwritten}); err != nil {
+		t.Fatalf("a start whose rules are written only after this check was refused: %v", err)
+	}
 }

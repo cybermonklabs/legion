@@ -28,15 +28,16 @@ go_test(
     srcs = [
         "bends_test.go",
         "flaws_test.go",
+        "judge_internal_test.go",
         "runs_test.go",
         "sample_client_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/session-mail-runs.json",  # keep
     ],
+    embed = [":sessionmailruns"],
     env = {"GOGC": "800"},  # keep
     deps = [
-        ":sessionmailruns",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
     ],
