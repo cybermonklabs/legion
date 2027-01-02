@@ -389,7 +389,7 @@ const commandReads: Readonly<Record<OmittedPart, string>> = {
   tasks: "read each issue's tasks with `dispatch steps --issue <issue>`",
   headlines: "read them in the spec above with `dispatch doc-read --ref <spec>`",
   unlinked:
-    "compare the spec's requirements with the `serves` of each plan's tasks, which `dispatch doc-read --blocks --ref <plan>` lists",
+    "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
 };
 
 function omission(

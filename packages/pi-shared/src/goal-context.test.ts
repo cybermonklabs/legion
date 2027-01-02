@@ -289,13 +289,14 @@ test("for an agent that the launcher runs, each part left out names the dispatch
     expect(await textOf(input)).toMatch(legionTool);
     const text = await textOf({ ...input, byCommand: true });
     expect(text).not.toMatch(legionTool);
+    expect(text).toMatch(/^Plan: \S+@v\d+$/m);
     for (const [, part, words] of text.matchAll(omitted)) commands.set(part ?? "", words ?? "");
   }
   expect(Object.fromEntries(commands)).toEqual({
     "task lines": "read each issue's tasks with `dispatch steps --issue <issue>`",
     "requirement headlines": "read them in the spec above with `dispatch doc-read --ref <spec>`",
     "unlinked requirements":
-      "compare the spec's requirements with the `serves` of each plan's tasks, which `dispatch doc-read --blocks --ref <plan>` lists",
+      "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
   });
 });
 
