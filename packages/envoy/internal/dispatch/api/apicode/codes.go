@@ -57,7 +57,7 @@ var (
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType, "A JSON write's Content-Type is neither application/json nor a +json type.")
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound, "This Dispatch process is reading no body of the caller's under that request key.")
 	NotAuthor       = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
-	NotFound        = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers the few addresses that a released client calls before any build serves them.")
+	NotFound        = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it.")
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
 	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
 	NULCharacter             = both("NUL_CHARACTER", http.StatusBadRequest, "A string of the request holds U+0000, which PostgreSQL cannot store in text or jsonb; the error names where and at which character. Nothing is written.")

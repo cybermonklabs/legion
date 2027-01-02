@@ -125,7 +125,7 @@ func newPartlessRig(t *testing.T, limit func(*testing.T, seenRig)) partlessRig {
 	rig.threads(t, countsPublicProject)
 	rig.unread, rig.dismissed = rig.direct(t, countsPublicProject), rig.direct(t, countsPublicProject)
 	rig.dismiss(t, "a direct message to an agent", rig.dismissed)
-	if err := rig.database.Pool.QueryRow(t.Context(), `select dismissed_at from user_agent_thread_dismissed where login = $1 and message_id = $2`,
+	if err := rig.database.Pool.QueryRow(t.Context(), `select dismissed_at from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
 		seenReader, rig.dismissed).Scan(&rig.dismissedAt); err != nil {
 		t.Fatalf("read the dismissal of %s: %v", rig.dismissed, err)
 	}
@@ -142,7 +142,7 @@ func (rig seenRig) plantConversation(t *testing.T, root string, readBy time.Dura
 	t.Helper()
 	reply := rig.replyTo(t, root)
 	var at time.Time
-	if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from messages where id = $1`, reply).Scan(&at); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, reply).Scan(&at); err != nil {
 		t.Fatalf("read the time of %s: %v", reply, err)
 	}
 	storetest.PlantConversation(t, rig.database, seenReader, root,
@@ -308,7 +308,7 @@ func TestAConversationsRowHidesItFromNobody(t *testing.T) {
 			}
 			answer := rig.answer(t, markRequest{http.MethodPost, "/api/v1/me/inbox/dismiss", body})
 			var dismissals int
-			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from user_agent_thread_dismissed where login = $1 and message_id = $2`,
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
 				seenReader, root).Scan(&dismissals); err != nil {
 				t.Fatalf("read the dismissals of %s: %v", root, err)
 			}

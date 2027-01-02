@@ -411,10 +411,6 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 		return seed(`insert into comments (issue_key, author, body, reply_to, answers)
 			values ($1, $2::jsonb, 'Keep the order.', $3::uuid, $4::uuid) returning id::text`, r.issue(1), author, replyTo, answers)
 	}
-	message := func(author string, inReplyTo any) string {
-		return seed(`insert into messages (issue_key, author, body, in_reply_to)
-			values ($1, $2::jsonb, 'Keep the order.', $3::uuid) returning id::text`, r.issue(1), author, inReplyTo)
-	}
 	for _, source := range []struct {
 		name, kind string
 		post       func(author string) string
@@ -431,10 +427,10 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 			comment(author, head, answered)
 			return answered
 		}},
-		{"a message", KindMessage, func(author string) string { return message(author, nil) }},
-		{"an agent's message replied to", KindMessage, func(author string) string {
-			root := message(alone, nil)
-			message(author, root)
+		{"a comment under its message address", KindMessage, func(author string) string { return comment(author, nil, nil) }},
+		{"an agent's comment under its message address, replied to", KindMessage, func(author string) string {
+			root := comment(alone, nil, nil)
+			comment(author, root, nil)
 			return root
 		}},
 	} {

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's request role, `dispatch_app`, may no longer read or write `request_keys` and `request_key_steps`:
+  each table has the policy `false` and no right for it. A write under an `Idempotency-Key` claims, reads, marks,
+  settles and releases its key as the tables' owner, under the owner rule that every write route admits, and so does
+  `GET /api/v2/me/invocations/{id}` when it reads the keys of an invocation's steps.
+time: 2027-01-01T13:12:38Z
+custom:
+  Issue: INFRA-7303

@@ -1,8 +1,8 @@
-import { Chip, PaletteScope } from "@legion/design/ui";
+import { Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { CONTROL } from "../../components/control-names";
-import { usePageWords } from "../../components/tooltips";
+import { PagePalette, usePageWords } from "../../components/tooltips";
 import type { ComposerKind } from "./composer-model";
 import type { OutlineKind } from "./MentionComposer";
 
@@ -17,7 +17,7 @@ export function OutlineKindChips({
 }): ReactNode {
   const page = usePageWords();
   return (
-    <PaletteScope name={page === null ? null : "page"}>
+    <PagePalette>
       {kinds.map((choice) => (
         <span
           className="flex max-[761px]:hidden max-[761px]:group-focus-within:flex"
@@ -25,17 +25,17 @@ export function OutlineKindChips({
           {...page?.pageChrome}
         >
           <Chip
-            aria-label={choice.label.words}
             data-composer-kind={choice.kind}
             data-control={CONTROL.chip}
-            label={`${choice.label.mark} ${choice.label.words}`}
+            label={choice.label.words}
             onClick={() => onKindChange?.(choice.kind)}
             selected={kind === choice.kind}
+            sign={choice.label.sign}
             size="page"
             tone={choice.kind === "ask" ? "question" : "neutral"}
           />
         </span>
       ))}
-    </PaletteScope>
+    </PagePalette>
   );
 }

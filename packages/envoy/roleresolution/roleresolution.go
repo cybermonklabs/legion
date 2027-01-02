@@ -70,8 +70,10 @@ const GoneHorizon = session.GoneHorizon
 // ForwardFenceAge is how old a resolution may be before a forward made on it is fenced.
 const ForwardFenceAge = roles.ForwardFenceAge
 
-// RoleDeliverySetting says how Dispatch sends to a role. RoleDeliveryService is its value for the role service.
+// RoleDeliverySetting says how Dispatch sends to a role. DeliveryListener and RoleDeliveryService are its values:
+// through the Envoy listener, or through the role service.
 const (
+	DeliveryListener    = envconf.DeliveryListener
 	RoleDeliverySetting = envconf.RoleDeliverySetting
 	RoleDeliveryService = envconf.RoleDeliveryService
 )
@@ -118,4 +120,8 @@ func SessionWindows(logger *slog.Logger, environment func(string) (string, bool)
 // RoleDelivery reads how Dispatch sends to a role: through the listener or through the role service.
 func RoleDelivery(environment func(string) (string, bool)) (string, error) {
 	return envconf.RoleDelivery(environment)
+}
+
+func Delivery(environment func(string) (string, bool), setting, native string) (string, error) {
+	return envconf.Delivery(environment, setting, native)
 }

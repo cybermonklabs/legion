@@ -24,6 +24,31 @@ const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
 const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
 
+// IssueUpdate is what an issue.updated event says of a change of its issue's work.
+type IssueUpdate struct {
+	Changed           []string `json:"changed"`
+	Status            string   `json:"status"`
+	StatusRights      *bool    `json:"status_rights"`
+	LegionLabelChange string   `json:"legion_label_change"`
+}
+
+// ChangesIssueTasks reports whether an event of an issue can end, stop or ready a task of it. The daemon
+// that holds such a task for an issue of another project does not read the event, so Dispatch wakes that
+// issue at each of them.
+func ChangesIssueTasks(event string, update IssueUpdate) bool {
+	switch event {
+	case TaskChangedEvent, TaskGitHubReadinessChangedEvent, Event, "plan.recorded", "pull_request.finalized",
+		"issue.closed", contracts.DispatchIssueStopped, "issue.pull_request_attribution_changed",
+		"check.state_changed", "artifact.approved", "artifact.changes_requested":
+		return true
+	case "issue.updated":
+		repeatedPark := update.Status == "backlog" && update.StatusRights != nil && *update.StatusRights
+		return slices.Contains(update.Changed, "status") || slices.Contains(update.Changed, "blocked_by") ||
+			update.LegionLabelChange == "removed" || repeatedPark
+	}
+	return false
+}
+
 const (
 	GitHubReadinessYes     = "YES"
 	GitHubReadinessNo      = "NO"
@@ -94,6 +119,7 @@ type Binding struct {
 	ReadinessRevision int64     `json:"readiness_revision,omitempty" minimum:"1"`
 	RoleType          string    `json:"role_type,omitempty"`
 	TaskText          *TaskText `json:"task_text,omitempty" description:"For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."`
+	WorkerKey         *string   `json:"worker_key_thumbprint,omitempty" pattern:"^[A-Za-z0-9_-]{43}$" description:"The worker key thumbprint that the broker confirmed for this session. Omit it when reserving a launch or confirming a legacy worker."`
 }
 
 // TaskText is the text of a task for one launch, with the plan and the review inputs that the
@@ -140,6 +166,9 @@ type Placement struct {
 }
 
 const DurableWriteRoute = "reports"
+
+// WorkerKeyWriteRoute is a confirmation request value, not a report receiver route.
+const WorkerKeyWriteRoute = "reports-worker-key"
 
 type Confirmation struct {
 	Placement        *Placement        `json:"placement,omitempty"`
@@ -226,10 +255,11 @@ type LaunchExecutionReceipt struct {
 }
 
 type Submission struct {
-	Launch       uint64 `json:"launch" required:"true" minimum:"1"`
-	BindingID    string `json:"binding_id" required:"true"`
-	AfterReceipt string `json:"after_receipt,omitempty"`
-	Session      string `json:"session,omitempty"`
+	Launch       uint64          `json:"launch" required:"true" minimum:"1"`
+	BindingID    string          `json:"binding_id" required:"true"`
+	AfterReceipt string          `json:"after_receipt,omitempty"`
+	Session      string          `json:"session,omitempty"`
+	SavedAt      json.RawMessage `json:"saved_at,omitempty" description:"When the worker saved the report. It does not change the report's facts."`
 	Facts
 }
 

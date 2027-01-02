@@ -28,7 +28,9 @@ import {
   parserDeclarations,
   preparedUploadGlue,
   READ_BACK_GLUE,
+  REMOVAL_RULE_GLUE,
   readBackGlue,
+  removalRuleGlue,
   selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   UPLOAD_RECOVERY_GLUE,
@@ -631,6 +633,8 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
+  refuseIntroducedCIChecksOfTree:
+    "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, introduced []introducedCICheck) error { return nil }",
 } as const;
 
 function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
@@ -682,12 +686,17 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withIntroducedOfTree = layoutModule(
+    "renderTreeWithLayout",
+    "adviseRemovedPreconditionBlock",
+    "refuseIntroducedCIChecksOfTree"
+  );
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withIntroducedOfTree, none].map((module) =>
+      layoutGlue(module, commit)
+    )
+  ).toEqual([declared.source, declared.source, declared.source, undeclared.source]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
@@ -697,6 +706,7 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   for (const [module, answered] of [
     [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [withIntroducedOfTree, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [none, ["renderTree doc", true, "stale", false]],
   ] as const) {
     const called = probe(module, layoutGlue(module, commit));
@@ -706,6 +716,69 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   const mismatched = probe(layoutModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: renderTreeWithLayout");
+});
+
+const REMOVAL_RULE_DECLARATIONS = {
+  refuseUnquotedRemoval:
+    'func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator { return func(tree *batchTree, op model.EditOp) error { return errors.New("judged " + op.Op + " of " + document.Type) } }',
+  applyJudgedBatch:
+    "func applyJudgedBatch(start *batchTree, ops []model.EditOp, judge, validate operationValidator, working stillWorking) (editBatch, error) { return editBatch{}, errors.Join(validate(start, ops[0]), judge(start, ops[0]), working()) }",
+} as const;
+
+function removalRuleModule(...names: (keyof typeof REMOVAL_RULE_DECLARATIONS)[]): string {
+  return plantedModule({
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "var _ = errors.Join",
+      "",
+      "type batchTree struct{ node *pmdoc.Node }",
+      "",
+      "type editBatch struct{}",
+      "",
+      "type operationValidator func(*batchTree, model.EditOp) error",
+      "",
+      "type stillWorking func() error",
+      "",
+      "func notInTransaction() error { return nil }",
+      "",
+      "func skillScenariosBatch(*batchTree, []model.EditOp) (editBatch, error) { return editBatch{}, nil }",
+      ...names.map((name) => REMOVAL_RULE_DECLARATIONS[name]),
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      ...ERROR_TEXT_HELPER,
+      "",
+      "func Probe() []any {",
+      '\t_, err := skillScenariosJudgedBatch(&batchTree{node: &pmdoc.Node{Type: "doc"}}, []model.EditOp{{Op: "delete"}})',
+      "\treturn []any{text(err), SkillScenariosRemovalRule}",
+      "}",
+    ],
+  });
+}
+
+test("the removal-rule glue calls the server's own rule where the docs package declares it, and refuses half of it", () => {
+  const commit = "b".repeat(40);
+  const { declared, undeclared } = REMOVAL_RULE_GLUE.forms;
+  const withRule = removalRuleModule("refuseUnquotedRemoval", "applyJudgedBatch");
+  const without = removalRuleModule();
+  for (const [module, source, answered] of [
+    [withRule, declared.source, ["judged delete of doc", true]],
+    [without, undeclared.source, ["", false]],
+  ] as const) {
+    expect(removalRuleGlue(module, commit)).toBe(source);
+    const called = runProbe(probedModule(module, [[REMOVAL_RULE_GLUE.placed, source]], "docs"));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  expect(() => removalRuleGlue(removalRuleModule("refuseUnquotedRemoval"), commit)).toThrow(
+    "no one form of its removal-rule glue matches"
+  );
 });
 
 const READ_BACK_DECLARATIONS = {
