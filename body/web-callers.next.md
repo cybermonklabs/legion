@@ -6,8 +6,8 @@
 
 - `getIssueEvents` in `packages/dispatch/web/src/api/client.ts` asks the v2 address and gives its callers the `items` of the page, so they still get a list of events.
 - Newest first is `sort=-seq` there, not `order=desc`. Activity, the Conversation tab, the history of an issue, its read mark and the events of its threads ask it so.
-- The fake server of the stub browser tests answers the v2 address as the server does: the page with its exact `total`, and the same refusals. It now sends each refusal of a v2 address as a problem document, as the contract says.
-- Five browser tests that build the address from parts, or wait for it by a pattern, wait for the new one: `live-socket`, `ask-body-today`, `failed-read-retry`, `refetch-budget` and the shared answers of the conversation tree's tests. Each line of `packages/dispatch` that holds `/events` was read for this, after the join with main.
+- The fake server of the stub browser tests answers the v2 address as the server does: the page with its exact `total`, and the same refusals. It now sends each refusal of a v2 address as a problem document, as the contract says. One function does this for the server and for the tests that answer inside the browser.
+- Six browser tests that build the address from parts, wait for it by a pattern, or read its answer, take the new one: `live-socket`, `ask-body-today`, `failed-read-retry`, `refetch-budget`, `question-map-load` and the shared answers of the conversation tree's tests. Each line of `packages/dispatch` that holds `/events` was read for this, after the join with main.
 - The stub recordings of 16 browser tests name the new address and hold the new answer. A script rewrote them; they were not recorded again. It wraps each recorded list as `items`, adds `total`, `limit` and `offset`, and takes out the headers that only the old address sends.
 
 One case differs. The v2 address refuses an `after` above the last event of the issue with 400 `POSITION_INVALID`, where the old one answered an empty list. The page asks so only when a person's read mark stands above the issue's last event, which the server does not forbid. The page then shows no boundary of unread events, as it does for an empty list.
@@ -33,7 +33,7 @@ No route, answer or refusal changes. Searched for `/events` of an issue in `pack
 
 |Caller|After this change|
 |---|---|
-|The page: `getIssueEvents` and its five callers|The v2 address|
+|The page: `getIssueEvents` and its eight callers|The v2 address|
 |The fake server and the recordings of the stub browser tests|The v2 address|
 |The helper of the browser tests that run against a real server, `packages/dispatch/e2e/api.ts`|The old address, until a change of its own|
 
@@ -49,5 +49,9 @@ No route, answer or refusal changes. Searched for `/events` of an issue in `pack
 |Browser groups 1001, 1014, 1020, 1032, 1039, 1049, 2010 to 2012 and the stub groups 3001 to 3004, among them each of the five tests that wait for the new address|`20270102T073348Z-1aaf52224726-5039`|`Executed 13 out of 13 tests: 13 tests pass.`|
 |Browser groups 2076 to 2083 and 2090 to 2094, at the first head|`20270102T061430Z-896066971eb3-88c5`, `20270102T061520Z-896066971eb3-7360`|`Executed 8 out of 8 tests: 8 tests pass.`, and `Executed 12 out of 12 tests: 12 tests pass.`|
 |Control: the old page under the new tests, at the first head|`20270102T052041Z-40160f85f7df-017a`|`Executed 5 out of 5 tests: 5 fail locally.`|
+|At the head: the lint, and the browser groups 1001 (`activity`, `reference-list-place`), 1039 (`attention`), 1051 (`question-map-load`), 2076 to 2083 (`issue-page-m`), 2090 to 2094 (`issue-page-threads`) and the stub groups 3001 to 3004|@@W10RUN@@|@@W10RES@@|
+|The last commit but for one line break: the build, the type checks, the fake server, the stub recordings|`20270102T095044Z-3af60b20f542-8723`|`Executed 13 out of 13 tests: 12 tests pass and 1 fails locally.` The red one was the lint, for that line break.|
 
-**Checks:** `dispatch results --issue INFRA-10462`, at head `1aaf52224726f6241e48f4428465f52980c44095`.
+The first four rows are of `1aaf52224726f6241e48f4428465f52980c44095`, one commit before the head.
+
+**Checks:** `dispatch results --issue INFRA-10462`, at head `95ff7dd25c94e54111fac545926b246c09046844`.

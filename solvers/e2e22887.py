@@ -23,16 +23,18 @@ def api(t,m):
 ''','''    { query: { after: after?.toString(), limit, sort } },
 ''')
 def define(t): return rep(t,'getEventLog({ after: `${eventsBefore}` })','getEventLog({ after: eventsBefore })')
-def order(n): return lambda t:rep(t,'sort: "-seq" }','order: "desc" }',n)
-def pages(t): return order(1)(rep(t,'{ limit: 200, sort: "-seq" } : { before: `${before}`, limit: 200 }','{ limit: 200, order: "desc" } : { before, limit: 200 }'))
-mine={'ask-card-define.e2e.ts':define,'activity.e2e.ts':order(2),'conversation-tree-landing.e2e.ts':order(2),'issue-page-l.e2e.ts':order(3),
- 'issue-page-m.e2e.ts':pages,'issue-page-threads.ts':order(1),'issue-threads-tab.e2e.ts':order(3),'question-map-load.e2e.ts':order(2)}
+def base(p): return subprocess.run(['git','-C',R,'show',N+'base:'+p],capture_output=True,text=True,check=True).stdout
+# In these files our branch changes only the key of the order, or the form of `after`, so main's own text is the result.
+PLAIN=[D+p for p in ('activity.e2e.ts','conversation-tree-landing.e2e.ts','issue-page-l.e2e.ts','issue-page-m.e2e.ts','issue-page-threads.ts','issue-threads-tab.e2e.ts','question-map-load.e2e.ts')]+['packages/pi-legion/scripts/skill-scenarios/seed.ts']
 hf=sys.argv[1]; main=os.environ.get('FJ_MAIN') or 'refs/heads/main'
 N='refs/j/'+re.sub(r'\W','_',hf)+'/'
 typed='"/api/v2/issues/{key}/events"' in subprocess.run(['git','-C',R,'show',N+'main:'+D+'api.ts'],capture_output=True,text=True,check=True).stdout
-if not typed: mine={}
 theirs=set(subprocess.run(['git','-C',R,'diff-tree','-r','--name-only','--no-renames',N+'base',N+'main'],capture_output=True,text=True,check=True).stdout.split('\n'))
-mine={D+p:f for p,f in mine.items()}
-if typed: mine['packages/pi-legion/scripts/skill-scenarios/seed.ts']=lambda t:rep(t,'after: `${page.at(-1)?.seq}`','after: page.at(-1)?.seq')
-SOLVE={D+'api.ts':api,**{p:(lambda t,m,f=f:f(t)) for p,f in mine.items() if p in theirs}}
-OURS={p:f for p,f in mine.items() if p not in theirs}
+A=D+'ask-card-define.e2e.ts'
+SOLVE={D+'api.ts':api}; OURS={}
+if typed:
+    for p in PLAIN:
+        if p in theirs: SOLVE[p]=lambda t,m:m
+        else: OURS[p]=lambda t,p=p:base(p)
+    if A in theirs: SOLVE[A]=lambda t,m:define(t)
+    else: OURS[A]=define
