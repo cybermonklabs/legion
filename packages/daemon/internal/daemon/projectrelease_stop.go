@@ -730,7 +730,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	facts, slots, _ := taskGraphInputs(snapshot, local, team, r.now())
 	var unknown string
 	for _, action := range taskgraph.Decide(facts) {
-		if action.Kind != taskgraph.Launch {
+		if action.Kind != taskgraph.Launch && action.Kind != taskgraph.Return {
 			continue
 		}
 		slot := slots[action.Task]
@@ -738,7 +738,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if err != nil {
 			return false, "", err
 		}
-		if take.ReturnBasis != "" {
+		if action.Kind == taskgraph.Return || take.ReturnBasis != "" {
 			if architect, why := takenTaskWorkerIsArchitect(snapshot, slot); architect || why != "" {
 				unknown = cmp.Or(unknown, fmt.Sprintf("a return of task %s waits for Dispatch's answer, and the attempt Dispatch opens for it decides whether the task roster starts the architect",
 					slot.Key))
