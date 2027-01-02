@@ -48,7 +48,7 @@ This package has no `AGENTS.md`.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
   The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
   `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
+  The Dispatch app renders the few it needs: the empty state, `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -110,7 +110,7 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, `ButtonLink`, fields, `InlineTextarea`, `Select`, `PickerTrigger`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, `ButtonLink`, `ChipLink`, fields, `InlineTextarea`, `Select`, `PickerTrigger`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
   Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.

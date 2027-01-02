@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
-import { Button, DisclosureButton } from "@legion/design/ui";
+import { Button, ChipText, DisclosureButton } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -30,7 +30,6 @@ import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { badgePrimary } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -461,13 +460,7 @@ function ArtifactRow({
         </div>
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
-        {artifact.primary ? (
-          <span
-            className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            Primary
-          </span>
-        ) : null}
+        {artifact.primary ? <ChipText label="Primary" tone="info" /> : null}
         <ApprovalChip artifact={artifact} />
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">

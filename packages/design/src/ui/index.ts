@@ -11,6 +11,8 @@ export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export {
   Chip,
+  ChipLink,
+  type ChipLinkProps,
   type ChipProps,
   ChipSize,
   ChipText,

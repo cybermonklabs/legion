@@ -6,12 +6,12 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
+import { EmptyState } from "@legion/design/compositions";
 import { ChipText, type ChipTextProps, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import { foldLine } from "../../components/design-controls";
-import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";

@@ -52,6 +52,7 @@ import {
   getMessage,
   patchIssue,
 } from "./api";
+import { expectReadable } from "./contrast";
 import {
   ASK_TODAY,
   awaitDashboardCheckEvents,
@@ -84,6 +85,7 @@ import {
   ROLE_WORDS,
   roleWordsOf,
   roundsTrack,
+  STEP_ROWS,
   shellPollsOf,
   shellRoutesOf,
   TILES,
@@ -1650,6 +1652,29 @@ test("a phase link takes the application's control floor and no floor of its own
     await gotoIssue(page, presetPath(key, "dashboard"));
     const track = await roundsTrack(issuePage(page).locator("[data-dashboard]"));
     await expectLinkedSteps(track);
+
+    for (const width of touch ? [PHONE_WIDTH, 820, 1024] : [viewport.width]) {
+      await page.setViewportSize({ ...viewport, width });
+      const steps = await track.getByRole("listitem").evaluateAll((items) =>
+        items.map((item) => {
+          const label = item.querySelector("[data-chip]");
+          if (label === null) throw new Error(`no label in ${item.textContent}`);
+          const box = item.getBoundingClientRect();
+          const face = label.getBoundingClientRect();
+          const offCentre = Math.abs(face.top + face.height / 2 - (box.top + box.height / 2));
+          return [item.textContent, face.height, offCentre < 1 ? "centred" : offCentre];
+        })
+      );
+      expect(steps, `the labels of the phase track at ${width} px`).toEqual(
+        STEP_ROWS.map((words) => [expect.stringMatching(words), 24, "centred"])
+      );
+    }
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expectReadable(track, `in the phase track in ${colorScheme}`);
+    }
+    await page.emulateMedia({ colorScheme: null });
+    await page.setViewportSize(viewport);
 
     const bare = await phaseLink(track, "Planning").evaluate((link) => {
       const item = link.closest("li");

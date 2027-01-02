@@ -1,4 +1,5 @@
 import type { InboxRow } from "@legion/contracts";
+import { EmptyState } from "@legion/design/compositions";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -23,7 +24,6 @@ import {
 import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
-import { EmptyState } from "../../components/EmptyState";
 import { ownStopOf, pressMadeIn } from "../../components/focus-place";
 import { useHeldThroughAnswer, useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
