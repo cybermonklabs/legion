@@ -102,6 +102,9 @@ func (r *backfillRig) storeReceipt(sha string) {
 
 func (r *backfillRig) proveReceiptCoverage() {
 	r.t.Helper()
+	// An activation the rig inserted directly (activateLongAgo) has no published_at, which
+	// 20270101091000 added with no default; it counts as published when it was recorded.
+	r.exec(`update ci_lane_controls set published_at = recorded_at where published_at is null`)
 	r.exec(`update schema_migrations set applied_at = least(applied_at,
 			coalesce((select min(published_at) from ci_lane_controls), applied_at)) - interval '1 hour'
 		where version = 20270101091000`)
