@@ -22,13 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func doubleIssueCounts(baseline refs.CountStatement) refs.CountStatement {
+func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 	return func(statement, toKind string, excludeKinds []string, one bool) string {
-		atBaseline := baseline(statement, toKind, excludeKinds, one)
-		if toKind != "issue" {
-			return atBaseline
-		}
-		return `select to_id, (n * 2)::int from (` + atBaseline + `) doubled(to_id, n)`
+		return `select to_id, (n * 2)::int from (` +
+			baseline(statement, toKind, excludeKinds, one) + `) doubled(to_id, n)`
 	}
 }
 
@@ -49,6 +46,36 @@ func requireDoubledIssueCount(t *testing.T, label, baseline, control string) {
 	if before == nil || *before <= 0 || after == nil || *after != 2*(*before) {
 		t.Errorf("%s: control did not double a positive issue backlink count\nbaseline: %s\ncontrol: %s", label, baseline, control)
 	}
+}
+
+type issueRead struct {
+	as, login     string
+	shared, trees bool
+	target, cut   string
+	rewrite       refs.CountStatement
+}
+
+func readIssue(t *testing.T, handler http.Handler, r issueRead) string {
+	t.Helper()
+	request := apitest.NewDispatchRequest(t, http.MethodGet, r.target, nil, r.login)
+	if r.shared {
+		request.Header.Set("Authorization", "Bearer agent-token")
+	}
+	if r.trees {
+		request.Header.Set(texttrees.Header, "1")
+	}
+	if r.rewrite != nil {
+		request = request.WithContext(refs.WithCountStatement(request.Context(), r.rewrite))
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", r.target, r.as, r.trees, response.Code, response.Body.String())
+	}
+	if answeredCut := response.Header().Get(contracts.DispatchAsOfHeader); answeredCut != r.cut {
+		t.Fatalf("GET %s as %s (trees %v): answered at cut %q, want %q", r.target, r.as, r.trees, answeredCut, r.cut)
+	}
+	return response.Body.String()
 }
 
 // If this test fails because it is brittle, delete it.
@@ -93,25 +120,12 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	cut := asof.CutAt(now)
 
 	atMain := refstest.Main16d6d3e2Statement(t)
-	twice := doubleIssueCounts(atMain)
+	twice := doubleCounts(atMain)
 	read := func(reader model.Actor, target string, trees bool, wantCut string, rewrite refs.CountStatement) string {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader.ID)
-		if trees {
-			request.Header.Set(texttrees.Header, "1")
-		}
-		if rewrite != nil {
-			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, reader.ID, trees, response.Code, response.Body.String())
-		}
-		if answeredCut := response.Header().Get(contracts.DispatchAsOfHeader); answeredCut != wantCut {
-			t.Fatalf("GET %s as %s (trees %v): answered at cut %q, want %q", target, reader.ID, trees, answeredCut, wantCut)
-		}
-		return response.Body.String()
+		return readIssue(t, handler, issueRead{
+			as: reader.ID, login: reader.ID, target: target, trees: trees, cut: wantCut, rewrite: rewrite,
+		})
 	}
 
 	plain := "/api/v1/issues/" + issue
@@ -122,10 +136,9 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 			target string
 			trees  bool
 			past   bool
-			counts bool
 		}{
-			{name: "a plain read", target: plain, counts: true},
-			{name: "a plain read with trees", target: plain, trees: true, counts: true},
+			{name: "a plain read", target: plain},
+			{name: "a plain read with trees", target: plain, trees: true},
 			{name: "a read at a past time", target: plain, past: true},
 			{name: "a read at a past time with trees", target: plain, trees: true, past: true},
 			{name: "a read at a past time with no count", target: noCount, past: true},
@@ -140,10 +153,10 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 				t.Errorf("%s as %s answered\n%s\nwhere the frozen statement answered\n%s", form.name, reader.ID, got, oracle)
 			}
 			control := read(reader, target, form.trees, wantCut, twice)
-			if form.counts {
+			if !form.past {
 				requireDoubledIssueCount(t, fmt.Sprintf("%s as %s", form.name, reader.ID), oracle, control)
 			} else if control != oracle {
-				t.Errorf("%s as %s answered otherwise with issue counts doubled:\n%s\nwant the same answer as the frozen statement:\n%s",
+				t.Errorf("%s as %s answered otherwise with counts doubled:\n%s\nwant the same answer as the frozen statement:\n%s",
 					form.name, reader.ID, control, oracle)
 			}
 		}
@@ -151,8 +164,8 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 }
 
 // TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers checks that each historical form
-// answers consistently without running an issue backlink count. The live forms that request
-// the count show that the test can see it.
+// answers consistently without running a count of any kind. The live forms that request the
+// count run one of the issue, which shows that the test can see it.
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
@@ -174,24 +187,11 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		{name: "author", login: "alice"},
 		{name: "unrelated person", login: "carol"},
 	}
-	read := func(who viewer, target string, trees bool, rewrite refs.CountStatement) string {
+	read := func(who viewer, target string, trees bool, wantCut string, rewrite refs.CountStatement) string {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, who.login)
-		if who.shared {
-			request.Header.Set("Authorization", "Bearer agent-token")
-		}
-		if trees {
-			request.Header.Set(texttrees.Header, "1")
-		}
-		if rewrite != nil {
-			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
-		}
-		return response.Body.String()
+		return readIssue(t, handler, issueRead{
+			as: who.name, login: who.login, shared: who.shared, target: target, trees: trees, cut: wantCut, rewrite: rewrite,
+		})
 	}
 	type issueFixture struct {
 		key    string
@@ -217,7 +217,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 
 		before := make(map[string]int, len(viewers))
 		for _, who := range viewers {
-			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, nil))
+			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, "", nil))
 			if n == nil {
 				t.Fatalf("%s issue's default count is null for %s", name, who.name)
 			}
@@ -260,7 +260,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 		for _, who := range viewers {
-			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, nil))
+			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, "", nil))
 			added := 2
 			if who.login == "alice" {
 				added = 3
@@ -279,16 +279,17 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	}
 	cut := asof.CutAt(now)
 	before := refstest.Main1c54deaeStatement(t)
-	twice := doubleIssueCounts(before)
-	readCounted := func(who viewer, target string, trees bool) (string, int64) {
-		var statements atomic.Int64
-		answer := read(who, target, trees, func(statement, toKind string, excludeKinds []string, one bool) string {
+	twice := doubleCounts(before)
+	readCounted := func(who viewer, target string, trees bool, wantCut string) (answer string, counts, issueCounts int64) {
+		var all, ofIssue atomic.Int64
+		answer = read(who, target, trees, wantCut, func(statement, toKind string, excludeKinds []string, one bool) string {
+			all.Add(1)
 			if toKind == "issue" {
-				statements.Add(1)
+				ofIssue.Add(1)
 			}
 			return before(statement, toKind, excludeKinds, one)
 		})
-		return answer, statements.Load()
+		return answer, all.Load(), ofIssue.Load()
 	}
 	for _, issue := range issues {
 		for _, who := range viewers {
@@ -299,10 +300,10 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						target += "?referenced_by_count=none"
 					}
 					pastTarget := testserver.WithAsOf(t, target, cut)
-					past, pastCounts := readCounted(who, pastTarget, trees)
-					repeated, repeatCounts := readCounted(who, pastTarget, trees)
+					past, pastCounts, _ := readCounted(who, pastTarget, trees, cut.String())
+					repeated, repeatCounts, _ := readCounted(who, pastTarget, trees, cut.String())
 					if pastCounts != 0 || repeatCounts != 0 {
-						t.Errorf("GET %s as %s (trees %v): two reads at a past time queued %d and %d issue backlink counts, want 0 each",
+						t.Errorf("GET %s as %s (trees %v): two reads at a past time queued %d and %d counts, want none of any kind",
 							pastTarget, who.name, trees, pastCounts, repeatCounts)
 					}
 					if past != repeated {
@@ -312,24 +313,31 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 					if issueBacklinkCount(t, past) != nil {
 						t.Errorf("GET %s as %s (trees %v): a read at a past time answered with an issue backlink count: %s", pastTarget, who.name, trees, past)
 					}
-					oracle, liveCounts := readCounted(who, target, trees)
-					wantCounts := int64(1)
+					oracle, liveCounts, liveIssueCounts := readCounted(who, target, trees, "")
+					wantIssueCounts := int64(1)
 					if noCount {
-						wantCounts = 0
+						wantIssueCounts = 0
 					}
-					if liveCounts != wantCounts {
-						t.Errorf("GET %s as %s (trees %v): the live read queued %d issue backlink counts, want %d", target, who.name, trees, liveCounts, wantCounts)
+					if liveIssueCounts != wantIssueCounts {
+						t.Errorf("GET %s as %s (trees %v): the live read queued %d issue backlink counts among %d counts, want %d of the issue",
+							target, who.name, trees, liveIssueCounts, liveCounts, wantIssueCounts)
 					}
-					got := read(who, target, trees, nil)
+					got := read(who, target, trees, "", nil)
 					if got != oracle {
 						t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
 					}
 					if noCount && issueBacklinkCount(t, got) != nil {
 						t.Errorf("GET %s as %s (trees %v): no-count answer has an issue backlink count: %s", target, who.name, trees, got)
 					}
-					if issue.seeded && !noCount {
-						control := read(who, target, trees, twice)
+					if !issue.seeded {
+						continue
+					}
+					control := read(who, target, trees, "", twice)
+					switch {
+					case !noCount:
 						requireDoubledIssueCount(t, fmt.Sprintf("GET %s as %s (trees %v)", target, who.name, trees), oracle, control)
+					case control == oracle:
+						t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
 					}
 				}
 			}
