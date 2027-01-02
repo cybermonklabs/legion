@@ -7,20 +7,20 @@ import {
   bunOptionsPath,
   type Cleanup,
   call,
-  deleteRelayCapturingStreams,
-  deliveryFor,
   isRequestOf,
   isSelfCheck,
   messageStream,
   newestMessage,
+  NATIVE_ENVOY_EXTENSION,
+  natsConnection,
   ompNatsGuard,
   ompRoot,
   type Request,
-  sendRelayFrame,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION, sendMail } from "@legion/pi-shared/test/omp-native-mail";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -35,8 +35,8 @@ import {
   timersBetween,
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
-import { timeLeft, until } from "@legion/test-fixtures/wait";
-import { errors } from "@nats-io/nats-core";
+import { until } from "@legion/test-fixtures/wait";
+import { connect } from "@nats-io/transport-node";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -129,132 +129,12 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
   });
 }
 
-async function natsRelay(
-  url: string,
-  stopped: { readonly error?: unknown }
-): Promise<(sessionID: string, payload: string, seq: number) => Promise<Moment>> {
-  const address = new URL(url);
-  const inbox = `_INBOX.bgsub.${randomUUID()}`;
-  const waiting = new Map<string, (answer: { word: string; noResponders: boolean }) => void>();
-  let requests = 0;
-  let buffered = Buffer.alloc(0);
-  const socket = await Bun.connect({
-    hostname: address.hostname,
-    port: Number(address.port),
-    socket: {
-      data(nats, chunk) {
-        buffered = Buffer.concat([buffered, chunk]);
-        for (;;) {
-          const end = buffered.indexOf("\r\n");
-          if (end === -1) return;
-          const line = buffered.subarray(0, end).toString();
-          if (line.startsWith("MSG ") || line.startsWith("HMSG ")) {
-            const fields = line.split(" ");
-            const bytes = Number(fields[fields.length - 1]);
-            if (buffered.length < end + 2 + bytes + 2) return;
-            const read = buffered.subarray(end + 2, end + 2 + bytes).toString();
-            buffered = buffered.subarray(end + 2 + bytes + 2);
-            const headerBytes = line.startsWith("HMSG ") ? Number(fields[fields.length - 2]) : 0;
-            const subject = fields[1] ?? "";
-            const answer = waiting.get(subject);
-            if (answer !== undefined) {
-              waiting.delete(subject);
-              answer({
-                word: read.slice(headerBytes),
-                noResponders: read.slice(0, headerBytes).includes(" 503"),
-              });
-            }
-            continue;
-          }
-          buffered = buffered.subarray(end + 2);
-          if (line.startsWith("PING")) nats.write("PONG\r\n");
-        }
-      },
-    },
-  });
-  cleanup.push(async () => {
-    socket.end();
-  });
-  socket.write(
-    'CONNECT {"verbose":false,"pedantic":false,"protocol":1,"headers":true,"no_responders":true}\r\n'
-  );
-  socket.write(`SUB ${inbox}.* 1\r\n`);
-
-  interface FrameHeaders {
-    set(name: string, value: string): void;
-    block(): string;
-  }
-  const newHeaders = (): FrameHeaders => {
-    const held: string[] = [];
-    return {
-      set(name: string, value: string): void {
-        held.push(`${name}: ${value}\r\n`);
-      },
-      block(): string {
-        return `NATS/1.0\r\n${held.join("")}\r\n`;
-      },
-    };
-  };
-  const connectionStamping = (stamp: (at: Moment) => void) => ({
-    request(
-      subject: string,
-      payload: Uint8Array,
-      options: { readonly timeout: number; readonly headers?: FrameHeaders }
-    ): Promise<{ readonly data: Uint8Array }> {
-      requests += 1;
-      const reply = `${inbox}.${requests}`;
-      const headers = (options.headers ?? newHeaders()).block();
-      const headerBytes = Buffer.byteLength(headers);
-      const total = headerBytes + payload.byteLength;
-      const answered = Promise.withResolvers<{ readonly data: Uint8Array }>();
-      const timer = setTimeout(() => {
-        waiting.delete(reply);
-        answered.reject(new Error(`no answer on ${reply} within ${options.timeout} ms`));
-      }, options.timeout);
-      waiting.set(reply, ({ word, noResponders }) => {
-        clearTimeout(timer);
-        if (noResponders) {
-          answered.reject(
-            new errors.RequestError(`no responders: '${subject}'`, {
-              cause: new errors.NoRespondersError(subject),
-            })
-          );
-          return;
-        }
-        answered.resolve({ data: new TextEncoder().encode(word) });
-      });
-      stamp(moment());
-      socket.write(
-        `HPUB ${subject} ${reply} ${headerBytes} ${total}\r\n${headers}${Buffer.from(payload).toString()}\r\n`
-      );
-      return answered.promise;
-    },
-  });
-  await deleteRelayCapturingStreams(connectionStamping(() => {}));
-  return async (sessionID, payload, seq) => {
-    let sent = moment();
-    await sendRelayFrame({
-      connection: connectionStamping((at) => {
-        sent = at;
-      }),
-      newHeaders,
-      sessionID,
-      subject: `notifications.agent.${sessionID}`,
-      payload: new TextEncoder().encode(payload),
-      seq,
-      withinMs: Math.floor(timeLeft()),
-      stopped,
-    });
-    return sent;
-  };
-}
-
 interface RolePane {
   readonly held: readonly Held[];
   readonly sessionId: string;
   firstAgentEnd(): Moment | undefined;
   next(what: string, match: (request: Request) => boolean): Promise<Held>;
-  publish(payload: string): Promise<Moment>;
+  publish(raw: string): Promise<Moment>;
   until<T>(what: string, probe: () => T | undefined): Promise<T>;
   timerRecord(): Promise<readonly TimerStep[]>;
   markRecord(mark: string): void;
@@ -333,7 +213,6 @@ async function startRolePane(): Promise<RolePane> {
       machine_id: "bgsub-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, "ses_bgsub"),
     });
   });
   cleanup.push(async () => {
@@ -352,7 +231,7 @@ async function startRolePane(): Promise<RolePane> {
     binary,
     {
       extensions: [
-        path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+        NATIVE_ENVOY_EXTENSION,
         path.resolve(import.meta.dir, ".."),
       ],
       home,
@@ -395,13 +274,13 @@ async function startRolePane(): Promise<RolePane> {
     return answered.value;
   };
 
-  const sessionId = await waitFor("the pane's registration with the Envoy listener", () => {
-    const subscribe = requests.find((request) => request.path === "/v1/interests/subscribe");
-    const id = subscribe?.body.session_id;
+  const sessionId = await waitFor("the pane's way to Envoy", () => {
+    const id = requests.find((request) => request.path === STAND_IN_SESSION)?.body.session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
-  const relay = await natsRelay(nats, closed);
-  let seq = 1;
+  const connection = await natsConnection(connect, nats, "the message to the role");
+  cleanup.push(() => connection.close());
+  let seq = 0;
 
   const taken = new Set<Held>();
   const timerRecord = async (): Promise<readonly TimerStep[]> => {
@@ -429,7 +308,12 @@ async function startRolePane(): Promise<RolePane> {
       taken.add(request);
       return request;
     },
-    publish: (payload) => relay(sessionId, payload, seq++),
+    async publish(raw) {
+      seq += 1;
+      const sent = moment();
+      await sendMail(connection, sessionId, { id: randomUUID(), raw, seq }, closed);
+      return sent;
+    },
     until: waitFor,
     timerRecord,
     markRecord: (mark) => markRecord(timerRecordFile, mark),

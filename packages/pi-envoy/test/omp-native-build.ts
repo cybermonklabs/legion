@@ -29,7 +29,8 @@ import {
   standInRoleSubject,
 } from "@legion/pi-shared/test/omp-native-mail";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { connect, type NatsConnection } from "@nats-io/transport-node";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 
 const ASK_AGAIN_MS = 250;
 const nats = process.env.ENVOY_NATS_URL;
