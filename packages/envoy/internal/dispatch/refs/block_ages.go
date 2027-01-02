@@ -51,9 +51,9 @@ func LatestIndexedBelow(ctx context.Context, q store.Queryer, artifactID string,
 // statement that streams them.
 func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, before, version int, earlier TextAges) (TextAges, error) {
 	ages := TextAges{Before: before, Version: version, Schema: pmdoc.ServedSchema()}
-	last := before
-	if earlier.Schema == ages.Schema && earlier.Before == before && earlier.Version > before && earlier.Version <= version {
-		ages.since, last = earlier.since, earlier.Version-1
+	last := earlier.ReadThrough(before, version)
+	if last > before {
+		ages.since = earlier.since
 	}
 	read := `
 		select v.number, ` + form.TextOf("v") + `, coalesce(` + form.SchemaVersionOf("v") + `, 0), v.created_at
@@ -89,6 +89,15 @@ func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, arti
 		}
 	}
 	return ages, nil
+}
+
+// ReadThrough answers the version from which a read of the ages after before and below version goes on with a:
+// before itself where a says nothing of them.
+func (a TextAges) ReadThrough(before, version int) int {
+	if a.Schema == pmdoc.ServedSchema() && a.Before == before && a.Version > before && a.Version <= version {
+		return a.Version - 1
+	}
+	return before
 }
 
 func (a TextAges) textSince(version int, versionAt time.Time, bodies []*string) ([]int32, []time.Time) {

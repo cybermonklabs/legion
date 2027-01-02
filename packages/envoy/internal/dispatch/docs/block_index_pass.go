@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -241,20 +242,23 @@ func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle
 }
 
 func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
-	state := s.blockPasses.of(artifactID)
 	var pass preparedPass
 	var result batchResult
 	var err error
-	if state.overtaken+state.lockedReads < overtakenReadsBeforeLock {
+	if state := s.blockPasses.of(artifactID); state.overtaken+state.lockedReads < overtakenReadsBeforeLock {
+		var ages refs.TextAges
+		if ages, err = s.ageVersions(ctx, artifactID); err != nil {
+			return batchResult{}, err
+		}
 		var found bool
-		pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, state.ages)
+		pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, ages)
 		if err != nil || !found {
 			return batchResult{outcome: batchGone}, err
 		}
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(pass.ages) })
 		result, err = s.writeNextBatch(ctx, &pass, settle)
 	} else {
-		pass, result, err = s.batchFromLockedRead(ctx, artifactID, settle, state.ages)
+		pass, result, err = s.batchFromLockedRead(ctx, artifactID, settle)
 	}
 	counted := false
 	for {
@@ -281,8 +285,38 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 	}
 }
 
+// ageVersions reads the texts of the versions that came since the last index, and keeps their ages. It parses
+// each whole version, and an agent makes one with each edit. So it comes before the read of the document, which
+// a new version overtakes, and before the owner's lock, under which only the versions since are left to read.
+// Each round has the versions that came during the one before, and the last is one that had no fewer of them.
+func (s *Service) ageVersions(ctx context.Context, artifactID string) (refs.TextAges, error) {
+	for left := math.MaxInt; ; {
+		var newest int
+		if err := s.store.Pool.QueryRow(ctx, `
+			select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1 and `+versions.IsDocument("v"),
+			artifactID).Scan(&newest); err != nil {
+			return refs.TextAges{}, fmt.Errorf("read the number of the newest version of %s: %w", artifactID, err)
+		}
+		before, err := refs.LatestIndexedBelow(ctx, s.store.Pool, artifactID, newest)
+		if err != nil {
+			return refs.TextAges{}, err
+		}
+		ages := s.blockPasses.of(artifactID).ages
+		unread := newest - 1 - ages.ReadThrough(before, newest)
+		if unread <= 1 || unread >= left {
+			return ages, nil
+		}
+		left = unread
+		ages, err = refs.ReadTextAges(ctx, s.store.Pool, versions.HeadForm, artifactID, before, newest, ages)
+		if err != nil {
+			return refs.TextAges{}, err
+		}
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(&ages) })
+	}
+}
+
 func (s *Service) writeNextBatch(ctx context.Context, pass *preparedPass, settle *refs.Owed) (batchResult, error) {
-	result, err := s.commitBlockBatch(ctx, pass.artifactID, func(_, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
+	result, err := s.commitBlockBatch(ctx, pass.artifactID, 0, func(_, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
 		return s.writeBlockBatch(queued, tx, owner, pass, size, size, settle)
 	})
 	switch {
@@ -294,11 +328,28 @@ func (s *Service) writeNextBatch(ctx context.Context, pass *preparedPass, settle
 	return result, err
 }
 
+// letWritesGoFirst takes the owner's lock for nothing, and by then the writes that waited for it have gone.
+func (s *Service) letWritesGoFirst(ctx context.Context, artifactID string) (batchResult, error) {
+	return s.commitBlockBatch(ctx, artifactID, 0, func(_, _ context.Context, _ pgx.Tx, _ artifactOwner, _ int) (batchResult, error) {
+		return batchResult{outcome: batchOvertaken}, nil
+	})
+}
+
 // batchFromLockedRead prepares the pass under the owner's lock and writes its next batch there, of
 // the share of its size that the read left.
-func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, settle *refs.Owed, ages refs.TextAges) (pass preparedPass, result batchResult, err error) {
+//
+// It would read there each version that comes while it lets writes go first. So it does that in a step of its
+// own, reads those versions with no lock, and then takes its place in the order at once.
+func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, settle *refs.Owed) (pass preparedPass, result batchResult, err error) {
+	if result, err = s.letWritesGoFirst(ctx, artifactID); err != nil || result.outcome == batchGone {
+		return pass, result, err
+	}
+	ages, err := s.ageVersions(ctx, artifactID)
+	if err != nil {
+		return pass, batchResult{}, err
+	}
 	reading := false
-	result, err = s.commitBlockBatch(ctx, artifactID, func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
+	result, err = s.commitBlockBatch(ctx, artifactID, -1, func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error) {
 		reading = true
 		began := time.Now()
 		var found bool
@@ -379,13 +430,13 @@ func lockedBatchShare(size int, read time.Duration) int {
 // commitBlockBatch runs write in a transaction that holds the lock of the document's owner, and
 // commits what it wrote. write gets the size of a batch, and beside its context the one that queues the
 // writes of the transaction.
-func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error)) (result batchResult, err error) {
+func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, giveWay time.Duration, write func(ctx, queued context.Context, tx pgx.Tx, owner artifactOwner, size int) (batchResult, error)) (result batchResult, err error) {
 	var fenced pgx.Tx
 	var ledger *Ledger
 	var owner artifactOwner
 	var gone bool
 	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "block-index", Subject: artifactID,
+		Name: "block-index", Subject: artifactID, GiveWay: giveWay,
 		Settings: store.StatementTimeoutSetting(wholeVersionStatementTimeout),
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			fenced = FenceTransactionSchema(ctx, tx)

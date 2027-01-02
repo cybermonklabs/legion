@@ -118,9 +118,11 @@ func TestNoWriteOfAnotherProcessWaitsForTwoLaterBatches(t *testing.T) {
 		name    string
 		subject func(batch int) string
 		hold    time.Duration
+		reads   bool // each batch lets the writes go first in a step of its own, reads, and takes its place at once
 	}{
-		{"of one item", func(int) string { return "one document" }, 0},
-		{"of an item each that keeps its locks for long", func(batch int) string { return fmt.Sprintf("document %d", batch) }, defaultTurnLimits.Hold / 5},
+		{"of one item", func(int) string { return "one document" }, 0, false},
+		{"of an item each that keeps its locks for long", func(batch int) string { return fmt.Sprintf("document %d", batch) }, defaultTurnLimits.Hold / 5, false},
+		{"of one item that is read before each", func(int) string { return "one document" }, 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -146,8 +148,18 @@ func TestNoWriteOfAnotherProcessWaitsForTwoLaterBatches(t *testing.T) {
 				}
 			}
 			for batch := range 4 {
+				giveWay := time.Duration(0)
+				if test.reads && batch > 0 {
+					if err := worker.pool.InBackground(pass, BackgroundStep{
+						Name: "block-index", Subject: test.subject(batch), Opening: lockAtMost(issues), Work: noWork,
+					}); err != nil {
+						t.Fatalf("let the writes go before batch %d: %v", batch+1, err)
+					}
+					time.Sleep(20 * time.Millisecond)
+					giveWay = -1
+				}
 				if err := worker.pool.InBackground(pass, BackgroundStep{
-					Name: "block-index", Subject: test.subject(batch), Opening: lockAtMost(issues),
+					Name: "block-index", Subject: test.subject(batch), GiveWay: giveWay, Opening: lockAtMost(issues),
 					Work: func(context.Context, pgx.Tx) error {
 						if batches.Add(1) == 1 {
 							for index := range 3 {
