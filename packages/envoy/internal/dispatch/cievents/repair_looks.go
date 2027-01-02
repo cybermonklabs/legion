@@ -33,10 +33,12 @@ func isReadWhole(need int) bool { return need == 10 || need == 12 }
 // needScope lists each head that the looks cover: the current and recent heads of pull requests and the former
 // heads of open ones, each under its row's repository and under its head repository
 // (pull_request_head_repository, as the view ci_repair_needs keys a fork's head), the merge-group and
-// default-branch heads of 3 days, and the heads whose look owes a read. One scan of pull_request_heads gives both
-// keys of a head through unnest, as the view does, and the group merges the two rows where the keys are the same.
-// Each unnest is in a subquery of its own: a set-returning function in one arm of a union keeps a filter on that
-// column out of every arm, and endLooks filters the scope on repo and head_sha.
+// default-branch heads of 3 days, and the heads whose look owes a read. One scan of pull_request_heads, and one of
+// pull_request_former_heads, gives both keys of a head through unnest, as the view does, and the group merges the
+// two rows where the keys are the same. Each unnest is in a subquery of its own: a set-returning function in one arm
+// of a union keeps a filter on that column out of every arm, and endLooks filters the scope on repo and head_sha.
+// Thus both filters go into each arm. In a subquery, only head_sha goes on into the scan (pull_request_heads_commit,
+// pull_request_former_heads_head), and the repo filter stays above the unnest.
 const needScope = `select repo, head_sha, bool_or(open) as open, bool_or(quiet) and not bool_or(former) as quiet, bool_or(askable) as askable from (
 		select k.repo, k.head_sha, k.open, true as quiet, false as former, true as askable from (
 			select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha, h.state = 'open' as open
