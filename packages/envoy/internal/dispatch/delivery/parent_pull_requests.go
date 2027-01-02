@@ -431,7 +431,10 @@ func moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate, m
 			row.repo, row.number, row.urlRepo); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo)
+		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, row.urlRepo, row.number)
 		return err
 	}
 	if err := rekeyAndDropHead(ctx, tx, row.repo, moved.survivor, row.number); err != nil {
