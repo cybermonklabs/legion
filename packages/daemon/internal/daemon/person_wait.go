@@ -374,7 +374,7 @@ func (w *workflowRuntime) tellUnwaitedActs(ctx context.Context, tx pgx.Tx, issue
 			continue
 		}
 		identity := act.id()
-		fresh, err := w.records.MarkProcessed(ctx, tx, personWaitWritten, issue.Key+"/"+identity)
+		fresh, err := w.records.MarkProcessed(ctx, tx, "person-answer-reconciliation", issue.Key+"/"+identity)
 		if err != nil {
 			return err
 		}
