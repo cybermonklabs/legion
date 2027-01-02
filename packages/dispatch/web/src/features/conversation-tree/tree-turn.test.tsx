@@ -15,7 +15,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { rowIdOf } from "./row-id";
-import { AGENT, conversationPage, KEY, READER, treeNode } from "./tree-fixtures";
+import { AGENT, conversationPage, KEY, READ_MARK_ANSWERS, READER, treeNode } from "./tree-fixtures";
 import { rowAboveTurn, type TreeTurn } from "./tree-turn";
 
 beforeAll(async () => {
@@ -124,7 +124,10 @@ function drawTree(turn: TreeTurn | undefined, commentsHeld?: Promise<void>): Dra
     defaultOptions: { queries: { retry: false, retryDelay: 1 } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
-  answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+  answerRequests(
+    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    ...READ_MARK_ANSWERS
+  );
   restores.push(
     spyOn(api, "get").mockImplementation((async (path: string) => {
       if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
