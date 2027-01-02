@@ -297,7 +297,10 @@ func (e *Engine) newInstance() (*instance, error) {
 	keepTheStopCheckOfEachLoop()
 	inst := &instance{iso: v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))}
 	inst.ctx = v8.NewContext(inst.iso)
-	err := inst.load(e.code, cache)
+	err := inst.setClock()
+	if err == nil {
+		err = inst.load(e.code, cache)
+	}
 	if err == nil {
 		err = e.prepare(inst, schema, version)
 	}

@@ -20,7 +20,7 @@ export async function buildEngineBundle(): Promise<string> {
     target: "browser",
     format: "iife",
     define: { "process.env.NODE_ENV": '"production"' },
-    minify: true,
+    minify: process.env.ENGINE_NAMES ? { whitespace: true, syntax: true } : true,
     plugins: [plainEntities],
   });
   const [bundle] = outputs;

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +17,12 @@ import (
 )
 
 var keepTheStopCheckOfEachLoop = sync.OnceFunc(func() {
+	if flags, set := os.LookupEnv("SPEED_V8_FLAGS"); set {
+		if flags != "" {
+			v8.SetFlags(strings.Fields(flags)...)
+		}
+		return
+	}
 	v8.SetFlags("--no-turbofan", "--no-maglev-inlining")
 })
 
@@ -35,6 +43,7 @@ type instance struct {
 	script                         *v8.UnboundScript
 	installSchema, ready, callHost *v8.Function
 	version                        int
+	marks                          marks
 }
 
 func (inst *instance) load(code string, cache []byte) error {
