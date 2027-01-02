@@ -55,6 +55,7 @@ go_library(
         "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
         "broker_token.go",
+        "caller_after_body.go",
         "caller_header.go",
         "check_in_clock_nohooks.go",
         "check_in_clock_testhooks.go",

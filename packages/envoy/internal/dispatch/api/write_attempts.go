@@ -48,11 +48,20 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	s.WriteAttemptsRetried.Declare(route)
 	s.WriteConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
+		prepared := requestkit.PreparedKeyedRequestOf(r)
+		body := newAttemptBody(r, prepared)
+		defer body.close()
+		if route, mounted := core.MountedRoute(r.Context()); mounted {
+			body.arrive(route.BodyLimit.Bytes)
+		}
+		r, stands := s.CallerAfterBody(w, r)
+		if !stands {
+			return
+		}
 		ctx := r.Context()
 		client := requestClientOf(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts
-		prepared := requestkit.PreparedKeyedRequestOf(r)
 		if prepared != nil {
 			keyed = prepared.Attempts
 		}
@@ -62,8 +71,6 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 		}
 		links, _ := ctx.Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
 		putBackCharged, putBackNamed := accesslog.KeepCaller(ctx), core.KeepHeldCaller(ctx)
-		body := newAttemptBody(r, prepared)
-		defer body.close()
 		traces := s.traceWriteAttempts(r)
 		for number := 1; ; number++ {
 			answer.Reset()
@@ -182,6 +189,14 @@ func (b *attemptBody) restore(r *http.Request) error {
 		r.Body = io.NopCloser(io.MultiReader(kept, b.arriving))
 	}
 	return nil
+}
+
+// arrive reads a body that the handler would read for itself, so that the handler starts with all of it. It stops past limit,
+// where the handler refuses the body, and leaves a failed read to the handler too.
+func (b *attemptBody) arrive(limit int64) {
+	if b.arriving != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(b.arriving, limit+1))
+	}
 }
 
 func (b *attemptBody) lost() error {
