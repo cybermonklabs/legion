@@ -292,8 +292,7 @@ func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.
 		return false, err
 	}
 	if d := state.Decision; d != nil && d.Committed != nil {
-		if order.Revision < d.Committed.Revision || order.Revision == d.Committed.Revision &&
-			(state.Unread == nil || !slices.Equal(order.Keys, d.Committed.Keys)) {
+		if order.Revision < d.Committed.Revision {
 			return false, nil
 		}
 	}
