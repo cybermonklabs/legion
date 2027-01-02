@@ -110,6 +110,10 @@ readsBackAsWritten(
 readsBackAsWritten("a tag over two lines is words", [
   ['- <a\n  href="b">\n  > c', '* <a\n  href="b">\n  > c\n'],
 ]);
+staysApartOnceItsItemIsTight("a tag that cannot interrupt words stays apart from them", [
+  ["- a\n\n  <b>", "* a\n\n  <b>\n"],
+  ["- a\n\n  <b>\n  <div>", "* a\n\n  <b>\n  <div>\n"],
+]);
 staysApartOnceItsItemIsTight("words below a tag over two lines stay apart from it", [
   ['- <a\n  href="b">\n\n  c', '* <a\n  href="b">\n\n  c\n'],
 ]);
@@ -273,6 +277,14 @@ readsBackAsWritten("the blank line below its list spaces an item whose only bloc
   [
     `[^n]: ::::callout{#d kind="note" title="T"}\n    - :::callout${note}\n      b\n      :::\n\n    c\n    ::::\n\na[^n]`,
     `[^n]: ::::callout{#d kind="note" title="T"}\n    * :::callout${note}\n      b\n      :::\n\n    c\n    ::::\n\na[^n]\n`,
+  ],
+  [
+    `[^n]: - a\n\n      - :::callout${note}\n        b\n        :::\n\n      > c\n\na[^n]`,
+    `[^n]: * a\n\n      * :::callout${note}\n        b\n        :::\n\n      > c\n\na[^n]\n`,
+  ],
+  [
+    `[^n]: - a\n      - :::callout${note}\n        b\n\n        :::\n      > c\n\na[^n]`,
+    `[^n]: * a\n      * :::callout${note}\n        b\n\n        :::\n      > c\n\na[^n]\n`,
   ],
 ]);
 

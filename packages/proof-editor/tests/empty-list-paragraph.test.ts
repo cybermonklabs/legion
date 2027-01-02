@@ -233,6 +233,10 @@ const emptiedTaskBlockRows: readonly (readonly [
   ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
   ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
   ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
+  [
+    "- [ ] D[^n]\n- [ ] X\n  [^n]: b\n\n      ```\n      x\n      ```\n",
+    "* [ ] D[^n]\n*\n[ ]   [^n]: b\n\n      ```\n      x\n      ```\n",
+  ],
   ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
   ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
   ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],

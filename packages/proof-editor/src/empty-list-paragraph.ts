@@ -53,17 +53,38 @@ function isTypedBlockOrFootnote(block: MarkdownNode | undefined): block is Markd
   return block?.type === "containerDirective" || block?.type === "footnoteDefinition";
 }
 
-function htmlIn(block: MarkdownNode): string | undefined {
-  const inlines = block.type === "paragraph" ? (block.children ?? []) : [];
-  if (inlines.at(0)?.type !== "html") return undefined;
-  return inlines
-    .map(({ type, value }) => (type === "break" ? "\\\n" : String(value ?? "w")))
-    .join("");
+interface HtmlReading {
+  readonly interruptsWords: boolean;
+  readonly endsTable: boolean;
+  readonly leavesOpen: "words" | "html" | "nothing";
 }
 
-function kindsRead(markdown: string): string[] {
-  const { children } = fromMarkdown(markdown, { extensions: [strictHtmlFlowSyntax] });
-  return children.map(({ type }) => type);
+const htmlReadings = new WeakMap<MarkdownNode, HtmlReading>();
+
+function readBlocks(markdown: string) {
+  return fromMarkdown(markdown, { extensions: [strictHtmlFlowSyntax] }).children;
+}
+
+function readHtml(block: MarkdownNode): HtmlReading | undefined {
+  const inlines = block.type === "paragraph" ? (block.children ?? []) : [];
+  if (inlines.at(0)?.type !== "html") return undefined;
+  const known = htmlReadings.get(block);
+  if (known) return known;
+  const html = inlines
+    .map(({ type, value }) => (type === "break" ? "\\\n" : String(value ?? "w")))
+    .join("");
+  const belowWords = readBlocks(`w\n${html}\n***`);
+  const second = belowWords.at(1);
+  const interruptsWords = second?.type === "html" && second.position?.start.line === 2;
+  const blocks = interruptsWords ? belowWords : readBlocks(`${html}\n***`);
+  const ended = blocks.at(-2)?.type === "html" ? "nothing" : "words";
+  const reading: HtmlReading = {
+    interruptsWords,
+    endsTable: interruptsWords || blocks.at(0)?.type === "html",
+    leavesOpen: blocks.at(-1)?.type === "html" ? "html" : ended,
+  };
+  htmlReadings.set(block, reading);
+  return reading;
 }
 
 function leftOpen(
@@ -72,12 +93,8 @@ function leftOpen(
 ): "words" | "table" | "html" | "nothing" {
   if (block?.type === "table") return "table";
   if (block?.type !== "paragraph" || isEmptyParagraph(block)) return "nothing";
-  const html = htmlIn(block);
   const opensTask = isTask(container) && container?.children?.at(0) === block;
-  if (html === undefined || opensTask) return "words";
-  const read = kindsRead(`${html}\n***`);
-  if (read.at(-1) === "html") return "html";
-  return read.at(-2) === "html" ? "nothing" : "words";
+  return opensTask ? "words" : (readHtml(block)?.leavesOpen ?? "words");
 }
 
 function holdsLineBreak({ type, value, children }: MarkdownNode): boolean {
@@ -88,9 +105,9 @@ function holdsLineBreak({ type, value, children }: MarkdownNode): boolean {
 function opensWithWords(block: MarkdownNode, above: "words" | "table"): boolean {
   if (block.type === "table") return true;
   if (block.type === "heading") return Number(block.depth) < 3 && holdsLineBreak(block);
-  const html = htmlIn(block);
+  const html = readHtml(block);
   if (html === undefined) return block.type === "paragraph";
-  return !kindsRead(above === "table" ? html : `w\n${html}`).includes("html");
+  return above === "table" ? !html.endsTable : !html.interruptsWords;
 }
 
 function writeWithoutBlankLines(container: MarkdownNode): void {
@@ -103,11 +120,10 @@ function writeWithoutBlankLines(container: MarkdownNode): void {
       block.spread = false;
       writeWithoutBlankLines(block);
     }
-    const opened = withFirstLineOpened(block);
     const above = index > 0 ? blocks[index - 1] : undefined;
-    if (leftOpen(above, container) === "words" && interruptsParagraph(opened)) {
-      blocks[index] = opened;
-    }
+    if (leftOpen(above, container) !== "words") continue;
+    const opened = withFirstLineOpened(block);
+    if (interruptsParagraph(opened)) blocks[index] = opened;
   }
 }
 
@@ -141,6 +157,7 @@ function writeItem(item: MarkdownNode): void {
     if (!writesBlankLine(item)) openingTypedBlock(item)?.children?.push({ ...blankLine });
     return;
   }
+  if (isTask(item) && isEmptyParagraph(opening)) return;
   if (
     hidesBlockBelowMarker(item) &&
     (opensHeading || (opensSublist && interruptsParagraph(second)))
@@ -170,15 +187,10 @@ function lastInnermostList(list: MarkdownNode): MarkdownNode {
   return last?.type === "list" ? lastInnermostList(last) : list;
 }
 
-function blankLineBelowSpacesItem(
-  container: MarkdownNode,
-  below: MarkdownNode,
-  written: readonly string[]
-): boolean {
-  if (container.type === "footnoteDefinition") {
-    return ["blockquote", "footnoteDefinition", "list"].includes(below.type);
-  }
-  return container.type === "containerDirective" && written.includes("footnoteDefinition");
+function blankLineBelowSpacesItem(below: MarkdownNode, written: readonly string[]): boolean {
+  const footnote = written.lastIndexOf("footnoteDefinition");
+  if (footnote <= written.lastIndexOf("containerDirective")) return footnote >= 0;
+  return ["blockquote", "footnoteDefinition", "list"].includes(below.type);
 }
 
 const markersUpTo = new WeakMap<object, string>();
@@ -200,7 +212,8 @@ const writeList: ListHandler = (list, parent, state, info) => {
     bullet = [usual, "*", "-", "+"].find((sign) => sign !== taken && !readsAsRule(sign)) ?? usual;
   }
   const below = parent?.children.at(index + 1) as MarkdownNode | undefined;
-  if (below && blankLineBelowSpacesItem(parent as MarkdownNode, below, state.stack)) {
+  const staysClose = parent?.type === "listItem" && !parent.spread;
+  if (below && !staysClose && blankLineBelowSpacesItem(below, state.stack)) {
     const block = openingTypedBlock(lastInnermostList(list as MarkdownNode).children?.at(-1));
     if (isBlankLine(block?.children?.at(-1))) block?.children?.pop();
   }
@@ -248,7 +261,7 @@ function keepsBlankLineBelow(
 ): boolean {
   const innermost = lastInnermostList(list);
   const item = innermost.children?.at(-1);
-  if (blankLineBelowSpacesItem(container, below, written)) return item?.spread === true;
+  if (blankLineBelowSpacesItem(below, written)) return item?.spread === true;
   if (!written.includes("blockquote")) return false;
   const inFootnote = container.type === "footnoteDefinition";
   const endsInQuote = item?.children?.at(-1)?.type === "blockquote";
