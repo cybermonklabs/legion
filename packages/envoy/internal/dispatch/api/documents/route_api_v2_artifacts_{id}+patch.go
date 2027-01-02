@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.RoleDocumentNameRefusal, core.OwnerBusyRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, roleDocumentNameRefusal, core.OwnerBusyRefusal,
 			{Condition: apicode.ArtifactNameHeld, Code: apicode.ArtifactNameTaken},
 			{Condition: apicode.SpecRenamed, Code: apicode.ArtifactPrimary},
 			{Condition: apicode.RenamedNotDocument, Code: apicode.ArtifactKindMismatch},

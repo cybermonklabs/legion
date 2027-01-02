@@ -1,4 +1,3 @@
-import type { TextExtent } from "@legion/contracts/code-ranges";
 import {
   mentionDrawn,
   type ReferenceReading,
@@ -14,6 +13,7 @@ import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
+import type { TextExtent } from "./code-ranges";
 import { fileAtVersion } from "./file-address";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";

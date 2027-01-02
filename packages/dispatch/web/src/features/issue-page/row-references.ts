@@ -1,7 +1,7 @@
-import type { TextExtent } from "@legion/contracts/code-ranges";
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import type { AgentText } from "../refs/AgentName";
+import type { TextExtent } from "../refs/code-ranges";
 import type { CopiedReference } from "../refs/copy-references";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { issueKeyPattern } from "../refs/page-routes";

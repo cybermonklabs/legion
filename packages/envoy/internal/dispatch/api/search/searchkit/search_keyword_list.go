@@ -515,7 +515,7 @@ var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string)
 }()
 
 func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (statement string, err error) {
-	if p.lists != SearchOneKeywordList || p.listDepths != nil || engine.parts() != SearchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
+	if p.lists != SearchOneKeywordList || p.leavesTheCountOut() || engine.parts() != SearchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
 		return "", nil
 	}
 	statements := searchTotalFilled[p.projectScope()]

@@ -13,6 +13,5 @@ function goSpaceClass(): string {
 }
 
 export const goSpaceAtEnds = new RegExp(`^[${GO_SPACE}]+|[${GO_SPACE}]+$`, "gu");
-export const goSpaceAtEnd = new RegExp(`[${GO_SPACE}]+$`, "u");
 
 export const pathNamesNothingPattern = new RegExp(`^[${GO_SPACE}]*[./]*[${GO_SPACE}]*$`, "u");

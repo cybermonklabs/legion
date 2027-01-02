@@ -1,8 +1,8 @@
-import type { TextExtent } from "@legion/contracts/code-ranges";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import {

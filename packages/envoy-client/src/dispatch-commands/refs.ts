@@ -284,8 +284,7 @@ export function innerRefProblem(
   ) {
     return undefined;
   }
-  if (tool === "dispatch_read" || tool === "dispatch_ask" || tool === "dispatch_edit_ask")
-    return undefined;
+  if (tool === "dispatch_read" || tool === "dispatch_ask") return undefined;
   const owner = refOwnerName(ref);
   const itemKind = ref.item?.kind ?? ref.kind;
   const documentArgument =

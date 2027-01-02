@@ -19,6 +19,8 @@ type recoveredPaintAtStatus struct {
 	Body   string
 }
 
+func recoverNothing[O any](context.Context, *Request, keptPoint) (*O, error) { return nil, nil }
+
 func TestARecoveryAnswersFromThePointThatTheWriteKept(t *testing.T) {
 	refused := errors.New("the caller reads it no more")
 	runs := 0
@@ -57,5 +59,16 @@ func TestARecoveryAnswersAtTheStatusOfItsOutput(t *testing.T) {
 	}, ReplaysLost)
 	if answer, err := recovery.Answer(t.Context(), &Request{}, []byte(`{}`)); err != nil || answer != (Recovered{Status: 200, Body: "a paint"}) {
 		t.Errorf("the recovery answered %+v, %v, want the Status and the Body of the output", answer, err)
+	}
+}
+
+func TestNotAsReplayKeepsTheErrorThatItHolds(t *testing.T) {
+	refused := errors.New("the caller may not write as another")
+	recovery := Recover(func(context.Context, *Request, keptPoint) (*recoveredPaint, error) {
+		return nil, NotAsReplay{refused}
+	}, ReplaysEach)
+	_, err := recovery.Answer(t.Context(), &Request{}, []byte(`{}`))
+	if _, first := errors.AsType[NotAsReplay](err); !first || !errors.Is(err, refused) || err.Error() != refused.Error() {
+		t.Errorf("the recovery answered the error %v, want the replay's own, as no replay", err)
 	}
 }

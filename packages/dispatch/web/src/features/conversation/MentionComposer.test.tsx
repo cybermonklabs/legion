@@ -9,10 +9,7 @@ import type {
   IssueCollaborators,
   IssueReferenceSummary,
 } from "@legion/contracts";
-import {
-  IDEMPOTENCY_KEY_HEADER,
-  IDEMPOTENCY_KEY_TTL_MS,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import { SegmentedControl } from "@legion/design/ui";
 import {
@@ -25,7 +22,6 @@ import {
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
@@ -49,7 +45,6 @@ import {
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerRequests } from "../../__tests__/network";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
@@ -457,44 +452,6 @@ function askRead(id: string): AskRead {
     route_status_reason: null,
   };
 }
-
-test.each([
-  ["issue", { issueKey: "CORE-1", kind: "issue" }, "/api/v1/issues/CORE-1/asks"],
-  [
-    "project document",
-    { artifactId: "document-1", kind: "artifact", project: "CORE" },
-    "/api/v1/artifacts/document-1/asks",
-  ],
-] as const)("a new %s ask posts its authored question", async (_, owner, path) => {
-  const user = userEvent.setup();
-  const question = "Which should ship?\n\nRef: dispatch://CORE-2";
-  const sent: { body: unknown; key: string | null }[] = [];
-  answerRequests(
-    http.post(path, async ({ request }) => {
-      sent.push({
-        body: await request.json(),
-        key: request.headers.get(IDEMPOTENCY_KEY_HEADER),
-      });
-      return Response.json(askRead("ask-1").ask, { status: 201 });
-    })
-  );
-  const onSent = jest.fn();
-  const { view } = renderComposer({ kind: "ask", onSent, owner });
-  try {
-    await user.click(screen.getByLabelText("Question"));
-    await user.paste(question);
-    await user.click(screen.getByRole("button", { name: "Ask" }));
-    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(sent).toEqual([
-      {
-        body: expect.objectContaining({ authored_question: question, question }),
-        key: expect.stringMatching(SEND_KEY),
-      },
-    ]);
-  } finally {
-    view.unmount();
-  }
-});
 
 function linkName(link: Element): string {
   const label = link.getAttribute("aria-label");

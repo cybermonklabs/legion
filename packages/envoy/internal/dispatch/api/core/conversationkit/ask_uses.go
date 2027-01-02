@@ -86,9 +86,6 @@ func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, unde
 	return PlaceAskUnder(ctx, tx, issue, under, askID, at)
 }
 
-// PlaceAskUnder is the node of issue's conversation tree that the ask askID, written at at, stands
-// under and its place there, or why under, after or responds_to names no such place. It only reads,
-// so a dry run reads it as the write does.
 func PlaceAskUnder(ctx context.Context, q store.Queryer, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
 	responds, err := readRespondsTo(ctx, q, under.Reader, issue, under.RespondsTo, "the ask")
 	if err != nil {

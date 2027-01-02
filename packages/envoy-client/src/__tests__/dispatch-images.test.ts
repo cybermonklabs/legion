@@ -2,35 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts";
-import {
-  DISPATCH_ASK_OPTIONS_MAX,
-  DISPATCH_BLOCK_UNITS,
-  DISPATCH_EVENT_BODY_MAX,
-} from "@legion/contracts/dispatch-tools";
+import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
-import { fenceCloser } from "../dispatch-ask-input";
-import {
-  askOnceWithin,
-  DRY_RUN_DEADLINE_MS,
-  type DryRunVerdict,
-} from "../dispatch-commands/context";
-import { dispatchCommands } from "../dispatch-commands/table";
-import {
-  checkDispatchCall,
-  type DispatchToolResult,
-  executeDispatchTool as executeAgainstServer,
-} from "../dispatch-execute";
+import type { DispatchToolResult } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, DispatchClient, DispatchServiceError } from "../dispatch-http";
 import {
   forgetShownPictures,
   readPictures,
   shownPictureAddresses,
   shownPictures,
-  uploadPictures,
+  textWithPictures,
 } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
 import { ToolInputError } from "../tool-input-errors";
@@ -88,90 +72,16 @@ interface Upload {
   readonly size: number;
 }
 
-interface FakeDispatchOptions {
-  // The slug Dispatch gives a new upload of this name. Undefined slugs the name, as an empty
-  // owner does; another slug stands for one an artifact no list shows already holds.
-  readonly slug?: (name: string) => string | undefined;
-  // Dispatch's own answer to a dry run that the server takes. Undefined answers it as every check
-  // passes.
-  readonly dryRun?: (method: string, body: Record<string, unknown>) => Response | undefined;
-}
-
-// The ask write routes as a current server lists them: each takes the dry run, beside the session.
-// The edit's dry run marks a server that checks an ask's pictures before the upload. The create
-// takes the dry run from an earlier release too, one that only compares the question with answered
-// ones, so the create route alone marks no such server.
-const ASK_ROUTE = {
-  method: "POST",
-  path: "/api/v2/issues/{key}/asks",
-  query: ["dry_run", "session"],
-};
-const EDIT_ROUTE = { method: "PATCH", path: "/api/v2/asks/{id}", query: ["dry_run", "session"] };
-const CURRENT_ASK_ROUTES = [ASK_ROUTE, EDIT_ROUTE];
-
-// The ask write routes as an older server, such as the previous release, lists them: with no
-// query member, so none takes the dry run.
-const OLDER_ASK_ROUTES = [
-  { method: "POST", path: "/api/v2/issues/{key}/asks" },
-  { method: "POST", path: "/api/v2/artifacts/{id}/asks" },
-  { method: "PATCH", path: "/api/v2/asks/{id}" },
-];
-
-// The route an ask write's path matches, as GET /api/v2 names it.
-function askRouteOf(pathname: string): string {
-  return pathname
-    .replace(/^\/api\/v2\/issues\/[^/]+\/asks$/, "/api/v2/issues/{key}/asks")
-    .replace(/^\/api\/v2\/artifacts\/[^/]+\/asks$/, "/api/v2/artifacts/{id}/asks")
-    .replace(/^\/api\/v2\/asks\/[^/]+$/, "/api/v2/asks/{id}");
-}
-
 function dispatch(
-  routes: (pathname: string, init: RequestInit) => Response | undefined = () => undefined,
-  options: FakeDispatchOptions = {}
+  routes: (pathname: string, init: RequestInit) => Response | undefined = () => undefined
 ) {
   const requests: string[] = [];
   const uploads: Upload[] = [];
-  const uploadFields: string[][] = [];
   const posted: Record<string, unknown>[] = [];
-  const patched: Record<string, unknown>[] = [];
-  const dryRuns: Record<string, unknown>[] = [];
   const versions = new Map<string, number>();
-  const takesDryRun = async (method: string, pathname: string): Promise<boolean> => {
-    const listed = routes("/api/v2", { method: "GET" }) ?? json({ items: OLDER_ASK_ROUTES });
-    const { items } = (await listed.json()) as { items: readonly ListedRoute[] };
-    return items.some(
-      (route) =>
-        route.method === method &&
-        route.path === askRouteOf(pathname) &&
-        route.query?.includes("dry_run") === true
-    );
-  };
   const fetchImpl = async (url: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const target = new URL(String(url));
     const method = init.method ?? "GET";
-    // The dry run of an ask write takes no request key, and it is logged with its query, kept apart
-    // from the writes. A route that the server lists with the dry run answers it as Dispatch does
-    // where every check passes: a create with the verdict of its comparison, an edit with 204.
-    // Another answers as an older server does, with the query key it does not know.
-    if (target.searchParams.get("dry_run") === "true") {
-      requests.push(`${method} ${target.pathname}${target.search}`);
-      if (new Headers(init.headers).has("Idempotency-Key")) {
-        throw new Error(`the dry run ${method} ${target.pathname} sent an Idempotency-Key`);
-      }
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      if (!(await takesDryRun(method, target.pathname))) {
-        return json(
-          { code: "QUERY_KEY_UNKNOWN", error: "unknown query key dry_run", key: "dry_run" },
-          400
-        );
-      }
-      dryRuns.push(body);
-      const own = options.dryRun?.(method, body);
-      if (own !== undefined) return own;
-      return method === "POST"
-        ? json({ id: body["comparison"] ?? randomUUID(), outcome: "passed" })
-        : new Response(null, { status: 204 });
-    }
     requests.push(`${method} ${target.pathname}`);
     const answered = routes(target.pathname, init);
     if (method === "POST" && !target.pathname.endsWith("/artifacts")) {
@@ -179,10 +89,7 @@ function dispatch(
       posted.push(body);
       return answered ?? json({ id: "written-1", issue_key: "DSP-41", in_reply_to: null, ...body });
     }
-    if (method === "PATCH") patched.push(JSON.parse(String(init.body)) as Record<string, unknown>);
     if (answered !== undefined) return answered;
-    if (method === "GET" && target.pathname === "/api/v2") return json({ items: OLDER_ASK_ROUTES });
-    if (method === "GET" && target.pathname.endsWith("/artifacts")) return json([]);
     if (method === "POST" && target.pathname.endsWith("/artifacts")) {
       const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
       const form = await new Response(sent, {
@@ -193,46 +100,15 @@ function dispatch(
         new TextDecoder("latin1").decode(sent)
       );
       const name = String(form.get("name"));
-      const slug = options.slug?.(name) ?? name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
       const number = (versions.get(slug) ?? 0) + 1;
       versions.set(slug, number);
       uploads.push({ path: target.pathname, name, type: partType?.[1] ?? "", size: upload.size });
-      uploadFields.push([...form.keys()]);
       return json(uploaded(target.pathname, { slug, name }, number));
     }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   };
-  return {
-    requests,
-    uploads,
-    uploadFields,
-    posted,
-    patched,
-    dryRuns,
-    fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
-  };
-}
-
-function toolInput(
-  tool: string,
-  args: Record<string, unknown>,
-  fetchImpl: typeof fetch,
-  sessionId: string
-) {
-  return {
-    tool,
-    args,
-    cwd: directory,
-    host: "omp" as const,
-    sessionId,
-    config,
-    env: {},
-    exec: async () => {
-      throw new Error("no repository");
-    },
-    fetchImpl,
-    writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
-  };
+  return { requests, uploads, posted, fetchImpl: keyedLayer(fetchImpl) as typeof fetch };
 }
 
 function run(
@@ -241,17 +117,20 @@ function run(
   fetchImpl: typeof fetch,
   sessionId = session
 ): Promise<DispatchToolResult> {
-  return executeDispatchTool(toolInput(tool, args, fetchImpl, sessionId));
-}
-
-// The call with the create's dry run answered by the fake server itself, which checks the planned
-// uploads and answers the comparison, and not by the stand-in that passes every comparison.
-function runCompared(
-  tool: string,
-  args: Record<string, unknown>,
-  fetchImpl: typeof fetch
-): Promise<DispatchToolResult> {
-  return executeAgainstServer(toolInput(tool, args, fetchImpl, session));
+  return executeDispatchTool({
+    tool,
+    args,
+    cwd: directory,
+    host: "omp",
+    sessionId,
+    config,
+    env: {},
+    exec: async () => {
+      throw new Error("no repository");
+    },
+    fetchImpl,
+    writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
+  });
 }
 
 async function refusal(promise: Promise<unknown>): Promise<Error> {
@@ -336,235 +215,29 @@ describe("sending pictures", () => {
     expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
-  test("sends the authored question and attachments beside the rendered question", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES);
+  test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
+    const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
+    const server = dispatch((pathname, init) =>
+      pathname === "/api/v2/issues/DSP-41/asks" && init.method === "POST"
+        ? json({ code: "CAP_EXCEEDED", error: over }, 400)
+        : undefined
+    );
     const shot = file("shot.png", PNG);
     const ref = "dispatch://DSP-41/message/0b6e0f4e-4e2c-4d55-9a7e-0e9b3a4c1d22";
-    const question = "Look at this route.";
-    const options = [{ label: "Yes", description: "Use the documented route." }];
-
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question, ref, options, images: [shot] },
-      server.fetchImpl
+    const line = "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)";
+    const question = "q".repeat(
+      DISPATCH_EVENT_BODY_MAX - `\n\nRef: ${ref}`.length - 2 - line.length + 1
     );
-
-    expect(server.posted.at(-1)).toMatchObject({
-      question: `${question}\n\nRef: ${ref}\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)`,
-      authored_question: question,
-      ref,
-      options,
-      pictures: [{ name: "shot.png", ref: "dispatch://DSP-41/artifact/shot-png@v1" }],
-    });
-  });
-
-  test("an older server receives an ask's reference in its question", async () => {
-    const route = "/api/v2/issues/DSP-41/asks";
-    const question = "Which route takes us to the ridge? 🧭";
-    const ref = "dispatch://DSP-41/artifact/route-notes-md";
-    const server = dispatch((pathname, init) => {
-      if (pathname !== route || init.method !== "POST") return undefined;
-      const { question } = JSON.parse(String(init.body)) as { question: string };
-      return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
-    });
-
-    const result = await run("dispatch_ask", { issue: "DSP-41", question, ref }, server.fetchImpl);
-
-    expect(server.uploads).toEqual([]);
-    expect(result.text).toContain(`${question}\n\nRef: ${ref}`);
-  });
-
-  test("names every committed picture version when the ask is refused after its dry run", async () => {
-    const route = "/api/v2/issues/DSP-41/asks";
-    const server = dispatch((pathname, init) => {
-      if (pathname === "/api/v2") return json({ items: CURRENT_ASK_ROUTES });
-      if (pathname === route && init.method === "POST") {
-        return json({ code: "ISSUE_CLOSED", error: "The issue closed." }, 409);
-      }
-      return undefined;
-    });
-    const north = file("ridge-north.png", PNG);
-    const south = file("ridge-south.png", PNG);
-    const error = await refusal(
-      runCompared(
-        "dispatch_ask",
-        { issue: "DSP-41", question: "Which ridge should we cross?", images: [north, south] },
-        server.fetchImpl
-      )
-    );
-    expect(server.dryRuns).toHaveLength(1);
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge-north.png", "ridge-south.png"]);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
-    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-north-png@v1");
-    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
-  });
-
-  test("an older server receives a replacement reference with an explicit reword", async () => {
-    const id = "a5c42000-0000-4000-8000-000000000042";
-    const readPath = `/api/v1/asks/${id}`;
-    const writePath = `/api/v2/asks/${id}`;
-    const ref = "dispatch://DSP-42/artifact/southern-route-md";
-    const question = `Will the route in ${ref}-draft stay open after dusk?`;
-    const original = {
-      id,
-      issue_key: "DSP-41",
-      question: "Which route is open now?",
-      state: "open",
-    };
-    const server = dispatch((pathname, init) => {
-      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
-      if (init.method === "PATCH") {
-        const { question } = JSON.parse(String(init.body)) as { question?: string };
-        return json({ ...original, question: question ?? original.question });
-      }
-      return json({ ask: original, replies: [], answers: [] });
-    });
-
-    const result = await run("dispatch_edit_ask", { ask: id, question, ref }, server.fetchImpl);
-
-    expect(result.text).toContain(`${question}\n\nRef: ${ref}`);
-  });
-
-  test("a reference reword cannot write its footer into a block on an older server", async () => {
-    const id = "a5c42000-0000-4000-8000-000000000042";
-    const readPath = `/api/v1/asks/${id}`;
-    const writePath = `/api/v2/asks/${id}`;
-    const original = "Which route is open now?";
-    let storedQuestion = original;
-    const server = dispatch((pathname, init) => {
-      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
-      if (init.method === "PATCH") {
-        const body = JSON.parse(String(init.body)) as { question: string };
-        storedQuestion = body.question;
-        return json({ id, issue_key: "DSP-41", state: "open", question: storedQuestion });
-      }
-      return json({
-        ask: {
-          id,
-          issue_key: "DSP-41",
-          state: "open",
-          question: storedQuestion,
-          block_id: "route-choice",
-          block_artifact: { id: "source-document", primary: true, slug: "spec" },
-        },
-        replies: [],
-        answers: [],
-      });
-    });
 
     const failure = await refusal(
-      run(
-        "dispatch_edit_ask",
-        {
-          ask: id,
-          question: "Is the route open after dusk?",
-          ref: "dispatch://DSP-41/artifact/route-notes-md",
-          delete_count: 0,
-        },
-        server.fetchImpl
-      )
+      run("dispatch_ask", { issue: "DSP-41", question, ref, images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(server.requests).toEqual([`GET ${readPath}`]);
-    expect(storedQuestion).toBe(original);
+    expect(failure.message).toBe(over);
+    expect(server.posted.map((posted) => posted["question"])).toEqual([
+      `${question}\n\nRef: ${ref}\n\n${line}`,
+    ]);
   });
-
-  test("a reference-only edit for an older server is refused before any write", async () => {
-    const id = "a5c42000-0000-4000-8000-000000000042";
-    const readPath = `/api/v1/asks/${id}`;
-    const writePath = `/api/v2/asks/${id}`;
-    const ref = "dispatch://DSP-42/artifact/southern-route-md";
-    const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
-    const server = dispatch((pathname, init) => {
-      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
-      if (init.method === "PATCH") {
-        const { question } = JSON.parse(String(init.body)) as { question?: string };
-        return question === undefined
-          ? json({ code: "INVALID_ASK", error: "The legacy server refused the edit." }, 400)
-          : json({ ...ask, question });
-      }
-      return json({ ask, replies: [], answers: [] });
-    });
-
-    const failure = await refusal(run("dispatch_edit_ask", { ask: id, ref }, server.fetchImpl));
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(server.requests).toContain("GET /api/v2");
-    expect(server.requests.filter((request) => request.startsWith("PATCH "))).toEqual([]);
-  });
-
-  test.each([
-    ["replacement", { ref: "dispatch://DSP-41/artifact/southern-route-md" }],
-    ["clearing", { ref: null }],
-  ] as const)(
-    "a server whose edit takes no dry run gets no mixed reference %s, and its options stay",
-    async (_, ref) => {
-      const id = "a5c42000-0000-4000-8000-000000000042";
-      const readPath = `/api/v1/asks/${id}`;
-      const writePath = `/api/v2/asks/${id}`;
-      const oldOptions = [{ label: "Ridge" }];
-      let options = oldOptions;
-      const question = "Which route is open now?\n\nRef: dispatch://DSP-41/artifact/old-route-md";
-      const server = dispatch((pathname, init) => {
-        if (pathname === writePath && init.method === "PATCH") {
-          const body = JSON.parse(String(init.body)) as { options?: typeof oldOptions };
-          options = body.options ?? options;
-          return json({ id, issue_key: "DSP-41", question, state: "open", options });
-        }
-        if (pathname !== readPath) return undefined;
-        return json({
-          ask: { id, issue_key: "DSP-41", question, state: "open", options },
-          replies: [],
-          answers: [],
-        });
-      });
-
-      const failure = await refusal(
-        run(
-          "dispatch_edit_ask",
-          { ask: id, ...ref, options: [{ label: "River" }] },
-          server.fetchImpl
-        )
-      );
-
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect(server.requests).toEqual([`GET ${readPath}`, "GET /api/v2"]);
-      expect(server.patched).toEqual([]);
-      expect(options).toEqual(oldOptions);
-    }
-  );
-
-  test.each([
-    [
-      "--ref with --urgency",
-      { ref: "dispatch://DSP-41/artifact/southern-route-md", urgency: "high" },
-      { ref: "dispatch://DSP-41/artifact/southern-route-md", urgency: "high" },
-    ],
-    ["--clear-ref with --multiple", { ref: null, multiple: true }, { ref: "", multiple: true }],
-  ] as const)(
-    "a server with the edit dry run gets a mixed edit, %s, as one PATCH",
-    async (_, change, sent) => {
-      const id = "a5c42000-0000-4000-8000-000000000042";
-      const readPath = `/api/v1/asks/${id}`;
-      const writePath = `/api/v2/asks/${id}`;
-      const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
-      const server = dispatch((pathname, init) => {
-        if (pathname === "/api/v2") return json({ items: [EDIT_ROUTE] });
-        if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
-        return init.method === "PATCH" ? json(ask) : json({ ask, replies: [], answers: [] });
-      });
-
-      await run("dispatch_edit_ask", { ask: id, ...change }, server.fetchImpl);
-
-      expect(server.requests).toEqual([`GET ${readPath}`, "GET /api/v2", `PATCH ${writePath}`]);
-      expect(server.patched).toHaveLength(1);
-      expect(server.patched[0]).toMatchObject(sent);
-      expect(server.patched[0]).not.toHaveProperty("question");
-      expect(server.posted).toEqual([]);
-    }
-  );
 
   // If this test fails because it is brittle, delete it.
   test("a file that is no picture, a missing file and one over 25 MiB are each refused by path, with nothing sent", async () => {
@@ -926,7 +599,8 @@ describe("sending pictures", () => {
   ] as const)("an upload Dispatch answered %i %s", async (status, outcome, tail) => {
     const shot = file(`status-${status}.png`, PNG);
     const failure = await refusal(
-      uploadPictures(
+      textWithPictures(
+        "Look.",
         [{ path: shot, name: path.basename(shot), file: Bun.file(shot, { type: "image/png" }) }],
         "DSP-41",
         async () => {
@@ -1036,777 +710,6 @@ describe("sending pictures", () => {
 
     expect(failure.message).toBe(over);
     expect(server.posted.map((sent) => sent["body"])).toEqual([`${body}\n\n${posted}`]);
-  });
-});
-
-const ASK_ID = "a5c42000-0000-4000-8000-000000000042";
-const ASK_READ = `/api/v1/asks/${ASK_ID}`;
-const ASK_WRITE = `/api/v2/asks/${ASK_ID}`;
-const ISSUE_ASKS = "/api/v2/issues/DSP-41/asks";
-const ISSUE_UPLOADS = "/api/v2/issues/DSP-41/artifacts";
-const ISSUE_ARTIFACTS = "/api/v1/issues/DSP-41/artifacts";
-const CREATE_DRY_RUN = `${ISSUE_ASKS}?dry_run=true`;
-const EDIT_DRY_RUN = `${ASK_WRITE}?dry_run=true`;
-const OLD_REF = "dispatch://DSP-41/artifact/old-route-md";
-const NORTH_LINE = "![north.png](dispatch://DSP-41/artifact/north-png@v1)";
-const REWORDED = "Is the route open after dusk?";
-const PNG_HEADER = Buffer.from(PNG).toString("base64");
-
-// An answered question that the comparison of a new one names as settling it.
-const EARLIER_ANSWER = {
-  ask: "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
-  issue_key: "DSP-40",
-  href: "dispatch://DSP-40/ask/4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
-  question: "Which ridge should we cross?",
-  chosen: ["North"],
-  written: null,
-  answered_at: "2026-12-30T09:12:00Z",
-  answered_by: { user: "dana@example.com" },
-  other_person: false,
-};
-
-// Another artifact, one that no artifact list shows, already holds each name's own slug, so
-// Dispatch gives every upload the next free one.
-const retiredSlugs: FakeDispatchOptions = {
-  slug: (name) => `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-2`,
-};
-
-type ListedRoute = {
-  readonly method: string;
-  readonly path: string;
-  readonly query?: readonly string[];
-};
-
-function askDispatch(listed: readonly ListedRoute[], options: FakeDispatchOptions = {}) {
-  return dispatch((pathname, init) => {
-    if (pathname === "/api/v2") return json({ items: listed });
-    if (init.method !== "POST") return undefined;
-    if (pathname !== ISSUE_ASKS) return undefined;
-    const { question } = JSON.parse(String(init.body)) as { question: string };
-    return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
-  }, options);
-}
-
-interface EditDispatchOptions extends FakeDispatchOptions {
-  readonly listed?: readonly ListedRoute[];
-  readonly fields?: Record<string, unknown>;
-  readonly patch?: Response;
-}
-
-// An open ask on DSP-41 whose stored question is question.
-function editDispatch(
-  question: string,
-  { listed = OLDER_ASK_ROUTES, fields = {}, patch, ...options }: EditDispatchOptions = {}
-) {
-  const ask = { id: ASK_ID, issue_key: "DSP-41", state: "open", question, ...fields };
-  return dispatch((pathname, init) => {
-    if (pathname === "/api/v2") return json({ items: listed });
-    if (pathname === ASK_READ && init.method !== "PATCH") {
-      return json({ ask, replies: [], answers: [] });
-    }
-    if (pathname !== ASK_WRITE || init.method !== "PATCH") return undefined;
-    if (patch !== undefined) return patch;
-    const sent = JSON.parse(String(init.body)) as { question?: string };
-    return json({ ...ask, question: sent.question ?? ask.question });
-  }, options);
-}
-
-// The dry run the CLI runs for --dry-run: the call's own checks, then the command's dry-run step.
-async function dryRun(
-  tool: "dispatch_ask" | "dispatch_edit_ask",
-  args: Record<string, unknown>,
-  fetchImpl: typeof fetch
-): Promise<DryRunVerdict> {
-  const checked = await checkDispatchCall({
-    tool,
-    args,
-    cwd: directory,
-    env: {},
-    exec: async () => {
-      throw new Error("no repository");
-    },
-    serverUrls: [config.url],
-  });
-  expect(checked.problems).toEqual([]);
-  const step = dispatchCommands[tool].dryRun;
-  if (step === undefined) throw new Error(`${tool} has no dry run`);
-  return step({
-    tool,
-    args: checked.args,
-    cwd: directory,
-    owner: checked.owner,
-    pictures: checked.pictures,
-    deadline: AbortSignal.timeout(DRY_RUN_DEADLINE_MS),
-    deadlineMs: DRY_RUN_DEADLINE_MS,
-    actor: async () => ({ kind: "session", id: session }),
-    client: () =>
-      new DispatchClient(
-        config.url,
-        config.credential,
-        fetchImpl,
-        askOnceWithin(DRY_RUN_DEADLINE_MS)
-      ),
-  });
-}
-
-// The call's own check, which the CLI runs before the call and before a dry run's step.
-function checkCall(tool: "dispatch_ask" | "dispatch_edit_ask", args: Record<string, unknown>) {
-  return checkDispatchCall({
-    tool,
-    args,
-    cwd: directory,
-    env: {},
-    exec: async () => {
-      throw new Error("no repository");
-    },
-    serverUrls: [config.url],
-  });
-}
-
-describe("asks check their pictures before any upload", () => {
-  test("an ask on a server with the create dry run plans its uploads there and writes the addresses its uploads answered", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES, retiredSlugs);
-    const control = dispatch();
-    const ridge = file("ridge.png", PNG);
-    const question = "Which route takes us to the ridge?";
-
-    await runCompared(
-      "dispatch_ask",
-      { issue: "DSP-41", question, images: [ridge] },
-      server.fetchImpl
-    );
-    await run(
-      "dispatch_message",
-      { issue: "DSP-41", body: "The ridge.", images: [ridge] },
-      control.fetchImpl
-    );
-
-    const order = [
-      "GET /api/v2",
-      `POST ${CREATE_DRY_RUN}`,
-      `POST ${ISSUE_UPLOADS}`,
-      `POST ${ISSUE_ASKS}`,
-    ];
-    // Other reads may come between them; these come in this order.
-    expect(server.requests.filter((request) => order.includes(request))).toEqual(order);
-    expect(server.requests).not.toContain(`GET ${ISSUE_ARTIFACTS}`);
-    const [planned] = server.dryRuns;
-    const [created] = server.posted;
-    expect(planned).toMatchObject({
-      authored_question: question,
-      uploads: [{ name: "ridge.png", size: PNG.length, mime: "image/png", header: PNG_HEADER }],
-    });
-    expect(planned).not.toHaveProperty("pictures");
-    // The ask's upload sends the members a message's upload sends, and a message's upload names
-    // no address for Dispatch to compare.
-    expect(server.uploadFields).toHaveLength(1);
-    expect(server.uploadFields).toEqual(control.uploadFields);
-    const address = "dispatch://DSP-41/artifact/ridge-png-2@v1";
-    expect(created).toMatchObject({
-      question: `${question}\n\n![ridge.png](${address})`,
-      authored_question: question,
-      pictures: [{ name: "ridge.png", ref: address }],
-    });
-  });
-
-  // Only a server whose edit takes the dry run checks a create's planned uploads: one whose create
-  // takes it only compares the question, and would take the pictures unchecked.
-  test.each([
-    ["takes no dry run", OLDER_ASK_ROUTES],
-    ["takes the dry run only on the create", [ASK_ROUTE]],
-  ] satisfies [string, readonly ListedRoute[]][])(
-    "an ask with pictures on a server whose ask write %s is refused before any upload or write, in the call and in its dry run",
-    async (_what, listed) => {
-      const asked = askDispatch(listed);
-      const dry = askDispatch(listed);
-      const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
-
-      const failure = await refusal(run("dispatch_ask", ask, asked.fetchImpl));
-      const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
-
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
-      for (const server of [asked, dry]) {
-        expect(server.requests).toEqual(["GET /api/v2"]);
-        expect(server.uploads).toEqual([]);
-        expect(server.posted).toEqual([]);
-        expect(server.dryRuns).toEqual([]);
-      }
-    }
-  );
-
-  test("on a server whose ask write takes no dry run, a question its reference footer takes over 1,000 units is refused before any write, in the call and in its dry run", async () => {
-    const footer = `\n\nRef: ${OLD_REF}`;
-    const fits = "x".repeat(DISPATCH_ASK_QUESTION_MAX_UNITS - footer.length);
-    const accepted = askDispatch(OLDER_ASK_ROUTES);
-    expect(
-      await dryRun(
-        "dispatch_ask",
-        { issue: "DSP-41", question: fits, ref: OLD_REF },
-        accepted.fetchImpl
-      )
-    ).toEqual({ kind: "passed" });
-    await runCompared(
-      "dispatch_ask",
-      { issue: "DSP-41", question: fits, ref: OLD_REF },
-      accepted.fetchImpl
-    );
-    expect(accepted.posted).toMatchObject([{ question: `${fits}${footer}` }]);
-
-    // The create's dry run, which the server refuses for its query key, is how the command learns
-    // that the server is older.
-    const ask = { issue: "DSP-41", question: `${fits}x`, ref: OLD_REF };
-    const server = askDispatch(OLDER_ASK_ROUTES);
-    const dry = askDispatch(OLDER_ASK_ROUTES);
-    const failure = await refusal(runCompared("dispatch_ask", ask, server.fetchImpl));
-    const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect((failure as ToolInputError).problems[0]).toStartWith("CAP_EXCEEDED:");
-    expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
-    for (const refused of [server, dry]) {
-      expect(refused.requests).toEqual([`POST ${CREATE_DRY_RUN}`]);
-      expect(refused.posted).toEqual([]);
-    }
-  });
-
-  test("an ask's dry run on a server with the create dry run sends that dry run and uploads nothing", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES);
-
-    const verdict = await dryRun(
-      "dispatch_ask",
-      { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual(["GET /api/v2", `POST ${CREATE_DRY_RUN}`]);
-    expect(server.dryRuns).toMatchObject([{ uploads: [{ name: "ridge.png" }] }]);
-    expect(server.posted).toEqual([]);
-    expect(server.uploads).toEqual([]);
-  });
-
-  test("an ask with pictures whose dry run Dispatch refuses ends with that refusal, before any upload or write", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES, {
-      dryRun: () => json({ code: "ISSUE_CLOSED", error: "DSP-41 is closed." }, 409),
-    });
-    const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
-
-    const failure = await refusal(runCompared("dispatch_ask", ask, server.fetchImpl));
-
-    expect(failure).toBeInstanceOf(DispatchServiceError);
-    expect(failure).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
-    expect(server.requests).toEqual(["GET /api/v2", `POST ${CREATE_DRY_RUN}`]);
-    expect(server.uploads).toEqual([]);
-    expect(server.posted).toEqual([]);
-  });
-
-  // As INFRA-10401 creates any ask that it could not compare: the pictures are then checked only by
-  // their uploads and the create.
-  test("an ask with pictures whose dry run's answer the command could not read is created unread, with its pictures", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES, {
-      dryRun: () => json({ code: "SHUTTING_DOWN", error: "The server is shutting down." }, 503),
-    });
-    const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
-
-    await runCompared("dispatch_ask", ask, server.fetchImpl);
-
-    expect(server.dryRuns).toHaveLength(1);
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
-    expect(server.posted.at(-1)).toMatchObject({
-      authored_question: "Which ridge?",
-      comparison: server.dryRuns[0]?.["comparison"],
-      unread: true,
-    });
-  });
-
-  test("an ask's dry run that Dispatch finds a likely repeat of an answered question is refused with the earlier answer", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES, {
-      dryRun: (_method, body) =>
-        json({ id: body["comparison"], outcome: "refused", matches: [EARLIER_ANSWER] }),
-    });
-
-    const verdict = await dryRun(
-      "dispatch_ask",
-      { issue: "DSP-41", question: "Which ridge?" },
-      server.fetchImpl
-    );
-
-    expect(verdict.kind).toBe("refused");
-    const words = verdict.kind === "refused" ? verdict.refusal.message : "";
-    expect(words).toStartWith("Not asked: a person may already have answered this.");
-    expect(words).toContain(EARLIER_ANSWER.href);
-    expect(verdict.kind === "refused" ? verdict.refusal : verdict).not.toBeInstanceOf(
-      ToolInputError
-    );
-    expect(server.requests).toEqual([`POST ${CREATE_DRY_RUN}`]);
-    expect(server.posted).toEqual([]);
-  });
-
-  test("a forced ask with pictures sends no dry run, since --force asks for no comparison", async () => {
-    const server = askDispatch(CURRENT_ASK_ROUTES);
-    const ask = {
-      issue: "DSP-41",
-      question: "Which ridge?",
-      images: [file("ridge.png", PNG)],
-      force: true,
-      refusal: "3f2c9a1e",
-    };
-
-    await runCompared("dispatch_ask", ask, server.fetchImpl);
-
-    expect(server.dryRuns).toEqual([]);
-    expect(server.requests).not.toContain(`POST ${CREATE_DRY_RUN}`);
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
-    expect(server.posted.at(-1)).toMatchObject({ force: true, comparison: "3f2c9a1e" });
-  });
-
-  test("the call's own check counts the authored question and options, and leaves picture lines to the server's dry run, which knows whether the question shows each", async () => {
-    const question = "Which ridge?";
-    const fill = DISPATCH_EVENT_BODY_MAX - question.length - "North".length;
-    const check = (description: string) =>
-      checkDispatchCall({
-        tool: "dispatch_ask",
-        args: {
-          issue: "DSP-41",
-          question,
-          options: [{ label: "North", description }],
-          images: [file("ridge.png", PNG)],
-        },
-        cwd: directory,
-        env: {},
-        exec: async () => {
-          throw new Error("no repository");
-        },
-        serverUrls: [config.url],
-      });
-
-    expect((await check("q".repeat(fill))).problems).toEqual([]);
-    const over = (await check("q".repeat(fill + 1))).problems;
-    expect(over).toHaveLength(1);
-    expect(over[0]).toStartWith("CAP_EXCEEDED:");
-    expect(over[0]).toContain(` ${DISPATCH_EVENT_BODY_MAX + 1} `);
-  });
-
-  test("edit-ask --image on a server with the edit dry run plans the uploads there and sends the pictures they answered", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-      ...retiredSlugs,
-    });
-
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(server.requests).toEqual([
-      `GET ${ASK_READ}`,
-      "GET /api/v2",
-      `PATCH ${EDIT_DRY_RUN}`,
-      `POST ${ISSUE_UPLOADS}`,
-      `PATCH ${ASK_WRITE}`,
-    ]);
-    expect(server.dryRuns).toHaveLength(1);
-    expect(server.dryRuns[0]).toMatchObject({
-      uploads: [{ name: "south.png", size: PNG.length, mime: "image/png", header: PNG_HEADER }],
-    });
-    expect(server.dryRuns[0]).not.toHaveProperty("pictures");
-    expect(server.dryRuns[0]).not.toHaveProperty("question");
-    expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.["pictures"]).toEqual([
-      { name: "south.png", ref: "dispatch://DSP-41/artifact/south-png-2@v1" },
-    ]);
-    expect(server.patched[0]).not.toHaveProperty("question");
-  });
-
-  test("edit-ask --image sends a given delete_count with the edit and not with its dry run, which stores nothing", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-    });
-
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, images: [file("south.png", PNG)], delete_count: 2 },
-      server.fetchImpl
-    );
-
-    expect(server.dryRuns).toHaveLength(1);
-    expect(server.dryRuns[0]).toMatchObject({ uploads: [{ name: "south.png" }] });
-    expect(server.dryRuns[0]).not.toHaveProperty("delete_count");
-    expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.["delete_count"]).toBe(2);
-  });
-
-  test.each([
-    [
-      "--image with --question",
-      (): Record<string, unknown> => ({ question: REWORDED, images: [file("south.png", PNG)] }),
-    ],
-    ["--image", (): Record<string, unknown> => ({ images: [file("south.png", PNG)] })],
-    [
-      "--clear-images with --question",
-      (): Record<string, unknown> => ({ question: REWORDED, images: null }),
-    ],
-    ["--clear-images", (): Record<string, unknown> => ({ images: null })],
-  ] as const)(
-    "edit-ask %s on a server whose edit takes no dry run is refused before any upload or write, in the call and in its dry run",
-    async (_, change) => {
-      const stored = `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`;
-      const edited = editDispatch(stored);
-      const dry = editDispatch(stored);
-      const edit = { ask: ASK_ID, ...change() };
-
-      const failure = await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl));
-      const verdict = await dryRun("dispatch_edit_ask", edit, dry.fetchImpl);
-
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
-      for (const server of [edited, dry]) {
-        expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2"]);
-        expect(server.uploads).toEqual([]);
-        expect(server.patched).toEqual([]);
-      }
-    }
-  );
-
-  test("edit-ask --clear-images on a server with the edit dry run sends one PATCH with an empty pictures list", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-    });
-
-    await run("dispatch_edit_ask", { ask: ASK_ID, images: null }, server.fetchImpl);
-
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${ASK_WRITE}`]);
-    expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]?.["pictures"]).toEqual([]);
-    expect(server.patched[0]).not.toHaveProperty("question");
-    expect(server.uploads).toEqual([]);
-  });
-
-  test.each([
-    ["--image", (): string[] | null => [file("south.png", PNG)]],
-    ["--clear-images", (): string[] | null => null],
-  ] as const)("an ask block refuses %s before any upload", async (_, images) => {
-    const server = editDispatch("Which route is open now?", {
-      listed: [EDIT_ROUTE],
-      fields: {
-        block_id: "route-choice",
-        block_artifact: { id: "source-document", primary: true, slug: "spec" },
-      },
-    });
-
-    const failure = await refusal(
-      run("dispatch_edit_ask", { ask: ASK_ID, images: images() }, server.fetchImpl)
-    );
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect((failure as ToolInputError).problems[0]).toStartWith("ASK_BLOCK_TEXT:");
-    expect(server.requests).toEqual([`GET ${ASK_READ}`]);
-    expect(server.uploads).toEqual([]);
-  });
-
-  test("an ask block refuses --ref with --question in the call and in its dry run, before any write", async () => {
-    const block = {
-      block_id: "route-choice",
-      block_artifact: { id: "source-document", primary: true, slug: "spec" },
-    };
-    const called = editDispatch("Which route is open now?", { fields: block });
-    const dry = editDispatch("Which route is open now?", { fields: block });
-    const edit = { ask: ASK_ID, question: REWORDED, ref: OLD_REF };
-
-    const failure = await refusal(run("dispatch_edit_ask", edit, called.fetchImpl));
-    const verdict = await dryRun("dispatch_edit_ask", edit, dry.fetchImpl);
-
-    for (const refused of [failure, verdict.kind === "refused" ? verdict.refusal : verdict]) {
-      expect(refused).toBeInstanceOf(ToolInputError);
-      expect((refused as ToolInputError).problems[0]).toStartWith("ASK_BLOCK_TEXT:");
-    }
-    for (const server of [called, dry]) {
-      expect(server.requests).toEqual([`GET ${ASK_READ}`]);
-      expect(server.patched).toEqual([]);
-    }
-  });
-
-  test("edit-ask --image's dry run on a server with the edit dry run sends that dry run and uploads nothing", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-    });
-
-    const verdict = await dryRun(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${EDIT_DRY_RUN}`]);
-    expect(server.dryRuns).toMatchObject([{ uploads: [{ name: "south.png" }] }]);
-    expect(server.uploads).toEqual([]);
-    expect(server.patched).toEqual([]);
-  });
-
-  test("edit-ask --clear-images's dry run on a server with the edit dry run sends that dry run with an empty pictures list", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-    });
-
-    const verdict = await dryRun(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, images: null },
-      server.fetchImpl
-    );
-
-    expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${EDIT_DRY_RUN}`]);
-    expect(server.dryRuns).toHaveLength(1);
-    expect(server.dryRuns[0]?.["pictures"]).toEqual([]);
-    expect(server.dryRuns[0]).not.toHaveProperty("uploads");
-    expect(server.patched).toEqual([]);
-  });
-
-  test("edit-ask with neither picture flag sends no pictures member and keeps the stored picture lines", async () => {
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`, {
-      listed: [EDIT_ROUTE],
-    });
-
-    await run("dispatch_edit_ask", { ask: ASK_ID, question: REWORDED }, server.fetchImpl);
-
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
-    expect(server.patched).toHaveLength(1);
-    expect(server.patched[0]).not.toHaveProperty("pictures");
-    expect(server.patched[0]?.["question"]).toBe(`${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
-  });
-
-  test("edit-ask of a standalone ask at a named delete count still carries its stored reference and picture lines", async () => {
-    // An older server takes a count on a standalone ask and stores the new wording whole.
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
-
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question: REWORDED, delete_count: 0 },
-      server.fetchImpl
-    );
-
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
-    expect(server.patched).toMatchObject([
-      { question: `${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`, delete_count: 0 },
-    ]);
-  });
-
-  test("an edit Dispatch refuses after the uploads names each picture version it stored", async () => {
-    const server = editDispatch("Which route is open now?", {
-      listed: [EDIT_ROUTE],
-      patch: json({ code: "ISSUE_CLOSED", error: "The issue closed." }, 409),
-    });
-
-    const error = await refusal(
-      run(
-        "dispatch_edit_ask",
-        { ask: ASK_ID, images: [file("ridge-north.png", PNG), file("ridge-south.png", PNG)] },
-        server.fetchImpl
-      )
-    );
-
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge-north.png", "ridge-south.png"]);
-    expect(server.patched).toHaveLength(1);
-    expect(error).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
-    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-north-png@v1");
-    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
-  });
-
-  // The schema of each ask tool holds the options to the count Dispatch takes, so the call's own
-  // check, which a dry run runs first too, refuses more before any request to any server.
-  test("an ask or an edit with pictures and more options than Dispatch takes is refused once, by the schema, before any request", async () => {
-    const options = Array.from({ length: DISPATCH_ASK_OPTIONS_MAX + 1 }, (_, index) => ({
-      label: `Route ${index + 1}`,
-    }));
-    const asked = askDispatch(CURRENT_ASK_ROUTES);
-    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`, {
-      listed: [EDIT_ROUTE],
-    });
-    const ask = {
-      issue: "DSP-41",
-      question: "Which ridge?",
-      options,
-      images: [file("ridge.png", PNG)],
-    };
-    const edit = { ask: ASK_ID, question: REWORDED, options, images: [file("south.png", PNG)] };
-
-    const refused = [
-      await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
-      await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
-    ];
-    const checked = [
-      await checkCall("dispatch_ask", ask),
-      await checkCall("dispatch_edit_ask", edit),
-    ];
-
-    for (const failure of refused) {
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect((failure as ToolInputError).problems).toHaveLength(1);
-      expect((failure as ToolInputError).problems[0]).toMatch(/option/);
-    }
-    for (const { problems } of checked) {
-      expect(problems).toHaveLength(1);
-      expect(problems[0]).toMatch(/option/);
-    }
-    expect([...asked.requests, ...edited.requests]).toEqual([]);
-  });
-
-  test("as many options as Dispatch takes pass the call's own check, and the ask uploads its picture", async () => {
-    const options = Array.from({ length: DISPATCH_ASK_OPTIONS_MAX }, (_, index) => ({
-      label: `Route ${index + 1}`,
-    }));
-    const server = askDispatch(CURRENT_ASK_ROUTES);
-    const ask = {
-      issue: "DSP-41",
-      question: "Which ridge?",
-      options,
-      images: [file("ridge.png", PNG)],
-    };
-
-    expect((await checkCall("dispatch_ask", ask)).problems).toEqual([]);
-    await run("dispatch_ask", ask, server.fetchImpl);
-
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
-    expect(server.posted.at(-1)).toMatchObject({ options });
-  });
-
-  // Every Dispatch server trims an upload's name and refuses one left with none, after it has
-  // stored the pictures before it.
-  test("an ask or an edit whose second picture's file name is only a space is refused before any request, in the call and in its dry run", async () => {
-    const asked = askDispatch(OLDER_ASK_ROUTES);
-    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-    const blank = file(" ", PNG);
-    const images = [file("ridge.png", PNG), blank];
-    const ask = { issue: "DSP-41", question: "Which ridge?", images };
-    const edit = { ask: ASK_ID, question: REWORDED, images };
-
-    const refused = [
-      await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
-      await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
-    ];
-    const checked = [
-      await checkCall("dispatch_ask", ask),
-      await checkCall("dispatch_edit_ask", edit),
-    ];
-
-    for (const failure of refused) {
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect((failure as ToolInputError).problems).toHaveLength(1);
-      expect((failure as ToolInputError).problems[0]).toContain(blank);
-    }
-    for (const { problems } of checked) {
-      expect(problems).toHaveLength(1);
-      expect(problems[0]).toContain(blank);
-    }
-    expect([...asked.requests, ...edited.requests]).toEqual([]);
-  });
-
-  test.each(["dispatch_comment", "dispatch_message"])(
-    "%s whose second picture's file name is only a space is refused before any request",
-    async (tool) => {
-      const server = dispatch();
-      const blank = file(" ", PNG);
-      const failure = await refusal(
-        run(
-          tool,
-          { issue: "DSP-41", body: "The ridge.", images: [file("ridge.png", PNG), blank] },
-          server.fetchImpl
-        )
-      );
-
-      expect(failure).toBeInstanceOf(ToolInputError);
-      expect((failure as ToolInputError).problems).toHaveLength(1);
-      expect((failure as ToolInputError).problems[0]).toContain(blank);
-      expect(server.requests).toEqual([]);
-    }
-  );
-
-  test("the question an older server stores puts a reference footer after a closing fence when the wording ends inside a fenced code block", async () => {
-    const server = askDispatch(OLDER_ASK_ROUTES);
-    const question = "Which output?\n\n~~~text\nvalue";
-
-    await run("dispatch_ask", { issue: "DSP-41", question, ref: OLD_REF }, server.fetchImpl);
-
-    expect(server.posted).toMatchObject([{ question: `${question}\n~~~\n\nRef: ${OLD_REF}` }]);
-  });
-
-  test("the question an older server stores gets the closing fence that the line feeds Dispatch stores lone carriage returns as need", async () => {
-    const server = askDispatch(OLDER_ASK_ROUTES);
-    const question = "Which output?\r\r~~~sh\rvalue";
-
-    await run("dispatch_ask", { issue: "DSP-41", question, ref: OLD_REF }, server.fetchImpl);
-
-    expect(server.posted).toMatchObject([{ question: `${question}\n~~~\n\nRef: ${OLD_REF}` }]);
-  });
-
-  test("on a server whose edit takes no dry run, a question-only edit whose wording ends inside a fenced code block puts the reference footer and the pictures it keeps after a closing fence", async () => {
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
-    const question = "Which output?\n\n````\nvalue\n";
-
-    await run("dispatch_edit_ask", { ask: ASK_ID, question }, server.fetchImpl);
-
-    expect(server.patched).toMatchObject([
-      {
-        question: `${question}\`\`\`\`\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,
-        authored_question: question,
-      },
-    ]);
-  });
-
-  test("a question-only edit carries the stored reference footer and picture paragraph whole when the new wording shows the same addresses", async () => {
-    // An older server keeps only the question it stores: a picture left out of the paragraph
-    // because the wording shows it would be lost at the next edit that does not show it.
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
-    const question = `Is ${NORTH_LINE} still the route that ${OLD_REF} names?`;
-
-    await run("dispatch_edit_ask", { ask: ASK_ID, question }, server.fetchImpl);
-
-    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
-    expect(server.patched).toMatchObject([
-      {
-        question: `${question}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,
-        authored_question: question,
-      },
-    ]);
-  });
-});
-
-// The closing fence the CLI writes before what Dispatch adds after an ask's wording is the one the
-// server's fenceCloser gives: the LF rows are the ones of the server's
-// TestTheWordingComesBackFromWhatDispatchRendered whose wording ends in a code block, a fence or a
-// container. The server renders wording only after it has turned each CR LF and lone CR into LF,
-// so the CR rows expect the closer of their LF twin.
-describe("the closing fence before what Dispatch adds after an ask's wording", () => {
-  test.each([
-    ["a fenced code block", "Which output?\n\n~~~text\nvalue", "\n~~~"],
-    [
-      "a fenced code block, the wording ending with a line break",
-      "Which output?\n\n````\nvalue\n",
-      "````",
-    ],
-    ["a fenced code block opened past three spaces", "Which output?\n\n   ```sh\nvalue", "\n```"],
-    ["a fenced code block in a list item", "Which output?\n\n- ```\n  value", ""],
-    ["a fenced code block in a quote", "Which output?\n\n> ```\n> value", ""],
-    ["an indented code block", "Which output?\n\n    ```\n    value", ""],
-    ["spaces that end an indented code block", "Which output?\n\n    value  ", ""],
-    ["a closed fenced code block", "Which output?\n\n```\nvalue\n```", ""],
-    [
-      "a fenced code block whose lines end in lone carriage returns, which Dispatch stores as line feeds",
-      "Which output?\r\r~~~sh\rvalue",
-      "\n~~~",
-    ],
-    [
-      "a fenced code block whose lines end in CR LF, the wording ending with one",
-      "Which output?\r\n\r\n```\r\nvalue\r\n",
-      "```",
-    ],
-    ["a lone carriage return in a line, which ends it", "Which output?\r```", "\n```"],
-    ["no code", "Which way?", ""],
-  ] as const)("%s", (_name, wording, closer) => {
-    expect(fenceCloser(wording)).toBe(closer);
   });
 });
 

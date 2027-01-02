@@ -128,16 +128,10 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 }
 
 func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
-	return UploadKindOf(input, target, len(input.Content))
-}
-
-// UploadKindOf is UploadKind for an upload whose file holds size bytes, of which input holds the
-// leading ones.
-func UploadKindOf(input documentkit.ArtifactUploadInput, target core.ArtifactTarget, size int) (kind, storedType string, err error) {
 	if input.Name == "" {
 		return "", "", core.InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
-	if size > core.MaxArtifactBlobSize {
+	if len(input.Content) > core.MaxArtifactBlobSize {
 		return "", "", core.ErrUploadTooLarge
 	}
 	mediaType, _, err := mime.ParseMediaType(input.ContentType)

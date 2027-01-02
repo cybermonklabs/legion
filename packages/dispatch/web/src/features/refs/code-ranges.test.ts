@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { DISPATCH_CODE_RANGES } from "@legion/contracts";
 
 import { codeRanges } from "./code-ranges";
-import { DISPATCH_CODE_RANGES } from "./dispatch-code-ranges";
 
 function codeOf(text: string): string[] {
   return codeRanges(text, { wholeText: true }).map((range) => text.slice(range.start, range.end));

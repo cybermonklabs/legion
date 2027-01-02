@@ -2,7 +2,6 @@ package documentkit
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -15,11 +14,6 @@ import (
 const (
 	MaxNewArtifactKeyBytes = 512
 )
-
-// ErrNewArtifactPastBound is the cause of the refusal of a new artifact's name, or of the reference
-// key it gives, past its bound: a caller that answers the refusal with the code of its case tells
-// it apart from the other INVALID_ARTIFACT refusals.
-var ErrNewArtifactPastBound = errors.New("a new artifact's name or reference key past its bound")
 
 func DocumentRole(target core.ArtifactTarget, kind, slug string) *string {
 	if target.IssueKey == nil || kind != "doc" {
@@ -99,11 +93,9 @@ func NewArtifactNameRefusal(name string) error {
 	if len(name) <= core.MaxNewArtifactNameBytes {
 		return nil
 	}
-	refusal := core.Errorf(apicode.InvalidArtifact,
+	return core.Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
 		len(name), core.MaxNewArtifactNameBytes)
-	refusal.Cause = ErrNewArtifactPastBound
-	return refusal
 }
 
 func NewArtifactKeyRefusal(target core.ArtifactTarget, slug string) error {
@@ -111,28 +103,17 @@ func NewArtifactKeyRefusal(target core.ArtifactTarget, slug string) error {
 	if key <= MaxNewArtifactKeyBytes {
 		return nil
 	}
-	refusal := core.Errorf(apicode.InvalidArtifact,
+	return core.Errorf(apicode.InvalidArtifact,
 		"the reference key `%s/<slug>` this name gives a new artifact is %d bytes, past the %d bytes a new artifact's reference key may hold; give it a shorter name",
 		target.RefPrefix(), key, MaxNewArtifactKeyBytes)
-	refusal.Cause = ErrNewArtifactPastBound
-	return refusal
 }
 
 func (s *Server) NextArtifactSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (string, error) {
-	return s.nextPlannedArtifactSlug(ctx, q, target, name, nil)
-}
-
-// nextPlannedArtifactSlug is the slug a new artifact named name gets once the planned uploads of the
-// same request are stored: their slugs are taken as a stored artifact's are.
-func (s *Server) nextPlannedArtifactSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string, planned PlannedArtifacts) (string, error) {
 	base := model.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
-		}
-		if _, held := planned[candidate]; held {
-			continue
 		}
 		var taken bool
 		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {

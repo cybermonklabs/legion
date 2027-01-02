@@ -4,12 +4,10 @@ import type {
   Artifact,
   AskRead,
   CreateArtifactInput,
-  CreateAskInput,
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
-import { goTrimSpace } from "@legion/contracts/go-blank";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -82,41 +80,28 @@ async function localPicture(
   if (type === undefined) {
     return `images: ${path} is not ${PICTURE_TYPE_NAMES} picture (judged by its bytes, not its name)`;
   }
-  const name = basename(absolute);
-  // The upload's name is the file's. Every Dispatch server trims it with Go's strings.TrimSpace
-  // and refuses an upload left with no name (core/artifacts.go uploadKind), after any earlier
-  // picture of the call is stored.
-  if (goTrimSpace(name) === "") {
-    return `images: ${path} has a file name of only spaces, and Dispatch refuses an upload with no name: rename the file`;
-  }
-  return { path, name, file: Bun.file(absolute, { type }), size, head };
+  return { path, name: basename(absolute), file: Bun.file(absolute, { type }) };
 }
 
-export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
-
-export function withUploadedPictures(text: string, pictures: readonly UploadedPicture[]): string {
-  return withPictureLines(
-    text,
-    pictures.map(({ name, ref }) => pictureLine(name, ref))
-  );
-}
-
-export async function uploadPictures(
-  pictures: readonly Pick<LocalPicture, "path" | "name" | "file">[],
+export async function textWithPictures(
+  text: string,
+  pictures: readonly LocalPicture[],
   owner: string,
   upload: (input: CreateArtifactInput) => Promise<ArtifactUploadV2>,
   actor: Actor
-): Promise<UploadedPicture[]> {
-  const uploads: UploadedPicture[] = [];
+): Promise<string> {
+  if (pictures.length === 0) return text;
+  const lines: string[] = [];
+  const addresses: string[] = [];
   for (const picture of pictures) {
     let uploaded: ArtifactUploadV2;
     try {
       uploaded = await upload({ name: picture.name, file: picture.file, actor });
     } catch (error) {
       const earlier =
-        uploads.length === 0
+        addresses.length === 0
           ? ""
-          : `; the pictures before it are uploaded (${uploads.map(({ ref }) => ref).join(", ")})`;
+          : `; the pictures before it are uploaded (${addresses.join(", ")})`;
       const landed =
         error instanceof DispatchWriteLandedError ||
         (error instanceof Error && error.cause instanceof DispatchWriteLandedError);
@@ -142,12 +127,11 @@ export async function uploadPictures(
           "again, which uploads it again."
       );
     }
-    uploads.push({
-      name: picture.name,
-      ref: `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`,
-    });
+    const address = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
+    addresses.push(address);
+    lines.push(pictureLine(picture.name, address));
   }
-  return uploads;
+  return withPictureLines(text, lines);
 }
 
 const AGENT_ARTIFACT_REF = new RegExp(

@@ -1,3 +1,5 @@
+import { typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
+
 import { constructEnd, HTML_CLOSERS, type HTMLReader, type QuotedLine } from "./code-ranges-html";
 import {
   ASTERISK,
@@ -36,7 +38,6 @@ import {
   takeQuoteMarker,
   UNDERSCORE,
 } from "./code-ranges-lines";
-import { typedBlockOpening } from "./dispatch-block-ref";
 
 export interface CodeRange {
   readonly start: number;
@@ -275,12 +276,8 @@ function hold(reader: Reader, depth: number, child: Child): void {
     reader.last = child;
     return;
   }
-  const parent = reader.stack[depth - 1];
-  if (parent === undefined) {
-    return;
-  }
-  parent.last = child;
-  parent.empty = false;
+  reader.stack[depth - 1].last = child;
+  reader.stack[depth - 1].empty = false;
 }
 
 function openContainer(
@@ -298,7 +295,7 @@ function openContainer(
 }
 
 function quotesWithin(reader: Reader, depth: number): number {
-  return reader.stack[depth - 1]?.quotes ?? 0;
+  return depth === 0 ? 0 : reader.stack[depth - 1].quotes;
 }
 
 function refusesList(reader: Reader, matched: number, depth: number, open: boolean): boolean {
@@ -341,13 +338,10 @@ function matchContainers(reader: Reader, line: Line): { matched: number; sameLis
   let matched = 0;
   for (; matched < reader.stack.length; matched += 1) {
     const open = reader.stack[matched];
-    if (open === undefined) {
-      break;
-    }
     const indent = indentOf(line);
     const blank = indent.at >= line.end;
     if (blank && quotesWithin(reader, matched) === quotesWithin(reader, reader.stack.length)) {
-      reader.emptyThenBlank ||= reader.stack[reader.stack.length - 1]?.empty ?? false;
+      reader.emptyThenBlank ||= reader.stack[reader.stack.length - 1].empty;
       return { matched: reader.stack.length, sameList: false };
     }
     if (open.quote) {
@@ -486,7 +480,7 @@ function codeBlocks(text: string): Blocks {
     }
 
     let depth = matched;
-    let around = reader.stack[matched - 1]?.nest ?? 0;
+    let around = matched > 0 ? reader.stack[matched - 1].nest : 0;
     let continues = reader.paragraph;
     let thematic = false;
     let alone = false;
@@ -530,7 +524,7 @@ function codeBlocks(text: string): Blocks {
           empty: false,
           last: "none",
           listType: 0,
-          nest: reader.stack[depth - 1]?.nest ?? 0,
+          nest: depth > 0 ? reader.stack[depth - 1].nest : 0,
           offset: 4,
           quote: false,
         });
@@ -569,7 +563,7 @@ function codeBlocks(text: string): Blocks {
       ) {
         break;
       }
-      const nest = sibling ? (reader.stack[depth]?.nest ?? 0) : around + 2;
+      const nest = sibling ? reader.stack[depth].nest : around + 2;
       if (!sibling && nest > MAX_BLOCK_NESTING) {
         break;
       }
@@ -639,7 +633,7 @@ function codeBlocks(text: string): Blocks {
       reader.code.live &&= depth === matched && depth >= reader.code.depth;
       reader.code.since = Math.max(reader.code.since, reader.row);
     } else if (indentedOpen) {
-      const before = depth === 0 ? reader.last : (reader.stack[depth - 1]?.last ?? "none");
+      const before = depth === 0 ? reader.last : reader.stack[depth - 1].last;
       reader.code.live = true;
       reader.code.depth = depth;
       reader.code.since = BLANK_ROW;
@@ -742,8 +736,7 @@ function breakAfter(breaks: readonly number[], from: number): number {
   let high = breaks.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    const at = breaks[middle];
-    if (at !== undefined && at <= from) {
+    if (breaks[middle] <= from) {
       low = middle + 1;
     } else {
       high = middle;
@@ -760,13 +753,9 @@ function appendCodeSpans(
   found: CodeRange[]
 ): void {
   let start = from;
-  for (let index = breakAfter(breaks, from); ; index++) {
-    const at = breaks[index];
-    if (at === undefined || at >= to) {
-      break;
-    }
-    appendParagraphSpans(html, start, at, found);
-    start = at;
+  for (let index = breakAfter(breaks, from); index < breaks.length && breaks[index] < to; index++) {
+    appendParagraphSpans(html, start, breaks[index], found);
+    start = breaks[index];
   }
   appendParagraphSpans(html, start, to, found);
 }
@@ -812,9 +801,6 @@ export function isInCode(ranges: readonly CodeRange[], offset: number): boolean 
   while (low <= high) {
     const middle = (low + high) >> 1;
     const range = ranges[middle];
-    if (range === undefined) {
-      break;
-    }
     if (range.end <= offset) {
       low = middle + 1;
     } else if (range.start > offset) {

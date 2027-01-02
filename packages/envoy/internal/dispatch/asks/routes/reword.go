@@ -9,42 +9,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-// EditAskChange is the change an edit of an ask makes to its words. A field that is nil stays.
-type EditAskChange struct {
-	Question         *string            `json:"question" description:"New wording. When authored_question is supplied, question carries the rendered text for older servers."`
-	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"New authored wording when question carries the rendered text for older servers."`
-	Ref              *string            `json:"ref,omitempty" description:"Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document."`
-	Pictures         *[]AskPictureInput `json:"pictures,omitempty" description:"Omit to keep the ask's pictures. Send images uploaded before the edit, each named by its artifact version reference, to make them the ask's pictures, in order, after its wording and its reference; an empty list removes them. A picture the wording already shows is not shown again. Without question, the wording is the current one without its pictures. For a block-backed ask, edit the document."`
-	Options          *[]model.AskOption `json:"options"`
-	Multiple         *bool              `json:"multiple"`
-	Urgency          *string            `json:"urgency" closedset:"urgency"`
-	Actor            *model.Actor       `json:"actor"`
-}
-
-func (input EditAskChange) empty() bool {
-	return input.Question == nil && input.AuthoredQuestion == nil && input.Ref == nil && input.Pictures == nil &&
-		input.Options == nil && input.Multiple == nil && input.Urgency == nil
-}
-
-// EditAskInput is what a change of an ask's words gives: the change, and for an ask a document's
-// block holds, the document's count of deletes the change was made at.
+// EditAskInput is what a change of an ask's words gives. A field that is nil stays.
 type EditAskInput struct {
-	EditAskChange
-	DeleteCount *int64 `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency" closedset:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
+}
+
+func (input EditAskInput) empty() bool {
+	return input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil
 }
 
 // EditAskV2Input rewords an ask, or hands it to another person.
 type EditAskV2Input struct {
 	EditAskInput
-	AskedOf       *string            `json:"asked_of"`
-	WordsRevision *string            `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
-	Uploads       []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the edit, for a dry run (the query dry_run=true): each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored. A write that names any upload here is 400 INVALID_ASK."`
+	AskedOf       *string `json:"asked_of"`
+	WordsRevision *string `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
 }
 
 // RefuseTwoEdits refuses a request that both rewords an ask and hands it on, and one that hands it
@@ -74,90 +62,10 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-// dryRunEdit goes through the steps of EditV2 in its order, and stops before each write. The count
-// of deletes and the revision of the words that the edit was made over are the write's to check as
-// it writes, so a dry run does not check them.
-func (h *Routes) dryRunEdit(r *http.Request, id string, input EditAskV2Input) error {
-	edit := EditAskV2Input{EditAskInput: EditAskInput{EditAskChange: input.EditAskChange}, AskedOf: input.AskedOf, WordsRevision: input.WordsRevision}
-	if len(input.Uploads) > 0 && edit.Pictures == nil {
-		edit.Pictures = &[]AskPictureInput{}
-	}
-	if err := RefuseTwoEdits(edit); err != nil {
-		return err
-	}
-	if edit.AskedOf != nil {
-		return h.dryRunHandOn(r, id, *edit.AskedOf)
-	}
-	if err := RefuseEmptyEdit(edit.EditAskInput); err != nil {
-		return err
-	}
-	// The writer is the PATCH's (writerOrPerson), without its charge: the dry run writes nothing.
-	who, _, err := h.Kit.WriterOrPerson(r, edit.Actor)
-	if err != nil {
-		return err
-	}
-	if _, err := EditOf(edit.EditAskInput); err != nil {
-		return err
-	}
-	caller, err := h.Kit.Caller(r)
-	if err != nil {
-		return err
-	}
-	editor := asking.Editor{Who: who, HoldsPerson: caller.Credential.Holds(model.ScopePerson)}
-	if caller.Credential.IsPerson() {
-		person, err := h.Kit.Person(r)
-		if err != nil {
-			return err
-		}
-		person.Credential = nil
-		acting, _, err := apiform.ActingSession(r.Context(), person, edit.Actor, h.Kit.MayNameSession)
-		if err != nil {
-			return err
-		}
-		editor.AsPerson = &acting
-	}
-	return h.Kit.PreflightReword(r.Context(), id, edit.EditAskInput, editor, input.Uploads)
-}
-
-func (h *Routes) dryRunHandOn(r *http.Request, id, named string) error {
-	if _, err := h.Kit.Person(r); err != nil {
-		return err
-	}
-	caller, err := h.Kit.Caller(r)
-	if err != nil {
-		return err
-	}
-	if err := RefusePersonPod(caller.Credential, ToHandOn); err != nil {
-		return err
-	}
-	if err := RefuseNobodyAsked(named); err != nil {
-		return err
-	}
-	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
-	if err != nil {
-		return err
-	}
-	return h.unreadRefused(r.Context(), &named, h.Kit.PreflightHandOn(r.Context(), id, login))
-}
-
-// EditV2 rewords an ask or hands it on, on /api/v2. With the query dry_run=true it checks the edit
-// and the image uploads it plans as the write and the uploads would, answers 204 when every check
-// passes, and stores nothing.
-func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input, query AskWriteQuery) {
+// EditV2 rewords an ask or hands it on, on /api/v2.
+func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input) {
 	id, ok := h.readableAsk(w, r)
 	if !ok {
-		return
-	}
-	if query.DryRun {
-		if err := h.dryRunEdit(r, id, input); err != nil {
-			h.Kit.Refuse(w, r, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err := refuseUploadsToWrite(input.Uploads); err != nil {
-		h.Kit.Refuse(w, r, err)
 		return
 	}
 	written := h.NewWritten(r)
@@ -244,28 +152,11 @@ func RefuseEmptyEdit(input EditAskInput) error {
 // EditOf is the edit that a request makes of an ask's words, or why their form is refused.
 func EditOf(input EditAskInput) (asking.Edit, error) {
 	edit := asking.Edit{Multiple: input.Multiple, Deletes: input.DeleteCount}
-	if input.Ref != nil {
-		if err := refuseAskRef(*input.Ref); err != nil {
-			return asking.Edit{}, err
-		}
-		edit.Ref = input.Ref
-	}
-	question := input.Question
-	if input.AuthoredQuestion != nil {
-		question = input.AuthoredQuestion
-	}
-	if question != nil {
-		edit.Question = new(pmdoc.LineFeeds(*question))
+	if input.Question != nil {
+		edit.Question = new(pmdoc.LineFeeds(*input.Question))
 		if err := asking.RefuseEmptyQuestion(*edit.Question); err != nil {
 			return asking.Edit{}, err
 		}
-	}
-	if input.Pictures != nil {
-		lines, err := askPictureLines(*input.Pictures)
-		if err != nil {
-			return asking.Edit{}, err
-		}
-		edit.Pictures = &lines
 	}
 	if input.Options != nil {
 		options := linedOptions(*input.Options)

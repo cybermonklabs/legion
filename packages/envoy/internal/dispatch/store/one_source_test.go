@@ -35,8 +35,7 @@ type columnsOfTable struct {
 func statedColumns() map[string]columnsOfTable {
 	return map[string]columnsOfTable{
 		"asks": {columns: map[string]string{
-			columnOnlyHere: "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address " +
-				"attached_ref attached_ref_at attached_pictures attached_pictures_at attached_question_sha256",
+			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
 			columnLater:     "author created_at artifact_id block_artifact_id anchor state answer resolution",
 			columnRowAccess: "project_key",
 		}},

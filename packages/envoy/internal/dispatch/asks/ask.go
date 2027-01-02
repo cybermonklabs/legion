@@ -30,7 +30,6 @@ type Ask struct {
 	Author          model.Actor
 	Kind            string
 	Question        string
-	Attachments     *model.AskAttachments
 	Options         []model.AskOption
 	Multiple        bool
 	Urgency         string
