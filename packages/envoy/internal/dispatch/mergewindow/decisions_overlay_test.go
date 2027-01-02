@@ -1832,8 +1832,8 @@ func TestFinalReviewReplayKeepsOnlyDecidingQueueReads(t *testing.T) {
 				}
 				p5.Queued, p5.QueueHead = true, "old-independent"
 				s.Bot = &mergewindow.BotFacts{
-					Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}, 5: {Take: true}},
-					Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}},
+					Takes:    map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}},
+					Excluded: []mergewindow.HeadRef{{Number: 4, Head: headOf(4)}, {Number: 5, Head: headOf(5)}},
 				}
 				edges := append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(5))...)
 				a := answer(s, edges...)
