@@ -160,6 +160,7 @@ test("after an Undo of a deletion of a word and its space the next key leaves wh
     await alice.page.keyboard.type("Q");
     await bothShow("AlphaQhis Omega");
     await bob.page.keyboard.type("tory");
+    await bothShow("AlphaQhistory Omega");
     await expectStored(alice.page, issue.primary_artifact_id, [
       "AlphaQhistory Omega",
       "Another line.",
