@@ -22,7 +22,7 @@ import {
 } from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
-import type { RunContext } from "../plan-card/run-api";
+import type { ChangeRun, RunContext } from "../plan-card/run-api";
 import { keptRun } from "../plan-card/run-store";
 import type { RunLevel } from "../run-states";
 import { PANEL_AT_SIDE, PANEL_COVERS_QUERY, SHELL_BESIDE_PANEL } from "./panel-covers";
@@ -1572,6 +1572,136 @@ test("after a reload the panel opens again with every turn of its conversation",
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
     await followUp(shell, "who holds it");
     expect((startsSent(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after a reload while the panel's first question waits for its run to be named, the panel still holds the question", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await askAtTheSide();
+    expect(panel().textContent ?? "", "before the reload").toContain(ASKED);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    const words = panel().querySelector("textarea")?.value;
+    const held = (panel().textContent ?? "").includes(ASKED) || words === ASKED;
+    expect(held, "the question after the reload").toBe(true);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question asked again after a reload carries the key of its first send, so Dispatch makes one run for it", async () => {
+  const first = openShell();
+  const made = new Map<string | undefined, ChangeRun>();
+  let keys: readonly (string | undefined)[] = [];
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => {
+      made.set(first.sent.at(-1)?.key, changeRun({ id: "run-1", line: "ask", words: ASKED }));
+      return Promise.withResolvers<never>().promise;
+    });
+    await askAtTheSide();
+    keys = startKeys(first);
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.answers.set("POST /api/v2/going-runs", () => {
+      const key = shell.sent.at(-1)?.key;
+      const run =
+        made.get(key) ?? changeRun({ id: `run-${made.size + 1}`, line: "ask", words: ASKED });
+      made.set(key, run);
+      shell.runs.set(run.id, run);
+      return run;
+    });
+    shell.signIn();
+    await flush();
+    expect(keys).toHaveLength(1);
+    expect(startKeys(shell)).toEqual(keys);
+    expect(made.size).toBe(1);
+    await answered(shell, "run-1", "Two are open.");
+    expect(panel().textContent).toContain("Two are open.");
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).not.toContain(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question Dispatch refuses to start is not asked again after a reload", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => {
+      throw new ApiError(422, { code: "GOING_RUN_REFUSED", error: "Dispatch will not start it." });
+    });
+    await askAtTheSide();
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  expect(stored.get("dispatch.going-panel") ?? "").not.toContain(ASKED);
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    expect(startsSent(shell)).toEqual([]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question stopped before its run is named is not asked again after a reload", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await askAtTheSide();
+    await first.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  expect(stored.get("dispatch.going-panel") ?? "").not.toContain(ASKED);
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    expect(startsSent(shell)).toEqual([]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after a reload as another person the question the panel waited on is neither shown nor asked", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await askAtTheSide();
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const earlier = stored.get("dispatch.going-panel") ?? "";
+  expect(earlier).toContain(ASKER);
+  const shell = openShell({
+    tab: new Map([["dispatch.going-panel", earlier.replaceAll(ASKER, "bo@example.com")]]),
+  });
+  try {
+    await flush();
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(startsSent(shell)).toEqual([]);
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).toBeNull();
   } finally {
     shell.restore();
   }
