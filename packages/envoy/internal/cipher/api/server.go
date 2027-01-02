@@ -586,7 +586,7 @@ func serviceIdentity(account machine.ServiceAccount) string {
 // 403 ROLE_REQUIRED naming the groups of the roles that give needs (rolesGiving), none of which the
 // front's header named. accountWithPower calls it before the handler runs.
 func (s *server) refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
-	if who.may(needs) {
+	if who.may(needs) || s.deps.RoleFront.Decides(identity.RolePowers) {
 		return false
 	}
 	if front := s.deps.RoleFront; front.Decides(identity.RolePowers) {
