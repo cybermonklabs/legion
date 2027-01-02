@@ -124,33 +124,8 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	}
 }
 
-func requireNoCensusDifference(t *testing.T, census *graphcensus.StoreReport, kinds ...string) {
-	t.Helper()
-	var printed strings.Builder
-	census.Write(&printed)
-	t.Logf("the census:\n%s", printed.String())
-	for _, name := range kinds {
-		held := false
-		for _, kind := range census.Kinds {
-			if kind.Kind != name {
-				continue
-			}
-			held = true
-			for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
-				t.Errorf("the census reads a difference of kind %s at %s: %s", kind.Kind, difference.At, difference.Cause)
-			}
-			if kind.Rows == 0 {
-				t.Errorf("the census checked no row of kind %s, want the fixture's", kind.Kind)
-			}
-		}
-		if !held {
-			t.Errorf("the census reports no kind %s", name)
-		}
-	}
-}
-
 // If this test fails because it is brittle, delete it.
-func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T) {
+func TestAnAskWhoseBlockIsPastTheBoundStatesItsShapedTie(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
@@ -189,8 +164,6 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	if err != nil || len(ties) != 1 || ties[0].ToID != far {
 		t.Fatalf("ask %s states the shaped ties %+v (%v), want one to %s", ask.ID, ties, err, far)
 	}
-
-	requireNoCensusDifference(t, takeStoreCensus(t, database), graphstore.TupleShaped, graphstore.TupleShaped+"_edge")
 }
 
 func askMarked(t *testing.T, database *store.Store, ask string) bool {

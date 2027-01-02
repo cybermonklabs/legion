@@ -51,11 +51,11 @@ func paragraph(id, body string, cites ...string) batchPart {
 	return batchPart{id: id, typ: "paragraph", text: body, cites: cites}
 }
 
-func citedAt(issues ...string) map[Target]citedRef {
-	cited := map[Target]citedRef{}
+func citedAt(issues ...string) map[Target]indexedLink {
+	cited := map[Target]indexedLink{}
 	for position, issue := range issues {
 		seq := int64(position + 1)
-		cited[issueTarget(issue)] = citedRef{sourceSeq: &seq}
+		cited[issueTarget(issue)] = indexedLink{sourceSeq: &seq}
 	}
 	return cited
 }
@@ -77,16 +77,16 @@ func afterBatch(index BlockIndex, version VersionBlocks, choice blockChoice) Blo
 		}
 	}
 	maps.DeleteFunc(blocks, func(id string, _ storedBlock) bool { _, gone := choice.deleted[id]; return gone })
-	written := map[blockPairKey]struct{}{}
+	written := map[blockPair]struct{}{}
 	links := make([]indexedLink, 0, len(index.links)+len(choice.pairs))
 	for _, pair := range choice.pairs {
-		written[pair.key()] = struct{}{}
+		written[pair] = struct{}{}
 		sequence := int64(100)
-		links = append(links, indexedLink{blockPair: pair, sourceSeq: &sequence, named: pair.fromFits(refKey)})
+		links = append(links, indexedLink{blockPair: pair, sourceSeq: &sequence})
 	}
 	for _, link := range index.links {
-		_, dropped := choice.dropped[link.key()]
-		if _, again := written[link.key()]; !again && !dropped {
+		_, dropped := choice.dropped[link.blockPair]
+		if _, again := written[link.blockPair]; !again && !dropped {
 			links = append(links, link)
 		}
 	}
@@ -121,15 +121,15 @@ func owedWrites(index BlockIndex, version VersionBlocks) map[string]string {
 			owed["block "+id] = id
 		}
 	}
-	held := map[blockPairKey]bool{}
+	held := map[blockPair]bool{}
 	for _, link := range index.links {
-		held[link.key()] = link.sourceSeq != nil
+		held[link.blockPair] = true
 	}
 	for _, link := range whole.links {
-		if !held[link.key()] {
-			owed[fmt.Sprintf("link %v", link.key())] = link.blockID
+		if !held[link.blockPair] {
+			owed[fmt.Sprintf("link %v", link.blockPair)] = link.blockID
 		}
-		delete(held, link.key())
+		delete(held, link.blockPair)
 	}
 	for key := range held {
 		owed[fmt.Sprintf("link %v", key)] = key.blockID
@@ -152,7 +152,7 @@ func anyBatch(newest int) BlockBatch { return BlockBatch{Size: 0, Most: 0, Newes
 func bigBatch(newest int) BlockBatch { return BlockBatch{Size: 0, Most: 1 << 20, Newest: newest} }
 
 // allEarly gives every early write of version to one choice, though all writes fit in it.
-func allEarly(t *testing.T, index BlockIndex, version VersionBlocks, cited map[Target]citedRef) (blockChoice, BlockIndex) {
+func allEarly(t *testing.T, index BlockIndex, version VersionBlocks, cited map[Target]indexedLink) (blockChoice, BlockIndex) {
 	t.Helper()
 	choice, _ := chooseBatch(index, version, cited, nil, bigBatch(version.Number))
 	return choice, afterBatch(index, version, choice)
@@ -181,7 +181,7 @@ func TestAnEarlyBatchLeavesListedBlocks(t *testing.T) {
 			}
 			for _, pair := range choice.pairs {
 				if pair.blockID == "listed" {
-					t.Errorf("%s, %s: an early batch writes the listed block's link %v", typ, name, pair.key())
+					t.Errorf("%s, %s: an early batch writes the listed block's link %v", typ, name, pair)
 				}
 			}
 			for key := range choice.dropped {
@@ -227,7 +227,7 @@ func TestEachBatchLeavesLessToWrite(t *testing.T) {
 	t.Parallel()
 	refKey := strings.Repeat("r", MaxBlockNodeBytes-10)
 	cited := citedAt("CORE-2", "CORE-3", "CORE-4", "CORE-5")
-	cited[issueTarget("CORE-6")] = citedRef{}
+	cited[issueTarget("CORE-6")] = indexedLink{}
 	batches, waited, linked, dropped := 0, 0, 0, 0
 	for seed := range uint64(300) {
 		random := rand.New(rand.NewPCG(seed, 7364))
@@ -301,16 +301,16 @@ func TestEachBatchLeavesLessToWrite(t *testing.T) {
 }
 
 // assertOnlyLastWritesWait fails for a write that an early batch could still make.
-func assertOnlyLastWritesWait(t *testing.T, what string, index BlockIndex, version VersionBlocks, cited map[Target]citedRef) {
+func assertOnlyLastWritesWait(t *testing.T, what string, index BlockIndex, version VersionBlocks, cited map[Target]indexedLink) {
 	t.Helper()
 	whole := indexedWhole(version)
 	listed := func(id string) bool {
 		return slices.Contains(IssueTreeBlockTypes, index.blocks[id].typ) || slices.Contains(IssueTreeBlockTypes, whole.blocks[id].typ)
 	}
-	linked := func(index BlockIndex) map[blockPairKey]indexedLink {
-		links := map[blockPairKey]indexedLink{}
+	linked := func(index BlockIndex) map[blockPair]indexedLink {
+		links := map[blockPair]indexedLink{}
 		for _, link := range index.links {
-			links[link.key()] = link
+			links[link.blockPair] = link
 		}
 		return links
 	}
@@ -336,8 +336,15 @@ func assertOnlyLastWritesWait(t *testing.T, what string, index BlockIndex, versi
 			t.Errorf("%s: the dropped link %v still stands", what, key)
 		}
 	}
+	placed := map[Target]bool{}
+	for target, link := range cited {
+		placed[target] = link.sourceSeq != nil
+	}
+	for _, link := range stored {
+		placed[link.target] = placed[link.target] || link.sourceSeq != nil
+	}
 	for key := range wanted {
-		if link, held := stored[key]; (!held || link.sourceSeq == nil) && !listed(key.blockID) && cited[key.target].sourceSeq != nil {
+		if !hasKey(stored, key) && !listed(key.blockID) && placed[key.target] {
 			t.Errorf("%s: the link %v still waits", what, key)
 		}
 	}
@@ -466,10 +473,14 @@ func TestAnOldLinkStaysWhileANewOneToItsTargetWaits(t *testing.T) {
 func TestALinkToATargetThatRefsDoesNotHoldWaits(t *testing.T) {
 	t.Parallel()
 	cited := citedAt("CORE-2")
-	cited[issueTarget("CORE-3")] = citedRef{}
+	cited[issueTarget("CORE-3")] = indexedLink{}
 	version := batchVersion(batchRefKey, 1, paragraph("a", "Three links.", "CORE-2", "CORE-3", "CORE-4"))
 	choice, _ := allEarly(t, BlockIndex{}, version, cited)
 	if !hasKey(choice.rows, "a") || len(choice.pairs) != 1 || choice.pairs[0].target != issueTarget("CORE-2") {
 		t.Fatalf("the batch writes the blocks %v and the links %v, want the block with its link to CORE-2", choice.rows, choice.pairs)
 	}
+}
+
+func issueTarget(key string) Target {
+	return Target{Kind: "issue", ID: key}
 }

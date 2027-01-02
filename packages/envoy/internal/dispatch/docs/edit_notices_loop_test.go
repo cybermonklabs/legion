@@ -77,7 +77,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	}
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, database, nil, fake)
-	leases := excerptLeases(t, database)
+	leases := testLeases(t, database)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 
 	armed := fake.AwaitArmed(t, "the sweep's timer after its boot pass", 1)
@@ -103,7 +103,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, service.store.Pool, counter, nil)}
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, counted, nil, fake)
-	leases := excerptLeases(t, counted)
+	leases := testLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake, 0) })
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
 		return counter.Count() > 0 && storetest.OpenedLeases(t, leases).Stat().AcquiredConns() == 0
@@ -144,7 +144,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	document := createIssueDocument(t, database, 1, "First.")
 	addPersonsVersion(t, database, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
 	logs, logger := testLogger(slog.LevelInfo)
-	leases := excerptLeases(t, database)
+	leases := testLeases(t, database)
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
 	go func() {
@@ -160,7 +160,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	sweeper := newEditNoticeSweeper(t, database, logger, fake)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
-		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", EditNoticesLease) >= 2
+		return countLeaseLines(logs.String(), "dispatch duty: leased pass skipped", EditNoticesLease) >= 2
 	})
 	if edits := humanEdits(t, database, document); len(edits) != 0 {
 		t.Fatalf("the sweep sent %d notices while the lease was held elsewhere; want none", len(edits))

@@ -114,6 +114,13 @@ func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	}
 }
 
+func execAsTheReleaseBefore(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
+	t.Helper()
+	execAll(t, tx, nil, `select set_config('dispatch.text_links_queued', '', true)`)
+	execAll(t, tx, args, statements...)
+	execAll(t, tx, nil, `set constraints all immediate`, `set constraints all deferred`, `select set_config('dispatch.text_links_queued', '', true)`)
+}
+
 func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -189,10 +196,10 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
-	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
+	replaceDocumentVersion(t, tx, document, number, versionAt, located, true)
 }
 
-func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, excerpts map[Target]model.GraphExcerpt, blocksIndexed bool) {
+func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, blocksIndexed bool) {
 	t.Helper()
 	ctx := context.Background()
 	replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(located), &versionAt)
@@ -204,11 +211,6 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		if excerpts == nil {
-			ClearExcerpts(b, document)
-		} else {
-			QueueRecordExcerpts(b, document, number, excerpts)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("index version %d of %s: %v", number, document, err)
@@ -340,7 +342,7 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 	}
 	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
 
-	replaceDocumentVersion(t, tx, document, 1, versionAt, located, nil, false)
+	replaceDocumentVersion(t, tx, document, 1, versionAt, located, false)
 
 	if edges := edgesFrom(t, tx, "artifact", document); !slices.Equal(edges, []string{"issue CORE-1"}) {
 		t.Fatalf("the document's edges are %v, want the tab address's issue", edges)
@@ -370,9 +372,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("after an older build's answer wrote the ask's row the queue holds %v, want the ask owed", owed)
 	}
-	if _, err := tx.Exec(ctx, `delete from ask_block_refs where ask_id = $1::uuid`, ask.ID); err != nil {
-		t.Fatalf("re-index the parts as an older build does: %v", err)
-	}
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `delete from ask_block_refs where ask_id = $1::uuid`)
 
 	listed, err := ListOwed(ctx, tx, RefsFormsOwed, 10)
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
@@ -513,7 +513,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after an edit whose parts dropped an edge, want it empty", owed)
 	}
 
-	insertReference(t, tx, "ask", ask.ID, "issue", "CORE-9")
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `insert into refs (from_kind, from_id, to_kind, to_id) values ('ask', $1, 'issue', 'CORE-9')`)
 	writeAskAnswer(t, tx, &ask, "bob", []string{"No"}, "See dispatch://CORE-2/verification.")
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("the answer's row write owes %v, want the ask", owed)
@@ -529,15 +529,10 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after this build's answer, want it empty", owed)
 	}
 
-	for _, statement := range []string{
+	execAsTheReleaseBefore(t, tx, []any{ask.ID},
 		`delete from refs where from_kind = 'ask' and from_id = $1`,
 		`delete from ask_block_refs where ask_id = $1::uuid`,
-		`insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict do nothing`,
-	} {
-		if _, err := tx.Exec(ctx, statement, ask.ID); err != nil {
-			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
-		}
-	}
+		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`)
 	if indexed, err := reindexFormsOwed(ctx, tx, ItemAsk, ask.ID); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}

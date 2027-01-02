@@ -12,6 +12,8 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"artifact_versions_owe_excerpts",
+	"backlink_mark_text_links",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
@@ -101,9 +103,13 @@ var ownerRunFunctions = []string{
 	"text_editions_follow_comment",
 	"text_editions_follow_comment_row",
 	"text_editions_follow_once",
+	"text_links_back",
+	"text_links_back_decided",
 	"text_links_follow",
 	"text_links_follow_row",
+	"text_links_held",
 	"text_links_large",
+	"text_links_walk",
 }
 
 var (
@@ -200,10 +206,10 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	control := []pgmigrate.Migration{
 		{Name: "1_make", SQL: `create function public.probe_kept() returns integer language sql as $$ select 1 $$;
 			create function public.probe_lost() returns integer language sql as $$ select 1 $$;
+			create function public.probe_returned() returns integer language sql return 1;
 			create function public.probe_given_back() returns integer language sql security definer as $$ select 1 $$;`},
 		{Name: "2_rights", SQL: `alter function public.probe_kept() security definer; alter function public.probe_lost() security definer;`},
-		{Name: "3_replace", SQL: `create function public.probe_returned() returns integer language sql return 1;
-			create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
+		{Name: "3_replace", SQL: `create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
 			create or replace function public.probe_lost() returns integer language sql as $$ select 2 $$;
 			create or replace function public.probe_given_back() returns integer language sql security invoker as $$ select 2 $$;`},
 	}
@@ -211,7 +217,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		execFixture(t, t.Context(), database, migration.Name, migration.SQL)
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
-		t.Errorf("of three replaced functions and a new one %q count as lost, want probe_lost alone", lost)
+		t.Errorf("of the replaced functions %q count as lost, want probe_lost alone", lost)
 	}
 }
 

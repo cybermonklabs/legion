@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -85,11 +84,11 @@ func batchState(ctx context.Context, tx pgx.Tx, artifact string) (index BlockInd
 	return index, now, newest, err
 }
 
-func queueBatchEvent(b *store.WriteBatch, event *int64) {
+func queueBatchEvent(b *store.WriteBatch, version int64, event *int64) {
 	b.Queue("append the event of a batch", `
 		insert into events (seq, type, actor, payload, notify)
-		values (0, 'references.published', '{"kind":"system","id":"block-index"}', '{}', false) returning id
-	`).QueryRow(func(row pgx.Row) error { return row.Scan(event) })
+		values (0, 'references.published', '{"kind":"system","id":"block-index"}', jsonb_build_object('version_event_id', $1::bigint), false) returning id
+	`, version).QueryRow(func(row pgx.Row) error { return row.Scan(event) })
 }
 
 // earlyBatch commits the next early batch of a pass that prepared the version, of at most size
@@ -115,7 +114,7 @@ func (v batchedVersion) earlyBatch(t *testing.T, prepared VersionBlocks, size in
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			indexing.Queue(b)
 			if indexing.Unpositioned() {
-				queueBatchEvent(b, &event)
+				queueBatchEvent(b, v.record.event, &event)
 				indexing.QueueStampPlanned(b)
 			}
 			graphstore.QueueCaused(b, indexing.Stated(), v.record.event)
@@ -161,7 +160,7 @@ func (v batchedVersion) lastBatch(t *testing.T, prepared VersionBlocks) (event i
 		}
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if publishes {
-				queueBatchEvent(b, &event)
+				queueBatchEvent(b, v.record.event, &event)
 				QueueStamp(b, "artifact", artifact)
 			}
 			graphstore.QueueCaused(b, indexing.Stated(), v.record.event)
@@ -243,31 +242,17 @@ func (d parentDocument) storedRows(t *testing.T) map[string]batchedBlock {
 	return stored
 }
 
-// batchedLink is a stored link with its position and date, 0 for no position, and those of its newest
-// tuple. xmin is the transaction that wrote its row.
 type batchedLink struct {
-	position, tuplePosition int64
-	at, tupleAt             time.Time
-	asserted                bool
-	xmin, xmax              string
-	values, toTypes         string
+	position   int64
+	at         time.Time
+	xmin, xmax string
 }
 
-// storedLinks is the document's links by the block that holds each and the id of its target.
 func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(), `
-		select r.block_id || ' -> ' || r.to_id, coalesce(r.source_seq, 0), r.created_at, r.xmin::text,
-		       r.xmax::text, to_jsonb(r)::text, coalesce(to_jsonb(r.to_types)::text, 'null'),
-		       coalesce(newest.legacy_source_seq, 0), coalesce(newest.at, 'epoch'::timestamptz), coalesce(newest.asserted, false)
-		from block_refs r
-		left join lateral (
-			select t.legacy_source_seq, t.at, t.asserted from graph_tuples t
-			where t.from_kind = r.node_kind and t.from_id = r.node_address and t.kind = r.kind
-			  and t.to_kind = r.to_kind and t.to_id = r.to_id
-			order by t.seq desc limit 1
-		) newest on true
-		where r.artifact_id = $1::uuid
+		select block_id || ' -> ' || to_id, coalesce(source_seq, 0), created_at, xmin::text, xmax::text
+		from text_links where from_id = $1::uuid and block_id <> ''
 	`, d.artifact)
 	if err != nil {
 		t.Fatalf("read the stored links: %v", err)
@@ -277,11 +262,10 @@ func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	for rows.Next() {
 		var key string
 		var link batchedLink
-		if err := rows.Scan(&key, &link.position, &link.at, &link.xmin, &link.xmax, &link.values, &link.toTypes,
-			&link.tuplePosition, &link.tupleAt, &link.asserted); err != nil {
+		if err := rows.Scan(&key, &link.position, &link.at, &link.xmin, &link.xmax); err != nil {
 			t.Fatalf("scan a stored link: %v", err)
 		}
-		link.at, link.tupleAt = link.at.UTC(), link.tupleAt.UTC()
+		link.at = link.at.UTC()
 		stored[key] = link
 	}
 	if err := rows.Err(); err != nil {
@@ -290,12 +274,10 @@ func (d parentDocument) storedLinks(t *testing.T) map[string]batchedLink {
 	return stored
 }
 
-// referenceTo is the date and the position, 0 for none, of the document's own reference to a target.
 func (d parentDocument) referenceTo(t *testing.T, targetID string) (at time.Time, position int64) {
 	t.Helper()
 	if err := d.database.Pool.QueryRow(context.Background(), `
-		select created_at, coalesce(source_seq, 0) from refs
-		where from_kind = 'artifact' and from_id = $1::uuid::text and to_id = $2
+		select min(created_at), coalesce(min(source_seq), 0) from text_links where from_id = $1::uuid and to_id = $2
 	`, d.artifact, targetID).Scan(&at, &position); err != nil {
 		t.Fatalf("read the document's reference to %s: %v", targetID, err)
 	}
@@ -442,7 +424,7 @@ func TestAnOlderBatchBringsNoDeletedBlockBack(t *testing.T) {
 func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 	t.Parallel()
 	const own = "a new link to a target that a stored link holds takes the event of the batch that writes it"
-	const repaired = "an early batch stamps only the links that it wrote, so a stored link with no position gets that of its tuple"
+	const unplaced = "an early batch stamps only the links that it wrote, so a stored link with no position waits for the last batch"
 	const ask = "a5c00000-0000-4000-8000-000000000001"
 	document := newParentDocument(t, parentDatabase(t), "EVENT", "spec")
 	first := citingPart("first", "paragraph", "CORE-2")
@@ -456,9 +438,9 @@ func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 		citingPart("n1", "paragraph", "CORE-2"), citingPart("n2", "paragraph", document.issue+"/ask/"+ask), citingPart("n3", "paragraph", "CORE-3"),
 		bare, listed, citingPart("n4", "paragraph", "CORE-2"), citingPart("n5", "paragraph", "CORE-5"), citingPart("n6", "paragraph", "CORE-9"))
 	for _, statement := range []string{
-		`update block_refs set source_seq = null where artifact_id = $1::uuid and block_id in ('bare', 'listed')`,
+		`update text_links set source_seq = null where from_id = $1::uuid and block_id in ('bare', 'listed')`,
 		// CORE-9 is an issue that somebody makes after the version is written.
-		`delete from refs where from_kind = 'artifact' and from_id = $1::uuid::text and to_id = 'CORE-9'`,
+		`delete from text_links where from_id = $1::uuid and to_id = 'CORE-9'`,
 	} {
 		if tag, err := document.database.Pool.Exec(context.Background(), statement, document.artifact); err != nil || tag.RowsAffected() == 0 {
 			t.Fatalf("%s changed %d rows: %v", statement, tag.RowsAffected(), err)
@@ -490,8 +472,8 @@ func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 	early := three.earlyBatches(t, 3, func(batch int, event int64) { committed(fmt.Sprintf("%d. early", batch), event) })
 	last := three.lastBatch(t, three.prepare(t))
 	committed("last", last)
-	if early != 4 || len(events) != 4 {
-		t.Errorf("the pass wrote %d early batches and appended %d events; want 4 batches, of which the first three need an event, as the last one does", early, len(events))
+	if early != 3 || len(events) != 4 {
+		t.Errorf("the pass wrote %d early batches and appended %d events; want 3 batches, each of which needs an event, as the last one does", early, len(events))
 	}
 
 	target := " -> " + ask
@@ -502,14 +484,14 @@ func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 	}{
 		"first -> CORE-2":   {one.record.event, "a link that stands keeps its position"},
 		"question" + target: {two.record.event, "a link that a version write stored keeps the event of that write"},
-		"bare -> CORE-3":    {one.record.event, repaired},
-		"listed -> CORE-4":  {one.record.event, repaired},
+		"bare -> CORE-3":    {last, unplaced},
+		"listed -> CORE-4":  {last, unplaced},
 		"n1 -> CORE-2":      {wroteAt["n1 -> CORE-2"], own},
 		"n2" + target:       {wroteAt["n2"+target], own},
 		"n3 -> CORE-3":      {wroteAt["n3 -> CORE-3"], own},
 		"n4 -> CORE-2":      {wroteAt["n4 -> CORE-2"], own},
-		"n5 -> CORE-5":      {three.record.event, "a link to a target that no stored link holds takes the target's position in refs"},
-		"n6 -> CORE-9":      {last, "a link to a target that refs does not hold waits for the last batch, whose event both take"},
+		"n5 -> CORE-5":      {three.record.event, "a link to a target that no stored link holds takes the position of the whole text"},
+		"n6 -> CORE-9":      {last, "a link to a target that the text does not hold waits for the last batch"},
 	} {
 		link, held := links[key]
 		if !held || want.position == 0 {
@@ -517,22 +499,18 @@ func TestALinkTakesTheEventOfItsOwnBatch(t *testing.T) {
 				key, held, link.position, want.position, want.rule)
 			continue
 		}
-		if link.position != want.position || link.tuplePosition != want.position || !link.asserted {
-			t.Errorf("%s: the link stands at %d and its newest tuple at %d (asserted: %t), want both at %d: %s",
-				key, link.position, link.tuplePosition, link.asserted, want.position, want.rule)
+		if link.position != want.position {
+			t.Errorf("%s: the link stands at %d, want %d: %s", key, link.position, want.position, want.rule)
 		}
 	}
 	if len(links) != 10 {
 		t.Errorf("the pass leaves the links %v, want 10", slices.Sorted(maps.Keys(links)))
 	}
-	if _, position := document.referenceTo(t, "CORE-9"); position != last {
-		t.Errorf("refs holds CORE-9 at %d, want the last batch's event %d, which its link has", position, last)
-	}
 }
 
 func TestBatchesKeepAFirstIndexFirst(t *testing.T) {
 	t.Parallel()
-	const rule = "a document that no pass finished stays never indexed for each batch, so the first link to a target takes the target's date and position in refs"
+	const rule = "a document that no pass finished stays never indexed for each batch, so the first link to a target takes the date and position of the whole text"
 	document := newParentDocument(t, parentDatabase(t), "FIRST", "spec")
 	cited := []part{
 		citingPart("p1", "paragraph", "CORE-2"), citingPart("p2", "paragraph", "CORE-3"), citingPart("p3", "paragraph", "CORE-4"),
@@ -554,7 +532,7 @@ func TestBatchesKeepAFirstIndexFirst(t *testing.T) {
 			}
 		}
 		if event != 0 {
-			t.Errorf("the %s batch appended the event %d, though refs has the position of each target: %s", batch, event, rule)
+			t.Errorf("the %s batch appended the event %d, though the text has a position for each target: %s", batch, event, rule)
 		}
 		stood = links
 	}
@@ -578,18 +556,10 @@ func TestBatchesKeepAFirstIndexFirst(t *testing.T) {
 	}
 
 	links := document.storedLinks(t)
-	for key, want := range map[string]struct {
-		target string
-		in     batchedVersion
-	}{
-		"p1 -> CORE-2": {"CORE-2", one}, "p2 -> CORE-3": {"CORE-3", one}, "p3 -> CORE-4": {"CORE-4", one}, "p4 -> CORE-5": {"CORE-5", one},
-		"listed -> CORE-6": {"CORE-6", one}, "p5 -> CORE-7": {"CORE-7", two},
+	for key, in := range map[string]batchedVersion{
+		"p1 -> CORE-2": one, "p2 -> CORE-3": one, "p3 -> CORE-4": one, "p4 -> CORE-5": one, "listed -> CORE-6": one, "p5 -> CORE-7": two,
 	} {
-		at, position := document.referenceTo(t, want.target)
-		if !at.Equal(want.in.record.at) || position != want.in.record.event {
-			t.Errorf("refs holds %s since %s at %d, want version %d's %s and %d: the test's own references are wrong, or the pass changed them",
-				want.target, at, position, want.in.number, want.in.record.at, want.in.record.event)
-		}
+		at, position := in.record.at, in.record.event
 		link, held := links[key]
 		if !held {
 			t.Errorf("%s: no link is stored: %s", key, rule)
@@ -598,10 +568,6 @@ func TestBatchesKeepAFirstIndexFirst(t *testing.T) {
 		if !link.at.Equal(at) || link.position != position {
 			t.Errorf("%s, which the %s batch wrote: the link is of %s at %d, want %s at %d (version 2 is of %s): %s",
 				key, wroteIn[key], link.at, link.position, at, position, two.record.at, rule)
-		}
-		if !link.tupleAt.Equal(at) || link.tuplePosition != position || !link.asserted {
-			t.Errorf("%s, which the %s batch wrote: its newest tuple is of %s at %d (asserted: %t), want %s at %d: %s",
-				key, wroteIn[key], link.tupleAt, link.tuplePosition, link.asserted, at, position, rule)
 		}
 	}
 }
@@ -684,26 +650,13 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "UNLOCK", "spec")
-	kept := citingPart("kept", "paragraph", "CORE-2")
-	retyped := citingPart("retyped", "decision", document.refKey+"#b-target")
-	target := batchedParagraph("target", "The pointer reaches this block.")
-	target.nodeType = "requirement"
-	dropped := citingPart("dropped", "paragraph", "CORE-4")
-	one := document.writeBatched(t, 1, kept, retyped, target, dropped)
-	one.pointers = []Pointer{{
-		Block: "retyped", BlockType: "decision", Kind: graphstore.LinkShaped,
-		Target:  text.Ref{Kind: "block", IssueKey: document.issue, ID: "spec", Block: "target"},
-		Targets: []string{"check"},
-	}}
+	kept, dropped := citingPart("kept", "paragraph", "CORE-2"), citingPart("dropped", "paragraph", "CORE-4")
+	one := document.writeBatched(t, 1, kept, dropped)
 	one.index(t, 100, 0)
 	before := document.storedLinks(t)
-	keptKey, retypedKey := "kept -> CORE-2", "retyped -> "+document.address("target")
-	if link, stored := before[keptKey]; !stored || link.xmin == "" || link.xmax != "0" {
-		t.Fatalf("the kept link is stored: %t, with xmin %q and xmax %q; want a fresh row with xmax 0: this test proves nothing",
-			stored, link.xmin, link.xmax)
-	}
-	if len(before) != 3 || before[retypedKey].toTypes != `["check"]` {
-		t.Fatalf("version 1 stored the links %+v, want the kept, retyped and dropped links, with the pointer targeting check blocks", before)
+	const keptKey = "kept -> CORE-2"
+	if link, stored := before[keptKey]; !stored || link.xmin == "" || link.xmax != "0" || len(before) != 2 {
+		t.Fatalf("version 1 stored the links %+v, want the kept and the dropped one, each a fresh row with xmax 0: this test proves nothing", before)
 	}
 
 	other := newParentDocument(t, database, "OTHER", "spec")
@@ -712,9 +665,7 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	otherAt, otherPosition := other.referenceTo(t, "CORE-2")
 	added := citingPart("added", "requirement", "CORE-5")
 	early := citingPart("early", "paragraph", "CORE-3")
-	two := document.writeBatched(t, 2, kept, retyped, early, target, added)
-	two.pointers = slices.Clone(one.pointers)
-	two.pointers[0].Targets = []string{"requirement"}
+	two := document.writeBatched(t, 2, kept, early, added)
 	if one.record.at.Equal(two.record.at) || one.record.event == two.record.event {
 		t.Fatalf("versions 1 and 2 have the same date or event: %+v, %+v; this test proves nothing", one.record, two.record)
 	}
@@ -747,38 +698,20 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 		t.Errorf("the kept link is stored: %t, as %+v; want the same values and xmin with xmax still 0, %+v",
 			stored, link, before[keptKey])
 	}
-	if link, stored := links[retypedKey]; !stored || link.toTypes != `["requirement"]` ||
-		!link.at.Equal(before[retypedKey].at) || link.position != before[retypedKey].position {
-		t.Errorf("the retyped link is stored: %t, as %+v; want to_types [requirement] with its original date and position, %+v",
-			stored, link, before[retypedKey])
-	}
 	for _, key := range []string{"early -> CORE-3", "added -> CORE-5"} {
 		link, stored := links[key]
-		if !stored || !link.at.Equal(two.record.at) || link.position != two.record.event ||
-			!link.tupleAt.Equal(two.record.at) || link.tuplePosition != two.record.event || !link.asserted {
-			t.Errorf("%s is stored: %t, as %+v; want the link and its asserted tuple at version 2's date %s and event %d",
+		if !stored || !link.at.Equal(two.record.at) || link.position != two.record.event {
+			t.Errorf("%s is stored: %t, as %+v; want the link at version 2's date %s and event %d",
 				key, stored, link, two.record.at, two.record.event)
 		}
 	}
-	if _, stored := links["dropped -> CORE-4"]; stored || len(links) != 4 {
-		t.Errorf("version 2 left the links %v; want kept, retyped, early and added, with dropped absent", slices.Sorted(maps.Keys(links)))
+	if _, stored := links["dropped -> CORE-4"]; stored || len(links) != 3 {
+		t.Errorf("version 2 left the links %v; want kept, early and added, with dropped absent", slices.Sorted(maps.Keys(links)))
 	}
-	retracted := false
 	for _, stated := range document.tuplesAfter(t, database.Pool, tuple) {
-		if stated.FromKind != BlockNodeKind {
-			continue
+		if stated.FromKind == BlockNodeKind && stated.FromID == document.address("kept") {
+			t.Errorf("the pass appended a tuple of the kept block: %+v", stated)
 		}
-		if stated.FromID == document.address("kept") || stated.FromID == document.address("retyped") {
-			t.Errorf("the pass appended a tuple of a kept link or a pointer whose target types alone changed: %+v", stated)
-		}
-		if stated.FromID == document.address("dropped") && stated.Kind == graphstore.LinkMentions &&
-			stated.ToKind == "issue" && stated.ToID == "CORE-4" && !stated.Asserted &&
-			stated.SourceEvent == two.record.event && stated.At.Equal(two.record.at) {
-			retracted = true
-		}
-	}
-	if !retracted {
-		t.Error("the dropped link has no retraction at version 2's date and event")
 	}
 	if version, body := document.newestText(t, "kept"); version != 1 || body != kept.text {
 		t.Errorf("the kept block's newest text is %q at version %d; want its original %q at version 1", body, version, kept.text)
@@ -794,16 +727,12 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 				want.target, at, position, want.record.at, want.record.event)
 		}
 	}
-	var droppedReferences, eventsAfter int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from refs where from_kind = 'artifact' and from_id = $1::uuid::text and to_id = 'CORE-4'),
-		       (select count(*) from events)
-	`, document.artifact).Scan(&droppedReferences, &eventsAfter); err != nil {
-		t.Fatalf("read the dropped reference and event count: %v", err)
+	var eventsAfter int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&eventsAfter); err != nil {
+		t.Fatalf("count the events after the batches: %v", err)
 	}
-	if droppedReferences != 0 || eventsAfter != eventsBefore {
-		t.Errorf("the pass left %d references to the dropped target and changed the event count from %d to %d; want no reference and no new event",
-			droppedReferences, eventsBefore, eventsAfter)
+	if eventsAfter != eventsBefore {
+		t.Errorf("the pass changed the event count from %d to %d; want no new event", eventsBefore, eventsAfter)
 	}
 	if after := other.storedLinks(t); !maps.Equal(after, otherBefore) {
 		t.Errorf("the pass changed another document's links from %+v to %+v", otherBefore, after)
@@ -813,51 +742,20 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	}
 }
 
-func TestAnEmptyStoredLinkTypeArrayIsWrittenAsNull(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	document := newParentDocument(t, parentDatabase(t), "NULLTYP", "spec")
-	kept := citingPart("kept", "paragraph", "CORE-2")
-	document.writeBatched(t, 1, kept).index(t, 100, 0)
-	if tag, err := document.database.Pool.Exec(ctx, `
-		update block_refs set to_types = '{}'::text[] where artifact_id = $1::uuid and block_id = 'kept'
-	`, document.artifact); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("store an empty target-type array on %d links, want 1: %v", tag.RowsAffected(), err)
-	}
-	before := document.storedLinks(t)["kept -> CORE-2"]
-	if before.toTypes != "[]" {
-		t.Fatalf("the stored target types are %s, want an empty array: this test proves nothing", before.toTypes)
-	}
-	document.writeBatched(t, 2, kept).index(t, 100, 0)
-	after := document.storedLinks(t)["kept -> CORE-2"]
-	if after.toTypes != "null" || after.xmin == before.xmin || !after.at.Equal(before.at) || after.position != before.position {
-		t.Errorf("the link is %+v; want SQL NULL target types, a new row version, and the original date and position, %+v", after, before)
-	}
-}
-
 func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "LOCATOR", "spec")
 	other := newParentDocument(t, database, "OTHER", "spec")
-	// With ids this long and this few distinct targets, the target index is one level lower than the
-	// primary key, which is what makes it the cheaper of the two where each promises one row.
-	const suffix = "-0f8fad5b-d9cd-469f-a165-70867728950e"
 	const noise, hot, dense, chosen = 4000, 12000, 4096, 1000
 	if _, err := database.Pool.Exec(ctx, `
-		with node as (
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $2 || '#noise', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-			returning kind, id
-		)
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq, node_kind, node_address)
-		select $1::uuid, 'noise-' || n || '`+suffix+`', $2 || '#noise-' || n, 'issue', 'NOISE-' || n, 'mentions', 1, -7, node.kind, node.id
-		from generate_series(1, $3::int) n cross join node
-	`, document.artifact, document.refKey, noise); err != nil {
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, source_seq, created_at)
+		select 'artifact', $1::uuid, 'noise-' || n, 'mentions', 'issue', 'NOISE-' || n, 1, -7, now() from generate_series(1, $2::int) n
+	`, document.artifact, noise); err != nil {
 		t.Fatalf("store distinct targets for the statistics: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze block_refs`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze text_links`); err != nil {
 		t.Fatalf("analyze the distinct targets: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)
@@ -865,50 +763,34 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, statement := range []string{`
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select case when block_id = 'destination' then 'ask' else 'block' end,
-		       $2 || '#' || block_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-		from (select 'hot-' || n || '` + suffix + `' as block_id from generate_series(1, $3::int) n
-		      union all select 'dense` + suffix + `' union all select 'destination') blocks
-		where $1::uuid is not null and $4::int > 0
-	`, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		select $1::uuid, 'hot-' || n || '` + suffix + `', $2 || '#hot-' || n || '` + suffix + `', 'issue', 'HOT', 'mentions', 1
-		from generate_series(1, $3::int) n
-		union all
-		select $1::uuid, 'dense` + suffix + `', $2 || '#dense` + suffix + `', 'issue', 'DENSE-' || n, 'mentions', 1
-		from generate_series(1, $4::int) n
-	`} {
-		if _, err := tx.Exec(ctx, statement, document.artifact, document.refKey, hot, dense); err != nil {
-			t.Fatalf("store links the target statistics have not seen: %v", err)
-		}
-	}
 	if _, err := tx.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'hot-1`+suffix+`', $2 || '#hot-1', 'block', 'HOT', 'mentions', 1),
-		       ($1::uuid, 'hot-1`+suffix+`', $2 || '#hot-1', 'issue', 'HOT', 'shaped', 1),
-		       ($3::uuid, 'hot-1`+suffix+`', $4 || '#hot-1', 'issue', 'HOT', 'mentions', 1)
-	`, document.artifact, document.refKey, other.artifact, other.refKey); err != nil {
-		t.Fatalf("store links that differ in one key column: %v", err)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+		select 'artifact', $1::uuid, 'hot-' || n, 'mentions', 'issue', 'HOT', 1, now() from generate_series(1, $3::int) n
+		union all
+		select 'artifact', $1::uuid, 'dense', 'mentions', 'issue', 'DENSE-' || n, 1, now() from generate_series(1, $4::int) n
+		union all
+		values ('artifact', $1::uuid, 'hot-1', 'mentions', 'block', 'HOT', 1, now()),
+		       ('artifact', $1::uuid, 'hot-1', 'shaped', 'issue', 'HOT', 1, now()),
+		       ('artifact', $2::uuid, 'hot-1', 'mentions', 'issue', 'HOT', 1, now())
+	`, document.artifact, other.artifact, hot, dense); err != nil {
+		t.Fatalf("store links the target statistics have not seen, and three that differ in one key column: %v", err)
 	}
 	var event int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueBatchEvent(b, &event)
+		queueBatchEvent(b, 1, &event)
 		return nil
 	}); err != nil || event == 0 {
 		t.Fatalf("append the batch event %d: %v", event, err)
 	}
-	if _, err := tx.Exec(ctx, store.SavePlanCacheMode); err != nil {
-		t.Fatalf("keep the plan_cache_mode that a statement sets again: %v", err)
+	type linkKey [5]string
+	keyOf := func(pair blockPair) linkKey {
+		return linkKey{document.artifact, pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID}
 	}
-	position := int64(37)
 	controls := map[string]struct{ mode, name, locator string }{
-		"many blocks to one target/stamp": {"force_generic_plan", "the locator of five plain equalities", `r.artifact_id = p.owner_id and r.block_id = p.block_id
-			and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id`},
-		"many targets in one block/name": {"force_custom_plan", "the locator with no equality on the target", `r.artifact_id = p.owner_id and r.block_id = p.block_id
-			and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
-			and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)`},
+		"many targets in one block/stamp": {"force_custom_plan", "a join of the lists in place of a lookup for each name, with no equality on the target", `r.from_kind = p.from_kind and r.from_id = p.from_id
+			and r.block_id = p.block_id
+			and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id)
+			and (r.kind, r.to_kind, r.to_id) <= (p.kind, p.to_kind, p.to_id)`},
 	}
 	for _, shape := range []struct {
 		name  string
@@ -916,65 +798,59 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		pair  func(int) blockPair
 	}{
 		{"many blocks to one target", chosen, func(n int) blockPair {
-			return blockPair{blockID: fmt.Sprintf("hot-%d%s", n, suffix), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}
+			return blockPair{blockID: fmt.Sprintf("hot-%d", n), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}
 		}},
 		{"many targets in one block", dense, func(n int) blockPair {
-			return blockPair{blockID: "dense" + suffix, kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("DENSE-%d", n)}}
+			return blockPair{blockID: "dense", kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("DENSE-%d", n)}}
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			indexing := BlockIndexing{artifactID: document.artifact, refKey: document.refKey, version: 2, namesSurvivingRows: true}
+			absent := blockPair{blockID: "absent", kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}
+			var pairs []blockPair
+			standing := map[linkKey]bool{}
 			for n := 1; n <= shape.count; n++ {
-				indexing.pairs = append(indexing.pairs, shape.pair(n))
+				pairs = append(pairs, shape.pair(n))
+				standing[keyOf(shape.pair(n))] = true
 			}
-			indexing.pairs = append(indexing.pairs, shape.pair(1),
-				blockPair{blockID: "absent", kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}, shape.pair(1))
-			for _, pair := range indexing.pairs {
-				link := indexedLink{blockPair: pair}
-				indexing.planned = append(indexing.planned, link)
-				link.sourceSeq = &position
-				indexing.copied = append(indexing.copied, link)
-				link.named, link.nodeKind, link.nodeAddress = true, graphstore.KindAsk, document.address("destination")
-				indexing.rehomed = append(indexing.rehomed, link)
-				indexing.unchanged = append(indexing.unchanged, true)
+			pairs = append(pairs, shape.pair(1), absent, shape.pair(1))
+			links := make([]indexedLink, len(pairs))
+			for position, pair := range pairs {
+				links[position] = indexedLink{blockPair: pair, createdAt: time.Now(), sourceSeq: &event}
 			}
-			dropped := BlockIndexing{artifactID: document.artifact, version: 2, dropped: indexing.pairs}
-			naming := indexing
-			naming.copied, naming.rehomed = nil, nil
+			version := 2
 			check := func(tb testing.TB, plan []byte) {
 				tb.Helper()
 				nodes := explaintest.Nodes(tb, plan)
 				handled := explaintest.RowsHandled(nodes)
-				rowBound := 2*(noise+hot+dense+3) + 16*len(indexing.pairs)
-				buffers := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+				rowBound := 2*(noise+hot+dense+3) + 16*len(pairs)
 				var lookupBuffers float64
 				for _, node := range nodes {
-					if node.Relation == "block_refs" && node.Type != "ModifyTable" && node.Type != "Bitmap Index Scan" {
+					if node.Relation == "text_links" && node.Type != "ModifyTable" && node.Type != "Bitmap Index Scan" {
 						lookupBuffers += node.SharedHitBlocks + node.SharedReadBlocks
 					}
 				}
 				if handled > float64(rowBound) {
-					tb.Errorf("handled %.0f rows for %d named links, want at most %d:\n%s",
-						handled, len(indexing.pairs), rowBound, explaintest.Outline(tb, plan))
+					tb.Errorf("handled %.0f rows for %d named links, want at most %d:\n%s", handled, len(pairs), rowBound, explaintest.Outline(tb, plan))
 				}
-				if lookupBuffers > float64(16*len(indexing.pairs)+512) {
+				if lookupBuffers > float64(16*len(pairs)+512) {
 					tb.Errorf("lookup accessed %.0f shared buffers for %d named links, want at most %d:\n%s",
-						lookupBuffers, len(indexing.pairs), 16*len(indexing.pairs)+512, explaintest.Outline(tb, plan))
+						lookupBuffers, len(pairs), 16*len(pairs)+512, explaintest.Outline(tb, plan))
 				}
-				tb.Logf("%d named links: %.0f rows handled, %.0f lookup buffers, %.0f total shared buffers",
-					len(indexing.pairs), handled, lookupBuffers, buffers)
+				tb.Logf("%d named links: %.0f rows handled, %.0f lookup buffers", len(pairs), handled, lookupBuffers)
 			}
 			for _, operation := range []struct {
-				name      string
+				name, row string
 				queue     func(*store.WriteBatch)
 				predicate string
 				want      int
+				writes    map[linkKey]bool
 			}{
-				{"stamp", indexing.QueueStampPlanned, fmt.Sprintf("source_seq = %d", event), shape.count},
-				{"delete", dropped.queueBlockRefs, "true", noise + hot + dense + 3 - shape.count},
-				{"name", naming.queueBlockRefs, "node_kind = 'block' and node_address = from_node", shape.count},
-				{"copy", indexing.queueCopied, "source_seq = 37", shape.count},
-				{"rehome", indexing.queueRehomed, "node_kind = 'ask' and node_address = $1::text", shape.count},
+				{"stamp", "r", func(b *store.WriteBatch) { queueNamedTextLinksStamp(b, "artifact", document.artifact, pairs) },
+					fmt.Sprintf("source_seq = %d", event), shape.count, standing},
+				{"delete", "r", func(b *store.WriteBatch) { queueDroppedTextLinks(b, "artifact", document.artifact, pairs) },
+					"true", noise + hot + dense + 3 - shape.count, standing},
+				{"insert", "text_links", func(b *store.WriteBatch) { queueTextLinks(b, "artifact", document.artifact, &version, links, false) },
+					fmt.Sprintf("source_seq = %d", event), 1, map[linkKey]bool{keyOf(absent): true}},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
 					statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
@@ -990,19 +866,22 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 						t.Fatalf("queued %d statements beside those that set how it is planned, want one", len(statements))
 					}
 					statement := statements[0]
-					// unnest pads the shorter array, so the last link named has a null target.
-					targets := statement.Args[4].([]string)
-					statement.Args[4] = targets[:len(targets)-1]
+					if operation.name != "insert" {
+						targets := statement.Args[5].([]string)
+						statement.Args[5] = targets[:len(targets)-1]
+					}
 					for _, mode := range explaintest.PlanCacheModes {
 						plan := explaintest.ExplainBuffered(t, ctx, tx, statement, mode, "json")
 						t.Log(mode)
 						check(t, plan)
 					}
 					if control, held := controls[shape.name+"/"+operation.name]; held {
-						if !strings.Contains(statement.SQL, isNamedLink) {
-							t.Fatalf("the %s holds no locator to replace:\n%s", operation.name, statement.SQL)
+						lookup := "r.ctid = " + placesOf("p", isNamedTextLink)
+						if !strings.Contains(statement.SQL, lookup) {
+							t.Fatalf("the %s holds no lookup to replace:\n%s", operation.name, statement.SQL)
 						}
-						replaced := explaintest.Statement{SQL: strings.Replace(statement.SQL, isNamedLink, control.locator, 1), Args: statement.Args}
+						joined := strings.NewReplacer(lookup, control.locator, "from events e", "from events e, p").Replace(statement.SQL)
+						replaced := explaintest.Statement{SQL: joined, Args: statement.Args}
 						plan := explaintest.ExplainBuffered(t, ctx, tx, replaced, control.mode, "json")
 						explaintest.RequireControlFails(t, control.name, "in the "+operation.name+" of "+shape.name,
 							"work for each named link from work for each pair of links", plan,
@@ -1013,155 +892,38 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer use.Rollback(ctx)
-					rows, err := use.Query(ctx, statement.SQL+`
-						returning r.artifact_id::text, r.block_id, r.to_kind, r.to_id, r.kind
-					`, statement.Args...)
+					rows, err := use.Query(ctx, statement.SQL+fmt.Sprintf(`
+						returning %[1]s.from_id::text, %[1]s.block_id, %[1]s.kind, %[1]s.to_kind, %[1]s.to_id
+					`, operation.row), statement.Args...)
 					if err != nil {
 						t.Fatalf("write %s: %v", operation.name, err)
 					}
-					written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([5]string, error) {
-						var key [5]string
+					written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (linkKey, error) {
+						var key linkKey
 						err := row.Scan(&key[0], &key[1], &key[2], &key[3], &key[4])
 						return key, err
 					})
 					if err != nil {
 						t.Fatalf("read the keys %s wrote: %v", operation.name, err)
 					}
-					want, got := map[[5]string]bool{}, map[[5]string]bool{}
-					for n := 1; n <= shape.count; n++ {
-						pair := shape.pair(n)
-						want[[5]string{document.artifact, pair.blockID, pair.target.Kind, pair.target.ID, pair.kind.String()}] = true
-					}
+					got := map[linkKey]bool{}
 					for _, key := range written {
 						got[key] = true
 					}
-					if len(written) != shape.count || !maps.Equal(got, want) {
-						t.Errorf("%s changed %d rows and %d distinct keys, want exactly the %d named existing links",
-							operation.name, len(written), len(got), shape.count)
+					if len(written) != len(operation.writes) || !maps.Equal(got, operation.writes) {
+						t.Errorf("%s changed %d rows and %d distinct keys, want exactly the %d that it names",
+							operation.name, len(written), len(got), len(operation.writes))
 					}
-					var changed int
-					var arguments []any
-					if operation.name == "rehome" {
-						arguments = []any{document.address("destination")}
-					}
-					if err := use.QueryRow(ctx, `select count(*) from block_refs where `+operation.predicate,
-						arguments...).Scan(&changed); err != nil || changed != operation.want {
+					var changed, untouched int
+					if err := use.QueryRow(ctx, `select count(*) from text_links where `+operation.predicate).Scan(&changed); err != nil || changed != operation.want {
 						t.Errorf("%s left %d matching rows, want %d: %v", operation.name, changed, operation.want, err)
 					}
-					var untouched int
 					if err := use.QueryRow(ctx, `
-						select count(*) from block_refs
-						where (artifact_id = $1::uuid or to_kind = 'block' or kind = 'shaped')
-						  and source_seq is null and node_kind is null and node_address is null
+						select count(*) from text_links where (from_id = $1::uuid or to_kind = 'block' or kind = 'shaped') and source_seq is null
 					`, other.artifact).Scan(&untouched); err != nil || untouched != 3 {
 						t.Errorf("%s left %d identity neighbors untouched, want 3: %v", operation.name, untouched, err)
 					}
 				})
-			}
-		})
-	}
-}
-
-// TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics holds the statements that name a value which rows of
-// every document share. Postgres has no statistics of a table that was just filled or restored, and then expects one
-// row of any value.
-func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
-	t.Parallel()
-	// The two indexes of refs cost the same without statistics until the table is of some size.
-	const others, sources, most = 400, 5000, 50
-	ctx := context.Background()
-	database := parentDatabase(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	decisions := func(document parentDocument, count int) {
-		var markdown strings.Builder
-		for index := range count {
-			fmt.Fprintf(&markdown, ":::decision{#d%d}\nWe chose it.\n:::\n\nParagraph %d cites dispatch://%s/artifact/notes#b-d0.\n\n", index, index, document.issue)
-		}
-		version := renderTypedVersion(t, markdown.String())
-		indexWhole(t, database, document, 1, version, document.writeVersion(t, 1, version.markdown, alice))
-	}
-	document := newParentDocument(t, database, "OWN", "notes")
-	decisions(document, 2)
-	decisions(newParentDocument(t, database, "OTHER", "notes"), others)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		select 'issue', 'SOURCE-' || n, 'issue', 'HOT-1' from generate_series(1, $2::int) n
-		union all
-		select 'artifact', $1::text, 'issue', target from unnest('{HOT-1,COLD-1,COLD-2}'::text[]) target
-	`, document.artifact, sources); err != nil {
-		t.Fatalf("store the references: %v", err)
-	}
-
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take a connection: %v", err)
-	}
-	defer connection.Release()
-
-	// A table this small is cheaper to read whole than by any index.
-	settings := []string{"set local enable_seqscan = off"}
-	for _, table := range []string{"asks", "block_refs", "document_blocks", "graph_nodes", "graph_tuples", "refs"} {
-		settings = append(settings,
-			"select pg_clear_relation_stats('public', '"+table+"')",
-			"select pg_clear_attribute_stats('public', '"+table+"', attname::text, false) from pg_attribute "+
-				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
-	}
-	replacement := PlanReplaceFrom([]Target{{Kind: "issue", ID: "HOT-1"}}, "artifact", document.artifact, nil, nil)
-	dropped := sentBy(t, ctx, replacement.queueDropped)
-	if len(dropped) != 1 {
-		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
-	}
-	artifact := "'" + document.artifact + "'"
-	targetAlone := [2]string{isNamedTarget, "r.to_kind = p.to_kind and r.to_id = p.to_id"}
-	for _, statement := range []struct {
-		name, sql            string
-		parameters, literals []string
-		equalities           [][2]string
-	}{
-		{
-			"the excerpts", queueRecordExcerptsStatement,
-			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},
-			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'"},
-			[][2]string{targetAlone},
-		},
-		{
-			"the differing excerpts", recordDifferingExcerptsStatement,
-			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]", "bool[]"},
-			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'", "'{f,f,f}'"},
-			[][2]string{targetAlone},
-		},
-		{
-			"the dropped references", dropped[0].SQL,
-			[]string{"text", "text", "text[]", "text[]"},
-			[]string{"'artifact'", artifact, "'{issue}'", "'{HOT-1}'"},
-			[][2]string{targetAlone},
-		},
-	} {
-		t.Run(statement.name, func(t *testing.T) {
-			planned := func(sql string) json.RawMessage {
-				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "own_rows", sql, statement.parameters, statement.literals, settings...)
-			}
-			check := func(plan json.RawMessage) func(testing.TB) {
-				return func(t testing.TB) {
-					t.Helper()
-					for _, node := range explaintest.Nodes(t, plan) {
-						if node.Relation == "" && node.Index == "" {
-							continue
-						}
-						if read := (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops; read > most {
-							t.Errorf("%s reads %g rows, want at most %d:\n%s", node, read, most, explaintest.Outline(t, plan))
-						}
-					}
-				}
-			}
-			check(planned(statement.sql))(t)
-			for _, equality := range statement.equalities {
-				if strings.Count(statement.sql, equality[0]) != 1 {
-					t.Fatalf("the statement does not hold %q once", equality[0])
-				}
-				control := planned(strings.Replace(statement.sql, equality[0], equality[1], 1))
-				explaintest.RequireControlFails(t, "the statement of "+statement.name, "with "+equality[1],
-					"the rows of the document from those of others", control, check(control))
 			}
 		})
 	}

@@ -27,7 +27,7 @@
 // one (EarlierKeywordSpecVectors);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
+// version write of the release before reads; server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); server_process_session_recording records whether
@@ -338,33 +338,6 @@ func LackingVersionForms(ctx context.Context, db store.Queryer) ([]Process, erro
 		}
 	}
 	return lacking, nil
-}
-
-const selectExcerptsOwedByRow = `
-	select exists (
-		select from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)
-			and not exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance))`
-
-// ExcerptsOwedByRow reports whether a live process (one Live returns) is of a build that reads
-// the excerpts a document owes from each of its refs rows alone (a null excerpt_version), not from
-// the document's owed row (reference_excerpt_owed): one that registers no row in
-// server_process_excerpts_owed_by_document, a build before migration 20261205112557. While one
-// lives, a version that owes its document also sets each of its mention rows null (docs'
-// replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
-// and its reconciliation finds the document. A process of a build that registered the same fact
-// in the column server_processes.excerpts_owed_by_document, the text 20261205112557 first shipped
-// with, registers no row either, and counts here as such a build.
-func ExcerptsOwedByRow(ctx context.Context, db store.Queryer) (bool, error) {
-	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
-	if err != nil {
-		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
-	}
-	byRow, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
-	if err != nil {
-		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
-	}
-	return byRow, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.

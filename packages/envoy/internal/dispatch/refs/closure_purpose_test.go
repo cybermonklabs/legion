@@ -3,11 +3,11 @@ package refs
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -29,11 +29,14 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 		`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 			select b.comment_id, b.block_id, b.node_id, r.to_kind, r.to_id, r.kind
 			from refs r join comment_blocks b on b.comment_id::text = r.from_id and b.block_id = 'b0' where r.kind = 'serves'`,
-		`analyze refs, comment_block_refs`,
 	} {
 		if _, err := database.Pool.Exec(ctx, seed); err != nil {
 			t.Fatal(err)
 		}
+	}
+	refstest.CopyTextLinks(t, ctx, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `analyze text_links`); err != nil {
+		t.Fatal(err)
 	}
 	recorder := &statementRecorder{Queryer: database.Pool}
 	if _, _, err := ClosureDeliberate(ctx, recorder, model.ServerReader, "SHAPE-1", func(string) bool { return true }, text.Origins{}); err != nil {
@@ -45,7 +48,7 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 			var reads []string
 			passed := 0.0
 			for _, node := range explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")) {
-				if slices.Contains([]string{"refs", "comment_block_refs"}, node.Relation) {
+				if node.Relation == TextLinksCopy {
 					passed += node.RowsRemovedByFilter * node.Loops
 					reads = append(reads, fmt.Sprintf("%s, %.0f rows passed over", node, node.RowsRemovedByFilter*node.Loops))
 				}

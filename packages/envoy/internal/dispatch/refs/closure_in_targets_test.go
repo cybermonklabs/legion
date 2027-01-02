@@ -20,11 +20,11 @@ const (
 
 func withTargetsReadPerRow(t *testing.T, statement string) string {
 	t.Helper()
-	once := declaredPointerTargets("r")
+	once := declaredPointerTargets("r", citingBlock)
 	if count := strings.Count(statement, once); count != 2 {
-		t.Fatalf("the in statement reads a pointer's declared targets at %d places, want its reads by key and by range of block_refs", count)
+		t.Fatalf("the in statement reads a pointer's declared targets at %d places, want its reads by key and by range of text_links", count)
 	}
-	return strings.ReplaceAll(statement, once, blockPointerTargets("r"))
+	return strings.ReplaceAll(statement, once, `block_pointer_targets(`+citingBlock+`, r.kind)`)
 }
 
 func TestTheInStatementListsAPointerByTheTargetsItsBlockTypeDeclares(t *testing.T) {
@@ -115,8 +115,8 @@ func TestTheInStatementListsAPointerByTheTargetsItsBlockTypeDeclares(t *testing.
 				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				values ('block', $1, 'block', 'project', 'live', now(), '{}', 0)`, node)
 			exec("point "+node, `
-				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-				values ($1::uuid, 'c1', $2, $3, $4, $5, 1, 'block', $2)`, citing, node, pointer.to[0], pointer.to[1], pointer.kind)
+				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+				values ('artifact', $1::uuid, 'c1', $2, $3, $4, now(), 1)`, citing, pointer.kind, pointer.to[0], pointer.to[1])
 			if pointer.listed {
 				want[project] = append(want[project], citingKey+" "+pointer.kind)
 			}
@@ -203,8 +203,8 @@ func seedPointersIntoOneBlock(t *testing.T) *store.Store {
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'block', d.node_id, d.type, 'project', 'live', now(), '{}', 0 from document_blocks d where d.node_id like 'POINT-2/%'`},
 		{"point each at the block of POINT-1", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select d.artifact_id, d.block_id, d.node_id, 'block', 'POINT-1/d0#b1', 'serves', 1, 'block', d.node_id
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', d.artifact_id, d.block_id, 'serves', 'block', 'POINT-1/d0#b1', now(), 1
 			from document_blocks d where d.node_id like 'POINT-2/%'`},
 	})
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {

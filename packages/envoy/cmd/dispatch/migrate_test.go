@@ -301,6 +301,7 @@ var releasePassFixtures = []releasePassFixture{
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
+	{"text-links-copy", `update table_copies set copied_at = null, place = '{}' where copy = 'text_links'`, "table_copies", "update", "new.copied_at is not null", "pass text-links-copy"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},

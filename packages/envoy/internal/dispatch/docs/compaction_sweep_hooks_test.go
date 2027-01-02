@@ -112,7 +112,7 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	busyRows := storedRows(t, database, busy)
 	unlock := holdDocumentLock(t, database, busy)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTick(ctx, testLeases(t, database))
 
 	if got := storedRows(t, database, free); len(got) != 1 {
 		t.Fatalf("the free document holds rows %v after the sweep, want it folded into one", rowVersions(got))

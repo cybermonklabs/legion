@@ -122,6 +122,34 @@ func TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit(t *testing.T) {
 	})
 }
 
+func TestTheKindOfAPartIsABlockInTheLinksAndHasItsOwnNameInTheFacts(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const id = "33333333-3333-4111-8111-333333333333"
+	for _, node := range []struct{ fact, id, stored string }{
+		{KindLensBlock, FindingID(id, "first"), blockKind},
+		{"ask_block", "ask/" + id + "#question", blockKind},
+		{"comment_block", "comment/" + id + "#b1", blockKind},
+		{"message_block", "message/" + id + "#b1", "message_block"},
+		{blockKind, "CORE-1/spec#first", blockKind},
+		{blockKind, "ask-list/spec#first", blockKind},
+		{KindAsk, id, KindAsk},
+		{KindArtifact, "lens/spec", KindArtifact},
+	} {
+		if got := StoredLinkKind(node.fact); got != node.stored {
+			t.Errorf("StoredLinkKind(%q) = %q, want %q", node.fact, got, node.stored)
+		}
+		var stored, fact string
+		if err := database.Pool.QueryRow(t.Context(), `select `+StoredLinkKindSQL("$1::text")+`, `+FactKindSQL("$2::text", "$3::text"),
+			node.fact, node.stored, node.id).Scan(&stored, &fact); err != nil {
+			t.Fatalf("read the kinds of %s %s: %v", node.fact, node.id, err)
+		}
+		if stored != node.stored || fact != node.fact {
+			t.Errorf("%s %s is a %q in the links and back a %q in the facts, want %q and %q", node.fact, node.id, stored, fact, node.stored, node.fact)
+		}
+	}
+}
+
 func TestABlocksAddressKindIsReadOffItsID(t *testing.T) {
 	database := storetest.Open(t)
 	const lens = "33333333-3333-4111-8111-333333333333"

@@ -19,8 +19,7 @@ import (
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
-	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "comments",
-	"document_blocks", "graph_nodes", "graph_tuples", "refs",
+	"artifacts", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_editions", "text_links",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
@@ -61,7 +60,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
+const keptCountManifest = "370ee22bed8b8b43b868a2d983211e4e"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
@@ -155,7 +154,8 @@ func keptAskCountSQL(live string, one bool) string {
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
 		where not exists (select 1 from stored s where s.id = asked.id)
 	)`
-		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
+		live = strings.NewReplacer(`any($1)`, `any((select missing.ids from missing)::text[])`,
+			boundAddresses, `unnest((select missing.ids from missing)::text[])`).Replace(live)
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}

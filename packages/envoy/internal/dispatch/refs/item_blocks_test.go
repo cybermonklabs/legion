@@ -93,8 +93,9 @@ func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, o
 	if err := storetest.IndexBaseMessage(ctx, tx, itemID, at, origins, mentions...); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := replaceRefs(ctx, tx, string(ItemMessage), itemID, text.Refs(located), nil, true); err != nil {
-		t.Fatalf("index the references of message %s: %v", itemID, err)
+	toKinds, toIDs := refTargets(text.Refs(located))
+	for index, toKind := range toKinds {
+		insertReference(t, tx, string(ItemMessage), itemID, toKind, toIDs[index])
 	}
 }
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {

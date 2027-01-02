@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -434,6 +435,8 @@ var headsTargetIndex = []string{
 	`drop index block_refs_to_source`,
 	`create index block_refs_to_source on block_refs (to_kind, to_id, ((artifact_id)::text))`,
 }
+
+var namesSourceDocument = regexp.MustCompile(`\bartifact_id\b`)
 
 func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string) {
 	t.Helper()

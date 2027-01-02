@@ -18,6 +18,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"backlink_mark_links":                   "the marks of the blocks call it with no link",
 	"backlink_mark_message_blocks":          "it marks what changed in the columns that a link reads, which is nothing",
 	"backlink_mark_pending":                 "the marks of the blocks call it with no link",
+	"backlink_mark_text_editions":           "it marks a question whose parts changed, which is none",
 	"check_states_owe_ci_role_holders":      "it owes a check for a holder whose issue, role or session changed, which is none",
 	"comment_side_table_watermark":          "it returns while everything but the keys stays",
 	"comments_scope_marks":                  "it returns while id, reply, ask, document, issue and the anchor stay",

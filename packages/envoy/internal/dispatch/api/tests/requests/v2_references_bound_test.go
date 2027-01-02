@@ -23,7 +23,7 @@ func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 			t.Fatalf("GET %s before the lock: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 		}
 	}
-	apitest.HoldLock(t, database, "lock table refs in access exclusive mode")
+	apitest.HoldLock(t, database, "lock table text_links in access exclusive mode")
 	for _, target := range targets {
 		started := time.Now()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

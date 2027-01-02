@@ -62,6 +62,40 @@ func everHolderSQL(tables itemTables, node string) string {
 			where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
 }
 
+// heldPartsSQL is standingPartSQL of each part that the items hold whose uuid passes itemIs, the tail of a test.
+func heldPartsSQL(tables itemTables, itemIs string) string {
+	return `(select held.` + tables.item + ` as item, part.id as part, held as edition, part.place::integer as place
+		from text_editions held cross join unnest(held.part_ids) with ordinality part (id, place)
+		where held.` + tables.item + itemIs + ` and held.words_in = 'item')`
+}
+
+// partNodeSQL is the address of the part b, a row of standingPartSQL or of heldPartsSQL.
+func partNodeSQL(kind ItemKind) string {
+	return `'` + string(kind) + `/' || b.item || '#' || b.part`
+}
+
+// partTies is the edge of each of parts, rows of standingPartSQL or of heldPartsSQL, to its item, as rows g of graph_ties.
+// A read takes them beside the view and leaves out the view's own, which come from comment_blocks and ask_blocks: the view is
+// read by the address of a node, and no index of text_editions has the address of a part.
+func partTies(tables itemTables, parts string) string {
+	return `(select '` + tables.kind.BlockKind() + `', ` + partNodeSQL(tables.kind) + `, 'part_of', '` + string(tables.kind) + `', b.item::text,
+			coalesce((select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).part_made[b.place]),
+				` + EditionTimeSQL("(b.edition)") + `, t.created_at), null::bigint, null::text
+			from ` + parts + ` b join ` + tables.items + ` t on t.id = b.item
+		) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)`
+}
+
+// partKind is the tables of the item kind whose parts have the node kind.
+func partKind(nodeKind string) (itemTables, bool) {
+	for _, kind := range itemKinds {
+		if kind.BlockKind() == nodeKind {
+			tables, _ := kind.tables()
+			return tables, true
+		}
+	}
+	return itemTables{}, false
+}
+
 // presentEditionSQL is the number of the present edition of the item, and 0 for one that no index has read.
 func presentEditionSQL(tables itemTables, item string) string {
 	return `coalesce((select present.number from text_editions present

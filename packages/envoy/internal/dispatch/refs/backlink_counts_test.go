@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -299,6 +300,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 				values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
 			`, node, link.toKind, link.toID, asserted)
 		}
+		if !link.asserted[len(link.asserted)-1] {
+			continue
+		}
 		execFixture(t, tx, "carry spec block "+link.block+"'s link", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
@@ -396,6 +400,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, changed.fromKind, changed.fromID)
 	}
 
+	refstest.SeedEditions(t, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
@@ -488,38 +493,45 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 		t.Fatalf("%s is pointed at through %d (from_kind, kind) pairs; want at least 3, so a dropped arm changes its count", fixture.manyArms, arms)
 	}
 
+	type viewCount struct {
+		toKind          string
+		ids, exclusions []string
+		want            map[string]int
+	}
+	var views []viewCount
 	for _, toKind := range nodeKinds {
-		t.Run(toKind, func(t *testing.T) {
-			t.Parallel()
-			ids := viewBacklinkTargets(t, pool, toKind)
-			switch toKind {
-			case "comment_block":
-				ids = append(ids, fixture.askPart)
-			case "ask_block":
-				ids = append(ids, fixture.commentBlock)
+		ids := viewBacklinkTargets(t, pool, toKind)
+		switch toKind {
+		case "comment_block":
+			ids = append(ids, fixture.askPart)
+		case "ask_block":
+			ids = append(ids, fixture.commentBlock)
+		}
+		viewKind, _ := MovedPostTarget(toKind, "")
+		viewIDs := make([]string, len(ids))
+		for index, id := range ids {
+			_, viewIDs[index] = MovedPostTarget(toKind, id)
+		}
+		for _, exclusions := range backlinkExclusionCases(toKind) {
+			want := map[string]int{}
+			for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+				if toKind == ItemMessage.BlockKind() {
+					id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+				}
+				want[id] = count
 			}
-			for _, exclusions := range backlinkExclusionCases(toKind) {
-				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
-				if err != nil {
-					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
-				}
-				viewKind, _ := MovedPostTarget(toKind, "")
-				viewIDs := make([]string, len(ids))
-				for index, id := range ids {
-					_, viewIDs[index] = MovedPostTarget(toKind, id)
-				}
-				want := map[string]int{}
-				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
-					if toKind == ItemMessage.BlockKind() {
-						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
-					}
-					want[id] = count
-				}
-				if !maps.Equal(counts, want) {
-					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
-				}
-			}
-		})
+			views = append(views, viewCount{toKind: toKind, ids: ids, exclusions: exclusions, want: want})
+		}
+	}
+	refstest.EmptyOldPartTables(t, pool)
+	for _, view := range views {
+		counts, err := BacklinkCounts(ctx, pool, model.Actor{}, view.toKind, view.ids, view.exclusions)
+		if err != nil {
+			t.Fatalf("count %s backlinks excluding %v: %v", view.toKind, view.exclusions, err)
+		}
+		if !maps.Equal(counts, view.want) {
+			t.Errorf("%s backlink counts excluding %v = %v; the view says %v", view.toKind, view.exclusions, counts, view.want)
+		}
 	}
 
 	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)
@@ -703,7 +715,6 @@ func (a graphViewArm) String() string {
 }
 
 var graphViewArms = []graphViewArm{
-	{table: "refs"},
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
 	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
@@ -714,25 +725,18 @@ var graphViewArms = []graphViewArm{
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
 	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
-	{table: "block_refs", fromKind: "block"},
 	{table: "graph_tuples"},
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
-	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
-	{table: "comment_block_refs", fromKind: "comment_block"},
-	{table: "message_block_refs", fromKind: "message_block"},
-	{table: "ask_block_refs", fromKind: "ask_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -740,15 +744,15 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('graph_ties'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_ties definition: %v", err)
 	}
 
 	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
-		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
-			"Declare each new arm in backlinkArms (or, when its to_kind is a column, in mentionBacklinkArms), "+
+		t.Fatalf("graph_ties' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
+			"Declare each new arm in backlinkArms, "+
 			"add it to graphViewArms in this test, and fill it in newBacklinkFixture.",
 			strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
 	}
@@ -765,34 +769,16 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	mentionTables := map[string]bool{}
-	for _, arm := range mentionBacklinkArms(backlinkTarget{kind: "issue"}, nil) {
-		match := regexp.MustCompile(`\bfrom (\w+)`).FindStringSubmatch(arm)
-		if match == nil {
-			t.Fatalf("a mention arm names no table: %s", arm)
-		}
-		mentionTables[match[1]] = false
-	}
 	for _, arm := range got {
-		if arm.fromKind == string(ItemMessage) || arm.fromKind == ItemMessage.BlockKind() {
-			continue
-		}
 		if arm.toKind != "" {
 			viewed = append(viewed, arm.toKind+"/"+arm.kind)
-		} else if _, ok := mentionTables[arm.table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
-		} else {
-			mentionTables[arm.table] = true
+		} else if arm.table != "graph_tuples" {
+			t.Errorf("the view's arm over %s selects its to_kind as a column, which only the arms over graph_tuples do", arm.table)
 		}
 		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
 				arm.table, arm.fromKind)
-		}
-	}
-	for table, seen := range mentionTables {
-		if !seen {
-			t.Errorf("mentionBacklinkArms reads %s, but no arm of the view selects its to_kind as a column from it", table)
 		}
 	}
 	slices.Sort(declared)
@@ -809,6 +795,91 @@ func armTexts(arms []graphViewArm) []string {
 	}
 	slices.Sort(texts)
 	return texts
+}
+
+// graph_ties holds each edge of graph_edges that starts at no message and that no text states, and no
+// other. A change of one view that the other does not follow fails here: an arm of its own, or a kind
+// or a source of a fact, since each node of the fixture also states a fact of every kind, one that
+// stands and one that is taken back.
+func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
+	t.Parallel()
+	fixture := newBacklinkFixture(t)
+	pool, ctx := fixture.database.Pool, context.Background()
+
+	arms := map[string][]string{}
+	for _, view := range []string{"graph_edges", "graph_ties"} {
+		var definition string
+		if err := pool.QueryRow(ctx, `select pg_get_viewdef($1::regclass, true)`, view).Scan(&definition); err != nil {
+			t.Fatalf("read the definition of %s: %v", view, err)
+		}
+		arms[view] = armTexts(slices.DeleteFunc(parseGraphViewArms(t, definition), func(arm graphViewArm) bool {
+			return slices.Contains(oldLinkTables, arm.table) || slices.Contains([]string{"messages", "message_blocks", "message_block_refs"}, arm.table)
+		}))
+	}
+	if !slices.Equal(arms["graph_edges"], arms["graph_ties"]) {
+		t.Errorf("graph_edges without the arms of links and of messages has the arms\n  %s\nand graph_ties\n  %s",
+			strings.Join(arms["graph_edges"], "\n  "), strings.Join(arms["graph_ties"], "\n  "))
+	}
+
+	stated := slices.Concat(TupleKinds(), pmdoc.LinkKinds(), []string{graphstore.TupleInDocument, graphstore.TupleKeptBy,
+		graphstore.TupleHeldBy, graphstore.TupleOfIssue, graphstore.TupleAnsweredBy, graphstore.TupleRecordedAs})
+	slices.Sort(stated)
+	if _, err := pool.Exec(ctx, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select node.kind, node.id, stated.kind, 'issue', target.key, now(), '{"kind":"user","id":"alice"}', 0, target.asserted
+		from graph_nodes node cross join unnest($1::text[]) stated (kind)
+		cross join (values ('CORE-2', true), ('CORE-3', true), ('CORE-3', false)) target (key, asserted)
+		where not (stated.kind = '`+graphstore.TupleDecidedBy+`' and `+graphstore.FindingIDSQL("node.id")+`)
+		order by target.asserted desc`, slices.Compact(stated)); err != nil {
+		t.Fatalf("state a fact of each kind out of each node: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version)
+		select document.id, split_part(node.id, '#', 2), node.id, node.kind, node.id, 'issue', 'CORE-2', '`+graphstore.TupleDecidedBy+`', 1
+		from graph_nodes node join artifacts document on document.ref_key = split_part(node.id, '#', 1)
+		where node.kind = '`+BlockNodeKind+`'`); err != nil {
+		t.Fatalf("write the row that graph_edges answers a decision's person with: %v", err)
+	}
+	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
+	rows, err := pool.Query(ctx, `
+		with edges as (
+			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
+			where from_kind not in ('message', 'message_block')
+				and not (from_kind in ('artifact', 'ask', 'comment', 'block', 'ask_block', 'comment_block', 'future')
+				and (kind = 'mentions' or kind = any($1::text[])))
+		), ties as (
+			select * from graph_ties where from_kind not in ('message', 'message_block')
+		)
+		select 'graph_edges', unshared.* from (select * from edges except all select * from ties) unshared
+		union all
+		select 'graph_ties', unshared.* from (select * from ties except all select * from edges) unshared
+		union all
+		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, ofTexts)
+	if err != nil {
+		t.Fatalf("compare the two views: %v", err)
+	}
+	defer rows.Close()
+	held := map[string]int64{}
+	for rows.Next() {
+		var side, fromKind, fromID, kind, toKind, toID string
+		var at *time.Time
+		var number *int64
+		var dependency *string
+		if err := rows.Scan(&side, &fromKind, &fromID, &kind, &toKind, &toID, &at, &number, &dependency); err != nil {
+			t.Fatalf("scan a row that one view holds: %v", err)
+		}
+		if side == "both" {
+			held[fromKind+" from a "+kind+" to a "+toKind] = *number
+			continue
+		}
+		t.Errorf("only %s holds %s from %s %s to %s %s", side, kind, fromKind, fromID, toKind, toID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("compare the two views: %v", err)
+	}
+	if len(held) < 2*len(graphViewArms) {
+		t.Errorf("graph_ties holds edges of %d sorts, want at least two for each of its %d arms, so the comparison tells an edge lost: %v", len(held), len(graphViewArms), held)
+	}
 }
 
 var (

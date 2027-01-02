@@ -76,7 +76,6 @@ const (
 	takeoverCompactionDoc = `(select id from artifacts where issue_key = 'TAKE-1' and is_primary)`
 	takeoverSettlementDoc = `(select id from artifacts where issue_key = 'TAKE-2' and is_primary)`
 	takeoverNoticeDoc     = `(select id from artifacts where issue_key = 'TAKE-4' and is_primary)`
-	takeoverExcerptDoc    = `(select id from artifacts where issue_key = 'TAKE-5' and is_primary)`
 	takeoverBlockDoc      = `(select id from artifacts where issue_key = 'TAKE-6' and is_primary)`
 	takeoverFormsDoc      = `(select id from artifacts where issue_key = 'TAKE-7' and is_primary)`
 	takeoverNodelessDoc   = `'TAKE-1/nodeless'`
@@ -114,8 +113,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
-	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
-		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
@@ -552,7 +549,6 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
-	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
@@ -805,16 +801,16 @@ type workerAloneRig struct {
 	pushDevice webpushtest.Subscription
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
-	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
-	compactionHead                                                     int64
-	lowTx                                                              pgx.Tx
-	low, high                                                          int64
-	outboxIDs                                                          []int64
-	subs                                                               []*natsgo.Subscription
-	redelivery                                                         int64
-	owed                                                               deliveryUnderTest
-	unsendable                                                         string
-	keptAsk                                                            string
+	settlement, compaction, editNotice, blockIndex, refsForms string
+	compactionHead                                            int64
+	lowTx                                                     pgx.Tx
+	low, high                                                 int64
+	outboxIDs                                                 []int64
+	subs                                                      []*natsgo.Subscription
+	redelivery                                                int64
+	owed                                                      deliveryUnderTest
+	unsendable                                                string
+	keptAsk                                                   string
 }
 
 //carry:part worker_alone_rig_multiprocess_test.go

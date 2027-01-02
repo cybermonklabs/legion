@@ -29,13 +29,6 @@ func blockIDFits(refKey, blockID string) bool {
 	return len(refKey)+len("#")+len(blockID) <= MaxBlockNodeBytes
 }
 
-func (p blockPair) fromFits(refKey string) bool {
-	if p.nodeKind != "" && p.nodeKind != BlockNodeKind {
-		return graphstore.AddressFits(p.nodeAddress)
-	}
-	return blockIDFits(refKey, p.blockID)
-}
-
 func blockNode(address string, record IndexedVersion, at time.Time, state string, nodeType graphstore.NodeType, changed bool) graphstore.Node {
 	return graphstore.Node{
 		Type: nodeType, ID: address,
@@ -133,7 +126,7 @@ func (b *BlockIndexing) planBlockNodes(
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
-) (map[string][]heldLink, []graphstore.Tuple, error) {
+) ([]graphstore.Tuple, error) {
 	refKey, versionAt := b.refKey, b.versionAt
 	record, typed, writer := version.Record, version.Typed, version.Record.Writer
 	blockNodes := make([]graphstore.Node, 0, len(b.ids)+len(b.deleted)+len(texts.nodeless))
@@ -143,18 +136,13 @@ func (b *BlockIndexing) planBlockNodes(
 		}
 		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.nodeType(id, b.types[position]), true))
 	}
-	var statement map[string][]heldLink
-	var sinceStated []string
-	if stale {
-		var err error
-		if statement, err = heldDocumentBlocks(ctx, q, refKey); err != nil {
-			return nil, nil, err
-		}
-		sinceStated = goneSinceStated(statement, nodes, b.deleted)
-	}
 	gone := b.deleted
-	if len(sinceStated) > 0 {
-		gone = slices.Concat(b.deleted, sinceStated)
+	if stale {
+		stated, err := heldDocumentBlocks(ctx, q, refKey)
+		if err != nil {
+			return nil, err
+		}
+		gone = slices.Concat(b.deleted, goneSinceStated(stated, nodes, b.deleted))
 	}
 	addresses := make([]string, len(gone))
 	for position, id := range gone {
@@ -162,7 +150,7 @@ func (b *BlockIndexing) planBlockNodes(
 	}
 	types, err := graphstore.StoredTypes(ctx, q, BlockNodeKind, addresses)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	goneNodes := make([]string, 0, len(gone))
 	for position, id := range gone {
@@ -179,7 +167,7 @@ func (b *BlockIndexing) planBlockNodes(
 	}
 	copies, err := heldCopiedFrom(ctx, q, refKey, gone)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var memberships []graphstore.UncausedTuple
 	for _, block := range texts.nodeless {
@@ -198,7 +186,7 @@ func (b *BlockIndexing) planBlockNodes(
 	b.stated.Tuples = append(b.stated.Tuples, memberships...)
 	retracted, err := retractGonePointers(ctx, q, goneNodes, versionAt, writer)
 	if err != nil {
-		return nil, nil, fmt.Errorf("retract the pointers at the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
+		return nil, fmt.Errorf("retract the pointers at the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
 	}
 	b.stated.Tuples = append(b.stated.Tuples, retracted...)
 	for position, id := range b.ids {
@@ -213,7 +201,7 @@ func (b *BlockIndexing) planBlockNodes(
 				Target{Kind: graphstore.KindAsk, ID: ask}, versionAt, writer))
 		}
 	}
-	return statement, typedTuples, nil
+	return typedTuples, nil
 }
 
 type blockFarEnd struct{ kind, id string }
@@ -407,147 +395,77 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 }
 
 func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
-	written := make(map[blockPairKey]struct{}, len(b.pairs))
+	written := make(map[blockPair]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
-		written[pair.key()] = struct{}{}
+		written[pair] = struct{}{}
 	}
-	indexed := make(map[blockPairKey]indexedLink, len(index.links))
-	var tuples []graphstore.UncausedTuple
-	var kept []indexedLink
-	needsPublicationRead := false
-	stillHeld := 0
+	stands := make(map[blockPair]struct{}, len(index.links))
+	held := make([]indexedLink, 0, len(index.links)+len(b.pairs))
+	var decided []graphstore.UncausedTuple
 	for _, link := range index.links {
-		indexed[link.key()] = link
-		if _, still := written[link.key()]; still {
-			stillHeld++
-			needsPublicationRead = needsPublicationRead || b.publicationSeq != nil && link.named && link.sourceSeq == nil
-			continue
-		}
-		if !b.scope.reaches(link.blockPair) || !b.batch.drops(link.key()) {
-			kept = append(kept, link)
+		stands[link.blockPair] = struct{}{}
+		if _, still := written[link.blockPair]; still || !b.scope.reaches(link.blockPair) || !b.batch.drops(link.blockPair) {
+			held = append(held, link)
 			continue
 		}
 		b.moved = append(b.moved, link.target)
 		b.dropped = append(b.dropped, link.blockPair)
-		fromKind, address := link.from(b.refKey)
-		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
-			continue
-		}
-		tuples = append(tuples, retractedLink(fromKind, address, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
-	}
-	var cited map[Target]citedRef
-	var heldTargets map[Target]bool
-	if (b.firstIndexing || b.publicationSeq != nil) && stillHeld < len(written) {
-		var err error
-		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
-			return nil, nil, err
-		}
-		if b.publicationSeq != nil && len(index.links) > 0 {
-			heldTargets = make(map[Target]bool, len(index.links))
-			for _, link := range index.links {
-				heldTargets[link.target] = true
-			}
+		if link.isDecision() {
+			decided = append(decided, retractedLink(BlockNodeKind, blockNodeAddress(b.refKey, link.blockID), link.kind, link.target, b.versionAt, writer))
 		}
 	}
-	textSince, err := b.citingTextSince(ctx, q, indexed, cited, heldTargets)
-	if err != nil {
-		return nil, nil, err
+	for _, pair := range b.pairs {
+		if _, already := stands[pair]; !already {
+			b.added = append(b.added, indexedLink{blockPair: pair, createdAt: b.versionAt})
+		}
 	}
-	var publications map[blockPairKey]blockPublication
-	if needsPublicationRead {
-		var err error
-		if publications, err = blockPublications(ctx, q, b.artifactID); err != nil {
+	if (b.firstIndexing || b.publicationSeq != nil) && len(b.added) > 0 {
+		if err := b.takeWholeTextEvents(ctx, q); err != nil {
 			return nil, nil, err
 		}
 	}
-	links := make([]indexedLink, 0, len(kept)+len(b.pairs))
-	links = append(links, kept...)
-	b.unchanged = make([]bool, len(b.pairs))
-	for position, pair := range b.pairs {
-		link, already := indexed[pair.key()]
-		if already && b.publicationSeq != nil && link.sourceSeq == nil {
-			publication, asserted := publications[link.key()]
-			link.sourceSeq = publication.sequence
-			if link.sourceSeq != nil && *link.sourceSeq > 0 {
-				b.copied = append(b.copied, link)
-			}
-			if link.sourceSeq == nil {
-				link.sourceSeq = b.publicationSeq
-				if link.named && asserted {
-					reasserted := b.assertedLink(link, writer)
-					reasserted.SourceEvent, reasserted.KeepsCause = publication.cause, true
-					tuples = append(tuples, reasserted)
-				}
-			}
-		}
-		if already {
-			var moved []graphstore.UncausedTuple
-			link, moved = b.rehome(link, pair, writer)
-			tuples = append(tuples, moved...)
-		}
-		if already && slices.Equal(link.toTypes, pair.toTypes) {
-			b.unchanged[position] = link.toTypes == nil || len(pair.toTypes) > 0
-			links = append(links, link)
-			continue
-		}
-		b.moved = append(b.moved, pair.target)
-		if already {
-			link.toTypes = pair.toTypes
-			links = append(links, link)
-			continue
-		}
-		_, address := pair.from(b.refKey)
-		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
-		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		// A text newer than the document's reference cites the target at an event after that one. At the older
-		// event, a reader of later mentions who was given the reference would never be given this link.
-		ref, found := cited[pair.target]
-		if found && !heldTargets[pair.target] && !textSince[pair.blockID].After(ref.createdAt) {
-			if b.firstIndexing {
-				link.createdAt = ref.createdAt
-			}
-			link.sourceSeq = ref.sourceSeq
-		}
-		if link.sourceSeq == nil && b.publicationSeq != nil {
-			link.sourceSeq = b.publicationSeq
-		}
-		links = append(links, link)
-		if fits {
-			tuples = append(tuples, b.assertedLink(link, writer))
+	for _, link := range b.added {
+		b.moved = append(b.moved, link.target)
+		if link.isDecision() {
+			decided = append(decided, b.decidedLink(link, writer))
 		}
 	}
-	b.planned = links[len(kept):]
-	if !b.namesSurvivingRows {
-		return tuples, links, nil
-	}
-	for position, pair := range b.pairs {
-		link := &links[len(kept)+position]
-		if _, survives := indexed[link.key()]; !survives || link.named {
-			continue
-		}
-		if _, address := pair.from(b.refKey); !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
-			continue
-		}
-		link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, true
-		tuples = append(tuples, b.assertedLink(*link, writer))
-	}
-	return tuples, links, nil
+	return decided, append(held, b.added...), nil
 }
 
-// citingTextSince is since when the text stands of each block whose new link can take the position of the document's
-// reference. The plan has no date of a block whose row it does not write, such as one that an earlier batch wrote
-// without all of its links: the row of the block has it.
-func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, indexed map[blockPairKey]indexedLink, cited map[Target]citedRef, held map[Target]bool) (map[string]time.Time, error) {
+func (b *BlockIndexing) takeWholeTextEvents(ctx context.Context, q store.Queryer) error {
+	whole, err := wholeTextLinks(ctx, q, b.artifactID)
+	if err != nil || len(whole) == 0 {
+		return err
+	}
+	since, err := b.citingTextSince(ctx, q, whole)
+	if err != nil {
+		return err
+	}
+	for position := range b.added {
+		link := &b.added[position]
+		ref, found := whole[link.target]
+		if !found || since[link.blockID].After(ref.createdAt) {
+			continue
+		}
+		if b.firstIndexing {
+			link.createdAt = ref.createdAt
+		}
+		link.sourceSeq, link.sourceEvent = ref.sourceSeq, ref.sourceEvent
+	}
+	return nil
+}
+
+func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, whole map[Target]indexedLink) (map[string]time.Time, error) {
 	since := make(map[string]time.Time, len(b.ids))
 	for position, id := range b.ids {
 		since[id] = b.sinceAt[position]
 	}
 	var undated []string
-	for _, pair := range b.pairs {
-		_, dated := since[pair.blockID]
-		_, already := indexed[pair.key()]
-		if _, found := cited[pair.target]; found && !dated && !already && !held[pair.target] {
-			undated = append(undated, pair.blockID)
+	for _, link := range b.added {
+		_, dated := since[link.blockID]
+		if _, found := whole[link.target]; found && !dated {
+			undated = append(undated, link.blockID)
 		}
 	}
 	if len(undated) == 0 {
@@ -570,109 +488,35 @@ func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, in
 	return since, nil
 }
 
-// rehomes says that the stored link l hangs on another node in the version, which holds it as pair.
-func (l indexedLink) rehomes(pair blockPair, refKey string) bool {
-	if !l.named {
-		return !l.fromFits(refKey) && pair.fromFits(refKey) && graphstore.AddressFits(l.target.ID)
-	}
-	heldKind, held := l.from(refKey)
-	wantedKind, wanted := pair.from(refKey)
-	return heldKind != wantedKind || held != wanted
-}
-
-func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Actor) (indexedLink, []graphstore.UncausedTuple) {
-	if !link.rehomes(pair, b.refKey) {
-		return link, nil
-	}
-	var stated []graphstore.UncausedTuple
-	named := true
-	if link.named {
-		heldKind, held := link.from(b.refKey)
-		_, wanted := pair.from(b.refKey)
-		stated = append(stated, retractedLink(heldKind, held, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
-		named = graphstore.AddressFits(wanted)
-	}
-	link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, named
-	if named {
-		stated = append(stated, b.assertedLink(link, writer))
-	}
-	b.rehomed = append(b.rehomed, link)
-	b.moved = append(b.moved, link.target)
-	return link, stated
-}
-
-type blockPublication struct {
-	sequence *int64
-	cause    int64
-}
-
-func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
+func wholeTextLinks(ctx context.Context, q store.Queryer, artifactID string) (map[Target]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
-		from block_refs b
-		cross join lateral (`+graphstore.CurrentTupleRead(
-		blockRefTupleRelation,
-		`t.legacy_source_seq, t.source_event, t.asserted`,
-		blockRefTupleFilter)+`
-		) newest
-		where b.artifact_id = $1 and b.source_seq is null and b.node_kind is not null and newest.asserted
+		select `+linkTargetKind+`, l.to_id, l.created_at, l.source_seq, l.source_event from text_links l
+		where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.block_id = ''
 	`, artifactID)
 	if err != nil {
-		return nil, fmt.Errorf("read the published block mentions of %s: %w", artifactID, err)
+		return nil, fmt.Errorf("read the links of the whole text of %s: %w", artifactID, err)
 	}
-	defer rows.Close()
-	publications := map[blockPairKey]blockPublication{}
-	for rows.Next() {
-		var key blockPairKey
-		var field string
-		var publication blockPublication
-		if err := rows.Scan(&key.blockID, &field, &key.target.Kind, &key.target.ID,
-			&publication.sequence, &publication.cause); err != nil {
-			return nil, fmt.Errorf("scan a published block mention of %s: %w", artifactID, err)
-		}
-		key.kind = graphstore.SchemaLink(field)
-		publications[key] = publication
+	whole := map[Target]indexedLink{}
+	var link indexedLink
+	if _, err := pgx.ForEachRow(rows, []any{&link.target.Kind, &link.target.ID, &link.createdAt, &link.sourceSeq, &link.sourceEvent}, func() error {
+		whole[link.target] = link
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the links of the whole text of %s: %w", artifactID, err)
 	}
-	return publications, rows.Err()
-}
-
-type citedRef struct {
-	createdAt time.Time
-	sourceSeq *int64
-}
-
-func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
-	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select to_kind, to_id, created_at, source_seq from refs
-		where from_kind = 'artifact' and from_id = $1::uuid::text
-	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the references of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	cited := map[Target]citedRef{}
-	for rows.Next() {
-		var target Target
-		var ref citedRef
-		if err := rows.Scan(&target.Kind, &target.ID, &ref.createdAt, &ref.sourceSeq); err != nil {
-			return nil, fmt.Errorf("scan a reference of %s: %w", artifactID, err)
-		}
-		cited[target] = ref
-	}
-	return cited, rows.Err()
+	return whole, nil
 }
 
 func retractedLink(fromKind, from string, kind graphstore.LinkKind, to Target, at time.Time, writer model.Actor) graphstore.UncausedTuple {
 	return graphstore.UncausedTuple{Tuple: graphstore.Tuple{FromKind: fromKind, FromID: from, Kind: kind, ToKind: to.Kind, ToID: to.ID, At: at, Who: writer}, Derived: true}
 }
 
-func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
-	fromKind, address := link.from(b.refKey)
+func (b *BlockIndexing) decidedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{
-			FromKind: fromKind, FromID: address, Kind: link.kind,
+			FromKind: BlockNodeKind, FromID: blockNodeAddress(b.refKey, link.blockID), Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
-			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
+			At: link.createdAt, Who: writer, LegacySourceSeq: b.publicationSeq, Asserted: true,
 		},
 		LegacyFromCause: b.publicationSeq == nil,
 		Derived:         true,
@@ -685,166 +529,19 @@ func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
 	toKinds = make([]string, len(pairs))
 	toIDs = make([]string, len(pairs))
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), graphstore.StoredLinkKind(pair.target.Kind), pair.target.ID
 	}
 	return blockIDs, kinds, toKinds, toIDs
 }
 
-func namedLinks(arrays, columns string) string {
-	return `with p as materialized (
-			select $1::uuid as owner_id, named.*
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
-		)`
-}
-
-const isLinkOfItsBlock = `r.block_id = p.block_id
-		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
-		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
-		  and (r.to_id || '') = p.to_id`
-
-const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
-
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
-	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, b.queueOwnBlockRefs)
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
+		queueDroppedTextLinks(batch, "artifact", b.artifactID, slices.DeleteFunc(slices.Clone(b.dropped), blockPair.isDecision))
+		queueTextLinks(batch, "artifact", b.artifactID, &b.version, slices.DeleteFunc(slices.Clone(b.added), func(link indexedLink) bool { return link.isDecision() }), false)
+	})
 }
 
-func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
-	if len(b.dropped) > 0 {
-		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
-		batch.QueueList(len(b.dropped), fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-			`+namedLinks("", "")+`
-			delete from block_refs r using p where `+isNamedLink+`
-		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
-	}
-	if len(b.pairs) == 0 {
-		return
-	}
-	b.queueChangedBlockRefs(batch)
-	b.queueCopied(batch)
-	b.queueRehomed(batch)
-	if !b.namesSurvivingRows {
-		return
-	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(b.pairs)
-	nodeKinds := make([]*string, len(b.pairs))
-	nodeAddresses := make([]*string, len(b.pairs))
-	for i, pair := range b.pairs {
-		if pair.nodeKind != "" {
-			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
-		}
-	}
-	batch.QueueList(len(b.pairs), fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
-		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
-		update block_refs r
-		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
-		from p
-		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
-		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
-		  and octet_length(r.to_id) <= $8`+store.EndListPlan(len(b.pairs))+`
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
-}
-
-func (b BlockIndexing) queueChangedBlockRefs(batch *store.WriteBatch) {
-	pairs := make([]blockPair, 0, len(b.pairs))
-	createdAts := make([]time.Time, 0, len(b.pairs))
-	sourceSeqs := make([]*int64, 0, len(b.pairs))
-	for position, pair := range b.pairs {
-		if position < len(b.unchanged) && b.unchanged[position] {
-			continue
-		}
-		pairs = append(pairs, pair)
-		var createdAt time.Time
-		var sourceSeq *int64
-		if position < len(b.planned) {
-			link := b.planned[position]
-			createdAt = link.createdAt
-			if link.sourceSeq != nil && *link.sourceSeq > 0 {
-				sourceSeq = link.sourceSeq
-			}
-		}
-		createdAts = append(createdAts, createdAt)
-		sourceSeqs = append(sourceSeqs, sourceSeq)
-	}
-	if len(pairs) == 0 {
-		return
-	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
-	toTypes := make([]*string, len(pairs))
-	nodeKinds := make([]*string, len(pairs))
-	nodeAddresses := make([]*string, len(pairs))
-	for i, pair := range pairs {
-		if len(pair.toTypes) > 0 {
-			joined := strings.Join(pair.toTypes, " ")
-			toTypes[i] = &joined
-		}
-		if pair.nodeKind != "" {
-			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
-		}
-	}
-	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
-		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
-		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
-		       case when octet_length(p.to_id) > $11 then null
-		            when p.node_kind is not null then p.node_kind
-		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then $10 end,
-		       case when octet_length(p.to_id) > $11 then null
-		            when p.node_kind is not null then p.node_address
-		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
-		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
-		cross join (select ref_key from artifacts where id = $1::uuid) a
-		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
-		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
-		nodeKinds, nodeAddresses)
-}
-
-func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
-	if len(b.copied) == 0 {
-		return
-	}
-	blockIDs := make([]string, len(b.copied))
-	kinds := make([]string, len(b.copied))
-	toKinds := make([]string, len(b.copied))
-	toIDs := make([]string, len(b.copied))
-	sourceSeqs := make([]int64, len(b.copied))
-	for i, link := range b.copied {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind.String(), link.target.Kind, link.target.ID
-		sourceSeqs[i] = *link.sourceSeq
-	}
-	batch.QueueList(len(b.copied), fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
-		`+namedLinks(", $6::bigint[]", ", source_seq")+`
-		update block_refs r set source_seq = p.source_seq
-		from p
-		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
-}
-
-func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
-	if len(b.rehomed) == 0 {
-		return
-	}
-	blockIDs := make([]string, len(b.rehomed))
-	kinds := make([]string, len(b.rehomed))
-	toKinds := make([]string, len(b.rehomed))
-	toIDs := make([]string, len(b.rehomed))
-	nodeKinds := make([]*string, len(b.rehomed))
-	nodeAddresses := make([]*string, len(b.rehomed))
-	for i, link := range b.rehomed {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind.String(), link.target.Kind, link.target.ID
-		if link.named {
-			kind, address := link.from(b.refKey)
-			nodeKinds[i], nodeAddresses[i] = &kind, &address
-		}
-	}
-	batch.QueueList(len(b.rehomed), fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
-		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
-		update block_refs r
-		set node_kind = p.node_kind, node_address = p.node_address
-		from p where `+isNamedLink+store.EndListPlan(len(b.rehomed))+`
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
-}
+func (p blockPair) isDecision() bool { return p.kind == graphstore.LinkDecidedBy }
 
 func placeBlocks(nodes versionNodes) (placed, parents []int) {
 	held := blockParents(nodes)

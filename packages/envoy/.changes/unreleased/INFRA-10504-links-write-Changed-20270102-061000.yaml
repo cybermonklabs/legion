@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Each save writes the links of its text straight into `text_links`. Triggers on that table write the same change into `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts in `graph_tuples`, so a server of the release before reads the same links, also after a rollback. `dispatch migrate` ends the copy that began in the release before, and `/readyz` names `pass text-links-copy` until it has. Once every server runs this release, the job `text links copy` compares both places again.
+time: 2027-01-02T06:10:00Z
+custom:
+  Issue: INFRA-10504

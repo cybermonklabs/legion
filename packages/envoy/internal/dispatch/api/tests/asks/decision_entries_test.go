@@ -163,8 +163,9 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 			condition = plan[index+1]
 		}
 		if !strings.Contains(condition, "Index Cond:") ||
-			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") {
-			t.Errorf("the plan reads %q with %q, which binds no node's id", strings.TrimSpace(line), strings.TrimSpace(condition))
+			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") &&
+				!strings.Contains(condition, "(split_part(id, '#'::text, 1))::text = ") {
+			t.Errorf("the plan reads %q with %q, which binds no node's id and no document", strings.TrimSpace(line), strings.TrimSpace(condition))
 		}
 	}
 }
@@ -1019,7 +1020,7 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne transport.\n:::\n")
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\nOther.\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	askID := apitest.BlockAskID(t, handler, issue.Key, "a1")
@@ -1035,6 +1036,23 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	left := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+askID)
 	if left.Document != nil || left.AnswerState == nil || *left.AnswerState != "answered" {
 		t.Errorf("the answered ask whose block id a callout of asks.md took reads %s, want it answered and naming no document: %s holds the callout, not the ask", apitest.AsJSON(t, left), asks.Address("a1"))
+	}
+
+	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::decision{#a1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\nWe take plain HTTP.\n:::\n\nOther.\n", "alice")
+	apitest.SettleIssue(t, documents, issue.Key)
+	marks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions?view=spec-marks", nil, "alice")
+	for read, entries := range map[string][]nodes.DecisionEntryForTest{
+		"the decisions":         testserver.ReadEntries(t, handler, issue.Key),
+		"the marks of the spec": apitest.DecodeBody[nodes.IssueDecisionsForTest](t, marks).Entries,
+	} {
+		if decision := testserver.RequireEntry(t, entries, "the decision", refs.BlockNodeKind+":"+asks.Address("a1")); len(decision.Shaped) != 1 {
+			t.Errorf("%s answer the decision that took the ask's block id as %s, want its one shaped link", read, apitest.AsJSON(t, decision))
+		}
+		for _, entry := range entries {
+			if testserver.EntryKey(entry) == graphstore.KindAsk+":"+askID && len(entry.Shaped) != 0 {
+				t.Errorf("%s answer the answered ask with the decision's link: %s", read, apitest.AsJSON(t, entry))
+			}
+		}
 	}
 }
 
@@ -1179,6 +1197,46 @@ func newStaleFixture(t *testing.T, words string) *testserver.StaleFixture {
 	fixture.Say(words)
 	fixture.Node = apitest.ReadDecisionDocument(t, database, fixture.Issue.Key, "choices-md").Address("d1")
 	return fixture
+}
+
+func TestNoDecisionReadListsALinkOfWhichOnlyTheFactStands(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne.\n:::\n")
+	ask := apitest.CreateReferenceAPIAsk(t, handler, issue.Key, "REST or gRPC?").ID
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#d1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\" from_ask=\"dispatch://"+
+		issue.Key+"/ask/"+ask+"\"}\nUse REST.\n:::\n", nil)
+	node := issue.Key + "/choices-md#d1"
+	read := func(query string) []nodes.DecisionEntryForTest {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the decisions%s: %d %s", query, response.Code, response.Body)
+		}
+		return slices.DeleteFunc(apitest.DecodeBody[nodes.IssueDecisionsForTest](t, response).Entries,
+			func(entry nodes.DecisionEntryForTest) bool {
+				return testserver.EntryKey(entry) != refs.BlockNodeKind+":"+node
+			})
+	}
+	linked, marked := read(""), read("?view=spec-marks")
+	if len(linked) != 1 || len(linked[0].Shaped) != 1 || !slices.Equal(linked[0].FromAsk, []string{ask}) || len(marked) != 1 {
+		t.Fatalf("control: with its links the decision reads %+v, and among the marks of the spec %+v", linked, marked)
+	}
+	apitest.SeedExec(t, database, "take the decision's links out of its text and leave their facts", `
+		delete from text_links using set_config('dispatch.copy_mirrors', 'on', true)
+		where from_kind = 'artifact' and block_id = 'd1' and kind in ('shaped', 'from_ask')`)
+	for _, kind := range []string{graphstore.TupleShaped, graphstore.TupleFromAsk} {
+		if stands := apitest.CurrentTies(t, database, node, kind); len(stands) != 1 {
+			t.Fatalf("the fact %s of %s stands %d times, want once", kind, node, len(stands))
+		}
+	}
+	if unlinked := read(""); len(unlinked) != 1 || len(unlinked[0].Shaped) != 0 || len(unlinked[0].FromAsk) != 0 {
+		t.Errorf("with no link in its text the decision reads %+v, want it with no shaped and no from_ask", unlinked)
+	}
+	if marked := read("?view=spec-marks"); len(marked) != 0 {
+		t.Errorf("with no link in its text the decision stands among the marks of the spec: %+v", marked)
+	}
 }
 
 func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {

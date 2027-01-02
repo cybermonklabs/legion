@@ -53,8 +53,8 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	}
 	var links, placing, typed float64
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from block_refs where artifact_id = $1::uuid),
-		       (select count(*) from block_refs where artifact_id = $1::uuid and block_id = 'link'),
+		select (select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid and block_id <> ''),
+		       (select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid and block_id = 'link'),
 		       (select count(*) from graph_nodes where supertag in ('decision', 'reading'))
 	`, document.artifact).Scan(&links, &placing, &typed); err != nil {
 		t.Fatalf("count what the store holds: %v", err)
@@ -78,7 +78,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 
-	tables := []string{"block_refs", "graph_nodes", "graph_tuples", "document_blocks", "asks"}
+	tables := []string{"text_links", "graph_nodes", "graph_tuples", "document_blocks", "asks"}
 	var cleared []string
 	for _, table := range tables {
 		cleared = append(cleared,
@@ -104,7 +104,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 			}
 			check(planned(statement))(t)
 			for _, control := range []struct{ name, condition, hidden, cannotTell string }{
-				{"with the links of the whole document", "r.node_address = node.id", "r.node_address || '' = node.id", "the links of one decision from those of the document"},
+				{"with the links of the whole document", "l.block_id = substr(node.id", "l.block_id || '' = substr(node.id", "the links of one decision from those of the document"},
 				{"with every node", "node.supertag in (", "node.supertag || '' in (", "the decisions and readings from every node"},
 			} {
 				if strings.Count(statement, control.condition) != 1 {
@@ -124,7 +124,7 @@ func requireTypedReads(t testing.TB, plan json.RawMessage, typed, placing float6
 	for _, scan := range explaintest.ScanReads(t, plan) {
 		read[scan.Relation] += scan.RowsRead
 	}
-	if links := read["block_refs"]; links == 0 || links > storedVersions*placing {
+	if links := read["text_links"]; links == 0 || links > storedVersions*placing {
 		t.Errorf("the plan reads %g links, want those of the one decision that a link places, which has %g:\n%s", links, placing, explaintest.Outline(t, plan))
 	}
 	for table, most := range map[string]float64{"graph_nodes": storedVersions * typed, "document_blocks": few, "graph_tuples": few, "asks": few} {

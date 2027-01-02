@@ -188,19 +188,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 		}
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
-	holder := holderOf(t, service, notes, "CORE-2")
-	var excerptVersion *int
-	var excerptBlock *string
-	if err := database.Pool.QueryRow(ctx, `
-		select excerpt_version, excerpt_block_id from refs
-		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
-	`, notes).Scan(&excerptVersion, &excerptBlock); err != nil {
-		t.Fatalf("read the document mention's excerpt: %v", err)
-	}
-	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
-		t.Fatalf("the document mention's excerpt is block %v at version %v, want block %s at version 1",
-			excerptBlock, excerptVersion, holder)
-	}
 }
 
 func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
@@ -282,19 +269,6 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 		t.Fatalf("second tick = %#v, want the document it owed an index indexed", second)
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
-	holder := holderOf(t, service, notes, "CORE-2")
-	var excerptVersion *int
-	var excerptBlock *string
-	if err := database.Pool.QueryRow(ctx, `
-		select excerpt_version, excerpt_block_id from refs
-		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
-	`, notes).Scan(&excerptVersion, &excerptBlock); err != nil {
-		t.Fatalf("read the document mention's excerpt: %v", err)
-	}
-	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
-		t.Fatalf("the document mention's excerpt is block %v at version %v, want block %s at version 1",
-			excerptBlock, excerptVersion, holder)
-	}
 }
 
 // A save writes the document's block-index row and then its grammar row. The drain writes the two

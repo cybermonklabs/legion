@@ -150,11 +150,10 @@ To run the fill, as the tables' owner:
 
 ### Backfilling the node and tuple store
 
-Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
+Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments` and `document_blocks` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.
 That analysis has the migration runner's bound, not the role's default: nothing has measured it at production's size, and a failed backfill costs more than a slow analysis.
-A block-reference batch's read again under its locks checks each row's block node by that node's key, a subquery Postgres runs for each row (`TestTheHeldBlockRefReadProbesEachRowsBlockNode`): as a join, right after the block pass wrote the block nodes and before any analysis counted them, the plan read every block node once per batch.
 Without the four indexes that the command requires, a seeded block pass took 43.9 minutes over 270,529 blocks and 64,460 events, against 20.7 seconds over a tenth of that: repeated full scans made the cost grow with the square of the data.
-The block and block-reference walks need ordered indexes because their hash indexes cannot support a key-ordered batch.
+The walk of the blocks needs an ordered index because its hash index cannot support a key-ordered batch.
 If `envoy-dispatch backfill-graph-store` refuses an absent or invalid index, it prints `backfill-graph-store: refused: the index(es) … are absent or invalid` and its remedy, and exits 1 before it writes any node or tuple.
 The newest baseline makes each of these indexes, so the background index build of a serving Dispatch process builds none of them again ([Background index builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/background-index-builds.md)).
 The remedy is to drop an INVALID index of the name, to build the index by its definition in that baseline, and to run the backfill again once the catalog reads the index valid.
@@ -163,13 +162,12 @@ A block's parent comes from the document's rendered nesting, which its stored ma
 The backfill therefore leaves placement to block-index reconciliation.
 A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
 The newest log line `dispatch: block index` counts those documents as `owed_documents` and gives the age of the oldest as `oldest_owed_age_seconds`; a loop that is only slow logs no error.
-A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block and block-reference rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
+A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
 The run also marks a document that is not retired and whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.
 
 Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure, and not for a `missing` comment or block whose row already names a node, or a `missing` block of a retired document: it leaves other marked rows alone, so the census must expose that drift.
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
-A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
 Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
@@ -321,13 +319,18 @@ Triggers on the old tables copy each new write at its commit.
 They leave a text that could take long to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
 A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
-No answer reads the new table in that release.
 The copy of the priorities and the work records has a job of its own, which the next part describes.
 
 | Copy | Triggers on | Job |
 | --- | --- | --- |
 | `text_links`, each link of a text once | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` | `text links copy` |
 | `text_editions`, each wording of a comment or a question once | `comment_block_state`, `ask_block_state`, `post_body_history`, `comment_block_texts` | `text editions copy` |
+
+In the release after that, a save writes the new table alone.
+Triggers on it then write the same change into the old tables, so a server of the release before reads the same, in the roll and after a rollback.
+Before its servers take over, `dispatch migrate` takes the steps that are left of the copy, as the release pass `text-links-copy` does for `text_links`, and `/readyz` names the pass until it has run.
+A text that `dispatch migrate` leaves open is copied by the next save of it, before that save reads its links, or by the job.
+Once every live server runs that release, the job compares both places again.
 
 Each process with the `worker` role runs the jobs.
 A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
@@ -344,16 +347,17 @@ To read where a copy stands, here `text_links`:
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
 
-`why` says what happens next:
+`why` says what happens next.
+The job tries a text that is `failed` or `to_build` again every 30 seconds.
+A text that ran into the time limit it tries again after ten minutes, and then once an hour.
 
 - `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
-  The job copies the text again each 30 seconds.
+  The job still has to copy the text.
 
 - `to_build`: the job still has to copy the text, and `detail` says why.
   For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
   `commit` is a text of any size whose commit had used the half second for other texts.
   The next two parts name the reasons that only one table has.
-  The job tries it again each 30 seconds, but a text that ran into the time limit only after ten minutes and then once an hour.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
   The job repairs none of these, because a repair would hide the cause.
@@ -374,7 +378,9 @@ These lines report a failure, with the code of a database error and never its me
 
 #### What stands open in `text_links`, and its counts
 
-A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 5,000 rows.
+A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 2,000 links.
+From the second part on, `detail` is `walk` with the place at which the next part begins.
+A text with the detail `names` has a link to a part of a question, a part of a comment or a finding of a lens under the kind of the release before, and the copy writes that link again as one to a `block`.
 
 The counts also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
 

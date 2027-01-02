@@ -234,6 +234,7 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 			&stored.State, &stored.Visibility, &row.EditedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return graph.PersonNodeForTest{}, err
 		}
+		row.Kind = graphstore.StoredLinkKind(row.Kind)
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, graph.PersonNodeTitleRunesForTest)
 		row.CreatedAt = row.CreatedAt.UTC()
@@ -700,7 +701,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"kind " + graphstore.KindComment, "kind " + graphstore.KindInteraction, "kind " + graphstore.KindLens, "kind " + graphstore.KindLensBlock,
+		"kind " + graphstore.KindComment, "kind " + graphstore.KindInteraction, "kind " + graphstore.KindLens, "kind block",
 		"kind " + graphstore.KindRisk, "kind " + graphstore.KindConstraint, "state " + graphstore.StateLive, "state " + graphstore.StateProposed,
 		"visibility " + graphstore.VisibilityProject, "visibility " + graphstore.VisibilityAuthor,
 		"relations authored_by", "relations delivered_to", "relations authored_by delivered_to",

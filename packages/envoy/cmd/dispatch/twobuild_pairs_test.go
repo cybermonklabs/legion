@@ -25,7 +25,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 
 func (b *twoBuilds) beginTableCopy(t *testing.T, table string) {
 	t.Helper()
-	migrateSQL(t, b.database, `delete from `+pgx.Identifier{table}.Sanitize())
+	migrateSQL(t, b.database, `with copied as materialized (select set_config('dispatch.copy_mirrors', 'on', true)) delete from `+pgx.Identifier{table}.Sanitize()+` using copied`)
 	migrateSQL(t, b.database, `delete from table_copy_open where copy = $1`, table)
 	migrateSQL(t, b.database, `delete from table_copies where copy = $1`, table)
 	migrateSQL(t, b.database, `insert into table_copies (copy) values ($1)`, table)

@@ -100,6 +100,13 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 		}
 		opening.Causes(stated[ask])
 	}
+	for _, block := range ties.Blocks() {
+		opening, found := r.openings[r.opened[block]]
+		if !found {
+			return fmt.Errorf("settlement opened ask %s and appended no ask.opened for it", r.opened[block])
+		}
+		opening.Stamps(func(b *store.WriteBatch) { ties.QueueStamp(b, block) })
+	}
 	moved := ties.Moved()
 	var all []refs.Target
 	for _, targets := range moved {

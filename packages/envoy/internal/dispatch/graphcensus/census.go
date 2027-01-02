@@ -79,14 +79,13 @@ type projection struct {
 	// is no difference.
 	pastBound string
 	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks or ask_followers row a process of an earlier release wrote, which graph_edges' old
-	// arms answer. It is a full
+	// asks or ask_followers row a process of an earlier release wrote, whose edges graph_ties
+	// answers from the row itself. It is a full
 	// `select count(*)` of the rows of the kind's own population - an ask's
 	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
 	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
 	// The row side reads marked rows alone, and the census reports the count as a class of its
-	// own, which the handoff's list for the root names as the test of the three old arms. Empty
-	// for a kind whose row names no node only by a defect.
+	// own. Empty for a kind whose row names no node only by a defect.
 	unmarked string
 	// moved counts the rows of the kind's table that are in the class of moved rows (movedClass),
 	// which its row side leaves out: a full `select count(*)`, reported as a class of its own and
@@ -787,7 +786,7 @@ func (r *StoreReport) Write(w io.Writer) {
 			pgmigrate.Thousands(kind.PastBound))
 		fmt.Fprintf(w, "census: store kind=%s checks %s\n", kind.Kind, kind.Note)
 		if kind.CountsUnmarked {
-			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet and graph_edges' old arms answer)\n",
+			fmt.Fprintf(w, "census: store kind=%s unmarked_rows=%s (rows a writer of the release before wrote, which name no node yet, so graph_ties answers their edges from the rows)\n",
 				kind.Kind, pgmigrate.Thousands(kind.Unmarked))
 		}
 		if kind.CountsMoved {

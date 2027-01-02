@@ -48,7 +48,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue(t *testing.T)
 
 	indexAsTheReleaseBeforeDoes := func() {
 		t.Helper()
-		execAll(t, tx, []any{comment},
+		execAsTheReleaseBefore(t, tx, []any{comment},
 			`delete from refs where from_kind = 'comment' and from_id = $1`,
 			`delete from comment_block_refs where comment_id = $1::uuid`)
 		if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {
@@ -101,7 +101,7 @@ func TestThisBuildsDocumentWriteRestoresTheResultBlockEdge(t *testing.T) {
 	}
 	requireNoRelayedFormsOwed(t, tx, "after this build's document write")
 
-	execAll(t, tx, []any{document}, `delete from block_refs where artifact_id = $1::uuid`)
+	execAsTheReleaseBefore(t, tx, []any{document}, `delete from block_refs where artifact_id = $1::uuid`)
 	settleResultFormsAsTheReleaseBeforeDoes(t, tx, "artifact", document)
 	if edges := blockEdgesOf(t, tx, "block_refs", "artifact_id", document); len(edges) != 0 {
 		t.Fatalf("the document holds the block edges %v after the previous release's index, want none", edges)

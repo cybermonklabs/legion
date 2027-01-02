@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -115,7 +116,7 @@ select * from write_suggestions
  where outcome = 'ignored' and source_artifact_id is not null and source_artifact_id = any($3::text[]::uuid[])
    and created_at <= now() - $4::float8 * interval '1 second'`
 
-const suggestionActedOnByCitation = `
+var suggestionActedOnByCitation = `
 with candidates as (%s),
 pending as (
   select id, source_issue_key, source_artifact_id, suggested_kind, suggested_id, created_at
@@ -127,15 +128,15 @@ update write_suggestions ws
        outcome_detail = 'cited from a ' || c.from_kind || ' on the source'
   from pending p
   join lateral (
-    select r.from_kind
-      from refs r
-     where r.to_kind = p.suggested_kind and r.to_id = p.suggested_id and r.created_at > p.created_at
+    select l.from_kind
+      from text_links l
+     where ` + refs.LinkedTo("l", "p.suggested_kind", "p.suggested_id") + ` and l.created_at > p.created_at
        and (
-         (r.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id::text = r.from_id
+         (l.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id = l.from_id
             and (a.issue_key = p.source_issue_key or a.id = p.source_artifact_id)))
-         or (r.from_kind = 'ask' and exists(select 1 from asks k where k.id::text = r.from_id
+         or (l.from_kind = 'ask' and exists(select 1 from asks k where k.id = l.from_id
             and (k.issue_key = p.source_issue_key or k.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id::text = r.from_id
+         or (l.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id = l.from_id
             and (c2.issue_key = p.source_issue_key or c2.artifact_id = p.source_artifact_id)))
        )
      limit 1

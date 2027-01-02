@@ -663,9 +663,9 @@ func TestSQLProjectionGuardSemanticRules(t *testing.T) {
 			name: "nested_plpgsql_function_in_sql_body",
 			sql: `create function outer_writer() returns void language sql as $outer$
 				create function nested_writer() returns void language plpgsql as $inner$
-				begin delete from block_refs; end $inner$;
+				begin delete from document_blocks; end $inner$;
 			$outer$`,
-			wantTable: "block_refs",
+			wantTable: "document_blocks",
 		},
 		{
 			name:      "protected_assignment_after_is_distinct_from",
@@ -687,10 +687,10 @@ func TestSQLProjectionGuardSemanticRules(t *testing.T) {
 			sql: `create function dormant_writer() returns void language plpgsql as $$
 begin
   if false then
-    update block_refs set to_id = 'x';
+    update document_blocks set parent_block_id = 'x';
   end if;
 end $$;`,
-			wantTable: "block_refs",
+			wantTable: "document_blocks",
 		},
 		{
 			name: "trigger_on_other_table",
@@ -732,8 +732,8 @@ end $$;`,
 		},
 		{
 			name:      "merge_into_projected",
-			sql:       `merge into block_refs b using (select 1) s on false when matched then update set to_id = 'x';`,
-			wantTable: "block_refs",
+			sql:       `merge into document_blocks b using (select 1) s on false when matched then update set parent_block_id = 'x';`,
+			wantTable: "document_blocks",
 		},
 		{
 			name:    "parser_error_cannot_disappear",
@@ -767,8 +767,8 @@ end $$;`,
 		},
 		{
 			name:      "routine_with_an_escaped_table",
-			sql:       `create function w() returns void language plpgsql as e'begin delete from block\x5frefs; end';`,
-			wantTable: "block_refs",
+			sql:       `create function w() returns void language plpgsql as e'begin delete from document\x5fblocks; end';`,
+			wantTable: "document_blocks",
 		},
 		{
 			name:      "body_with_an_escaped_execute",

@@ -496,7 +496,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 
 	for _, node := range hidden {
 		answered := aliceCookie.node(node.address)
-		if answered.Kind != node.kind || answered.Ref != node.address || answered.Visibility != graphstore.VisibilityAuthor {
+		if answered.Kind != graphstore.StoredLinkKind(node.kind) || answered.Ref != node.address || answered.Visibility != graphstore.VisibilityAuthor {
 			t.Errorf("alice's cookie reads %s at its address as %+v, want a %s at %s with visibility author", node.name, answered, node.kind, node.address)
 		}
 	}
@@ -662,7 +662,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		if !node.authorCompared {
 			continue
 		}
-		if answered := aliceToken.node(node.address); answered.Kind != node.kind || answered.Ref != node.address ||
+		if answered := aliceToken.node(node.address); answered.Kind != graphstore.StoredLinkKind(node.kind) || answered.Ref != node.address ||
 			answered.Visibility != graphstore.VisibilityAuthor {
 			t.Errorf("%s reads %s at its address as %+v, want a %s at %s with visibility author", aliceToken.name, node.name, answered, node.kind, node.address)
 		}

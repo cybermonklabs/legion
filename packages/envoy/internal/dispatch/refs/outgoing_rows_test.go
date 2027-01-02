@@ -45,6 +45,7 @@ func TestOutgoingRowsMatchesOutgoingWithoutVersions(t *testing.T) {
 	insertReference(t, tx, "artifact", sourceID, "block", targetKey+"#gone")
 	insertReference(t, tx, "artifact", sourceID, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", sourceID, "future", "x#y")
+	stateTheLinks(t, tx)
 
 	full, err := Outgoing(ctx, tx, model.Actor{}, sourceID)
 	if err != nil {

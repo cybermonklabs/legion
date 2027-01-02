@@ -32,7 +32,7 @@ import (
 
 const censusSigningKey = "store-census-signing-key"
 
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+var censusKinds = []string{"comment", "block", "person", "session", "role", "page"}
 
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
@@ -702,7 +702,7 @@ func projectionsAgainstInventory(t *testing.T, ctx context.Context, databaseURL 
 	return read
 }
 
-var censusProjectedKinds = []string{"block", "block_ref", "comment"}
+var censusProjectedKinds = []string{"block", "comment"}
 
 const (
 	censusTupleAnchoredTo = "anchored_to"
@@ -712,22 +712,19 @@ const (
 func requireEveryRowNamesItsNode(t *testing.T, ctx context.Context, databaseURL string, kinds []string) {
 	t.Helper()
 	conn := censusConnect(t, ctx, databaseURL)
-	var comments, blocks, links, rows int64
+	var comments, blocks, rows int64
 	if err := conn.QueryRow(ctx, `
 		select (select count(*) from comments where node_kind is null),
 		       (select count(*) from document_blocks
 		        where node_kind is null and octet_length(node_id) <= $1),
-		       (select count(*) from block_refs
-		        where node_kind is null and octet_length(from_node) <= $1),
 		       (select count(*) from comments)
 		         + (select count(*) from document_blocks)
-		         + (select count(*) from block_refs)
-	`, refs.MaxBlockNodeBytes).Scan(&comments, &blocks, &links, &rows); err != nil {
+	`, refs.MaxBlockNodeBytes).Scan(&comments, &blocks, &rows); err != nil {
 		t.Fatalf("read the rows that name no node: %v", err)
 	}
-	nameless := map[string]int64{"comment": comments, "block": blocks, "block_ref": links}
-	t.Logf("the three projected tables hold %d rows, %d comments, %d document blocks and %d block references of them naming no node",
-		rows, comments, blocks, links)
+	nameless := map[string]int64{"comment": comments, "block": blocks}
+	t.Logf("the two projected tables hold %d rows, %d comments and %d document blocks of them naming no node",
+		rows, comments, blocks)
 	requireADenominator(t, "the rows of the kinds this run compares", int(rows))
 	for _, kind := range kinds {
 		if nameless[kind] != 0 {
@@ -752,7 +749,6 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 	conn := censusConnect(t, ctx, databaseURL)
 	wanted := censusCommentTuples(t, ctx, conn)
 	wanted = append(wanted, censusBlockTuples(t, ctx, conn)...)
-	wanted = append(wanted, censusBlockRefTuples(t, ctx, conn)...)
 	held := map[[2]string][]graphstore.Tuple{}
 	compared := map[string]int{}
 	absent := map[string]int{}
@@ -870,35 +866,6 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read what the block rows state: %v", err)
-	}
-	return wanted
-}
-
-func censusBlockRefTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []projectedTuple {
-	t.Helper()
-	rows, err := conn.Query(ctx, `
-		select r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
-		from block_refs r
-		where r.node_kind is not null and r.node_address is not null
-		order by r.node_address, r.kind, r.to_kind, r.to_id
-	`)
-	if err != nil {
-		t.Fatalf("read what the block reference rows state: %v", err)
-	}
-	defer rows.Close()
-	var wanted []projectedTuple
-	for rows.Next() {
-		var nodeKind, address, kind, toKind, toID string
-		if err := rows.Scan(&nodeKind, &address, &kind, &toKind, &toID); err != nil {
-			t.Fatalf("scan a block reference row: %v", err)
-		}
-		wanted = append(wanted, projectedTuple{
-			kind: "block_ref", row: "block_ref " + address + " " + kind + " -> " + toKind + ":" + toID,
-			nodeKind: nodeKind, nodeID: address, tupleKind: kind, toKind: toKind, toID: toID,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read what the block reference rows state: %v", err)
 	}
 	return wanted
 }

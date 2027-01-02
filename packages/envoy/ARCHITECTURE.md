@@ -1220,9 +1220,16 @@ The six share one module, which pins their dependency versions, and one image; t
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
 
-- `text_links` holds each link of a document, a comment or a question once, beside the four tables that hold them today (`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`), and no answer reads it.
-  It is to replace all four.
-  The nearest of them, `block_refs`, cannot take the links of the other texts, because an older build reads it and would list each link of a comment twice.
+- `text_links` holds each link of a document, a comment or a question once, with the block that holds it, and every answer that lists or counts such a link reads it there.
+  A row without a block speaks for the whole text, and stands only where no block of the text holds the link.
+  A question's block states its `shaped` link as the question while the block is one (`refs.DecidesNow`).
+  The view `graph_ties` holds every other tie of the graph: those of `issue_links`, of an item's own row and of `graph_tuples`.
+  So a list of a node's links reads the two places, and no link stands in both.
+  The one link of a text that only a fact states is `decided_by`, which the view holds.
+  No passage is stored: a read cuts the passage of a link from the text of the block that holds it, and only for a reader who sees that block.
+
+- The four tables `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs` hold the same links for the build before, which reads them and the view `graph_edges`.
+  `block_refs` could not take the links of the other texts, because that build would list each link of a comment twice.
   Triggers on the four tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
   One save can change hundreds of thousands of links of one text, so a trigger queues one call for each text and not one for each row, and its `WHEN` condition decides that while the row is written.
   No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
@@ -1235,6 +1242,17 @@ The six share one module, which pins their dependency versions, and one image; t
   The triggers of `text_links` and of `text_editions` count the time in one setting of the transaction (`dispatch.table_copies_spent`), so the two tables share the same half second.
   A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
   The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
+
+- A save writes the links of its text into `text_links` alone, and triggers on that table write the same change into the four old tables and into `graph_tuples` (`text_links_back`).
+  So both builds can save the same text in turn during a roll and after a rollback.
+  Each row that a save changes is one row in an old table, so the work of a save grows with its change and not with the text.
+  A write that such a trigger or the job made runs under the setting `dispatch.copy_mirrors`, under which no trigger of the other direction writes.
+  A save plans its change from the links that the text holds, so `text_links_held` first finishes the copy of a text whose mark stands in `table_copy_open`, under the lock of the text.
+  The fact of a link is written once the link has its position, which the event of the save gives it, because the order of the facts is the order of the events.
+
+- `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
+  The four old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
+  `graphstore.StoredLinkKind` and `graphstore.FactKindSQL` translate between the two, where a statement meets `text_links` and where an answer leaves the server.
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
@@ -1364,8 +1382,8 @@ The six share one module, which pins their dependency versions, and one image; t
   It has no conflict clause, and first looks whether the link stands.
 
 - A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
-  The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
-  The rule does not cover `block_refs`, the links of a document's blocks.
+  The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `text_links` from a comment, a message or an ask without a look-up of its block, so a writer that left such a row would have it shown.
+  The rule does not cover the links of a document's blocks.
 
 - A write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   It reads them while it holds the lock of the event's owner, so its read of the sessions that wrote a document visits each different list of sessions once, by an index, and not each of the document's versions (`recipients.DocumentCreditsSQL`).
@@ -4722,7 +4740,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A drain that meets such a lane reads it again later with the role's lock free, so one damaged message holds up no other lane of the role.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
+  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery and CI reconciles, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A late delete in NATS can remove an intake's durable, so the intake's hold records the position from which the next holder creates it again.
   A NATS server that sees no leader answers from its own copy, so an end of the stream before a message that an intake was handed moves no position until a stored message shows that the stream lost messages.

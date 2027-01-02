@@ -684,9 +684,9 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		const name = "picture.md"
 		uploads := "/api/v1/issues/" + issue + "/artifacts"
 		uploadReadOn := func(reader, writer documentSide, picture string) string {
-			body := excerptUploadBody(t, reader.process, uploads, name, document(picture))
+			body := uploadBody(t, reader.process, uploads, name, document(picture))
 			answer := writer.process.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
-			return decodeExcerptUpload(t, issue, name, answer).ID
+			return decodeUpload(t, issue, name, answer).ID
 		}
 		artifactID := uploadReadOn(previous, previous, plain)
 		uploadReadOn(previous, current, linked)
@@ -806,7 +806,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						t.Logf("worker %d ended while %s", worker, step)
 					}
 				}()
-				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+				holder := createTwoBuildIssue(t, writer.process, project, "Corpus documents")
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
@@ -2039,7 +2039,7 @@ func documentUpload(t *testing.T, name, markdown string) string {
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
 	uploads := "/api/v1/issues/" + issue + "/artifacts"
-	uploaded := p.call(t, http.MethodPost, uploads, excerptUploadBody(t, p, uploads, name, markdown), http.StatusCreated)
+	uploaded := p.call(t, http.MethodPost, uploads, uploadBody(t, p, uploads, name, markdown), http.StatusCreated)
 	id, version, err := uploadedDocument(uploaded)
 	if err != nil || id == "" || version == 0 {
 		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)

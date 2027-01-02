@@ -68,6 +68,10 @@ func DirectPostSource(kindExpr, idExpr string) string {
 		directPost(`(select `+store.CanonicalUUID(idExpr)+`)`) + ` else false end)`
 }
 
+func linkOfDirectPost(alias string) string {
+	return `(case when ` + alias + `.from_kind = '` + string(ItemComment) + `' then ` + directPost(alias+`.from_id`) + ` else false end)`
+}
+
 func directPostsAmong(ids string) string {
 	return `select direct_post.id from comments direct_post
 		where direct_post.id = any(array(` + ids + `)) and direct_post.issue_key is null and direct_post.artifact_id is null`

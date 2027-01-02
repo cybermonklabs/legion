@@ -24,11 +24,11 @@ import (
 // A document's read also lists the edges at its current blocks: on "in", every edge pointing at
 // one of them, and on "out", every link one of them holds; each such edge names that block as
 // GraphEdge.Block. A comment's read does the same with the item's blocks. A document's or
-// comment's own mention of a target one of its blocks also cites is listed from that block alone
-// (heldByABlock), so each link shows once, where its block holds it. A message's read, and a read
-// of a message's block, is the read of the comment with the same id, or of its block
-// (MovedPostTarget): no edge that starts at a message or at one of its blocks is listed
-// (releaseOneEdge), and an edge that ends at one is listed at the comment, or at its block.
+// comment's own mention of a target one of its blocks also cites is listed from that block alone,
+// so each link shows once, where its block holds it. A message's read, and a read of a message's
+// block, is the read of the comment with the same id, or of its block (MovedPostTarget): no edge
+// that starts at a message or at one of its blocks is listed (releaseOneEdge), and an edge that
+// ends at one is listed at the comment, or at its block.
 // A reply that names a current block of the item read is listed once, under that block: its
 // replies_to edge to the item itself (a comment's thread root) is not listed.
 // A reply whose answers names the comment its replies_to names is listed once, by replies_to,
@@ -57,7 +57,7 @@ type Query struct {
 	Through *int64
 	// WholeDocuments, on a document's "in" read, lists the items and documents that cite it or
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
-	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
+	// and an ask that cites it from a part by its ask row.
 	WholeDocuments bool
 	// Within, on an issue's "in" read of WithinKinds, reads the edges that end inside the issue beside
 	// those that end at it: at a document, an ask, a comment or a message of the issue, or at a block
@@ -161,12 +161,12 @@ func blockKindAt(kind string) string {
 	return "block"
 }
 
-// Edges reads a node's edges from graph_edges, newest first, with the other end of each
+// Edges reads a node's edges from text_links and graph_ties, newest first, with the other end of each
 // resolved to a node and an excerpt of its text. An edge whose other end no longer exists is
 // omitted, and so is one whose other end is a node kind this build does not know; on a
 // document's read, so is one at a block that no longer exists. An edge whose other end is a
 // block carries that block's stored excerpt. Document mentions carry the source's name as
-// excerpt; the API replaces it with the containing block.
+// excerpt; SetDocumentMentionExcerpts replaces it with the first block that holds the link.
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
@@ -276,7 +276,7 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 	if node.unsourced {
 		return ExcerptSource{}
 	}
-	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" || node.uncutBlock {
+	if isFinding(node.GraphNode) || node.BlockID == "" || node.uncutBlock {
 		return ExcerptSource{Head: node.text}
 	}
 	return ExcerptSource{BlockSum: node.textSum}
@@ -289,22 +289,9 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
 
-// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow. A read of a message, or of a block of one, is the read of the comment, or the comment's
-// block, with the same id (MovedPostTarget). A document's, comment's or ask's read adds the edges
-// at its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
-// mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
-// item instead, an ask citing the document from a part included (asksCitingTheDocument). The
-// statement it sends opens with `select` and then EdgesTag.
-//
-// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
-// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
-// to_id in those ids: the planner does not push that set into the view's arms, so that form read
-// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
-// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
-// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
-// anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+// readEdgeRows reads the rows a query lists, the links of text_links and the edges of graph_ties. A
+// read of a message, or of a block of one, is the read of the comment, or the comment's block, with
+// the same id (MovedPostTarget). The statement it sends opens with `select` and then EdgesTag.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
@@ -326,7 +313,7 @@ const EdgesTag = "/* refs.Edges */"
 // end.
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
-// the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
+// the count writes the kind it counts for (backlinkCountSQL). graph_ties is a union of
 // arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
 // statement states lets the planner throw every arm that cannot match away before it plans it.
 // With the kind bound instead, it can only do that while it plans for the values in hand, so

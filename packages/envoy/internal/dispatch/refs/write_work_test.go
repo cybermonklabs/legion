@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -57,10 +56,10 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 		{"a long list without statistics", 1500, 1500 * 1500 / 10, namingEightEach, noStatistics, nil},
 		{"a long list without statistics and no other document", 1500, 1500 * 1500 / 10, otherDocuments{0, "1"}, noStatistics, nil},
 		{"a short list with statistics", 8, 500, namingEightEach, ofTheRows, nil},
-		{"a short list without statistics", 8, 500, namingEightEach, noStatistics, listedWrite.deleteReadThroughItsTargets},
+		{"a short list without statistics", 8, 500, namingEightEach, noStatistics, listedWrite.deleteNamingItsDocumentInText},
 		{"a short list without statistics in a table small enough to read whole", 8, 5000, otherDocuments{100, namingEightEach.named}, noStatistics, nil},
-		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, noStatistics, listedWrite.deleteComparingEachColumn},
-		{"1,000 links in tables analyzed before their rows were committed", 1000, 1000 * 1000 / 10, otherDocuments{0, "1"}, ofNoRowYet, listedWrite.deletePlannedForEveryLength},
+		{"a short list without statistics among 20,000 rows of others", 8, 500, otherDocuments{10000, "1, 5"}, noStatistics, listedWrite.deleteNamingItsDocumentInText},
+		{"1,000 links in tables analyzed before their rows were committed", 1000, 1000 * 1000 / 10, otherDocuments{0, "1"}, ofNoRowYet, nil},
 	} {
 		t.Run(stored.name, func(t *testing.T) {
 			t.Parallel()
@@ -70,8 +69,8 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 				sent  []explaintest.Statement
 				lists int
 			}{
-				{"the index of a document", write.documentIndex(t, ctx), 7},
-				{"the references of a document", write.references(t, ctx), 5},
+				{"the index of a document", write.documentIndex(t, ctx), 4},
+				{"the references of a document", write.references(t, ctx), 1},
 				{"the index of a comment", write.commentIndex(t, ctx), 5},
 			} {
 				for _, mode := range explaintest.PlanCacheModes {
@@ -109,40 +108,22 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 func (w listedWrite) deleteNamingItsDocumentByAConstant() explaintest.Statement {
 	blockIDs, kinds, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
 	return explaintest.Statement{SQL: `
-		delete from block_refs r where r.artifact_id = $1::uuid and not exists (
+		delete from text_links r where r.from_kind = 'artifact' and r.from_id = $1::uuid and not exists (
 			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
 	`, Args: []any{w.document, blockIDs, kinds, toKinds, toIDs}}
 }
 
-func (w listedWrite) deletePlannedForEveryLength() explaintest.Statement {
-	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		with p as materialized (
-			select 'artifact'::text as from_kind, $1::text as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
-		delete from refs r using p where ` + isNamedReference, Args: []any{w.document, toKinds, toIDs}}
-}
-
-func (w listedWrite) deleteComparingEachColumn() explaintest.Statement {
-	_, _, toKinds, toIDs := pairColumns(listedPairs(1, w.links))
-	return explaintest.Statement{SQL: `
-		with p as materialized (
-			select 'artifact'::text as from_kind, $1::text as from_id, named.* from unnest($2::text[], $3::text[]) as named (to_kind, to_id))
-		delete from refs r using p
-		where r.from_kind = p.from_kind and r.from_id = p.from_id and r.to_kind = p.to_kind and r.to_id = p.to_id
-	`, Args: []any{w.document, toKinds, toIDs}}
-}
-
-func (w listedWrite) deleteReadThroughItsTargets() explaintest.Statement {
+func (w listedWrite) deleteNamingItsDocumentInText() explaintest.Statement {
 	_, _, _, toIDs := pairColumns(listedPairs(1, w.links))
 	return explaintest.Statement{SQL: `
-		delete from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = any($2::text[])
+		delete from text_links where from_kind = 'artifact' and from_id::text = $1::text and to_kind = 'issue' and to_id collate "C" = any($2::text[])
 	`, Args: []any{w.document, toIDs}}
 }
 
 var listedTables = map[string]string{
-	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "block_refs": "artifact_id", "refs": "from_id",
-	"comment_blocks": "comment_id", "comment_block_refs": "comment_id",
+	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "refs": "from_id", "text_links": "from_id",
+	"comment_blocks": "comment_id",
 }
 
 func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherDocuments, statistics listedStatistics) listedWrite {
@@ -153,11 +134,9 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
 	}
-	for _, table := range []string{"block_refs", "refs", "comment_block_refs"} {
-		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s disable trigger text_links_follow_insert,
-			disable trigger text_links_follow_update, disable trigger text_links_follow_delete`, table)); err != nil {
-			t.Fatalf("keep the links of %s out of text_links: %v", table, err)
-		}
+	if _, err := write.database.Pool.Exec(ctx, `alter table refs disable trigger text_links_follow_insert,
+		disable trigger text_links_follow_update, disable trigger text_links_follow_delete`); err != nil {
+		t.Fatalf("keep the links of refs out of text_links: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
@@ -171,7 +150,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
 			create temporary table source on commit drop as
-				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
+				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[4]d) d, unnest(array[%[5]s]) n
 				union all
 				select '%[1]s'::text, n from generate_series(1, %[2]d) n;
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -181,17 +160,15 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select 'block', '%[3]s#b' || n, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 				from generate_series(1, 2 * %[2]d) n;
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions', 1 from source;
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+				select 'artifact', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, 1, now() from source;
 			insert into refs (from_kind, from_id, to_kind, to_id)
 				select 'artifact', id, 'issue', 'CORE-' || n from source;
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
-			insert into refs (from_kind, from_id, to_kind, to_id)
-				select 'comment', case when id = '%[1]s' then '%[4]s' else id end, 'issue', 'CORE-' || n from source;
-		`, write.document, links, write.refKey, write.comment, others.count, others.named)); err != nil {
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				select 'comment', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, now() from source where id <> '%[1]s';
+		`, write.document, links, write.refKey, others.count, others.named)); err != nil {
 			return err
 		}
 		if statistics == ofNoRowYet {
@@ -257,19 +234,13 @@ func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaint
 	position := int64(7)
 	indexing := BlockIndexing{
 		artifactID: w.document, refKey: w.refKey, version: 2, versionAt: w.at, form: versions.HeadForm,
-		won: true, part: true, namesSurvivingRows: true,
-		dropped: listedPairs(1, half), pairs: listedPairs(half+1, half+w.links),
+		won: true, part: true, dropped: listedPairs(1, half),
 	}
 	var candidates []respellCandidate
-	for index, pair := range indexing.pairs {
-		link := indexedLink{blockPair: pair, createdAt: w.at, sourceSeq: &position, named: true}
-		indexing.planned = append(indexing.planned, link)
+	for index, pair := range listedPairs(half+1, half+w.links) {
 		if index >= half {
+			indexing.added = append(indexing.added, indexedLink{blockPair: pair, createdAt: w.at, sourceSeq: &position})
 			continue
-		}
-		indexing.copied = append(indexing.copied, link)
-		if index%2 == 0 {
-			indexing.rehomed = append(indexing.rehomed, link)
 		}
 		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
 		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
@@ -291,22 +262,11 @@ func (w listedWrite) references(t *testing.T, ctx context.Context) []explaintest
 	t.Helper()
 	half := w.links / 2
 	held := make([]Target, 0, w.links)
-	excerpts := make(map[Target]model.GraphExcerpt, w.links)
-	record := ExcerptRecord{fromID: w.document, version: 3, excerpts: excerpts}
 	for _, pair := range listedPairs(1, w.links) {
 		held = append(held, pair.target)
 	}
-	for _, pair := range listedPairs(half+1, half+w.links) {
-		excerpts[pair.target] = model.GraphExcerpt{BlockID: pair.blockID, Text: "An excerpt."}
-		record.differing = append(record.differing, pair.target)
-	}
 	body := listedBody("See it", half+1, half+w.links)
-	replacement := PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
-	return sentBy(t, ctx, func(b *store.WriteBatch) {
-		replacement.QueueWithExcerpts(b, 2, excerpts)
-		QueueRecordExcerpts(b, w.document, 2, excerpts)
-		record.Queue(b)
-	})
+	return sentBy(t, ctx, PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil).Queue)
 }
 
 func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {

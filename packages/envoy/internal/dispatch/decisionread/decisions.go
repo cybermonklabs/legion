@@ -44,11 +44,11 @@ func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []No
 	if err != nil {
 		return nil, err
 	}
-	facts, err := readFacts(ctx, q, kinds, ids)
+	facts, err := readFacts(ctx, q, kinds, ids, held)
 	if err != nil {
 		return nil, err
 	}
-	links, err := readLinks(ctx, q, who, kinds, ids)
+	links, err := readLinks(ctx, q, who, held)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +160,7 @@ type heldNode struct {
 	latest                                 int
 	owed                                   bool
 	standing                               []agreements.Agreement
+	stated                                 bool
 }
 
 var nodesRead = `
@@ -176,7 +177,8 @@ var nodesRead = `
 	       coalesce((select max(v.number) from artifact_versions v where v.artifact_id = doc.id), 0),
 	       doc.id is not null and not exists (
 	         select 1 from document_block_versions b where b.artifact_id = doc.id and b.version is not null),
-	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end
+	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end,
+	       case g.kind when '` + graphstore.KindAsk + `' then not ` + refs.DecidesNow(`doc.ref_key || '#' || place.block_id`) + ` else g.state <> '` + graphstore.StateGone + `' end
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID) + ` q on g.kind = '` + graphstore.KindAsk + `'
@@ -220,7 +222,7 @@ func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			&node.document, &node.artifactID, &node.refKey, &node.slug, &node.artifactKind,
 			&node.issueKey, &node.project, &node.session, &node.primary,
 			&node.question, &node.askIssue, &node.blockID, &node.rowVersion, &texts,
-			&node.indexed, &node.latest, &node.owed, &standing); err != nil {
+			&node.indexed, &node.latest, &node.owed, &standing, &node.stated); err != nil {
 			return nil, fmt.Errorf("read a decision node: %w", err)
 		}
 		if texts != nil {
@@ -243,11 +245,21 @@ type fact struct {
 	seq                int64
 }
 
-var factKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, refs.ValueReplaced, refs.ValueUncertainty}
+var factKinds = []string{graphstore.TupleDecidedBy, refs.ValueReplaced, refs.ValueUncertainty}
 
-func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
+func places(held map[int]heldNode) (numbers []int, artifacts, blocks []string) {
+	for index, node := range held {
+		if node.document && node.stated {
+			numbers, artifacts, blocks = append(numbers, index), append(artifacts, node.artifactID), append(blocks, node.blockID)
+		}
+	}
+	return numbers, artifacts, blocks
+}
+
+func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string, held map[int]heldNode) (map[int][]fact, error) {
+	numbers, artifacts, blocks := places(held)
 	rows, err := q.Query(ctx, `
-		select w.n, f.kind, f.to_kind, f.to_id, f.seq
+		select w.n - 1 as n, f.kind, f.to_kind, f.to_id, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 		cross join lateral (`+graphstore.CurrentTupleRead(
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
@@ -255,55 +267,57 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[])`)+`
 		) f
 		where f.asserted
-		order by w.n, f.kind, f.seq
-	`, kinds, ids, factKinds)
+		union all
+		select w.n, l.kind, `+graphstore.FactKindSQL("l.to_kind", "l.to_id")+`, l.to_id,
+		       row_number() over (partition by w.n order by l.source_event, l.created_at, l.to_id)
+		from unnest($4::int[], $5::uuid[], $6::text[]) as w (n, artifact_id, block_id)
+		join text_links l on l.from_kind = 'artifact' and l.from_id = w.artifact_id and l.block_id = w.block_id
+			and l.kind = '`+graphstore.TupleFromAsk+`'
+		order by n, kind, seq
+	`, kinds, ids, factKinds, numbers, artifacts, blocks)
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes' values: %w", err)
 	}
 	defer rows.Close()
 	facts := map[int][]fact{}
 	for rows.Next() {
-		var n int64
-		var held fact
-		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &held.seq); err != nil {
+		var n int
+		var stated fact
+		if err := rows.Scan(&n, &stated.kind, &stated.toKind, &stated.toID, &stated.seq); err != nil {
 			return nil, fmt.Errorf("read a decision node's value: %w", err)
 		}
-		facts[int(n)-1] = append(facts[int(n)-1], held)
+		facts[n] = append(facts[n], stated)
 	}
 	return facts, rows.Err()
 }
 
-func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]displaymodel.DecisionLink, error) {
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, held map[int]heldNode) (map[int][]displaymodel.DecisionLink, error) {
+	numbers, artifacts, blocks := places(held)
 	rows, err := q.Query(ctx, `
-		select w.n, s.to_id, s.at, s.source_event,
+		select w.n, s.to_id, s.created_at, coalesce(s.source_event, 0),
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
 		       `+versionEventRead("doc", "target.changed_version")+`,
 		       doc.id::text, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
-		       coalesce((select r.created_version from block_refs r
-		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+graphstore.TupleShaped+`'
-		                   and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = s.to_id
-		                 order by r.created_version limit 1), 0)
-		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
-		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
-		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+graphstore.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
-		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		       coalesce(s.created_version, 0)
+		from unnest($1::int[], $2::uuid[], $3::text[]) as w (n, artifact_id, block_id)
+		join text_links s on s.from_kind = 'artifact' and s.from_id = w.artifact_id and s.block_id = w.block_id
+			and s.kind = '`+graphstore.TupleShaped+`' and s.to_kind = '`+refs.BlockNodeKind+`'
+		left join lateral (select doc.* from `+store.RowByKey("artifacts", "doc", "ref_key", "split_part(s.to_id, '#', 1)")+`) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
-		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
+		where `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$4")+`
 		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
-	`, kinds, ids, refs.VisibilityArg(who))
+	`, numbers, artifacts, blocks, refs.VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
 	}
 	defer rows.Close()
 	links := map[int][]displaymodel.DecisionLink{}
 	for rows.Next() {
-		var n int64
+		var n int
 		var address string
 		var event int64
 		var link displaymodel.DecisionLink
@@ -338,7 +352,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			link.TextChangedEvent = changedEvent
 		}
 		link.ChangedSinceTie = textChangedAfterTie(link)
-		links[int(n)-1] = append(links[int(n)-1], link)
+		links[n] = append(links[n], link)
 	}
 	return links, rows.Err()
 }

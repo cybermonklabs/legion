@@ -344,11 +344,11 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 }
 
 var selectedRequirementParent = `(select min(eligible.node_id)
-	from block_refs same
+	from text_links same
 	join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
 	join artifacts governing on governing.id=eligible.artifact_id
 	where d.type='check' and d.parent_block_id is null
-		and same.artifact_id=d.artifact_id and same.block_id=d.block_id
+		and same.from_kind='artifact' and same.from_id=d.artifact_id and same.block_id=d.block_id
 		and same.kind='serves' and same.to_kind='block'
 		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
 		and ` + eligibleBlock("eligible", "$4") + `
@@ -407,8 +407,8 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	union all
 	select 'block',d.node_id,'2/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
-	from block_refs r join document_blocks d on d.artifact_id=r.artifact_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
-	where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and d.type='check'
+	from text_links r join document_blocks d on d.artifact_id=r.from_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
+	where p.kind='block' and r.from_kind='artifact' and r.to_kind='block' and r.to_id collate "C"=p.id and r.kind='serves' and d.type='check'
 	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	and p.id=` + selectedRequirementParent + `
 	union all

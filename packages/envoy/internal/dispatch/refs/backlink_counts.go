@@ -20,23 +20,20 @@ const backlinkCountStatementTimeout = 170 * time.Second
 
 // QueueBacklinkCounts queues in b the count of the edges that point at each of ids, in one grouped
 // query, and reads its rows into counts: the number a
-// list carries beside a row, counted the same way the rows behind it are listed. It unions only
-// the arms of graph_edges that can point at a node of toKind - the six mention arms every kind
-// has and the structural arms declared for that kind (backlinkArms) - and counts them in one
-// statement, each arm read through its own index, rather than leaving the planner the whole
-// 26-arm view on every call. The counts are the view's, arm for arm. A kind with no entry in the
-// arm table is refused rather than counted from the mention arms alone, so a count is never
-// silently low.
+// list carries beside a row, counted the same way the rows behind it are listed. It unions the
+// links of text_links into the node (linkBacklinkArm) with the arms of graph_ties that can point at a
+// node of toKind (backlinkArms), each read through its own index, rather than leaving the planner the
+// whole view on every call. A kind with no entry in the arm table is refused rather than counted from
+// its links alone, so a count is never silently low.
 //
 // It counts only edges whose source is a node kind this build reads, so the count is the rows its
 // list shows, and counts a document's, comment's or ask's mention once for each of its blocks'
-// links to the node, in place of the item's own edge (heldByABlock): a comment citing a node from
-// two paragraphs counts 2, and a document's block pointing at the node counts once whatever its
-// link's kind. An edge at a current block of a counted item is counted as that item's, since the
-// item's own read lists it (readEdgeRows): a comment citing one part of an ask counts once for
-// that ask. An edge that starts at a message or at one of its blocks counts for nothing, and an
-// edge that ends at one counts for the comment with the same id, as the list reads them
-// (releaseOneEdge): a message's count is its comment's. A node with no inbound edge is absent
+// links to the node: a comment citing a node from two paragraphs counts 2, and a document's block
+// pointing at the node counts once whatever its link's kind. An edge at a current block of a
+// counted item is counted as that item's, since the item's own read lists it (readEdgeRows): a
+// comment citing one part of an ask counts once for that ask. An edge that ends at a message or at
+// one of its blocks counts for the comment with the same id, as the list reads it
+// (MovedPostTarget): a message's count is its comment's. A node with no inbound edge is absent
 // from counts; the caller decides what zero means.
 //
 // It is for a caller that counts beside its other reads instead of spending a round trip on it (the
@@ -130,8 +127,8 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 	return rows.Err()
 }
 
-// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the arms of graph_edges
-// that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
+// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the links
+// of text_links and the arms of graph_ties that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
 // rule out left out. It binds the addresses as $1 - one address as itself and two or more as an
 // array, which is what one says (backlinkCountStatement) - the node kinds this build reads as
 // $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not empty, those
@@ -150,9 +147,7 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 		return "", false
 	}
 	if item := ItemKind(toKind); slices.Contains(itemKinds, item) {
-		tables, _ := item.tables()
-		target := backlinkTarget{kind: item.BlockKind(), blocks: tables.blocks, item: tables.item, one: one}
-		atBlocks, ok := backlinkTargetArms(target, excludeKinds)
+		atBlocks, ok := backlinkTargetArms(backlinkTarget{kind: item.BlockKind(), partsOf: item, one: one}, excludeKinds)
 		if !ok {
 			return "", false
 		}
@@ -160,25 +155,21 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	}
 	switch toKind {
 	case string(ItemComment):
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds)...)
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{
-			kind: ItemMessage.BlockKind(), blocks: "comment_blocks", item: "comment_id", movedBlocks: true, one: one,
-		}, excludeKinds)...)
+		arms = append(arms, linkBacklinkArm(backlinkTarget{kind: string(ItemMessage), one: one}, excludeKinds), linkBacklinkArm(backlinkTarget{
+			kind: ItemMessage.BlockKind(), partsOf: ItemComment, movedBlocks: true, one: one,
+		}, excludeKinds))
 	case ItemComment.BlockKind():
-		arms = append(arms, mentionBacklinkArms(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds)...)
+		arms = append(arms, linkBacklinkArm(backlinkTarget{kind: ItemMessage.BlockKind(), movedNodes: true, one: one}, excludeKinds))
 	}
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
 }
 
-// backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
-// every node kind has and the structural arms declared for that kind, with the arms a caller's
-// excludeKinds rule out left out. ok is false for a kind backlinkArms does not declare.
 func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string, bool) {
 	structural, ok := backlinkArms[target.kind]
 	if !ok {
 		return nil, false
 	}
-	arms := mentionBacklinkArms(target, excludeKinds)
+	arms := []string{linkBacklinkArm(target, excludeKinds)}
 	for _, arm := range structural {
 		// A structural arm emits one edge kind, written as a literal, so excluding that kind
 		// excludes every row the arm can produce: the arm is dropped rather than filtered.
@@ -191,17 +182,16 @@ func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string,
 }
 
 // backlinkTarget is what the arms built for it count: kind is the node kind their edges point
-// at, written into each mention arm as a literal. The address counted is the edge's own to_id,
-// unless blocks names an item's blocks table and item the column of it that names the item, when
-// each arm counts the item holding the current block its edge points at instead, because that
-// item's own read lists the edge (readEdgeRows). movedBlocks says the edges point at the blocks
-// of the message a comment is, each named as the message's block of the comment block's id
-// (partAddress), and movedNodes that the addresses bound are comment blocks whose edges point at
-// the message's block of the same id (addressed, countedAt).
+// at, written into the arm of the links as a literal. The address counted is the edge's own to_id,
+// unless partsOf names a kind of item, when each arm counts the item of that kind holding the
+// current block its edge points at instead, because that item's own read lists the edge
+// (readEdgeRows). movedBlocks says the edges point at the blocks of the message a comment is, each
+// named as the message's block of the comment block's id (heldParts), and movedNodes that the
+// addresses bound are comment blocks whose edges point at the message's block of the same id
+// (addressed, countedAt).
 type backlinkTarget struct {
 	kind        string
-	blocks      string
-	item        string
+	partsOf     ItemKind
 	movedBlocks bool
 	movedNodes  bool
 	// one says the count is over a single address, bound as itself rather than as an array
@@ -209,55 +199,49 @@ type backlinkTarget struct {
 	one bool
 }
 
-func (t backlinkTarget) partAddress() string {
-	if t.movedBlocks {
-		return messageBlockSpelling(`part.node_id`)
+// heldParts is one row of each part that the items of the kind bound as $1 hold: item, the uuid of the item, and
+// node_id, the address of the part.
+func (t backlinkTarget) heldParts(kind ItemKind) string {
+	tables, _ := kind.tables()
+	items := ` = ` + store.CanonicalUUID(`$1`)
+	if !t.one {
+		items = ` = any(array(select ` + store.CanonicalUUID(`address`) + ` from ` + boundAddresses + ` address))`
 	}
-	return `part.node_id`
+	if t.movedBlocks {
+		kind = ItemMessage
+	}
+	return `(select b.item, ` + partNodeSQL(kind) + ` as node_id from ` + heldPartsSQL(tables, items) + ` b)`
 }
 
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
 // bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
-// the planner starts from; its test of the address is written over the blocks table's own node
-// id, the same value, which leaves the arm's other relation keyed on the join alone.
+// an item's parts reads the item's present edition by its key and is keyed on the address of each
+// part that it holds, so its test of the address is written over that address too, which leaves the
+// arm's other relation keyed on the join alone.
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
-	if t.blocks == "" {
+	if t.partsOf == "" {
 		return t.countedAt(toID), "", toID + t.addressed(), toID
 	}
-	counted, keyed = t.currentBlockOfItem()
-	return counted, ` join ` + t.blocks + ` part on ` + t.partAddress() + ` = ` + toID, keyed, t.partAddress()
+	return `part.item::text`, ` cross join ` + t.heldParts(t.partsOf) + ` part`, `part.node_id = ` + toID, `part.node_id`
 }
 
 // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
 // select of the address the arm counts, over the subquery's rows named r, keeping the rows that
-// pass where, the arm's own predicate. Over an item's blocks it also keys the arm on the item's
-// current blocks as read does (currentBlockOfItem), so an arm writes its own predicate alone. rows
-// is the subquery, given the test its rows' to_id must pass, which keys it on the far end: the
-// addresses bound as $1 for a node's own count, and, for a count over an item's blocks, the node
-// id of each current block of the item, which a lateral join gives it one block at a time. So the
-// subquery reads one node's rows wherever it stands, and never every row of its kind.
+// pass where, the arm's own predicate. rows is the subquery, given the test its rows' to_id must
+// pass, which keys it on the far end: the addresses bound as $1 for a node's own count, and, for a
+// count over an item's parts, the address of each part that the item holds (heldParts), which a
+// lateral join gives it one part at a time. So the subquery reads one node's rows wherever it
+// stands, and never every row of its kind.
 func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) string {
-	if t.blocks == "" {
+	if t.partsOf == "" {
 		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
 	}
-	counted, keyed := t.currentBlockOfItem()
-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+t.partAddress()) + `) r where ` +
-		keyed + ` and ` + where
+	return `select part.item::text from ` + t.heldParts(t.partsOf) + ` part cross join lateral (` + rows(` = part.node_id`) + `) r where ` + where
 }
 
-// currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
-// table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
-// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
-// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
-// under the same item.
-func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
-	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null`
-}
+// boundAddresses is the rows of the addresses bound as $1, for a target of two or more.
+const boundAddresses = `unnest($1::text[])`
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of
 // the array of them. Both read the same index the same way; which is written decides only what
@@ -269,7 +253,7 @@ func (t backlinkTarget) addressed() string {
 	case t.movedNodes && t.one:
 		return ` = ` + messageBlockSpelling(`$1`)
 	case t.movedNodes:
-		return ` = any(array(select ` + messageBlockSpelling(`address`) + ` from unnest($1::text[]) address))`
+		return ` = any(array(select ` + messageBlockSpelling(`address`) + ` from ` + boundAddresses + ` address))`
 	case t.one:
 		return ` = $1`
 	}
@@ -299,7 +283,7 @@ const backlinkSeen = "$3"
 // table does, and from the moment it names one the tuples do (migration 20261109215947). The
 // two sets never overlap, because the writer that states a row's tuples names its node on the
 // row in the same transaction, and the store's reading answers a tuple only while the row that
-// names it carries its node (projectionCarries). graph_edges carries both tests the same way, so
+// names it carries its node (projectionCarries). graph_ties carries both tests the same way, so
 // an arm of this count answers exactly what the view's arm answers at every instant, including
 // for the rows a previous release wrote and for a block past the address bound, which name no
 // node and are answered by the table for as long as that is so, and for a row a previous release
@@ -312,7 +296,7 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // a literal so the probe reads that table's (node_kind, node_address) index. A build of the
 // release before this one deletes a row and appends no retraction, so the tuple outlives the row,
 // and only the row can say the edge still stands; that build may also write the row again with
-// no node, which its table's arm then answers alone. graph_edges' tuple arm makes the same join
+// no node, which its table's arm then answers alone. graph_ties' tuple arm makes the same join
 // (migrations 20261109215947 and 20261125163553). An ask holds a follower row per session, so the
 // follower row that carries a followed_by is the one of the session the tuple reaches.
 func projectionCarries(table, fromKind, alias string) string {
@@ -323,17 +307,6 @@ func projectionCarries(table, fromKind, alias string) string {
 	}
 	return `exists (select 1 from ` + table + ` projected
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
-}
-
-// blockRefCarries is projectionCarries for a link, whose projection row is the block_refs row of
-// the pair: the same node, kind and far end as the tuple at alias. The node is fromKind's: a
-// block's own link, or an answered ask's shaped, whose block_refs row names the ask's node
-// (migration 20261125163553).
-func blockRefCarries(fromKind, alias string) string {
-	return `exists (select 1 from block_refs projected
-		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id
-			and projected.kind = ` + alias + `.kind and projected.to_kind = ` + alias + `.to_kind
-			and projected.to_id = ` + alias + `.to_id)`
 }
 
 // TupleKinds is every relation kind this build writes as tuples and graph_edges answers, from
@@ -469,7 +442,7 @@ func ownedComment(alias string) string {
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null)`
 }
 
-// backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
+// backlinkArm is one arm of graph_ties whose edge kind is a SQL literal rather than a column:
 // kind is that literal, from the relations the arm reads, alias the one of them whose row the
 // arm's edge comes from, where the arm's own predicates and toID the address the view selects as
 // its to_id. Because the kind is fixed, a caller excluding it excludes the whole arm. An arm is
@@ -504,12 +477,15 @@ type backlinkArm struct {
 	// its own table alone.
 	projected   string
 	projectedIn string
+	// parts is the kind of item whose present parts are the arm's own relation, aliased part (heldParts),
+	// of an arm that names no from.
+	parts ItemKind
 	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
 	// its node, as the view's two arms over that table do. A row that names one counts only while
 	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
 	named string
 	// storedFrom makes the arm the store's alone: the current tuples of kind out of a node of one
-	// of these kinds, which graph_edges answers from the tuples with no projection row behind
+	// of these kinds, which graph_ties answers from the tuples with no projection row behind
 	// them (its tuple arm's store class, migration 20261126050002). Such an arm reads no table
 	// of its own, so it names no from, where, toID, fromKind or fromID (storedSQL).
 	storedFrom []string
@@ -518,13 +494,17 @@ type backlinkArm struct {
 // sql is the arm as the count reads it for target, keyed on the addresses bound as $1 and
 // narrowed to the sources the acting credential may see. An arm over a kind the store writes
 // is two reads, the table's and the store's, the first over the rows that name no node and the
-// second over what the store holds, exactly as graph_edges holds the two arms it answers that
+// second over what the store holds, exactly as graph_ties holds the two arms it answers that
 // kind from; an arm of the store alone is the store's read and nothing else (storedSQL).
 func (a backlinkArm) sql(target backlinkTarget) string {
 	if len(a.storedFrom) > 0 {
 		return a.storedSQL(target)
 	}
 	counted, join, keyed, address := target.read(a.toID)
+	from := a.from
+	if a.parts != "" {
+		from = target.heldParts(a.parts) + ` part`
+	}
 	where := a.where
 	if a.addressIs != "" {
 		if where != "" {
@@ -545,7 +525,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 	if a.named != "" {
 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
-	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
+	read := `select ` + counted + ` from ` + from + join + ` where ` + where + keyed + ` and ` + visible
 	if a.projectedIn == "" {
 		return read
 	}
@@ -609,6 +589,8 @@ var authoredByReasoning = backlinkArm{kind: graphstore.TupleAuthoredBy, storedFr
 	graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk,
 }}
 
+var decided = backlinkArm{kind: graphstore.TupleDecidedBy, storedFrom: []string{BlockNodeKind}}
+
 // lensStandsOn is the arm that counts, on a node a lens may be invoked on, the part_of tuple of
 // each lens invoked on it: what stands on the node raises its count, as R1 names the backlink
 // counts among the reads that leave a hidden node out. P9 lets a lens stand on any node under an
@@ -631,13 +613,13 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 	graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindMessage, graphstore.KindRisk,
 }}
 
-// backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
+// backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_ties whose edge
 // kind is a literal and whose target is a node of that kind, and each edge kind the view's tuple
 // arm answers into that kind from the store alone, as an arm of that kind (storedFrom).
 // QueueBacklinkCounts refuses a kind that is no key of this table, so a node kind a newer build adds
 // to the graph is counted only once its arms are declared here; a role and a page are present
-// and empty, because no arm of the view but the mention arms targets either, and an entry that is
-// present but empty is counted from the mention arms alone rather than refused. Tests outside this
+// and empty, because no arm of the view targets either, and an entry that is
+// present but empty is counted from the links alone rather than refused. Tests outside this
 // package use a copy of these keys (refstest.BacklinkKinds).
 //
 // Each arm reads only the relations it needs to reach the address it points at and leaves out
@@ -666,7 +648,7 @@ var backlinkArms = map[string][]backlinkArm{
 	"artifact": {
 		// asks_anchor_artifact, on the same coalesce the join makes; the store states the same
 		// fact as an ask's anchored_to, answered while the ask's row carries its node. It goes
-		// with graph_edges' arm over asks, and the store's reading of an ask's anchored_to then
+		// with graph_ties' arm over asks, and the store's reading of an ask's anchored_to then
 		// joins no asks row, as the view's tuple arm does then.
 		// kept for one release: asks-arms
 		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, alias: "k", toID: `a.ref_key`,
@@ -694,10 +676,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// comments_ask_id_text.
 		{kind: "replies_to", from: `comments c`, alias: "c", where: `c.ask_id is not null`, toID: `c.ask_id::text`,
 			fromKind: "comment", fromID: `c.id::text`},
-		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
-		// its position filter.
-		{kind: "part_of", from: `ask_blocks b`, alias: "b", where: `b.position is not null`, toID: `b.ask_id::text`,
-			fromKind: "ask_block", fromID: `b.node_id`},
+		// text_editions_ask_present.
+		{kind: "part_of", parts: ItemAsk, alias: "part", toID: `part.item::text`, fromKind: "ask_block", fromID: `part.node_id`},
 		lensStandsOn,
 	},
 	"comment": {
@@ -707,10 +687,9 @@ var backlinkArms = map[string][]backlinkArm{
 		// comments_answers_text, partial on answers is not null.
 		{kind: "answers", from: `comments c`, alias: "c", where: `c.answers is not null and ` + ownedComment("c"), toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`},
-		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
-		// one carries its position filter.
-		{kind: "part_of", from: `comment_blocks b`, alias: "b", where: `b.position is not null and not ` + directPost(`b.comment_id`), toID: `b.comment_id::text`,
-			fromKind: "comment_block", fromID: `b.node_id`},
+		// text_editions_comment_present.
+		{kind: "part_of", parts: ItemComment, alias: "part", where: `not ` + directPost(`part.item`), toID: `part.item::text`,
+			fromKind: "comment_block", fromID: `part.node_id`},
 		lensStandsOn,
 	},
 	"message": {},
@@ -735,14 +714,14 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, projectedIn: "ask_followers"},
 		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
 		// authored_by from.
-		authoredByReasoning,
+		authoredByReasoning, decided,
 	},
 	// A person is pointed at by mentions and by the authored_by tuples the view answers from the
 	// store (authoredByReasoning); a role and a page by mentions alone. The other tuples the
 	// store holds of them - a comment's authored_by, delivered_to, held_by and part_of - are no
-	// arm of graph_edges, so no count reads one. The two empty entries are present so their kind
-	// is counted from the mention arms rather than refused.
-	"person": {authoredByReasoning},
+	// arm of graph_ties, so no count reads one. The two empty entries are present so their kind
+	// is counted from the links rather than refused.
+	"person": {authoredByReasoning, decided},
 	"role":   {},
 	"page":   {},
 	// A kind of the lens catalogue is pointed at by the has_kind tuple of each lens of that kind,
@@ -794,193 +773,4 @@ var backlinkArms = map[string][]backlinkArm{
 		lensStandsOn,
 	},
 	"message_block": {},
-}
-
-// mentionBacklinkArms is the arms of graph_edges whose edge kind and target kind are columns
-// rather than literals: refs, the four tables of block references, and the store's own tuples,
-// which hold the links of a document block whose row names its node. Every node kind gets those
-// six, since a mention can name any node; a document's block gets a seventh, an answered ask's
-// shaped, which points at a block alone. The target kind is written as a literal (see
-// QueueBacklinkCounts), and excludeKinds the caller's excluded edge kinds, bound as $4 - on these arms
-// the edge kind is a column, so an exclusion is a predicate and never drops an arm, and an empty
-// list adds nothing.
-//
-// Each arm carries the visibility predicate of the node its mention comes from, whole
-// (backlinkCountStatement): the refs arm's source kind is a column of the kinds a refs row's source
-// can be (refsSources), so it binds the registry over every one of them at once (VisibleEnd, over
-// the from side's spelling of an id), and each block arm's source is a block of the kind its table
-// holds (VisibleKind). The arms over the store's tuples test the source's state and its predicate
-// out of one read of its row (liveVisibleNode).
-func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string {
-	exclude := ""
-	if len(excludeKinds) > 0 {
-		exclude = ` and not (r.kind = any($4))`
-	}
-	counted, join, keyed, _ := target.read(`r.to_id`)
-	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from.
-	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
-			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
-	}
-	arms := []string{
-		heldMentionsArm(target, exclude),
-		// block_refs_to_source (to_kind, to_id, (artifact_id::text)), by its first two columns,
-		// over the rows that name no node. The view's own arm lists a block[] pointer's row only
-		// while block_ref_listed holds, the types test a typed block's pointer carries, and a row
-		// with no limit is listed without the call; this arm repeats both, so the count is the
-		// rows the list shows. A pointer whose target is retyped out of its allowed types leaves
-		// the count the moment it leaves the list, with no rewrite of either.
-		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
-			and `+rowNamesNoNode(`r.node_kind`),
-			VisibleKind("block", `r.from_node`, backlinkSeen)),
-		blockTupleArm(target, excludeKinds),
-	}
-	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
-	// ask's node and the view's tuple arm answers while the block_refs row of the pair, marked with
-	// that node, stands (migration 20261125163553). An ask's shaped declares no targets, so it
-	// carries no types test.
-	if target.kind == BlockNodeKind {
-		arms = append(arms, askShapedArm(target, excludeKinds))
-	}
-	for _, item := range itemKinds {
-		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
-			arms = append(arms, issueCommentBlockArm(target, exclude))
-			continue
-		}
-		source := VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)
-		if item == ItemComment {
-			source += ` and not ` + directPost(`r.comment_id`)
-		}
-		tables, _ := item.tables()
-		arms = append(arms, arm(tables.refs+` r`, `true`, source))
-	}
-	return arms
-}
-
-// heldMentionsArm is the refs arm, read through refs_to (to_kind, to_id): every mention whose
-// source is a node kind this build reads, but one that starts at a message (releaseOneEdge) and
-// the item mentions a block of that item holds, whose blocks' own edges are counted in their
-// place (heldByABlock). heldByABlock belongs on this arm alone: it is gated on kind = 'mentions'
-// and from_kind in artifact, comment, ask, and refs is the only arm of the view that can emit that
-// pair, every other arm fixing from_kind as a literal that is none of the three. Its exists
-// probes carry no position filter, as the view's readers do not. The source-kind filter is this
-// arm's alone for the same reason: every other arm's from_kind is a literal, or one of a list of
-// literals (storedSQL), of a kind nodeRegistry resolves, so the filter would drop nothing there.
-// Its source's predicate is VisibleEnd's over the kinds a refs row's source can be (refsSources).
-// An issue's own count takes the same rule over sets (heldIssueMentionsArm).
-//
-// The rows a block holds are left out before the visibility predicate of their source is read,
-// in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
-// planner orders one filter's tests by their estimated cost, and it put the predicate's read of
-// the source's node first. On production that read ran for each of the 2,454 rows pointing at
-// one issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time
-// of that issue's count. Leaving a held row out first counts the same rows, since a row the count
-// keeps passes both tests in either order.
-func heldMentionsArm(target backlinkTarget, exclude string) string {
-	if target.kind == "issue" && target.blocks == "" {
-		return heldIssueMentionsArm(target, exclude)
-	}
-	return target.readOnce(func(toIDIs string) string {
-		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
-			and not ` + heldByABlock("r") + `
-			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen)+` and not `+DirectPostSource(`r.from_kind`, `r.from_id`))
-}
-
-// blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
-// block states but its membership of its document, which is the artifact's own part_of arm, and
-// its placement under the block holding it, which is no edge of the view, each counted only while
-// the block_refs row of its pair carries the block's node (blockRefCarries), as the view's tuple
-// arm joins it. The types test is the same one with the attribute node's targets as its input,
-// as the view's tuple arm makes it (migration 20261109215947), and a mention is no attribute of
-// any block type, so it is listed without the lookup. Its own test of the citing block is the
-// view's state rule and this registry's predicate made out of one read of that block's node row
-// (liveVisibleNode).
-//
-// The current relations are read once for the node, as the view's own tuple arm reads them
-// (currentRelations), and kept while their newest tuple asserts: a test of each tuple for its
-// relation's newest sorts that relation's history once for each tuple, and its generic plan reads
-// every tuple pointing at the node again for each block citing it.
-func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, BlockNodeKind,
-		`t.kind <> '`+graphstore.TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,
-		`(r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))`)
-}
-
-// askShapedArm is an answered ask's shaped in the store, read as blockTupleArm reads a block's
-// links: the current relations of that kind from an ask pointing at the node, read once for it
-// (currentRelations), each kept while its newest tuple asserts, while the block_refs row of its
-// pair, marked with the ask's node, carries it (blockRefCarries), and while the ask's node is live
-// and the acting person may see it (liveVisibleNode).
-func askShapedArm(target backlinkTarget, excludeKinds []string) string {
-	return carriedTupleArm(target, excludeKinds, graphstore.KindAsk, `t.kind = '`+graphstore.TupleShaped+`'`, "")
-}
-
-// carriedTupleArm is the arm blockTupleArm and askShapedArm share: the current relations out of a
-// node of fromKind pointing at the target node that pass relations, the caller's filter of the
-// tuples, less the kinds excludeKinds names, read once for the node (currentRelationsFrom, whose
-// test of fromKind no index keys), each kept while its newest tuple asserts, listed holds of it (the
-// caller's own test, or none where it is empty), the block_refs row of its pair carries fromKind's
-// node (blockRefCarries), and that node is live and the acting person may see it (liveVisibleNode).
-//
-// An arm over an item's blocks reads those two tests for each relation, one block at a time
-// (readOnce). The node's own arm reads them in one pass over three sets instead (carriedInOnePass),
-// because an index probe of each for each relation was most of the count's work: on a
-// production-shaped issue cited by 18,400 blocks, 147,200 of the 196,729 buffers the count read.
-func carriedTupleArm(target backlinkTarget, excludeKinds []string, fromKind, relations, listed string) string {
-	exclude := ""
-	if len(excludeKinds) > 0 {
-		exclude = ` and not (t.kind = any($4))`
-	}
-	kept := `r.asserted`
-	if listed != "" {
-		kept += ` and ` + listed
-	}
-	if target.blocks != "" {
-		return target.readOnce(func(toIDIs string) string {
-			return currentRelationsFrom(target.kind, toIDIs, fromKind, relations+exclude)
-		}, kept+` and `+blockRefCarries(fromKind, "r")+` and `+liveVisibleNode(fromKind, `r.from_id`))
-	}
-	return carriedInOnePass(target, fromKind, relations+exclude, kept)
-}
-
-// carriedInOnePass is the node's own arm of carriedTupleArm: of the current relations out of a
-// node of fromKind pointing at the addresses bound as $1 that pass narrow and keep kept (related),
-// their to_id, from_id and kind, each at most once, the ones blockRefCarries and
-// liveVisibleNode hold of, each one row of its to_id. It reads three sets, each once: the
-// relations, the block_refs rows of fromKind's nodes that point at the addresses bound as $1
-// (block_refs_to_source), and the node rows of the relations' sources, by the array of their ids
-// (graph_nodes_pkey), each kept while it is live and the acting person may see it. A relation
-// stands where it is among the first and a row of the second names its source, kind and target,
-// so the rows are grouped by those three; it counts where a node of the third is its source,
-// which a window over each source reads. A grouping and a window read every row once whatever the
-// planner estimates of them, where a join it estimated small would probe a set for each relation.
-// The grouping leads with the source in byte order (`collate "C"`), the window's partition, so the
-// window reads the grouping's own order and sorts nothing again; the default collation is
-// deterministic, so it groups exactly the rows byte order groups (currentRelations).
-func carriedInOnePass(target backlinkTarget, fromKind, narrow, kept string) string {
-	related := `select r.to_id, r.from_id, r.kind from (` +
-		currentRelationsFrom(target.kind, target.addressed(), fromKind, narrow) + `) r where ` + kept
-	return `select ` + target.countedAt(`edge.to_id`) + ` from (
-		with related as materialized (` + related + `)
-		select side.to_id, bool_or(side.stated) and bool_or(side.carried) as stands,
-			bool_or(bool_or(side.live)) over (partition by side.from_id collate "C") as live
-		from (
-			select related.to_id, related.from_id, related.kind, true as stated, false as carried, false as live
-			from related
-			union all
-			select projected.to_id, projected.node_address, projected.kind, false, true, false
-			from block_refs projected
-			where projected.to_kind = '` + target.kind + `' and projected.to_id` + target.addressed() + `
-				and projected.node_kind = '` + fromKind + `'
-			union all
-			select null, live.id, null, false, false, true
-			from graph_nodes live
-			where live.kind = '` + fromKind + `' and live.id = any (array(select related.from_id from related))
-				and live.state <> '` + graphstore.StateGone + `' and ` + VisibleKindRow(fromKind, "live", backlinkSeen) + `
-		) side
-		group by side.from_id collate "C", side.to_id, side.kind
-	) edge where edge.stands and edge.live`
 }

@@ -135,71 +135,25 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
-// A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
+// The stamp of a document's links (queueStamp) runs its update under textLinksStampStatementTimeout,
 // not the role's default, in the caller's transaction, and gives that transaction back its own
-// bound after it. A statement-level trigger on block_refs records the statement_timeout in force
+// bound after it. A statement-level trigger on text_links records the statement_timeout in force
 // inside the update, which fires it whether or not the update names a row.
-func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
+func TestTheStampOfTheLinksRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	seen := storetest.RecordStatementTimeouts(t, database, "block_refs", "update")
+	seen := storetest.RecordStatementTimeouts(t, database, "text_links", "update")
 
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
 	if err := Stamp(ctx, tx, "artifact", uuid.NewString(), 1); err != nil {
-		t.Fatalf("stamp the document's block references: %v", err)
+		t.Fatalf("stamp the document's links: %v", err)
 	}
-	if got := seen(tx); !slices.Equal(got, []time.Duration{blockRefsStampStatementTimeout}) {
-		t.Fatalf("the block_refs stamp ran under statement_timeout %v, want its own bound, [%s]", got, blockRefsStampStatementTimeout)
+	if got := seen(tx); !slices.Equal(got, []time.Duration{textLinksStampStatementTimeout}) {
+		t.Fatalf("the stamp ran under statement_timeout %v, want its own bound, [%s]", got, textLinksStampStatementTimeout)
 	}
 	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the stamp"); after != callersStatementTimeout {
 		t.Fatalf("statement_timeout = %s in the caller's transaction after the stamp, want the caller's own %s back", after, callersStatementTimeout)
-	}
-}
-
-// The reconciliation's record (RecordExcerpts) and the marking's owe of a stale document
-// (markStaleDocumentStatement) each write every mention row of one document, so each runs under
-// excerptWriteStatementTimeout, not the role's default. The record, in a caller's transaction with
-// a bound of its own, gives that transaction its bound back after it. The marking owes two
-// documents in one batch, whose second owe shows the bound still in force after the first. A
-// statement-level trigger on refs records the statement_timeout in force inside each update.
-func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	excerpts := map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "see dispatch://CORE-1"}}
-	document := owedDocument(t, database, "bounded")
-	other := owedDocument(t, database, "bounded-other")
-	if _, err := RecordExcerpts(ctx, database.Pool, other, 1, excerpts); err != nil {
-		t.Fatalf("record the other document's excerpts: %v", err)
-	}
-	seen := storetest.RecordStatementTimeouts(t, database, "refs", "update")
-
-	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
-	if _, err := RecordExcerpts(ctx, tx, document, 1, excerpts); err != nil {
-		t.Fatalf("record the document's excerpts: %v", err)
-	}
-	if got := seen(tx); !slices.Equal(got, []time.Duration{excerptWriteStatementTimeout}) {
-		t.Fatalf("the record ran under statement_timeout %v, want its own bound, [%s]", got, excerptWriteStatementTimeout)
-	}
-	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the record"); after != callersStatementTimeout {
-		t.Fatalf("statement_timeout = %s in the caller's transaction after the record, want the caller's own %s back", after, callersStatementTimeout)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the record: %v", err)
-	}
-
-	for _, stale := range []string{document, other} {
-		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'v2', '[]')`, stale); err != nil {
-			t.Fatalf("write version 2 of %s with no record: %v", stale, err)
-		}
-	}
-	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 2 {
-		t.Fatalf("marked stale = %d, %v; want each document's one mention", marked, err)
-	}
-	want := []time.Duration{excerptWriteStatementTimeout, excerptWriteStatementTimeout, excerptWriteStatementTimeout}
-	if got := seen(database.Pool); !slices.Equal(got, want) {
-		t.Fatalf("the record and the marking's two owes ran under statement_timeout %v, want their own bound for each, %v", got, want)
 	}
 }
 

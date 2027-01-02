@@ -37,6 +37,18 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	return id
 }
 
+func committed(t *testing.T, database *store.Store, tx pgx.Tx) pgx.Tx {
+	t.Helper()
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+	next, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the reads' transaction: %v", err)
+	}
+	return next
+}
+
 func edgeSummary(edge Edge) string {
 	summary := edge.Direction + " " + edge.Kind + " " + edge.Node.Kind + ":" + edge.Node.ID
 	if edge.Block != nil {
@@ -92,6 +104,8 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	askBlock := itemBlockNodeID(ItemAsk, ask.ID, "b1")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/ask/"+ask.ID+"#b-b1.")
 
+	tx = committed(t, database, tx)
+	defer tx.Rollback(ctx)
 	incoming := Query{Direction: "in", Kind: "issue", ID: "CORE-2", Kinds: []string{"mentions"}}
 	want := []string{
 		"in mentions block:" + askBlock + "^ask:" + ask.ID,
@@ -278,6 +292,8 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	_, handbook := createReferenceArtifact(t, tx, "", "CORE", "handbook-md")
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
+	tx = committed(t, database, tx)
+	defer tx.Rollback(ctx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
@@ -318,6 +334,8 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 	if own != 0 {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
+	tx = committed(t, database, tx)
+	defer tx.Rollback(ctx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {

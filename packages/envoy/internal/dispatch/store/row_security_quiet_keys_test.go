@@ -31,6 +31,7 @@ var propagatedKeyRuns = map[string]string{
 	"backlink_mark_links":                   getsNoRow,
 	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
+	"backlink_mark_text_editions":           comparesItsColumns,
 	"comment_list_marks_guard":              keepsTheMark,
 	"comment_side_table_watermark":          comparesItsColumns,
 	"comment_watermarks_guard":              keepsTheMark,

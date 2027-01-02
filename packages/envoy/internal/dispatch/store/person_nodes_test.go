@@ -464,9 +464,43 @@ func textEditionsTriggersThatPassOver(t *testing.T, s *Store) []string {
 	return idle
 }
 
+func linkTriggersThatPassOver(t *testing.T, s *Store) map[string][]string {
+	t.Helper()
+	tx, _ := beginTitlesWrite(t, s, "a copy of a link")
+	if _, err := tx.Exec(t.Context(), `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', '`+nodeOnIssue+`', '', 'mentions', 'issue', 'PNODE-1', now() from set_config('dispatch.copy_mirrors', 'on', true)`); err != nil {
+		t.Fatalf("write a link as a copy does: %v", err)
+	}
+	behindAFollow := triggersThatPassOver(t, tx, "text_links", onInsert|onUpdate|onDelete, `select * from text_links where from_id = '`+nodeOnIssue+`'`)
+	const document = "d0c00000-0000-4000-8000-000000000001"
+	if _, err := tx.Exec(t.Context(), `select set_config('dispatch.text_links_queued', $1, true)`, ",artifact "+document+","); err != nil {
+		t.Fatalf("name the document whose links a fact changes: %v", err)
+	}
+	idle := map[string][]string{
+		"graph_tuples.text_links_back_decided": triggersThatPassOver(t, tx, "block_refs", onInsert|onUpdate|onDelete, `select '`+document+`'::uuid as artifact_id`),
+	}
+	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs"} {
+		for _, event := range []string{"insert", "update", "delete"} {
+			idle[table+".text_links_follow_"+event] = behindAFollow
+		}
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return idle
+}
+
+const onInsert, onDelete, onUpdate = 4, 8, 16
+
 func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted string) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & 4 <> 0`, relation)
+	return triggersThatPassOver(t, tx, relation, onInsert, inserted)
+}
+
+func triggersThatPassOver(t *testing.T, tx pgx.Tx, relation string, events int, written string) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & $2::int <> 0`, relation, events)
 	if err != nil {
 		t.Fatalf("read the triggers of %s: %v", relation, err)
 	}
@@ -486,7 +520,7 @@ func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted stri
 		}
 		var held int
 		var fires bool
-		if err := tx.QueryRow(t.Context(), `select count(*), coalesce(bool_or(`+condition[1]+`), false) from (`+inserted+`) "new"`).Scan(&held, &fires); err != nil {
+		if err := tx.QueryRow(t.Context(), `select count(*), coalesce(bool_or(`+condition[1]+`), false) from (`+written+`) "new" cross join lateral (select "new".*) "old"`).Scan(&held, &fires); err != nil {
 			t.Fatalf("ask the condition of %s of the new rows of %s: %v", name, relation, err)
 		}
 		if held == 0 {
@@ -535,7 +569,6 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 		t.Fatalf("read the functions: %v", err)
 	}
 
-	const onInsert, onDelete, onUpdate = 4, 8, 16
 	starts := map[string][]string{}
 	for _, first := range triggers {
 		if !first.Deferred {
@@ -609,6 +642,7 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	for _, relation := range []string{"comment_block_state", "comment_block_texts", "ask_block_state", "post_body_history"} {
 		idle[relation+".text_editions_follow"] = editionsIdle
 	}
+	maps.Copy(idle, linkTriggersThatPassOver(t, s))
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}

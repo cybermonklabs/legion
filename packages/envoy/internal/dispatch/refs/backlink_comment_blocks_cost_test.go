@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -24,7 +25,8 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 		{"links", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2'`},
 	})
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	refstest.CopyTextLinks(t, ctx, database.Pool)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	reader := model.Actor{Kind: "user", ID: "alice"}

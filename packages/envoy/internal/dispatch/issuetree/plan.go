@@ -57,7 +57,7 @@ order by a.issue_key,d.position nulls last,d.node_id`
 var planPointers = `select distinct source.id,link.kind,link.to_id
 from unnest($1::text[],$2::uuid[],$3::text[]) source(id,artifact,block)
 cross join lateral (
-	select r.kind,r.to_id from block_refs r where r.artifact_id=source.artifact and r.block_id=source.block
+	select r.kind,r.to_id from text_links r where r.from_kind='artifact' and r.from_id=source.artifact and r.block_id=source.block
 		and r.to_kind='block' and r.kind in ('needs','serves')
 ) link
 left join document_blocks target on target.node_id=link.to_id
@@ -449,7 +449,7 @@ func projectPlan(keys []string, issues map[string]*planIssue, blocks map[string]
 var planIndexOwed = `with behind as materialized (
 	select distinct a.id,a.issue_key,a.slug,true as named
 	from document_blocks task
-	join block_refs r on r.artifact_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
+	join text_links r on r.from_kind='artifact' and r.from_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
 	join artifacts a on a.ref_key=split_part(r.to_id,'#',1) and a.kind='doc'
 	join issues i on i.key=a.issue_key
 	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + VisibleIssue("i", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `

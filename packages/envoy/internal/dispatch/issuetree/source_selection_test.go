@@ -95,6 +95,8 @@ func selectionServes(t *testing.T, tx pgx.Tx, doc selectionDocument, block, targ
 	t.Helper()
 	selectionExec(t, tx, `insert into block_refs (artifact_id,block_id,from_node,to_kind,to_id,kind,created_version,to_types)
 		values ($1,$2,$3,'block',$4,'serves',1,array['requirement'])`, doc.id, block, doc.ref+"#"+block, target)
+	selectionExec(t, tx, `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at,created_version)
+		values ('artifact',$1::uuid,$2,'serves','block',$3,now(),1)`, doc.id, block, target)
 }
 
 func selectionReread(source *StoreSource) *StoreSource {

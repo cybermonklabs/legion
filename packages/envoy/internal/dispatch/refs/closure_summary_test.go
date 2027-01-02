@@ -52,7 +52,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			node, loads := nodes[lookup]
 			identity, names := named[index][lookup]
 			kinds[row.kind] = kinds[row.kind] || loads
-			if want := (nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}); names != loads || identity != want {
+			if want := (nodeIdentity{kind: graphstore.AddressKind(node.Kind, node.ID), id: node.ID, project: node.Project, direct: node.direct}); names != loads || identity != want {
 				t.Errorf("%s: %v is named %+v (%t) and loads as %+v (%t)", reader.name, lookup, identity, names, want, loads)
 			}
 		}
@@ -94,23 +94,31 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		statements = append(statements, struct{ what, statement string }{"a comment", `insert into comments (id, issue_key, author, body)
 			values ('` + id(n) + `', 'ACME-2', '` + decodableAuthor + `', 'comment')`})
 	}
-	link := func(n int, kind, toKind, to, age string) string {
-		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', '` + kind + `', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
+	link := func(n int, toKind, to, age string) string {
+		return `('comment', '` + id(n) + `', '` + toKind + `', '` + to + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	linkOut := func(n int, age string) string {
 		return `('artifact', '00000000-0000-4000-8000-00000000000a', 'comment', '` + id(n) + `', 'mentions', '2026-01-02T00:00:00Z'::timestamptz - interval '` + age + `')`
 	}
 	statements = append(statements, struct{ what, statement string }{"the links", `insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ` + strings.Join([]string{
-		link(1, "mentions", "issue", "ACME-1", "9 hours"),
-		link(2, "mentions", "issue", "ACME-1", "3 hours"),
-		link(3, "mentions", "issue", "ACME-1", "3 hours"),
-		link(4, "mentions", "issue", "ACME-1", "2 hours"),
-		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
-		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
+		link(1, "issue", "ACME-1", "9 hours"),
+		link(2, "issue", "ACME-1", "3 hours"),
+		link(3, "issue", "ACME-1", "3 hours"),
+		link(4, "issue", "ACME-1", "2 hours"),
+		link(5, "issue", "ACME-1", "8 hours"), link(5, "artifact", "ACME-1/own", "1 hour"),
+		link(6, "issue", "ACME-1", "0 hours"),
+		link(7, "issue", "ACME-1", "-1 hours"),
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
 	seedInOneTransaction(t, ctx, database.Pool, "mentions by time", statements)
+	if _, err := database.Pool.Exec(ctx, `with part as (
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'sum', 'comment', 1, now())
+		)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('comment', $1::uuid, 'b1', 'serves', 'artifact', 'ACME-1/own', '2026-01-02T00:00:00Z'::timestamptz - interval '99 hours')`, id(6)); err != nil {
+		t.Fatalf("link the document from a block of a comment: %v", err)
+	}
 	setCommentAuthor(t, ctx, database.Pool, id(1), undecodableAuthor)
 
 	everyRow := func(string) bool { return true }

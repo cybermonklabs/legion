@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -392,6 +393,7 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 	if err := errors.Join(seedErrors...); err != nil {
 		t.Fatal(err)
 	}
+	refstest.CopyTextLinks(t, ctx, database.Pool)
 	var seeded []seededCostIssue
 	byName := map[string]seededCostIssue{}
 	for _, issue := range seededAll {

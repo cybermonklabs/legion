@@ -466,6 +466,7 @@ func TestACommitFollowsTextEditionsForHalfASecond(t *testing.T) {
 	var texts []string
 	follows, err := strconv.Atoi(count(func() {
 		w.commit(func(s *editionsSave) {
+			s.spend("0")
 			for range 4 {
 				texts = append(texts, s.open("Q").ID)
 			}

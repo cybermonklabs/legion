@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,19 +95,7 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	drainBlockIndex(t, service, "after the previous release left")
 
 	requireVersionInTheStore(t, database, document, deferred.added)
-	var droppedAddress string
-	if err := database.Pool.QueryRow(ctx, `select ref_key || '#' || $2 from artifacts where id = $1`, document, deferred.dropped.blockID).Scan(&droppedAddress); err != nil {
-		t.Fatalf("read the address of the block the link moved off: %v", err)
-	}
-	var asserted bool
-	if err := database.Pool.QueryRow(ctx, `
-		select asserted from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
-		order by seq desc limit 1
-	`, refs.BlockNodeKind, droppedAddress, deferred.dropped.kind, deferred.dropped.toKind, deferred.dropped.toID).Scan(&asserted); err != nil || asserted {
-		t.Errorf("the newest tuple of %s %s %s:%s asserts=%t (%v), want the link the version moved off retracted",
-			droppedAddress, deferred.dropped.kind, deferred.dropped.toKind, deferred.dropped.toID, asserted, err)
-	}
+	requireTheLinkStands(t, database, document, deferred.dropped, false)
 	requireCensusReadsZero(t, database, "after the previous release indexed a version this build's tick had read while it was owed, and this build ticked, with no second backfill")
 }
 

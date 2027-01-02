@@ -29,6 +29,9 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 		 values ('CENSUS-1', '{"kind":"user","id":"alice"}', 'A person''s remark.')`,
 		`insert into comments (issue_key, author, body)
 		 values ('CENSUS-1', '{"kind":"session","id":"census-session"}', 'A session''s remark.')`,
+		`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		 select 'comment', c.id, '', 'mentions', target.kind, target.id, now() from comments c
+		 cross join lateral (values ('message', c.id::text), ('message_block', 'message/' || c.id || '#b1')) target (kind, id)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed the rows that address people and agents: %v", err)

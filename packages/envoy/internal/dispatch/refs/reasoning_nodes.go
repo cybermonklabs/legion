@@ -352,7 +352,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 			`+current+`
 		) current_parent on true
 		where `+heldNodesWhere(kind)+readable, args, func(row pgx.CollectableRow) error {
-		node := model.GraphNode{Kind: kind}
+		node := model.GraphNode{Kind: resolvedNodeKind(kind)}
 		var madeBy []byte
 		var madeAt time.Time
 		var project, parentKind, parentID *string
@@ -381,7 +381,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 			case pin != nil:
 				node.Parent, node.ParentVersion = pin, &version
 			case slices.Contains(standingKinds, placedKind):
-				node.Parent = &model.NodeParent{Kind: placedKind, ID: *parentID, Ref: StoreRef(placedKind, *parentID)}
+				node.Parent = &model.NodeParent{Kind: resolvedNodeKind(placedKind), ID: *parentID, Ref: StoreRef(placedKind, *parentID)}
 			default:
 				node.Parent = current.parent(*parentID)
 			}

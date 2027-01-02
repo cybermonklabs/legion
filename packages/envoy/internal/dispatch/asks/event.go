@@ -31,6 +31,7 @@ type Event struct {
 	logins   *events.Logins
 	stamps   bool
 	facts    []*graphstore.Uncaused
+	links    []func(*store.WriteBatch)
 	index    writequeue.Step
 	appended bool
 	// namesOpening is whether the event names the ask.opened event of an ask that the same
@@ -41,6 +42,11 @@ type Event struct {
 // Causes adds facts that are true because of the event, beside those of the write itself.
 func (e *Event) Causes(facts *graphstore.Uncaused) {
 	e.facts = append(e.facts, facts)
+}
+
+// Stamps adds a step that gives links their event, which is the event that the batch appended last.
+func (e *Event) Stamps(links func(*store.WriteBatch)) {
+	e.links = append(e.links, links)
 }
 
 // Append adds the event to b, then the facts that it caused, then the index of the ask's blocks
@@ -65,6 +71,9 @@ func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(
 	e.appended = true
 	for _, facts := range e.facts {
 		graphstore.QueueCaused(b, *facts, graphstore.LatestEvent)
+	}
+	for _, links := range e.links {
+		links(b)
 	}
 	if e.index != nil {
 		if err := e.index(b); err != nil {

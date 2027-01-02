@@ -48,7 +48,7 @@ func readIndexBefore(ctx context.Context, tx store.Queryer, kind ItemKind, itemI
 	}); err != nil {
 		return ItemIndex{}, err
 	}
-	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, tx, tables.kind, tables, itemID)
+	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, tx, tables.kind, itemID)
 	return index, err
 }
 

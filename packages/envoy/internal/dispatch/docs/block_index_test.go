@@ -271,16 +271,6 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 		!pairs[0].CreatedAt.Equal(written) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != seq {
 		t.Fatalf("block_refs = %#v, want %#v", pairs, want)
 	}
-	var excerptVersion *int
-	var excerptBlock *string
-	if err := database.Pool.QueryRow(ctx, `
-		select excerpt_version, excerpt_block_id from refs where from_kind = 'artifact' and from_id = $1
-	`, spec).Scan(&excerptVersion, &excerptBlock); err != nil {
-		t.Fatalf("read the mention's excerpt: %v", err)
-	}
-	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
-		t.Fatalf("the mention's excerpt is block %v at version %v, want block %s at version 1", excerptBlock, excerptVersion, holder)
-	}
 }
 
 func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *testing.T) {

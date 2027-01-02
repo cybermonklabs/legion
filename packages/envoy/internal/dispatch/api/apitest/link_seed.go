@@ -132,7 +132,6 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	carry("twice", "mentions", "issue", issue, true)
 	tuple("retracted", "mentions", "issue", issue, true)
 	tuple("retracted", "mentions", "issue", issue, false)
-	carry("retracted", "mentions", "issue", issue, true)
 	tuple("restated", "mentions", "issue", issue, true)
 	tuple("restated", "mentions", "issue", issue, false)
 	tuple("restated", "mentions", "issue", issue, true)

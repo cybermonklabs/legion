@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,42 +70,30 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');
-		insert into comments (id, issue_key, author, body) values ($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.');
+		insert into comments (id, issue_key, author, body) values
+			($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.'), ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A moved post.');
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
-		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 'ask', $1, 'mentions');
-		insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('comment', $5, 'ask', $1, 'mentions'), ('comment', $5, 'ask', $2, 'mentions'), ('comment', $7, 'ask', $1, 'mentions');
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
 			($1::uuid, 'p1', 'ask/' || $1 || '#p1', 1, 'question', 's', 'e', 1, now()),
 			($1::uuid, 'p2', 'ask/' || $1 || '#p2', 2, 'option', 's', 'e', 1, now()),
 			($4::uuid, 'b1', 'ask/' || $4 || '#b1', 1, 'question', 's', 'e', 1, now());
-		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($4::uuid, 'b1', 'ask/' || $4 || '#b1', 'ask', $1, 'mentions');
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			values ($8::uuid, 'b1', 'KEPT/doc#b1', 'ask', $1, 'mentions', 1);
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
 			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('block', 'KEPT/doc#b2', 'mentions', 'ask', $1, now(), '{}', 0, true);
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($8::uuid, 'b2', 'KEPT/doc#b2', 'ask', $1, 'mentions', 1, 'block', 'KEPT/doc#b2');
-	`, id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
-	w.write(`
-		insert into messages (id, issue_key, author, body) values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', 'ask/' || $2 || '#p2', 'mentions')`, id.message, id.ask)
-	w.write(`delete from comments where id = $1::uuid; select message_comments_make(array[$1::uuid])`, id.message)
+		`+keptLinks(
+		`('comment', $5, 'b1', 'mentions', 'ask', $1)`, `('comment', $5, '', 'mentions', 'ask', $2)`, `('comment', $7, '', 'mentions', 'ask', $1)`,
+		`('comment', $6, 'b1', 'mentions', 'ask_block', 'ask/' || $1 || '#p2')`, `('ask', $4, 'b1', 'mentions', 'ask', $1)`,
+		`('artifact', $8, 'b1', 'mentions', 'ask', $1)`, `('artifact', $8, 'b2', 'mentions', 'ask', $1)`),
+		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+	refstest.SeedEditions(t, w.pools[0])
+	refstest.EmptyOldPartTables(t, w.pools[0])
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")
 	if live := w.live(w.pools[0], model.Actor{}, []string{id.ask}); live[id.ask] < 5 {
-		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want its 5 arms' links: %v", live[id.ask], live)
+		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want the 5 links that no author keeps to itself: %v", live[id.ask], live)
 	}
 	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, id.ask)
 	if kept, live := w.kept(w.pools[1], model.Actor{}, []string{id.ask}, keptChecks{}), w.live(w.pools[1], model.Actor{}, []string{id.ask}); kept[id.ask] != live[id.ask]+100 {
@@ -118,6 +108,28 @@ func keptSQL(text string, args ...string) string {
 		text = strings.ReplaceAll(text, "$"+strconv.Itoa(n), store.QuoteLiteral(args[n-1]))
 	}
 	return text
+}
+
+func keptLinks(rows ...string) string {
+	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, ` + graphstore.StoredLinkKindSQL("link.to_kind") + `, link.to_id, now(),
+			case link.from_kind when 'artifact' then 1 end
+		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
+}
+
+// keptParts is the statement that makes ids the parts of the present edition of ask $1. It writes nothing back to
+// ask_blocks, whose own triggers would mark the ask too.
+func keptParts(ids string) string {
+	return `select set_config('dispatch.copy_mirrors', 'on', true);
+		update text_editions set part_ids = '{` + ids + `}', part_types = array_fill('question'::text, array[cardinality('{` + ids + `}'::text[])]),
+			part_made = array_fill(1, array[cardinality('{` + ids + `}'::text[])]), part_changed = array_fill(1, array[cardinality('{` + ids + `}'::text[])])
+		where ask_id = $1::uuid and words_in = 'item'`
+}
+
+func keptCiter(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
+
+func keptCitation(citer, toKind, toID string) string {
+	return keptSQL(keptLinks(`('comment', $1, '', 'mentions', $2, $3)`), keptCiter(citer), toKind, toID)
 }
 
 func (w *keptWorld) replica(text string, args ...string) {
@@ -402,15 +414,6 @@ func (w *keptWorld) restore(path string, args ...string) {
 	if _, err := os.Stat(path); err != nil {
 		w.t.Fatal(err)
 	}
-}
-
-func (w *keptWorld) functionDefinition(signature string) string {
-	w.t.Helper()
-	var definition string
-	if err := w.pools[0].QueryRow(w.ctx, `select pg_get_functiondef($1::regprocedure)`, signature).Scan(&definition); err != nil {
-		w.t.Fatalf("read %s: %v", signature, err)
-	}
-	return definition
 }
 
 func (w *keptWorld) exec(statement string) {

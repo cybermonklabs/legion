@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const blockRefProbeKindTest = "(projected.kind = edge.stated) AND "
-
 var edgeReaders = []model.Actor{
 	{Kind: "user", ID: "alice"},
 	{Kind: "user", ID: "bob"},
@@ -54,7 +52,6 @@ var (
 		{"HIDE-1/citing-hidden", "a block of the private project HIDE's document"},
 		{"", "a comment of the private project HIDE"},
 	}
-	edgeUnheldSource = edgeSource{"EDGE-2/citing-public#b2", "a block whose mention's block_refs row holds another kind"}
 )
 
 func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edgeTarget {
@@ -88,10 +85,8 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			(md5('edges-six-hidden-comment')::uuid, 'HIDE-1', '{"kind":"user","id":"alice"}', 'A hidden comment that cites every target')`},
 		{"list the citing blocks", `
 			create temporary table six_blocks on commit drop as
-			select a.id as artifact_id, b.block_id, a.ref_key || '#' || b.block_id as node_id
-			from artifacts a cross join (values ('b1'), ('b2')) b (block_id)
-			where a.id in (md5('edges-six-citing-public')::uuid, md5('edges-six-citing-reserved')::uuid, md5('edges-six-citing-hidden')::uuid)
-				and (b.block_id = 'b1' or a.id = md5('edges-six-citing-public')::uuid)`},
+			select a.id as artifact_id, 'b1' as block_id, a.ref_key || '#b1' as node_id from artifacts a
+			where a.id in (md5('edges-six-citing-public')::uuid, md5('edges-six-citing-reserved')::uuid, md5('edges-six-citing-hidden')::uuid)`},
 		{"list the targets", `
 			create temporary table six_targets on commit drop as
 			select 'issue' as to_kind, 'EDGE-1' as to_id
@@ -110,19 +105,13 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 		{"index the blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from six_blocks`},
-		{"state each block's mention", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', b.node_id, 'mentions', t.to_kind, t.to_id, now(), '{"kind":"user","id":"bob"}', 0, true
-			from six_blocks b cross join six_targets t order by b.node_id, t.to_kind, t.to_id`},
-		{"carry each mention, b2's under another kind", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select b.artifact_id, b.block_id, b.node_id, t.to_kind, t.to_id,
-				case when b.block_id = 'b2' then 'depends_on' else 'mentions' end, 1, 'block', b.node_id
-			from six_blocks b cross join six_targets t`},
-		{"mention every target from the reserved and the hidden comments", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', c.id, t.to_kind, t.to_id, 'mentions'
-			from (values (md5('edges-six-reserved-comment')::uuid::text), (md5('edges-six-hidden-comment')::uuid::text)) c (id)
+		{"link each block and each comment to every target", `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select text.kind, text.id, text.block_id, 'mentions', t.to_kind, t.to_id, now(), case text.kind when 'artifact' then 1 end
+			from (
+				select 'artifact', artifact_id, block_id from six_blocks
+				union all values ('comment', md5('edges-six-reserved-comment')::uuid, ''), ('comment', md5('edges-six-hidden-comment')::uuid, '')
+			) text (kind, id, block_id)
 			cross join six_targets t`},
 	})
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
@@ -178,45 +167,21 @@ func TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks(t *testing.T)
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	kindless := replacedOnce(t, graphEdgesDefinition(t, ctx, database.Pool), blockRefProbeKindTest, "")
 	readers := []model.Actor{model.ServerReader}
 	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {
 		readers = append(readers, recordedReader(t, database.Pool, who))
 	}
 
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read := func() map[string][]string {
-		answers := map[string][]string{}
-		for _, target := range targets {
-			for _, who := range readers {
-				answers[target.name+" for "+edgeReaderName(who)] = edgesAnswer(t, ctx, tx, who, target)
-			}
-		}
-		return answers
-	}
-	answers := read()
-	if _, err := tx.Exec(ctx, graphEdgesView+kindless); err != nil {
-		t.Fatalf("restate graph_edges with its probe's test of the kind taken out: %v", err)
-	}
-	withoutKind := read()
-
 	for _, target := range targets {
 		for _, who := range readers {
 			key := target.name + " for " + edgeReaderName(who)
-			answer := answers[key]
+			answer := edgesAnswer(t, ctx, database.Pool, who, target)
 			public := carries(answer, []edgeSource{edgePublicSource})
 			switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
 			case readsNothing && len(public) > 0:
 				t.Errorf("the edges into %s, read by a restricted member on no project's list, carry a link from %s", key, edgePublicSource.what)
 			case !readsNothing && len(public) == 0:
 				t.Errorf("the edges into %s carry no link from %s, so the read answers no planted link", key, edgePublicSource.what)
-			}
-			if carried := carries(answer, []edgeSource{edgeUnheldSource}); len(carried) > 0 {
-				t.Errorf("the edges into %s carry a link from %s", key, edgeUnheldSource.what)
 			}
 			reserved := carries(answer, edgeReservedSource)
 			switch {
@@ -237,14 +202,6 @@ func TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks(t *testing.T)
 				for _, source := range hidden {
 					t.Errorf("the edges into %s carry a link from %s, which the reader may not read", key, source.what)
 				}
-			}
-			unheld := carries(withoutKind[key], []edgeSource{edgeUnheldSource})
-			switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
-			case readsNothing && len(unheld) > 0:
-				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out, read by a restricted member on no project's list, carry a link from %s", key, edgeUnheldSource.what)
-			case !readsNothing && len(unheld) == 0:
-				t.Errorf("the edges into %s through the view with its probe's test of the kind taken out carry no link from %s, so the kind control cannot fail the comparison",
-					key, edgeUnheldSource.what)
 			}
 		}
 	}

@@ -116,7 +116,7 @@ func TestASaveThatChangesALinkAndAChangeOfItsTextBothGoOn(t *testing.T) {
 }
 
 // A writer that adds links holds the lock of the text's owner or the text itself before its first write, and so does one
-// that only takes references away, because a link that the job has not copied yet is added at its commit.
+// that only takes references away, because a save of a text that is open in table_copy_open builds it first.
 //
 // Control: a rebuild or a reindex that writes the references of a direct comment before it holds that comment ends
 // with 40P01 beside the move.
@@ -162,6 +162,7 @@ func TestAWriterThatAddsLinksAndAChangeOfItsTextBothGoOn(t *testing.T) {
 					w.linkWholeText(t, target, t.Name(), 1, 1)
 					w.linkBlocks(t, target, t.Name(), 2, 2)
 				})
+				w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, $2, $3, 'to_build', 'large')`, TextLinksCopy, target.Kind, target.ID)
 			}, func(ctx context.Context, tx pgx.Tx) error {
 				if err := w.hold(ctx, tx, target); err != nil {
 					return err

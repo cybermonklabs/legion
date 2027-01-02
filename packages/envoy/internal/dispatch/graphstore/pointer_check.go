@@ -447,7 +447,7 @@ func (e pointerEnds) word(ends []pointerEnd, kind, id string) string {
 	if kind == blockKind && typesBlocks(ends) && e.blockTypes[id] != "" {
 		return e.blockTypes[id] + " block"
 	}
-	return kind
+	return StoredLinkKind(kind)
 }
 
 func (e pointerEnds) breach(rule *pointerRule, tuple *Tuple, far string) error {

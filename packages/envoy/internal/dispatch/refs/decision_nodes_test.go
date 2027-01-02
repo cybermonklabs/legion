@@ -84,9 +84,13 @@ type typedRow struct {
 func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select block_id, kind, to_kind, to_id, coalesce(node_kind, '') || ':' || coalesce(node_address, ''), xmin::text
-		from block_refs where artifact_id = $1 and kind = any($2)
-		order by block_id, kind, to_kind, to_id
+		select l.block_id, l.kind, l.to_kind, l.to_id, `+linkSourceKind+` || ':' || `+linkSourceID+`, l.xmin::text
+		from text_links l `+linkSources+`
+		where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.kind = any($2)
+		union all
+		select substr(decided.from_id, length(a.ref_key) + 2), decided.kind, decided.to_kind, decided.to_id, 'block:' || decided.from_id, decided.at::text
+		from artifacts a cross join lateral (`+decidedBlocks("a.ref_key")+`) decided where a.id = $1::uuid
+		order by 1, 2, 3, 4
 	`, artifactID, typedKinds)
 	if err != nil {
 		t.Fatalf("read the typed rows: %v", err)
@@ -109,7 +113,7 @@ func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	t.Helper()
 	var count int
-	if err := q.QueryRow(context.Background(), `select count(*) from block_refs where artifact_id = $1 and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
+	if err := q.QueryRow(context.Background(), `select count(*) from text_links where from_id = $1::uuid and block_id <> '' and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
 		t.Fatalf("count the mention rows: %v", err)
 	}
 	return count
@@ -167,7 +171,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 func pairKeys(pairs []blockPair) []string {
 	keys := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
-		keys = append(keys, fmt.Sprintf("%s %s -> %s %s on %s:%s", pair.blockID, pair.kind, pair.target.Kind, pair.target.ID, pair.nodeKind, pair.nodeAddress))
+		keys = append(keys, fmt.Sprintf("%s %s -> %s %s", pair.blockID, pair.kind, pair.target.Kind, pair.target.ID))
 	}
 	slices.SortFunc(keys, cmp.Compare[string])
 	return keys
@@ -231,18 +235,18 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	if left := mentionRows(t, database.Pool, document.artifact); left != 1 {
 		t.Fatalf("the typed pass left %d mention rows, want version 1's one standing: it deletes no row of another kind", left)
 	}
-	typedStated := 0
+	decidedStated := 0
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Name()) {
-			typedStated++
+		if tuple.Name() == graphstore.TupleDecidedBy {
+			decidedStated++
 		}
 		if tuple.FromID == document.address("g1") && tuple.Name() == graphstore.TuplePartOf &&
 			(tuple.ToKind != graphstore.KindAsk || tuple.ToID != ask) {
 			t.Errorf("the reading in the answered ask states part_of %s/%s, want the ask's node %s", tuple.ToKind, tuple.ToID, ask)
 		}
 	}
-	if typedStated != len(want) {
-		t.Fatalf("the typed pass stated %d tuples of its kinds, want one for each of its %d rows", typedStated, len(want))
+	if decidedStated != 1 {
+		t.Fatalf("the typed pass stated %d times who decided, want once", decidedStated)
 	}
 
 	before = document.highestTuple(t)
@@ -348,7 +352,7 @@ func sorted(ids []string) []string {
 
 func commitIndex(t *testing.T, pool interface {
 	Begin(context.Context) (pgx.Tx, error)
-}, pass func(pgx.Tx) (graphstore.Uncaused, error), event int64) {
+}, pass func(pgx.Tx) (graphstore.Uncaused, error), event int64, artifacts ...string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
@@ -362,6 +366,11 @@ func commitIndex(t *testing.T, pool interface {
 	}
 	if err := graphstore.Caused(ctx, tx, write, event); err != nil {
 		t.Fatalf("append what the index pass stated: %v", err)
+	}
+	for _, artifact := range artifacts {
+		if err := Stamp(ctx, tx, graphstore.KindArtifact, artifact, event); err != nil {
+			t.Fatalf("give the links their event: %v", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the index pass: %v", err)
@@ -381,7 +390,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 			err = fmt.Errorf("version %d lost the revision fence", number)
 		}
 		return write, err
-	}, record.event)
+	}, record.event, document.artifact)
 }
 
 func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {
@@ -466,6 +475,13 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				if want := []string{kind + ":" + id}; !slices.Equal(edges, want) {
 					t.Errorf("%s: graph_edges answers the shaped edges %v into %s, want %v", when, edges, specTarget.ID, want)
 				}
+				read, err := Edges(ctx, database.Pool, model.ServerReader, Query{Direction: "in", Kind: specTarget.Kind, ID: specTarget.ID, Kinds: []string{graphstore.TupleShaped}})
+				if err != nil {
+					t.Fatalf("%s: read the edges into %s: %v", when, specTarget.ID, err)
+				}
+				if len(read) != 1 || read[0].Node.Kind != kind || read[0].Node.ID != id {
+					t.Errorf("%s: the read answers the shaped edges %+v into %s, want one from %s:%s", when, read, specTarget.ID, kind, id)
+				}
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string
 					if node[0] == kind && node[1] == id {
@@ -510,8 +526,8 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	first := document.writeVersion(t, 1, decided.markdown, alice)
 	ask := answeredAsk(t, document, "a1", first.at)
 	indexWhole(t, database, document, 1, decided, first)
-	if got, want := shapedRows(), []string{"a1 -> " + to + " on :"}; !slices.Equal(got, want) {
-		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: a row naming no node", got, want)
+	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + BlockNodeKind + ":" + document.address("a1")}; !slices.Equal(got, want) {
+		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: the decision's block, although its address is no node", got, want)
 	}
 	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)
@@ -651,7 +667,14 @@ func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("complete the typed index: %v", err)
 	}
-	if want := whole.Held(); !reflect.DeepEqual(completed, want) {
+	inOrder := func(index BlockIndex) BlockIndex {
+		index.links = slices.SortedFunc(slices.Values(index.links), func(a, b indexedLink) int {
+			return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()), cmp.Compare(a.target.ID, b.target.ID))
+		})
+		return index
+	}
+	completed = inOrder(completed)
+	if want := inOrder(whole.Held()); !reflect.DeepEqual(completed, want) {
 		t.Errorf("the completed index holds\n%+v\nwant what the plan over the whole index holds\n%+v", completed, want)
 	}
 }
@@ -663,10 +686,10 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	document := newParentDocument(t, database, "HOLD", "notes")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	decisions := []struct {
-		id                 string
-		row, link, current bool
-		unlinked           bool
-	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, unlinked: true}}
+		id                    string
+		row, decided, current bool
+		undecided             bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", decided: true}, {id: "d4", current: true}, {id: "d5", row: true}, {id: "g5", current: true, undecided: true}}
 	var markdown strings.Builder
 	for _, decision := range decisions[:4] {
 		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
@@ -677,16 +700,17 @@ func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T
 	indexWhole(t, database, document, 1, placed, first)
 	document.inTransaction(t, "take the facts that place the decisions", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range decisions {
-			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link || decision.unlinked} {
-				if keeps {
-					continue
+			if !decision.row {
+				if taken, err := tx.Exec(ctx, `delete from document_blocks where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id); err != nil || taken.RowsAffected() == 0 {
+					return fmt.Errorf("delete the row of %s: %d rows, %w", decision.id, taken.RowsAffected(), err)
 				}
-				taken, err := tx.Exec(ctx, `delete from `+table+` where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id)
-				if err != nil {
-					return err
-				}
-				if taken.RowsAffected() == 0 {
-					return fmt.Errorf("%s held no row of %s", table, decision.id)
+			}
+			if !decision.decided && !decision.undecided {
+				if taken, err := tx.Exec(ctx, `
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+					select from_kind, from_id, kind, to_kind, to_id, $2, who, 0, false from graph_tuples where from_kind = $3 and from_id = $1 and kind = $4
+				`, document.address(decision.id), first.at, BlockNodeKind, graphstore.TupleDecidedBy); err != nil || taken.RowsAffected() == 0 {
+					return fmt.Errorf("take back who decided %s: %d facts, %w", decision.id, taken.RowsAffected(), err)
 				}
 			}
 			if decision.current {
@@ -845,7 +869,7 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 			if !indexing.Won() {
 				return fmt.Errorf("version 3 lost the revision fence")
 			}
-			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				if err := typed.Queue(b); err != nil {
 					return err
 				}
@@ -853,7 +877,10 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 				indexing.Queue(b)
 				graphstore.QueueCaused(b, indexing.Stated(), third.event)
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			return Stamp(ctx, tx, graphstore.KindArtifact, document.artifact, third.event)
 		})
 	})
 	if !slices.Equal(together, apart) {

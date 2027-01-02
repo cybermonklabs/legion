@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -244,6 +245,7 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	seeded := time.Now()
 	seedDocumentCopies(t, served, ownTemplate, ownCopies)
 	seedDocumentCopies(t, served, linkingTemplate, linkingCopies)
+	refstest.CopyTextLinks(t, ctx, served.Pool)
 	if err := testdb.ExecSetupMaintenance(ctx, served.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze the seeded database: %v", err)
 	}
@@ -390,12 +392,10 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			       r.node_kind, case when r.node_kind is not null then b.node_id end
 			from seeded_blocks b join block_refs r on r.artifact_id = $1 and r.block_id = b.template_block`, []any{template.ID}},
 		{"the documents' mentions", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq, excerpt_block_id, excerpt_text, excerpt_version)
-			select r.from_kind, b.document, r.to_kind, b.target, r.kind, r.created_at, r.source_seq, b.block_id, b.text, r.excerpt_version
-			from seeded_blocks b join refs r on r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_block_id = b.template_block`, []any{template.ID}},
-		{"the documents' excerpt freshness", `
-			insert into reference_excerpt_freshness (artifact_id, version)
-			select d.id::uuid, f.version from seeded_documents d join reference_excerpt_freshness f on f.artifact_id = $1`, []any{template.ID}},
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq)
+			select r.from_kind, b.document, r.to_kind, b.target, r.kind, r.created_at, r.source_seq
+			from seeded_blocks b join block_refs k on k.artifact_id = $1 and k.block_id = b.template_block
+			join refs r on r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = k.to_kind and r.to_id = k.to_id`, []any{template.ID}},
 	}
 	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `

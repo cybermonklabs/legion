@@ -58,7 +58,16 @@ func TestAStepOfATableCopyHoldsUpNoSaveThatMarksAnItem(t *testing.T) {
 		if string(next.Place) != `{"after": 7}` || next.CopyStartedAt == nil || !next.CopyStartedAt.Equal(now) || next.Counts["rows"] != 7 || next.ProvedAt != nil {
 			t.Errorf("the next step reads %+v with the place %s", next, next.Place)
 		}
-		return ClearTableCopyOpen(ctx, tx, "probe", TableCopyDiffers)
+		if err := ClearTableCopyOpen(ctx, tx, "probe", TableCopyDiffers); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update table_copies set ended_at = now() where copy = 'probe'`); err != nil {
+			return err
+		}
+		if _, err := HoldTableCopy(ctx, tx, "probe"); !errors.Is(err, ErrTableCopyGone) {
+			t.Errorf("a copy that has ended is held: %v", err)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

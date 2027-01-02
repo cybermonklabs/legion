@@ -17,7 +17,6 @@ import (
 type agreeingStore struct {
 	document              preStoreDocument
 	outer, inner, comment string
-	mention               string
 }
 
 const (
@@ -35,13 +34,6 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 		document: document,
 		outer:    document.refKey + "#outer",
 		inner:    document.refKey + "#inner",
-	}
-	seeded.mention = "block_ref " + seeded.inner + " mentions -> issue CORE-1"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'inner', $2, 'issue', 'CORE-1', 'mentions', 1)
-	`, document.artifactID, seeded.inner); err != nil {
-		t.Fatalf("write the inner block's reference to CORE-1: %v", err)
 	}
 	facts.LetRowsDiffer(t, database.Pool)
 	if err := database.Pool.QueryRow(ctx, `
@@ -102,7 +94,7 @@ func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	return report
 }
 
-var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
+var seededKinds = []string{"comment", "block", graphstore.KindPerson, graphstore.KindSession,
 	graphstore.KindRole, graphstore.KindPage}
 
 func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {

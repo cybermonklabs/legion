@@ -39,7 +39,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) 
 
 	indexAsTheReleaseBeforeDoes := func() {
 		t.Helper()
-		execAll(t, tx, []any{comment},
+		execAsTheReleaseBefore(t, tx, []any{comment},
 			`delete from refs where from_kind = 'comment' and from_id = $1`,
 			`delete from comment_block_refs where comment_id = $1::uuid`)
 		if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {

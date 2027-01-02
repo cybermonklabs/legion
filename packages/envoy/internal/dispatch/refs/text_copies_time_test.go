@@ -6,12 +6,14 @@ import (
 	"time"
 )
 
-// TestBothTextCopiesShareTheHalfSecondOfACommit saves two questions with a link each, so both tables copy
-// both. The first follow ends the time of the commit, and the other three copies are left to the jobs.
+// TestBothTextCopiesShareTheHalfSecondOfACommit saves two questions, whose words text_editions copies, and the links of
+// two comments as the release before does, which text_links copies. The first follow ends the time of the commit, and
+// the other three copies are left to the jobs.
 func TestBothTextCopiesShareTheHalfSecondOfACommit(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
 	links := linkWorldOn(t, w.database)
+	cites := w.read(`insert into comments (issue_key, author, body) select 'EDN-1', '{"kind":"user","id":"alice"}', 'cites' from generate_series(1, 2) returning id::text`)
 	links.mustRun(t)
 	w.again()
 	w.exec(`alter function text_links_follow(text, uuid, boolean) rename to text_links_follow_counted`)
@@ -20,8 +22,11 @@ func TestBothTextCopiesShareTheHalfSecondOfACommit(t *testing.T) {
 	follows := w.countFollows(200 * time.Millisecond)(func() {
 		w.save(func(s *editionsSave) {
 			s.spend("400")
-			s.open("See dispatch://LNK-1.", "a")
-			s.open("See dispatch://LNK-2.", "b")
+			for _, text := range cites {
+				s.exec(`insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'EDN-1')`, text)
+			}
+			s.open("Which one?", "a")
+			s.open("And which one then?", "b")
 		})
 	})
 	if follows != "1" {

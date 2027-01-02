@@ -3,7 +3,7 @@ import type { GraphEdge, GraphEdgeKind } from "@legion/contracts";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { compiledBlockSchema } from "../doc/schema";
-import { drawnKinds, drawsEdge } from "./referenced-by-kinds";
+import { drawnKinds, drawsEdge, nodeLabel } from "./referenced-by-kinds";
 
 const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
   "mentions",
@@ -64,6 +64,12 @@ const EDGE_KINDS = [
   ]),
 ];
 const NODE_KINDS = [...new Set([...nodeKinds, ...UNDRAWN_NODE_KINDS, ...STRUCTURAL_KINDS])];
+
+test("a finding of a lens is called a finding, and a block of a document an artifact", () => {
+  const finding = { id: "lens/80720000-0000-4000-8000-000000000401#finding", kind: "block" } as const;
+  expect(nodeLabel(finding)).toBe("Finding");
+  expect(nodeLabel({ id: "CORE-1/spec#goal", kind: "block" })).toBe("Artifact");
+});
 
 describe("drawnKinds", () => {
   test("names exactly the edge kinds drawsEdge draws, of every kind the graph or the manifest names", () => {

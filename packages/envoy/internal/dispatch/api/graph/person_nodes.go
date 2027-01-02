@@ -335,6 +335,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return PersonNodes{}, false, err
 		}
+		row.Kind = graphstore.StoredLinkKind(row.Kind)
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()

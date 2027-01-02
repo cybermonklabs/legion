@@ -206,13 +206,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						t.Fatalf("payload version event = %v, want %d", payload.VersionEventID, versionEvent)
 					}
 					row := apitest.ReadArtifactRefRows(t, database, document.ID)[refs.Target{Kind: "issue", ID: targetKey}]
-					excerptVersion := version
-					if before, exists := beforeRows[refs.Target{Kind: "issue", ID: targetKey}]; exists && before.Version != nil && before.Text != nil && *before.Text == line {
-						excerptVersion = *before.Version
-					}
-					if row.Version == nil || *row.Version != excerptVersion || row.Text == nil || *row.Text != line {
-						t.Fatalf("excerpt provenance = %+v, want version %d text %q", row, excerptVersion, line)
-					}
 					var rowCreated, versionAt time.Time
 					var referenceTransaction string
 					if err := database.Pool.QueryRow(ctx, `select r.created_at, v.created_at, r.xmin::text from refs r join artifact_versions v on v.artifact_id = $1 and v.number = $3 where r.from_kind = 'artifact' and r.from_id = $1::uuid::text and r.to_id = $2`, document.ID, targetKey, version).Scan(&rowCreated, &versionAt, &referenceTransaction); err != nil {

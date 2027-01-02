@@ -396,8 +396,9 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	}
 	list, quote, quotedList, closing := stored[1].ID, stored[5].ID, stored[6].ID, stored[10].ID
 	citing := createReferenceComment(t, tx, "WIND-1")
-	insertReference(t, tx, "comment", citing, "block", refKey+"#"+list)
-	insertReference(t, tx, "comment", citing, "block", refKey+"#"+quotedList)
+	execAll(t, tx, []any{citing, []string{refKey + "#" + list, refKey + "#" + quotedList}}, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', $1::uuid, '', 'mentions', 'block', id, now() from unnest($2::text[]) id`)
 
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" && node.Text == "Closing paragraph." {

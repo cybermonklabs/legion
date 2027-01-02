@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -51,7 +52,7 @@ func (startup *startupState) startStoreLoops() {
 	boot := startup.boot
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
-	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
+	editNoticesWake := wakes.editNotices
 
 	registered := &startup.registered
 	runner.startJob(jobSchemaInstaller, func() {
@@ -132,9 +133,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
 	})
-	runner.startJob(jobReferenceExcerptReconciliation, func() {
-		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
-	})
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
@@ -167,7 +165,10 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	startup.startTableCopy(jobTextLinksCopy, func() {
-		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)
+		database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), boot.TableCopyInterval).
+			CompareAnewOnceAlone("both-ways", func(ctx context.Context, q store.Queryer) (bool, error) {
+				return processes.EveryLiveServes(ctx, q, buildCommit)
+			}).Run(ctx)
 	})
 	startup.startTableCopy(jobTextEditionsCopy, func() {
 		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.TableCopyInterval).Run(ctx)

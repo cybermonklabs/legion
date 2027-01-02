@@ -209,7 +209,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		rig := newClientCloseRig(t, testserver.TestServerOptions{})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock")
-		const lock, route = "lock table block_refs in access exclusive mode", "/api/v1/issues/{key}/references"
+		const lock, route = "lock table text_links in access exclusive mode", "/api/v1/issues/{key}/references"
 		read := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
 		}
@@ -551,7 +551,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		read := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice").WithContext(ctx)
 		}
-		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table block_refs in access exclusive mode",
+		requireAnsweredInternalError(t, rig.requireClosedPastAHeldCancel(t, "lock table text_links in access exclusive mode",
 			http.MethodGet, "/api/v1/issues/{key}/references", read, false, takenWithinTheBound))
 	})
 }

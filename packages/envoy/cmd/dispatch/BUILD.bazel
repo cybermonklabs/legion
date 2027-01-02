@@ -2316,7 +2316,6 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
     ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
     ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
     ["TestTwoBuildsPassMessagesBothWays"],
     [
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",

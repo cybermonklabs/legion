@@ -138,10 +138,18 @@ var referencedByIssueRowStatement = sync.OnceValue(func() string {
 type listRead struct {
 	checked bool
 	keys    []inEdgeKey
+	texts   []string
 }
 
-func checkRead(keys []inEdgeKey) listRead {
-	return listRead{checked: true, keys: keys}
+func checkRead(candidates []referencedByCandidate) listRead {
+	list := listRead{checked: true, keys: make([]inEdgeKey, len(candidates)), texts: []string{}}
+	for index, candidate := range candidates {
+		list.keys[index] = candidate.key
+		if candidate.text != "" {
+			list.texts = append(list.texts, candidate.text)
+		}
+	}
+	return list
 }
 
 func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
@@ -298,10 +306,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 	batch := referencedByFirstChecks
 	for start := 0; start < len(candidates) && len(documents) < max; {
 		end := min(start+batch, len(candidates))
-		only := make([]inEdgeKey, 0, end-start)
-		for _, candidate := range candidates[start:end] {
-			only = append(only, candidate.key)
-		}
+		only := candidates[start:end]
 		start, batch = end, min(2*batch, referencedByMostChecks)
 		checked := whole
 		checked.list = checkRead(only)
@@ -338,9 +343,7 @@ func footnoteCandidate(arm referencedByArm) (string, bool) {
 	case BlockNodeKind:
 		return block, true
 	case "":
-		return `case ` + arm.fromKind + ` when '` + BlockNodeKind + `' then ` + block + ` when 'artifact' then ` + arm.kind + ` = 'mentions' and exists (
-			select 1 from refs x where x.from_kind = 'artifact' and x.from_id = ` + arm.fromID + ` and x.to_kind = 'issue' and x.to_id = ` + nodeIDParam + `
-			and x.excerpt_version is not null and x.excerpt_block_id <> '' and strpos(x.excerpt_text, '[^') > 0) else false end`, true
+		return arm.fromKind + ` = '` + BlockNodeKind + `' and ` + block, true
 	}
 	return "", false
 }
@@ -350,7 +353,7 @@ type referencedByArm struct {
 }
 
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
-	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
+	return `select kind, from_kind, from_id, ref_key, coalesce(item::text, '') from (` + strings.Join(referencedByCandidateArms(test), `
 		union all
 		`) + `) as c (kind, from_kind, from_id, created_at, ref_key, item)
 		order by created_at desc, kind, from_kind, from_id`
@@ -383,26 +386,17 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		add(referencedByArm{kind: `'` + structural.kind + `'`, fromKind: `'` + structural.fromKind + `'`, fromID: fromID, literalKind: structural.fromKind},
 			structural.alias+`.created_at`, refKey, structural.from, where)
 	}
-	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`, row: `not ` + heldByABlockOfTheIssue("r", nodeIDParam)},
-		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
-		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+releaseOneEdge("r"))
-	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_node`, literalKind: BlockNodeKind},
-		`r.created_at`, `''`, `block_refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+rowNamesNoNode(`r.node_kind`)+`
-			and `+blockRefListed("r", "r.to_id"))
-	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r"), row: edgeTupleStands("r", nodeIDParam)},
+	add(referencedByArm{kind: `l.kind`, fromKind: linkSourceKind, fromID: linkSourceID, row: linkListed, item: `l.from_id`},
+		`l.created_at`, `case when l.block_id = '' then coalesce(doc.ref_key, '') else '' end`, `text_links l `+linkSources, LinkedTo("l", `'issue'`, nodeIDParam))
+	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r"), row: sourceLives("r")},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+edgeTuple("t"))+`) r`, `r.asserted and `+releaseOneEdge("r"))
-	for _, item := range itemKinds {
-		tables, _ := item.tables()
-		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind(), item: `r.` + tables.item},
-			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
-	}
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+storeTie("t"))+`) r`, `r.asserted and `+releaseOneEdge("r"))
 	return arms
 }
 
 type referencedByCandidate struct {
-	key    inEdgeKey
-	source string
+	key          inEdgeKey
+	source, text string
 }
 
 func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement, issue string) ([]referencedByCandidate, error) {
@@ -415,15 +409,15 @@ func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement,
 	seen := map[inEdgeKey]bool{}
 	for rows.Next() {
 		var key inEdgeKey
-		var refKey string
-		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &refKey); err != nil {
+		var refKey, text string
+		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &refKey, &text); err != nil {
 			return nil, fmt.Errorf("scan a candidate link of %s: %w", issue, err)
 		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey)})
+		candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey), text: text})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the candidate links of %s: %w", issue, err)
@@ -470,7 +464,7 @@ func referencedByBlockItem(node model.GraphNode) *model.NodeParent {
 }
 
 func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
-	if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.held[edge.Node.Kind] {
+	if !query.EdgeKinds.held[edge.Kind] || !query.NodeKinds.lists(graphstore.AddressKind(edge.Node.Kind, edge.Node.ID)) {
 		return false
 	}
 	if query.Surface != ReferencedByDetails {
@@ -483,13 +477,15 @@ func (query ReferencedByQuery) lists(edge model.GraphEdge) bool {
 	return !slices.Contains(itemKinds, ItemKind(item)) || edge.Node.IssueKey == nil || *edge.Node.IssueKey != query.Issue
 }
 
-func resolvedNodeKind(fromKind string) string {
-	for _, item := range itemKinds {
-		if item.BlockKind() == fromKind {
-			return BlockNodeKind
-		}
+func resolvedNodeKind(kind string) string {
+	if kind == ItemMessage.BlockKind() {
+		return BlockNodeKind
 	}
-	return fromKind
+	return graphstore.StoredLinkKind(kind)
+}
+
+func (kinds ReferencedByKinds) lists(kind string) bool {
+	return kinds.held[resolvedNodeKind(kind)] || kind == graphstore.KindLensBlock && kinds.held[kind]
 }
 
 type countedRows struct {
@@ -501,7 +497,7 @@ type countedRows struct {
 func (query ReferencedByQuery) counted() *countedRows {
 	counted := &countedRows{edgeKinds: query.EdgeKinds}
 	for _, kind := range nodeKinds {
-		if query.NodeKinds.held[resolvedNodeKind(kind)] {
+		if query.NodeKinds.lists(kind) {
 			counted.sourceKinds = append(counted.sourceKinds, kind)
 		}
 	}
@@ -577,8 +573,7 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 		if issue := own(); issue != "" {
 			where = ` and t.issue_key is distinct from ` + issue
 		}
-		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
-			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`
+		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.item from ` + standingPartSQL(tables, `e.other_id`) + ` b))` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 
@@ -750,11 +745,11 @@ func (w *referencedByWalk) candidatesOf(source string) int {
 }
 
 func (w *referencedByWalk) check(places []int) error {
-	only := make([]inEdgeKey, len(places))
+	only := make([]referencedByCandidate, len(places))
 	back := make(map[inEdgeKey]int, len(places))
 	for index, at := range places {
 		key := w.candidates[at].key
-		only[index] = key
+		only[index] = w.candidates[at]
 		back[inEdgeKey{kind: key.kind, fromKind: resolvedNodeKind(key.fromKind), fromID: key.fromID}] = at
 		w.checked[at] = true
 	}

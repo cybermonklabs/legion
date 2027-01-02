@@ -68,6 +68,11 @@
 // turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
 //
+// Each session on a URL of the harness starts with an hour more than production's half a second for
+// the rows that one commit copies into the new tables (dispatch.table_copies_spent, an option of the
+// URL, which needs no right of a superuser): no test runs the job that gets the rest, so without it
+// a loaded machine leaves links out of text_links.
+//
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
 // package testing against the same server queues on its one checkpointer: a test that waited for
@@ -2009,7 +2014,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		return fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
-	shared.server = *server
+	shared.server = withAnHourToCopy(*server)
 	ctx := context.Background()
 	owner, run, err := claimRun(shared.server, end, bounded)
 	if err != nil {
@@ -2084,6 +2089,13 @@ func closeWithin(conn *pgx.Conn) {
 	defer cancel()
 	_ = conn.Close(closing)
 	advisorystore.ReportClosed(conn)
+}
+
+func withAnHourToCopy(server url.URL) url.URL {
+	query := server.Query()
+	query.Set("options", strings.TrimSpace(query.Get("options")+" -cdispatch.table_copies_spent=-3600000"))
+	server.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
+	return server
 }
 
 func databaseURL(server url.URL, database string) string {

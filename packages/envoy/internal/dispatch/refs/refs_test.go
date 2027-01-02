@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,6 +81,8 @@ func createReferenceComment(t *testing.T, tx pgx.Tx, issueKey string) string {
 	return id
 }
 
+const replacedComment = "c1000000-0000-4000-8000-000000000001"
+
 func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -87,6 +90,14 @@ func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID str
 	`, fromKind, fromID, toKind, toID); err != nil {
 		t.Fatalf("insert reference %s/%s -> %s/%s: %v", fromKind, fromID, toKind, toID, err)
 	}
+}
+
+func stateTheLinks(t testing.TB, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow_insert, text_links_follow_update, text_links_follow_delete immediate`); err != nil {
+		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
+	}
+	refstest.SeedEditions(t, tx)
 }
 
 func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
@@ -100,7 +111,7 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	body := "see dispatch://CORE/artifact/design-notes and dispatch://OPS-2/artifact/spec and https://example.com"
-	if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -108,7 +119,7 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	}
 
 	rows, err := database.Pool.Query(ctx, `
-		select to_kind, to_id from refs where from_kind = 'comment' and from_id = 'c1' order by to_id
+		select to_kind, to_id from refs where from_kind = 'comment' and from_id = '`+replacedComment+`' order by to_id
 	`)
 	if err != nil {
 		t.Fatalf("read replacement references: %v", err)
@@ -147,14 +158,14 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 		t.Fatalf("begin clear transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Refs(text.ExtractAt("", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt("", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("clear references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit cleared references: %v", err)
 	}
 	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from refs where from_kind = 'comment' and from_id = 'c1'`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from refs where from_kind = 'comment' and from_id = '`+replacedComment+`'`).Scan(&count); err != nil {
 		t.Fatalf("count cleared references: %v", err)
 	}
 	if count != 0 {
@@ -418,6 +429,11 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		insert into events (id, seq, type, actor, payload, notify) overriding system value
+		values ($1::bigint, $1::bigint, 'comment.edited', '{"kind":"user","id":"alice"}', '{}', false)`, eventID); err != nil {
+		t.Fatalf("write the event of the references: %v", err)
+	}
 	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), insertedAt, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
@@ -432,8 +448,8 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	replaceAndStamp(t, database, "comment", "c1", "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7, nil)
-	first := readProvenance(t, database, "comment", "c1")
+	replaceAndStamp(t, database, "comment", replacedComment, "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7, nil)
+	first := readProvenance(t, database, "comment", replacedComment)
 	if len(first) != 2 {
 		t.Fatalf("first write stored %#v; want two deduplicated edges", first)
 	}
@@ -448,8 +464,8 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	}
 
 	at := survivor.CreatedAt.Add(time.Second)
-	replaceAndStamp(t, database, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
-	second := readProvenance(t, database, "comment", "c1")
+	replaceAndStamp(t, database, "comment", replacedComment, "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
+	second := readProvenance(t, database, "comment", replacedComment)
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
 	}
@@ -477,10 +493,10 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			t.Fatalf("read the write's now(): %v", err)
 		}
-		if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
+		if _, err := replaceRefs(ctx, tx, "comment", replacedComment, text.Refs(text.ExtractAt(body, text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 			t.Fatalf("replace references: %v", err)
 		}
-		if err := Stamp(ctx, tx, "comment", "c1", eventID); err != nil {
+		if err := Stamp(ctx, tx, "comment", replacedComment, eventID); err != nil {
 			t.Fatalf("stamp references: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -489,12 +505,12 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 		return now
 	}
 	firstNow := write("see dispatch://CORE-1/ask/keep", 7)
-	first := readProvenance(t, database, "comment", "c1")
+	first := readProvenance(t, database, "comment", replacedComment)
 	if len(first) != 1 || first[0].ToKind != "ask" || first[0].ToID != "keep" || !first[0].CreatedAt.Equal(firstNow) {
 		t.Fatalf("first write stored %#v; want ask/keep created at the write's now() %v", first, firstNow)
 	}
 	secondNow := write("now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9)
-	second := readProvenance(t, database, "comment", "c1")
+	second := readProvenance(t, database, "comment", replacedComment)
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
 	}
@@ -515,15 +531,15 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	insertReference(t, tx, "comment", "c1", "future", "x#y")
-	insertReference(t, tx, "comment", "c1", "issue", "CORE-9")
+	insertReference(t, tx, "comment", replacedComment, "future", "x#y")
+	insertReference(t, tx, "comment", replacedComment, "issue", "CORE-9")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	replaceAndStamp(t, database, "comment", "c1", "now see dispatch://CORE-1", 3, nil)
+	replaceAndStamp(t, database, "comment", replacedComment, "now see dispatch://CORE-1", 3, nil)
 	var targets []string
-	for _, row := range readProvenance(t, database, "comment", "c1") {
+	for _, row := range readProvenance(t, database, "comment", replacedComment) {
 		targets = append(targets, row.ToKind+"/"+row.ToID)
 	}
 	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
@@ -575,6 +591,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 		model.AskOption{Label: "gRPC"})
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
+	stateTheLinks(t, tx)
 
 	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
@@ -605,6 +622,7 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
 	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
+	stateTheLinks(t, tx)
 
 	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {

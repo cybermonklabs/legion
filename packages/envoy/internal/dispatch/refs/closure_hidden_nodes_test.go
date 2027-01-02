@@ -95,7 +95,7 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		name string
 		sent explaintest.Statement
 	}{
-		{"the out statement", recorded.Holding(t, "sources (kind, id)")},
+		{"the out statement", recorded.Holding(t, "sources (kind, id, address)")},
 		{"the in statement", recorded.Holding(t, "targets (kind, id)")},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {

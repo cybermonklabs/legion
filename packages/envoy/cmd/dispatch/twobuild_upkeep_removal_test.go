@@ -591,7 +591,7 @@ func requireRemovalDocumentStates(t *testing.T, run *upkeepRemovalBuilds, docume
 
 func changeRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, first, second string, serving ...*dispatchProcess) string {
 	t.Helper()
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
+	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, []map[string]any{
 		{"op": "insert", "after": "block:" + second, "markdown": "A newly indexed passage.\n"},
 		{"op": "replace", "find": "The returned passage.", "with": "A changed passage."},
 	}, "Change the passage"))
@@ -611,7 +611,7 @@ func changeRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 
 func returnRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, first, second, incoming string, serving ...*dispatchProcess) {
 	t.Helper()
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
+	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, []map[string]any{
 		{"op": "delete", "block": second},
 		{"op": "replace", "find": "A newly indexed passage.", "with": "The returned passage."},
 	}, "Return the passage"))
@@ -623,7 +623,7 @@ func returnRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 
 func deleteRemovalSections(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, stored string, serving ...*dispatchProcess) {
 	t.Helper()
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
+	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, []map[string]any{
 		{"op": "insert", "after": "end", "markdown": removalSection(removalQueuedSection) + "\n"},
 	}, "Add a section"))
 	_, blocks := readDocumentBlocks(t, writer, document)
@@ -638,7 +638,7 @@ func deleteRemovalSections(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 		deletes = append(deletes, map[string]any{"op": "delete", "block": passage}, map[string]any{"op": "delete", "block": heading})
 	}
 	requireRemovalStoredAndQueued(t, run.database, "document_block", windows[0], windows[1])
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, deletes, "Delete both sections"))
+	waitForRemovalDocument(t, run.database, document, editDoc(t, writer, document, deletes, "Delete both sections"))
 	requireNoRemovalWindows(t, run.database, "document_block", windows...)
 	requireRemovalDocumentStates(t, run, document, nil, serving...)
 

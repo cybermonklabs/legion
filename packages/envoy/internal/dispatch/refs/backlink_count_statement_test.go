@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,6 +70,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
+	refstest.CopyTextLinks(t, ctx, database.Pool)
 
 	reader := model.Actor{Kind: "user", ID: "alice"}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)
@@ -120,40 +121,10 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		}
 		return read, plan
 	}
-	target := backlinkTarget{kind: "issue", one: true}
-	oldHeld := target.readOnce(func(toIDIs string) string {
-		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = 'issue' and r.to_id` + toIDIs + ` and r.from_kind = any($2)
-			and not ` + heldByABlock("r") + `
-			offset 0`
-	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
-	newHeld := heldIssueMentionsArm(target, "")
-	if strings.Count(statement, newHeld) != 1 {
-		t.Fatal("the count does not contain exactly one issue held-mention arm")
-	}
-	oldStatement := strings.Replace(statement, newHeld, oldHeld, 1)
 	for _, mode := range []string{"custom", "generic"} {
 		read, plan := buffers(mode, "issue_count", statement)
 		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
-		if mode == "generic" {
-			_, control := buffers(mode, "issue_count_old_held", oldStatement)
-			loops := func(p json.RawMessage) float64 {
-				var most float64
-				for _, node := range explaintest.Nodes(t, p) {
-					if node.Relation == "block_refs" && strings.HasPrefix(node.Subplan, "SubPlan") {
-						most = max(most, node.Loops)
-					}
-				}
-				return most
-			}
-			if got := loops(control); got < 2500 {
-				t.Errorf("the old held-reference control probed block_refs %.0f times, want at least 2500", got)
-			}
-			if got := loops(plan); got > 1 {
-				t.Errorf("the held-reference set read block_refs %.0f times, want at most once", got)
-			}
-		}
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
 				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))
@@ -195,7 +166,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	for _, statement := range []string{
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
-		`alter table block_refs set (autovacuum_enabled = false)`,
+		`alter table text_links set (autovacuum_enabled = false)`,
 		`alter table document_blocks set (autovacuum_enabled = false)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -230,9 +201,10 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'block', node_id, 'mentions', to_kind, to_id, now(), '{"kind":"user","id":"alice"}', 0, true from stat_mentions`},
 		{"carry each mention", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select artifact_id, block_id, node_id, to_kind, to_id, 'mentions', 1, 'block', node_id from stat_mentions`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', artifact_id, block_id, 'mentions', ` + graphstore.StoredLinkKindSQL("to_kind") + `, to_id, now(), 1 from stat_mentions`},
 	})
+	refstest.EmptyOldPartTables(t, database.Pool)
 
 	var asks []string
 	if err := database.Pool.QueryRow(ctx, `select array_agg(id::text order by question) from asks`).Scan(&asks); err != nil {

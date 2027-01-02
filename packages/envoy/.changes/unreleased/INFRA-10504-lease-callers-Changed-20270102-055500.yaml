@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A `worker` process holds one lease less, since the loop `reference excerpt reconciliation` is gone.
+  `store.ConnectionsPerProcess` is 140, and `dispatchConnectionsPerPod` of the infra component with it.
+  A `worker` process that sets `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases`, needs at least 50 there.
+time: 2027-01-02T05:55:00Z
+custom:
+  Issue: INFRA-10504

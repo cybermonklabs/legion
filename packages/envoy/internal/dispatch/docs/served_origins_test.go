@@ -100,34 +100,6 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 			}
 			return read
 		}},
-		{"the excerpt reconciliation's reading of a document's version (reference_excerpts.go)", func(t *testing.T) map[string]bool {
-			notes := createOwedDocument(t, database, service, "CORE-5", "", "notes", linked+"\n", "")
-			settle(t, database, notes)
-			for _, link := range links {
-				if _, err := database.Pool.Exec(ctx, `
-					insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', $2)
-				`, notes, link.issue); err != nil {
-					t.Fatalf("index the document's reference to %s: %v", link.issue, err)
-				}
-			}
-			if _, _, err := reconcileExcerpts(ctx, service); err != nil {
-				t.Fatalf("reconcile the reference excerpts: %v", err)
-			}
-			if isOwed(t, database, notes) {
-				t.Fatal("the document's mentions are still owed an excerpt after the reconciliation")
-			}
-			read := map[string]bool{}
-			for _, link := range links {
-				var excerpt *string
-				if err := database.Pool.QueryRow(ctx, `
-					select excerpt_text from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
-				`, notes, link.issue).Scan(&excerpt); err != nil {
-					t.Fatalf("read the excerpt of the document's reference to %s: %v", link.issue, err)
-				}
-				read[link.address] = excerpt != nil && strings.Contains(*excerpt, link.origin+"/issues/"+link.issue)
-			}
-			return read
-		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			read := reader.read(t)

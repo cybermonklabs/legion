@@ -76,17 +76,22 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 	statement := strings.ReplaceAll(`
 		with alice as (select '{"kind":"user","id":"alice"}'::jsonb as actor), cs as (
 			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment' from alice, generate_series(1, $1::int) returning id
+		), cbs as (
+			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment in blocks' from alice, generate_series(1, $1::int) returning id
 		), ks as (
 			insert into asks (issue_key, author, question) select 'PROJECT-1', actor, 'A question?' from alice, generate_series(1, $1::int) returning id
 		), cb as (
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
-			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from cs returning node_id
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from cbs
 		), doc as (
 			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'PROJECT', 'source-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id, ref_key
+			select 'PROJECT', 'source-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id
+		), docb as (
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			select 'PROJECT', 'source-in-blocks-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id, ref_key
 		), b as (
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			select id, 'b1', ref_key || '#b1', 'paragraph', 'sum', 'A document block', 1, now() from doc returning node_id
+			select id, 'b1', ref_key || '#b1', 'paragraph', 'sum', 'A document block', 1, now() from docb
 		), src as (
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'PROJECT-' || (i + 1), 'PROJECT', i + 1, 'Source issue', actor, 'W' from alice, generate_series(1, $1::int) i returning key
@@ -96,13 +101,14 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 		), placed as (
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'lens', id, 'part_of', 'issue', 'RLOAD-1', now(), actor, 0, true from alice, lens
+		), blocking as (
+			insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'RLOAD-1' from src
 		)
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		select kind, id, 'issue', 'RLOAD-1' from (
-			select 'artifact' as kind, id::text from doc union all select 'block', node_id from b
-			union all select 'comment', id::text from cs
-			union all select 'ask', id::text from ks union all select 'issue', key from src
-			union all select 'comment_block', node_id from cb
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select kind, id, block, 'mentions', 'issue', 'RLOAD-1', now() from (
+			select 'artifact' as kind, id, '' as block from doc union all select 'artifact', id, 'b1' from docb
+			union all select 'comment', id, '' from cs union all select 'comment', id, 'b1' from cbs
+			union all select 'ask', id, '' from ks
 		) source`, "PROJECT", project)
 	if _, err := database.Pool.Exec(t.Context(), statement, n); err != nil {
 		t.Fatalf("seed %d sources of each kind in %s: %v", n, project, err)
@@ -200,8 +206,13 @@ func TestTheNodeLoadsAtACutGoOutInOneRoundTrip(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	rows, err := database.Pool.Query(t.Context(), `
-		select from_kind, case when from_kind = 'artifact' then (select ref_key from artifacts where id::text = from_id) else from_id end
-		from refs where to_id = 'RLOAD-1'
+		with links as (select from_kind, from_id, block_id from text_links where to_kind = 'issue' and to_id = 'RLOAD-1')
+		select 'artifact', a.ref_key from links l join artifacts a on a.id = l.from_id where l.from_kind = 'artifact' and l.block_id = ''
+		union all select 'block', b.node_id from links l join document_blocks b on b.artifact_id = l.from_id and b.block_id = l.block_id
+			where l.from_kind = 'artifact'
+		union all select from_kind, from_id::text from links where from_kind <> 'artifact' and block_id = ''
+		union all select 'comment_block', 'comment/' || from_id || '#' || block_id from links where from_kind = 'comment' and block_id <> ''
+		union all select 'issue', issue_key from issue_links where target_key = 'RLOAD-1'
 		union all select from_kind, from_id from graph_tuples where kind = 'part_of' and to_id = 'RLOAD-1' and from_kind = 'lens'`)
 	if err != nil {
 		t.Fatal(err)

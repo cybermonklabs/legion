@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Each list and each count of links reads `text_links` and the new view `graph_ties`, in place of `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and `graph_edges`. A link of a question, a comment or a document names the time of the block that holds it.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10504

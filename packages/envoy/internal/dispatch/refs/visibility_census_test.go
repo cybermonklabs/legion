@@ -43,7 +43,13 @@ func TestTheTupleRuleNamesEveryNodeKindAsATarget(t *testing.T) {
 func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 	t.Parallel()
 	field, _ := reflect.TypeFor[model.GraphNode]().FieldByName("Kind")
-	if got, want := strings.Split(field.Tag.Get("enum"), ","), ResolvableKinds(); !slices.Equal(got, want) {
+	var want []string
+	for _, kind := range ResolvableKinds() {
+		want = append(want, graphstore.StoredLinkKind(kind))
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	if got := strings.Split(field.Tag.Get("enum"), ","); !slices.Equal(got, want) {
 		t.Errorf("model.GraphNode's kind enum is %q, and the registry loads %q: a client generated from the OpenAPI document reads the enum", got, want)
 	}
 }
@@ -78,8 +84,8 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	listed := seedReferencedByLinks(t, ctx, database)
-	families := graphReads(t, WithResultNodes(ctx), database, linked, listed)
+	listed, document := seedReferencedByLinks(t, ctx, database)
+	families := graphReads(t, WithResultNodes(ctx), database, linked, listed, document)
 	var (
 		recorded = map[string]bool{}
 		finished int
@@ -115,30 +121,30 @@ var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
-	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_edges`)
+	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_ties union select to_kind from text_links`)
 	if err != nil {
-		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
+		t.Fatalf("read the kinds graph_nodes, graph_ties and text_links hold: %v", err)
 	}
 	for rows.Next() {
 		var kind string
 		if err := rows.Scan(&kind); err != nil {
 			rows.Close()
-			t.Fatalf("scan a kind graph_nodes or graph_edges holds: %v", err)
+			t.Fatalf("scan a kind graph_nodes, graph_ties or text_links holds: %v", err)
 		}
 		held[kind] = struct{}{}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
+		t.Fatalf("read the kinds graph_nodes, graph_ties and text_links hold: %v", err)
 	}
 	var definition string
 	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('graph_ties'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_ties definition: %v", err)
 	}
 	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
 	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
+		t.Fatalf("the graph_ties definition names no node kind this test can read:\n%s", definition)
 	}
 	for _, match := range matches {
 		held[match[1]] = struct{}{}
@@ -275,7 +281,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked, listed, document string) []graphReadFamily {
 	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -530,11 +536,10 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("ReferencedBy list", func(recorder *recordingQueryer, record recordCall) {
 		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
-		var document string
 		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
 			query := ReferencedByQuery{
 				Issue: listed, Surface: surface, EdgeKinds: drawnKinds(ReferencedByEdgeKinds, blockwire.GraphEdgeKinds),
-				NodeKinds: drawnKinds(ReferencedByNodeKinds, []string{"artifact", "comment"}), Viewer: viewer,
+				NodeKinds: drawnKinds(ReferencedByNodeKinds, []string{"block", "comment"}), Viewer: viewer,
 			}
 			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
 				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
@@ -554,11 +559,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
 				if err == nil && len(page.Edges) != rows {
 					err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
-				}
-				for _, edge := range page.Edges {
-					if edge.Node.Kind == "artifact" {
-						document = edge.Node.ID
-					}
 				}
 				return err
 			})
@@ -668,7 +668,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) (issue, document string) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -677,18 +677,19 @@ func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.St
 	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "LIST")
 	createReferenceIssue(t, tx, "LIST-1", "LIST")
-	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
-	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
-	if _, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
-		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
-	`, document); err != nil {
-		t.Fatalf("cite LIST-1 from the document: %v", err)
+	comment := createReferenceComment(t, tx, "LIST-1")
+	insertReference(t, tx, "comment", comment, "issue", "LIST-1")
+	document, refKey := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	insertDocumentBlock(t, tx, document, "b1", refKey+"#b1")
+	if _, err := tx.Exec(ctx, `update document_blocks set excerpt = 'A note[^1] of dispatch://LIST-1.' where artifact_id = $1::uuid`, document); err != nil {
+		t.Fatalf("call a footnote in the block: %v", err)
 	}
+	insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", "issue", "LIST-1")
+	insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", string(ItemMessage), comment)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the referenced by seed: %v", err)
 	}
-	return "LIST-1"
+	return "LIST-1", document
 }
 
 type recordingQueryer struct {

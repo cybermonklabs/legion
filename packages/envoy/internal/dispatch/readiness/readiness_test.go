@@ -25,6 +25,7 @@ const (
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noWriters     = "delete from release_pass_receipts where pass = 'moved-post-writers-copy'"
+	oldNameLink   = "select set_config('dispatch.copy_mirrors', 'on', true); insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', gen_random_uuid(), 'b1', 'mentions', 'ask_block', 'ask/1#question', now())"
 	noNodes       = "delete from release_pass_receipts where pass = 'person-nodes-fill'"
 )
 
@@ -49,6 +50,12 @@ var readinessCases = []struct {
 	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
 	{name: "person nodes receipt absent", change: noNodes, missing: "pass person-nodes-fill"},
 	{name: "person nodes receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-nodes-fill'`, missing: "pass person-nodes-fill"},
+	{name: "links not copied", change: `update table_copies set copied_at = null where copy = 'text_links'`, missing: "pass text-links-copy"},
+	{name: "links not copied and the copy ended for good", change: `update table_copies set copied_at = null, ended_at = now() where copy = 'text_links'`},
+	{name: "a link has a name of the release before", change: oldNameLink, missing: "pass text-links-copy"},
+	{name: "a link of an open text has a name of the release before", change: oldNameLink + `;
+			insert into table_copy_open (copy, kind, id, why, detail) select 'text_links', from_kind, from_id::text, 'to_build', 'names' from text_links where to_kind = 'ask_block'`},
+	{name: "no copy of the links", change: `delete from table_copies where copy = 'text_links'`},
 	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
 	{name: "parent status repair receipt absent with no dashboard index", change: noRepair, missing: "pass parent-status-repair", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 	{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
@@ -161,6 +168,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			t.Fatal(err)
 		}
 	}
+	exec(t, database, `update table_copies set copied_at = now() where copy = 'text_links'`)
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}

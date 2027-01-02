@@ -453,12 +453,16 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 				select 1 from document_blocks d
 				where d.node_kind = '`+BlockNodeKind+`' and d.node_address = node.id and d.artifact_id = $1::uuid and d.type in (`+typed+`)
 				union all
-				select 1 from block_refs r
-				where r.node_kind = '`+BlockNodeKind+`' and r.node_address = node.id and r.artifact_id = $1::uuid
+				select 1 from text_links l
+				where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.block_id = substr(node.id, length($2) + 2)
 				union all
 				select 1 from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.asserted`,
 		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = node.id and t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
 				where part.asserted
+				union all
+				select 1 from (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
+		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = node.id and t.to_kind <> '`+graphstore.KindValue+`' and t.kind = '`+graphstore.TupleDecidedBy+`'`)+`) decided
+				where decided.asserted
 			)
 		),
 		holders as (
@@ -596,6 +600,23 @@ func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
 	}
 	o.blocks.queueBlockRefs(batch)
 	return nil
+}
+
+// Blocks is each block whose question states a tie.
+func (o OpenedAskTies) Blocks() []string {
+	blocks := map[string]struct{}{}
+	for _, pair := range o.blocks.pairs {
+		blocks[pair.blockID] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(blocks))
+}
+
+// QueueStamp gives the ties of block the event that batch appended last.
+func (o OpenedAskTies) QueueStamp(batch *store.WriteBatch, block string) {
+	pairs := slices.DeleteFunc(slices.Clone(o.blocks.pairs), func(pair blockPair) bool { return pair.blockID != block })
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
+		queueNamedTextLinksStamp(batch, graphstore.KindArtifact, o.blocks.artifactID, pairs)
+	})
 }
 
 type QuestionCitations struct {

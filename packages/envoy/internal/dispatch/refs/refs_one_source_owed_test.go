@@ -81,7 +81,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 				edits++
 				edited := fmt.Sprintf("%s Edit %d.", body, edits)
 				execAll(t, tx, []any{comment, edited}, `update comments set body = $2 where id = $1::uuid`)
-				execAll(t, tx, []any{comment},
+				execAsTheReleaseBefore(t, tx, []any{comment},
 					`insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-2')`,
 					`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
 					 select comment_id, block_id, node_id, 'issue', 'CORE-2' from comment_blocks

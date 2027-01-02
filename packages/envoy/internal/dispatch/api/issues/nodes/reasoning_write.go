@@ -40,7 +40,7 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 	if gone, err := issuekit.StoredGone(ctx, tx, write.target.end); err != nil {
 		return graphstore.Node{}, "", err
 	} else if gone {
-		return graphstore.Node{}, "", graphkit.NodeGone(write.target.kind, write.target.address)
+		return graphstore.Node{}, "", graphkit.NodeGone(graphstore.AddressKind(write.target.end.Kind, write.target.end.Id), write.target.address)
 	}
 	if err := issuekit.RefuseDeletedStandingDocument(ctx, tx, write.target.end); err != nil {
 		return graphstore.Node{}, "", err
