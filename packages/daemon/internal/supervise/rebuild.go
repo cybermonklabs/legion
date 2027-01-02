@@ -55,18 +55,32 @@ func asksAnEnd(ev Event) bool {
 }
 
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bool, error)) error {
+	return m.writeClaimState(ctx, call, true)
+}
+
+func (m *Machine) writeClaimState(ctx context.Context, call func(context.Context) (bool, error), counted bool) error {
 	if err := m.withheld(); err != nil {
 		return err
 	}
 	var over bool
 	ctx = m.withOwedTaskStartRefusal(ctx)
-	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
+	write := func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
-	}))
+	}
+	if counted {
+		write = m.withRoleFailures(write)
+	}
+	err := m.write(ctx, m.withPauseOwed(write))
 	if err == nil {
 		m.claim.Over = over
 		m.claim.BootRelaunchCancelled = false
+		if counted && m.deps.RoleFailuresWith != nil {
+			m.awaitingRecord.failures = nil
+			if m.owedWrite != nil {
+				m.owedWrite.after.failures = nil
+			}
+		}
 	}
 	return err
 }

@@ -80,10 +80,8 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 		m.holdAfterRecord(after)
 	case writeFailureOf(err) == WriteOwed:
 		m.actOnHeld(ctx)
-		if after.architectExit {
-			m.holdAfterRecord(afterRecord{architectExit: true})
-			after.architectExit = false
-		}
+		m.holdAfterRecord(afterRecord{architectExit: after.architectExit, failures: after.failures})
+		after.architectExit, after.failures = false, nil
 		m.act(ctx, after)
 	}
 }
@@ -101,8 +99,8 @@ func (m *Machine) holdAfterRecord(after afterRecord) {
 func (m *Machine) actOnHeld(ctx context.Context) {
 	if w := m.owedWrite; w != nil {
 		held := w.after
-		w.after = afterRecord{architectExit: held.architectExit}
-		held.architectExit = false
+		w.after = afterRecord{architectExit: held.architectExit, failures: held.failures}
+		held.architectExit, held.failures = false, nil
 		m.act(ctx, held)
 	}
 }
@@ -133,8 +131,10 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	if a.architectExit {
 		m.resumeArchitectExit()
 	}
-	for _, f := range a.failures {
-		m.deps.RoleFailed(f)
+	if m.deps.RoleFailed != nil {
+		for _, f := range a.failures {
+			m.deps.RoleFailed(f)
+		}
 	}
 }
 

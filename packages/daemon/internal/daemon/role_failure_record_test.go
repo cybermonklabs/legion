@@ -5,14 +5,19 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -61,16 +66,14 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 			Issue: "LEGION-3", Role: claim.RoleImplementer, Session: "ses-implementer"},
 			Kind: supervise.RoleProcessLost, Cause: supervise.CauseDied, Detail: "oom_killed", Task: "build", Launch: 2, At: at.Add(time.Minute)},
 	}
-	for _, f := range failures {
-		w.roleFailed(f)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for outboxRowsOfKind(t, pool, "LEGION-2", record.OutboxKindRoleFailure)+outboxRowsOfKind(t, pool, "LEGION-3", record.OutboxKindRoleFailure) < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the workflow queued %d role-failure rows for LEGION-2 and %d for LEGION-3, want one each",
-				outboxRowsOfKind(t, pool, "LEGION-2", record.OutboxKindRoleFailure), outboxRowsOfKind(t, pool, "LEGION-3", record.OutboxKindRoleFailure))
+	queue := func(f supervise.RoleFailure) {
+		t.Helper()
+		if err := w.roleFailuresWith(t.Context(), []supervise.RoleFailure{f}, func(context.Context) error { return nil }); err != nil {
+			t.Fatalf("queue the failure: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+	for _, f := range failures {
+		queue(f)
 	}
 
 	noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/issues/LEGION-2/role-failures"}
@@ -130,19 +133,169 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 	client.mu.Lock()
 	client.answer = func(int) error { return refused }
 	client.mu.Unlock()
-	w.roleFailed(failures[0])
-	deadline = time.Now().Add(30 * time.Second)
-	for outboxRowsOf(t, pool, "LEGION-2") != 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("the workflow queued no row for a third failure")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	queue(failures[0])
 	run()
 	if left := outboxRowsOf(t, pool, "LEGION-2"); left != 0 {
 		t.Fatalf("%d rows left after Dispatch refused the record for good, want it dropped", left)
 	}
 	if dropped := loggedLines(t, logs.String(), "outbox role failure record refused by Dispatch and dropped"); len(dropped) != 1 {
 		t.Fatalf("logged %d drops, want one warning for the refused record: %s", len(dropped), logs.String())
+	}
+}
+
+func TestTaskFailureOutboxKeepsRecordsTheReceiverCannotResolve(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-2"
+	const task = "LEGION-2/plan-md#work@1"
+	for _, tc := range []struct {
+		name, task, binding string
+		refusal             *dispatch.Error
+	}{
+		{"older receiver", task, "bffac2bb-c323-4a20-ae8d-01a4dec92194", &dispatch.Error{
+			Status: http.StatusBadRequest, Code: "INVALID_BODY",
+			Message: `task "LEGION-2/plan-md#work@1" is no task: a task is lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes. Nothing was recorded.`,
+		}},
+		{"compatibility receiver", "work", "bffac2bb-c323-4a20-ae8d-01a4dec92194", &dispatch.Error{
+			Status: http.StatusBadRequest, Code: "INVALID_BODY",
+			Message: "this Dispatch receiver does not accept task_binding. Nothing was recorded.",
+		}},
+		{"ambiguous older outbox row", task, "", &dispatch.Error{
+			Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "the task needs its launch binding",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w := providerErrorsRig(t)
+			clock := microClock()
+			ctx := t.Context()
+			if tc.binding != "" {
+				failure := supervise.RoleFailure{
+					Claim: supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleImplementer), Issue: issue, Role: claim.RoleImplementer},
+					Kind:  supervise.RoleStartFailed, Cause: supervise.CauseLaunchRefused, Launch: 1, At: clock.Now(),
+					Task: tc.task, TaskBinding: tc.binding,
+				}
+				if err := w.roleFailuresWith(ctx, []supervise.RoleFailure{failure}, func(context.Context) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				legacy := record.RoleFailure{
+					Kind: "start_failed", Role: claim.RoleImplementer, Task: tc.task,
+					Cause: "launch_refused", Launch: 1, At: clock.Now(),
+				}
+				row, err := record.NewOutboxRow(issue, legacy, clock.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return w.records.Enqueue(ctx, tx, row)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clock.advance(time.Second)
+			client := &roleFailureDispatch{outboxDispatch: &outboxDispatch{}, answer: func(n int) error {
+				if n == 0 || tc.binding == "" {
+					return tc.refusal
+				}
+				return nil
+			}}
+			logs := &syncBuffer{}
+			for i := range 2 {
+				runner := &outbox{pool: pool, dispatchProject: "LEGION", records: w.records, dispatch: client,
+					log: slog.New(slog.NewJSONHandler(logs, nil)), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				posts := client.received()
+				if len(posts) != i+1 || posts[i].Failure.Task != tc.task || posts[i].Failure.TaskBinding != tc.binding {
+					t.Fatalf("attempt %d did not replay the original task and binding", i+1)
+				}
+				want := 1
+				if i == 1 && tc.binding != "" {
+					want = 0
+				}
+				if got := outboxRowsOf(t, pool, issue); got != want {
+					t.Fatalf("after attempt %d, got %d pending records; want %d", i+1, got, want)
+				}
+				clock.advance(2 * fault.BackoffMost)
+			}
+			if strings.Contains(logs.String(), "role failure record refused by Dispatch and dropped") ||
+				!strings.Contains(logs.String(), tc.refusal.Code) {
+				t.Fatalf("the refusal was not reported as a pending failure:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+func TestTaskProcessFailureWaitsForAnExactExecutionReceipt(t *testing.T) {
+	t.Parallel()
+	pool, w := providerErrorsRig(t)
+	ctx := t.Context()
+	const issue = "LEGION-2"
+	const session = "ses-failed-worker"
+	worker := mustClaimToken(t, issue, claim.RoleImplementer)
+	loc := runtime.Locator{Claim: worker, Incarnation: "fixture-incarnation"}
+	clock := microClock()
+	ended := clock.Now()
+	historical := ended.Add(-time.Second)
+	insertLaunch := func(task string, retired *time.Time) string {
+		t.Helper()
+		var binding string
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into task_issue_custody(issue) values ($1) on conflict do nothing`, issue); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `insert into task_agent_launches
+				(issue, task_key, attempt, launch, team_run, claim_token, process_generation, process_locator, ended_at, session)
+				select issue, $2, gen_random_uuid(), 1, team_run, $3, 1, $4::jsonb, $5, $6 from task_issue_custody where issue = $1
+				returning binding_id::text`, issue, task, worker, loc, retired, session).Scan(&binding)
+		}); err != nil {
+			t.Fatalf("seed a task execution receipt: %v", err)
+		}
+		return binding
+	}
+	insertLaunch("default/retired", &historical)
+	observation := supervise.RoleFailure{
+		Claim: supervise.Claim{Token: worker, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: session,
+			Locator: &loc, ProcessEnded: supervise.EndedProcess{At: ended, Generation: 1, Incarnation: loc.Incarnation}},
+		Kind: supervise.RoleProcessLost, Cause: supervise.CauseDied, Launch: 1, At: ended,
+	}
+	queue := func() {
+		t.Helper()
+		if err := w.roleFailuresWith(ctx, []supervise.RoleFailure{observation}, func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &roleFailureDispatch{outboxDispatch: &outboxDispatch{}}
+	run := func() {
+		t.Helper()
+		runner := &outbox{pool: pool, dispatchProject: "LEGION", records: w.records, dispatch: client,
+			log: quietLogger(), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+		clock.advance(2 * fault.BackoffMost)
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue()
+	run()
+	if posts := client.received(); len(posts) != 1 || posts[0].Failure.Task != "" || posts[0].Failure.TaskBinding != "" {
+		t.Fatal("an idle process failure was not reported without its retired task")
+	}
+	const exact = "default/actual"
+	want := insertLaunch(exact, nil)
+	insertLaunch("default/uncertain", nil)
+	queue()
+	run()
+	if posts, pending := len(client.received()), outboxRowsOf(t, pool, issue); posts != 1 || pending != 1 {
+		t.Fatalf("after the ambiguous observation: %d posts and %d queued records; want one original post and one unsent record", posts, pending)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update task_agent_launches set ended_at = $1 where issue = $2 and task_key = 'default/uncertain'`, historical, issue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if posts := client.received(); len(posts) != 2 || posts[1].Issue != issue || posts[1].Failure.Task != exact || posts[1].Failure.TaskBinding != want {
+		t.Fatal("the retry did not report the exact historical execution to its taking issue")
 	}
 }

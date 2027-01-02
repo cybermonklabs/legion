@@ -138,12 +138,16 @@ func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
 }
 
 func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
+	return m.chargeTaskLaunch(o, failureTaskLaunch{})
+}
+
+func (m *Machine) chargeTaskLaunch(o runtime.Outcome, launch failureTaskLaunch) bool {
 	if !Charges(o) {
 		return false
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
-	m.startFailed(o)
+	m.startFailed(o, launch)
 	return m.launchBudgetSpent()
 }
 

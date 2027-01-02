@@ -472,10 +472,10 @@ type Deps struct {
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	ProviderErrorRunReached func(c Claim, reason string)
-	// RoleFailed takes each failed start and each lost process of the claim's launches once the claim's write
-	// that counted it is made, for the issue's record in Dispatch. It runs on the machine, so it must not wait
-	// for Dispatch. Nil records nothing.
-	RoleFailed           func(RoleFailure)
+	// RoleFailed observes a failure after its claim write commits.
+	RoleFailed func(RoleFailure)
+	// RoleFailuresWith records failures in the same transaction as the claim's state.
+	RoleFailuresWith     func(context.Context, []RoleFailure, func(context.Context) error) error
 	PromptAnswersReached func(ctx context.Context, c Claim, reason string) (bool, error)
 	ClaimWriteRefused    func(WriteRefusal)
 	Paused               func() (int64, bool)
@@ -1496,7 +1496,8 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	m.endCauseFailedStart(m.claim.LastStartFailure)
-	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
+	failedTask, _ := ctx.Value(failureTaskLaunchKey{}).(failureTaskLaunch)
+	if m.chargeTaskLaunch(runtime.OutcomeLaunchFailed, failedTask) {
 		return m.exhaustLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
 	if checkoutUnavailable {
@@ -4303,7 +4304,7 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 	observed, token := m.claim.ProcessEnded, m.claim.Token
 	ended := EndedProcess{At: observed.At, ObservedAt: observed.ObservedAt, Generation: observed.Generation, Incarnation: observed.Incarnation}
 	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
-	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
+	err := m.writeClaimState(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
 			return false, fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
@@ -4323,7 +4324,7 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 		}
 		stored.StartOwedSince, stored.StartOwedGeneration = owed, owedGeneration
 		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
-	})
+	}, false)
 	return m.claimWriteFailed("PutClaim", err)
 }
 

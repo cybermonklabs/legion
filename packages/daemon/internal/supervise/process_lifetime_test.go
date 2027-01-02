@@ -78,8 +78,16 @@ func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) (bool, error) 
 func TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote(t *testing.T) {
 	t.Parallel()
 	owing := &atomic.Bool{}
+	var records int
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
 		d.Store = decisionOwedStore{memStore: d.Store.(*memStore), owing: owing}
+		d.RoleFailuresWith = func(ctx context.Context, failures []RoleFailure, write func(context.Context) error) error {
+			if err := write(ctx); err != nil {
+				return err
+			}
+			records += len(failures)
+			return nil
+		}
 	})
 	h.reach(StateReady)
 	h.clock.Advance(time.Second)
@@ -95,6 +103,9 @@ func TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote(t *testing.T) {
 		!stored.LastTurnStart.Equal(start) || !stored.LastTurnEnd.Equal(before) {
 		t.Fatalf("the store holds %+v, want the observed end over the still-open turn and no decision", stored)
 	}
+	if records != 0 {
+		t.Fatalf("recorded %d failures when only the observation was saved", records)
+	}
 	owing.Store(false)
 	h.restart()
 	firstAhead(h.deps.WakePace.Pacer, 4)
@@ -105,6 +116,9 @@ func TestAnOwedDeathDecisionLeavesNoUndoOfATurnCloseItNeverWrote(t *testing.T) {
 	}
 	if stored := h.store.load(h.token); !stored.DeathCharged || !stored.LastTurnEnd.After(before) {
 		t.Fatalf("the store holds %+v, want the death decided and the turn closed", stored)
+	}
+	if records != 1 {
+		t.Fatalf("recorded %d failures after the counted write, want one", records)
 	}
 	h.conn.SetStreaming(true)
 	h.observe(runtime.Alive)

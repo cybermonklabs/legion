@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,10 +22,13 @@ func TestATaskLaunchFailureOfAClaimThatNamesNoCauseStillReachesItsArchitect(t *t
 		cause           supervise.FailureCause
 		failure         string
 		namesTheCauseOf bool
+		outside         bool
 	}{
 		{name: "a claim failed before the claims kept a cause"},
 		{name: "a claim whose launch the runtime refused", cause: supervise.CauseLaunchRefused, failure: "launch failures ran out",
 			namesTheCauseOf: true},
+		{name: "a failed outside task reaches only the taking architect without source details", cause: supervise.CauseLaunchRefused,
+			failure: "private source task detail", namesTheCauseOf: true, outside: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -49,12 +53,15 @@ func TestATaskLaunchFailureOfAClaimThatNamesNoCauseStillReachesItsArchitect(t *t
 			failed := supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleTester,
 				Generation: 1, Session: "ses_tester", State: supervise.StateFailed, Failure: tc.failure, FailureCause: tc.cause,
 				Budgets: supervise.Budgets{LaunchFailures: 3}}
+			if tc.outside {
+				failed.Issue += "0"
+			}
 
 			w := &workflowRuntime{pool: st.Pool(), records: record.NewStore()}
 			if err := w.noticeTaskLaunchFailure(ctx, failed, launch); err != nil {
 				t.Fatalf("notice the failed launch of %s, failed with the cause %q: %v", worker, tc.cause, err)
 			}
-			rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`, custodyTestIssue, string(record.OutboxKindNotice))
+			rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`, failed.Issue, string(record.OutboxKindNotice))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,8 +87,19 @@ func TestATaskLaunchFailureOfAClaimThatNamesNoCauseStillReachesItsArchitect(t *t
 			if !tc.namesTheCauseOf && got != nil {
 				t.Fatalf("the notice of %s, which names no cause, names the failure %+v; want none", worker, *got)
 			}
-			if tc.namesTheCauseOf && (got == nil || got.Cause != string(tc.cause) || got.Detail != tc.failure) {
-				t.Fatalf("the notice of %s names the failure %+v; want the cause %s and the sentence %q of its claim", worker, got, tc.cause, tc.failure)
+			wantDetail := tc.failure
+			if tc.outside {
+				wantDetail = ""
+				if strings.Contains(notices[0].Reason, launch.Task) || strings.Contains(notices[0].Reason, launch.Issue) ||
+					strings.Contains(notices[0].Reason, launch.BindingID) || strings.Contains(notices[0].Reason, launch.Attempt) {
+					t.Fatal("the outside notice discloses a source identifier")
+				}
+				if count := outboxRowsOfKind(t, st.Pool(), launch.Issue, record.OutboxKindNotice); count != 0 {
+					t.Fatalf("the source architect received %d worker-failure notices; want none", count)
+				}
+			}
+			if tc.namesTheCauseOf && (got == nil || got.Cause != string(tc.cause) || got.Detail != wantDetail) {
+				t.Fatal("the notice did not preserve its cause and redact detail only for outside work")
 			}
 		})
 	}

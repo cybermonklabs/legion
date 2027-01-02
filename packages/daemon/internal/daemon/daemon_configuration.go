@@ -193,7 +193,7 @@ type plan struct {
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault       func(c supervise.Claim, detail string)
 	providerErrorRunReached func(c supervise.Claim, reason string)
-	roleFailed              func(supervise.RoleFailure)
+	roleFailuresWith        func(context.Context, []supervise.RoleFailure, func(context.Context) error) error
 	claimWriteRefused       func(supervise.WriteRefusal)
 	tools                   map[string]string
 	project                 string
