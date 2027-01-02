@@ -214,8 +214,8 @@ The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob
 ### The copy of the queue to the attempts
 
 An attempt to deliver a post holds its own place in the queue, in the columns `send_*` of `comment_deliveries`.
-A build before that kept the place in `delivery_intents`, and the end of a copy that was kept for a role in `kept_delivery_expiries`.
-The release pass `attempt-sends-copy` (`store.CopyAttemptSends`) copies both to the attempts that were stored before these columns, and triggers carry each later write in both directions.
+A build before that kept the place in `delivery_intents`, the end of a copy that was kept for a role in `kept_delivery_expiries`, and the session that such a copy reached in `kept_delivery_forwards`.
+The release pass `attempt-sends-copy` (`store.CopyAttemptSends`) copies all three to the attempts that were stored before these columns, and triggers carry each later write in both directions.
 It runs before a process serves, after the two passes of the moved posts: a post that waits in `delivery_intents` alone would never be sent.
 The build before keeps serving while it runs.
 It commits up to 500 attempts at a time, so a write of that build waits for one such batch at most.
@@ -223,6 +223,7 @@ It passes over an attempt that another transaction holds and walks again until n
 If one attempt stays locked for a minute, the pass fails and names the attempt, and the next run goes on from what is left.
 It leaves the old rows as they are.
 Where two rows of `delivery_intents` name one attempt, the attempt gets the earlier one, and a row whose attempt was deleted stays where it is.
+Of two rows that name one kept copy, the attempt gets the first cause, the first keep time and the first session.
 At its end it logs how many attempts it wrote and how long it took, and records its receipt in `release_pass_receipts`.
 A later start, of this build or another one, reads the receipt and copies nothing.
 

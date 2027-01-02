@@ -1865,22 +1865,22 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - The key fill writes an attempt without its lock.
   It writes the access keys and, for an error from before `error_author`, the author of the error, and a write of `attempts` decides none of them (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
-  The triggers pass none of these columns on, so the fill of an attempt writes neither `delivery_intents` nor `kept_delivery_expiries` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
+  The triggers pass none of these columns on, so the fill of an attempt writes none of `delivery_intents`, `kept_delivery_expiries` and `kept_delivery_forwards` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
 
 - A write that takes several attempts locks them all first, and then writes each in a statement of its own.
   At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
   So a write that changes such columns of attempts of several issues also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
   A write of the `send_*` columns alone writes no such row.
 
-- The triggers that keep `delivery_intents` and `kept_delivery_expiries` right for a process of the build before run behind the lock of the attempt, and write their row after it.
-  A process of that build locks the attempt before it writes either table, so the two never wait for each other in a circle.
+- The triggers that keep `delivery_intents`, `kept_delivery_expiries` and `kept_delivery_forwards` right for a process of the build before run behind the lock of the attempt, and write their row after it.
+  A process of that build locks the attempt before it writes one of these tables, so the two never wait for each other in a circle.
 
 ## The sending on the attempt's row
 
-The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
-The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102081000_attempt_in_one_row_functions`).
-Both tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their two rows of `key_fills`.
-The attempt and its rows in both tables keep the keys that the post had when they were written, also after the post's document has moved to another project.
+The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` and `kept_delivery_forwards` say of its copies.
+The release that added them keeps the three tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102081000_attempt_in_one_row_functions`, `20270102081400_attempt_kept_copies`).
+The three tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their three rows of `key_fills`.
+The attempt and its rows in these tables keep the keys that the post had when they were written, also after the post's document has moved to another project.
 
 **An attempt without its key (`send_key`) gets no row in `delivery_intents`.**
 Do not make the trigger fill that row in when the attempt is stored, for two reasons:
@@ -1905,6 +1905,22 @@ So store the attempt first, and set its key, its event, `send_queued_at` and `se
 
 - A transaction that sets `dispatch.attempt_followed` to `on` with `set_config(…, true)` writes one side alone.
   Only a copy that compares both sides itself may do so.
+
+- `send_ended_envelopes` has one entry for each copy that the listener or the role service kept and then spoke of, under the copy's envelope.
+  `forward_unconfirmed` is there if the copy ended with no session taking it, with the `cause`, the `delivery_mode` and the `keep_for` of its notice where it named them.
+  `session_id` is there if the copy reached a session.
+  A forward that nobody confirmed can arrive after the end, so an entry can hold both, and then the post counts as delivered.
+  Every attempt of the post to that role holds the entry, also where the notice comes before the attempt has its envelope.
+
+- A notice can come twice, and the first one stays: its cause with its mode, its keep time and its session.
+  Only a forward that may have reached a holder is added to an end.
+  The functions `kept_copy_ended` and `kept_copy_forwarded` hold this rule for the program (`attempts.RecordKeptEnd`, `attempts.RecordKeptForward`), the triggers and the release pass.
+
+- A role too long for the key of the two tables of kept copies stands there as a digest, and the attempt has the whole role.
+  `kept_copy_is_for` matches both.
+
+- `deferred_by`, which component keeps the attempt, and `kept_expiry_envelope_id`, the envelope of the copy whose end failed it, are no part of the entry.
+  Each build writes them on the attempt itself, so no trigger passes them on.
 
 - The release pass `attempt-sends-copy` (`CopyAttemptSends`) gives the attempts from before the columns their key, and every process waits for it before it serves, because the sender reads the attempts alone.
   It holds up to 500 attempts at a time, so it never waits for one that another transaction holds: it passes over that attempt and comes back later.

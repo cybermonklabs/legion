@@ -74,7 +74,8 @@ create constraint trigger comment_deliveries_watermark
   after insert or delete or update of comment_id, target, attempt, delivery, session_id, envelope_id, state, error, resolve_error,
     reply_id, created_at, claimed_at, duplicate, requested_by, project_key, target_project_keys, target_owner_required,
     target_parties, copied_project_keys, copied_owner_required, copied_parties, error_author, accepted_at, accepted_as, urgency,
-    connected_only, withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session, owner, parties
+    connected_only, withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session, owner, parties, deferred_by,
+    kept_expiry_envelope_id
   on public.comment_deliveries deferrable initially deferred for each row
   execute function public.comment_side_table_watermark();
 alter table public.comment_deliveries enable always trigger comment_deliveries_watermark;
