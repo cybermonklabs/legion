@@ -82,6 +82,32 @@ func TestAnAnswerCutOffMidBodyIsNoAnswer(t *testing.T) {
 	})
 }
 
+func TestReviewSendRequiresItsExactReceipt(t *testing.T) {
+	t.Parallel()
+	const key, session = "legion-review:INFRA:1:1730000000000000", "ses_expected_review_recipient"
+	for _, test := range []struct {
+		name, receipt string
+		accepted      bool
+	}{
+		{"empty", "", false},
+		{"wrong recipient", `{"recipient":"ses_other_review_recipient","event_id":"evt_1","idempotency_key":"` + key + `"}`, false},
+		{"wrong key", `{"recipient":"` + session + `","event_id":"evt_1","idempotency_key":"legion-review:INFRA:2:1730000000000000"}`, false},
+		{"exact", `{"recipient":"` + session + `","event_id":"evt_1","idempotency_key":"` + key + `"}`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, test.receipt)
+			}))
+			t.Cleanup(listener.Close)
+			err := New(listener.URL, "").SendReview(t.Context(), Message{Target: session, ReviewRole: "legion-infra-infra-1-implementer",
+				Text: "Review", IdempotencyKey: key, LiveOnly: true, ConnectedOnly: true})
+			if test.accepted && err != nil || !test.accepted && !errors.Is(err, ErrReviewSendUncertain) {
+				t.Fatalf("SendReview returned %v, accepted=%t", err, test.accepted)
+			}
+		})
+	}
+}
+
 const plantedUser = "qzv-planted-user"
 
 func heldPart(text, planted string) string {

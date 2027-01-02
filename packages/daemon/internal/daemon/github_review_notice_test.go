@@ -183,6 +183,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	}
 	architect := mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
 	var gone, cutBeforeSend atomic.Bool
+	var listenerUpgraded atomic.Bool
 	var directAttempt, resolutionAttempt, fallbackAttempt atomic.Int32
 	var readbacks atomic.Int32
 	var directKey atomic.Value
@@ -221,7 +222,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"holder": holder, "holder_state": "live"})
 		case "/v1/messages/send-review":
-			if predecessorListener {
+			if predecessorListener && !listenerUpgraded.Load() {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"error":"not found"}`)
 				return
@@ -247,7 +248,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 					_, _ = io.WriteString(w, `{"error":"the architect publication answer was lost"}`)
 					return
 				}
-				_, _ = io.WriteString(w, `{}`)
+				_ = json.NewEncoder(w).Encode(listenerwire.ReviewSendResponse{Recipient: got.TargetSession, EventID: "evt-architect-review", IdempotencyKey: got.IdempotencyKey})
 				return
 			}
 			if err != nil || got.TargetSession != session || got.Role != string(token) || session == "" ||
@@ -272,10 +273,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				_, _ = io.WriteString(w, `{"detail":"the publication answer was lost"}`)
 				return
 			}
-			_, _ = io.WriteString(w, `{}`)
+			_ = json.NewEncoder(w).Encode(listenerwire.ReviewSendResponse{Recipient: got.TargetSession, EventID: "evt-branch-review", IdempotencyKey: got.IdempotencyKey})
 		case "/v1/messages/resolve-review-send":
 			resolutionAttempt.Add(1)
-			if predecessorListener {
+			if predecessorListener && !listenerUpgraded.Load() {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"error":"not found"}`)
 				return
@@ -337,12 +338,26 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		t.Fatal(err)
 	}
 	hint := intake.IssueHint{Issue: source, Revision: 1, Event: 4321, Kind: wireevents.GitHubReviewSubmittedEvent}
-	for pass := range 2 {
+	passes := 2
+	if predecessorListener {
+		passes++
+	}
+	for pass := range passes {
 		if err := q.reconcile(ctx, hint); err != nil {
 			t.Fatal(err)
 		}
 		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
-		if pass == 0 && (pinnedBeforeSend || fallbackLostAnswer || schedule == "lost-answer" || schedule == "refused" && !drained) {
+		if pass == 1 && predecessorListener {
+			var key string
+			err := st.Pool().QueryRow(ctx, `select first_publish->>'dedupe_key' from outbox where issue=$1 and kind=$2`,
+				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&key)
+			if err != nil || key != directKey.Load() || directAttempt.Load() != 0 || fallbackAttempt.Load() != 0 || len(sent) != 0 {
+				t.Fatalf("the predecessor did not keep the original review unsent under its pinned key: %v", err)
+			}
+			listenerUpgraded.Store(true)
+		}
+		if pass == 0 && (pinnedBeforeSend || fallbackLostAnswer || schedule == "lost-answer" || schedule == "refused" && !drained) ||
+			pass == 1 && predecessorListener {
 			var pending, pinned int
 			if err := st.Pool().QueryRow(ctx, `select count(*), count(first_publish) from outbox where issue=$1 and kind=$2`,
 				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
@@ -351,7 +366,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, custodyTestIssue, record.OutboxKindGitHubReviewNotice); err != nil {
 				t.Fatal(err)
 			}
-		} else if !drained && !unknownHistory && !predecessorListener {
+		} else if !drained && !unknownHistory {
 			t.Error("the review notice lane did not drain")
 		}
 	}
@@ -360,17 +375,6 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
 		custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil {
 		t.Fatal(err)
-	}
-	if predecessorListener {
-		var kept string
-		err := st.Pool().QueryRow(ctx, `select first_publish->>'dedupe_key' from outbox where issue=$1 and kind=$2`,
-			custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&kept)
-		if err != nil || pending != 1 || kept != directKey.Load() || directAttempt.Load() != 0 ||
-			fallbackAttempt.Load() != 0 || len(sent) != 0 {
-			t.Fatalf("old listener must leave the original review pending: row key %q (%v), want %q; %d pending, %d generic sends, %d architect sends, recipients %v",
-				kept, err, directKey.Load(), pending, directAttempt.Load(), fallbackAttempt.Load(), sent)
-		}
-		return
 	}
 	if unknownHistory {
 		if pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() || directAttempt.Load() != 0 ||
@@ -418,6 +422,9 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	}
 	if headMovesAfterPin && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
 		t.Errorf("the first send after a new head made %d direct attempts and %d architect publications, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
+	}
+	if predecessorListener && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
+		t.Errorf("after listener upgrade the pinned review made %d direct attempts and %d architect publications, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
 	}
 	if len(sent) != 1 {
 		t.Fatalf("review %s reached %d recipients after two deliveries, want one (%v)", state, len(sent), sent)

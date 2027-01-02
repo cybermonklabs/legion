@@ -939,6 +939,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if target.state == session.Unresponsive && !duplicate {
 			d.sendsToUnresponsive.Inc()
 		}
+		if reviewAttempt {
+			record.accept(w, listenerwire.ReviewSendResponse{Recipient: targetSession, EventID: item.EventID, IdempotencyKey: body.IdempotencyKey})
+			return
+		}
 		answered := target.judged.recipient(target.state)
 		record.accept(w, listenerwire.SendResponse{
 			Envelope:       sender.authorization.envelope(item),

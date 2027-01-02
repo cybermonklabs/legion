@@ -603,6 +603,15 @@ func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error 
 		}
 		return err
 	}
+	if path == listenerwire.ReviewSendPath {
+		raw, cut, err := redact.ReadBounded(response.Body, answerBodyLimit)
+		var receipt listenerwire.ReviewSendResponse
+		if err != nil || cut || json.Unmarshal(raw, &receipt) != nil || receipt.Recipient != m.Target ||
+			receipt.EventID == "" || receipt.IdempotencyKey != m.IdempotencyKey {
+			return fmt.Errorf("send the review to %s: %w", m.Target, ErrReviewSendUncertain)
+		}
+		return nil
+	}
 	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit)); err != nil && m.ConnectedOnly {
 		return unreadAnswer("send the message to "+m.Target, response.Status, err)
 	}

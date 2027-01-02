@@ -263,38 +263,57 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 			Body: composedReviewMarker + "CI application after the branch role moved", SubmittedAt: time.Now().UTC(),
 		}
 		review.User.Login = "fixture-ci[bot]"
+		r.reviewTransport.predecessor.Store(true)
+		defer r.reviewTransport.predecessor.Store(false)
+		event := postComposedReviewNotice(t, r, review, "Bot")
+		key := awaitComposedReviewOwed(t, r, event, "404")
+		branch.requireQuiet(t)
+		architect.requireQuiet(t)
+		composedReviewPhase(t, "predecessor-listener-left-original-review-owed", 0)
 		r.reviewTransport.drop.Store(&review.Body)
 		defer r.reviewTransport.drop.Store(nil)
-		event := postComposedReviewNotice(t, r, review, "Bot")
-		testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the missing application review to remain owed", func() bool {
-			var owed bool
-			err := f.home.pool.QueryRow(t.Context(), `select exists (select 1 from outbox
-				where kind = $1 and first_publish is not null and payload->'github_review'->>'source_event' = $2
-				and last_error like '%503%')`,
-				record.OutboxKindGitHubReviewNotice, strconv.FormatInt(event, 10)).Scan(&owed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return owed
-		})
+		r.reviewTransport.predecessor.Store(false)
+		if awaitComposedReviewOwed(t, r, event, "503") != key {
+			t.Fatal("upgrading the listener changed the undelivered branch review key")
+		}
 		branch.requireQuiet(t)
 		architect.requireQuiet(t)
 		composedReviewPhase(t, "dropped-application-send-left-review-owed", 0)
-		f.home.restart()
-		composedReviewPhase(t, "daemon-restarted", 0)
 		branch.claim(t, role)
+		r.reviewTransport.wrong.Store(&composedReviewWrongAnswer{body: review.Body, recipient: architect.session})
+		defer r.reviewTransport.wrong.Store(nil)
 		r.reviewTransport.drop.Store(nil)
+		if awaitComposedReviewOwed(t, r, event, notify.ErrReviewSendUncertain.Error()) != key {
+			t.Fatal("a wrong success reply changed the undelivered branch review key")
+		}
+		branch.requireQuiet(t)
+		architect.requireQuiet(t)
+		composedReviewPhase(t, "wrong-recipient-success-left-review-owed", 0)
+		r.reviewTransport.wrong.Store(nil)
 		branch.receive(t, r, review, "", false, architect)
 		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect)
 	})
 	row("older-reviewed-commit-stays-distinct-from-current-head", func(t *testing.T) {
-		branch.claim(t, role)
-		oldHead := r.pull.head
+		architect.claim(t, role)
+		architect.claim(t, architectRole)
+		architect.awaitHolder(t, role, architect.session, "live")
+		original := r
+		review := composedPersonReview(original.pull.head, "COMMENTED", 818)
+		review.Body = composedReviewMarker + "person reviewing an older commit"
+		r.reviewTransport.drop.Store(&review.Body)
+		defer r.reviewTransport.drop.Store(nil)
+		event := postComposedReviewNotice(t, original, review, "User")
+		awaitComposedReviewOwed(t, original, event, "503")
+		composedReviewPhase(t, "undelivered-architect-review-pinned", 0)
 		r.pull = advanceComposedReviewPull(t, f, r.listener, r.pull)
 		composedReviewPhase(t, "pull-head-advanced", 0)
-		review := composedPersonReview(oldHead, "COMMENTED", 818)
-		review.Body = composedReviewMarker + "person reviewing an older commit"
-		run(t, branch, review, "User", "", true)
+		f.home.restart()
+		composedReviewPhase(t, "daemon-restarted", 0)
+		architect.claim(t, role)
+		architect.claim(t, architectRole)
+		r.reviewTransport.drop.Store(nil)
+		architect.receive(t, r, review, architectRole, true, branch)
+		replayComposedReviewNotice(t, original, review, "User", event, branch, architect)
 	})
 	row("holder-lookup-outage-does-not-reroute-the-review", func(t *testing.T) {
 		branch.claim(t, role)
@@ -358,6 +377,25 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		t.Fatal("the original verdict assertion accepted an altered verdict")
 	}
 	composedReviewPhase(t, "altered-verdict-rejected", 0)
+}
+
+func awaitComposedReviewOwed(t *testing.T, r composedFailedReview, event int64, cause string) string {
+	t.Helper()
+	var key string
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the same pinned review to remain owed after its send", func() bool {
+		err := r.fixture.home.pool.QueryRow(t.Context(), `select first_publish->>'dedupe_key' from outbox
+			where kind = $1 and first_publish is not null and payload->'github_review'->>'source_event' = $2
+			and strpos(last_error, $3) > 0`,
+			record.OutboxKindGitHubReviewNotice, strconv.FormatInt(event, 10), cause).Scan(&key)
+		if err == pgx.ErrNoRows {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key != ""
+	})
+	return key
 }
 
 func composedReviewFailureStands(got composedReviewAttempt, original report.Receipt) bool {
@@ -638,10 +676,17 @@ func composedReviewAddressMatches(frame *nats.Msg, item listenerwire.Envelope, s
 }
 
 type composedReviewTransport struct {
-	outageRole atomic.Pointer[string]
-	drop       atomic.Pointer[string]
-	gate       atomic.Pointer[composedReviewSendGate]
-	resolved   atomic.Pointer[composedReviewResolution]
+	outageRole  atomic.Pointer[string]
+	predecessor atomic.Bool
+	drop        atomic.Pointer[string]
+	wrong       atomic.Pointer[composedReviewWrongAnswer]
+	gate        atomic.Pointer[composedReviewSendGate]
+	resolved    atomic.Pointer[composedReviewResolution]
+}
+
+type composedReviewWrongAnswer struct {
+	body      string
+	recipient string
 }
 
 type composedReviewResolution struct {
@@ -653,6 +698,10 @@ type composedReviewSendGate struct {
 	body             string
 	reached, release chan struct{}
 	loseReply        bool
+}
+
+func composedReviewSendContains(sent listenerwire.SendRequest, body string) bool {
+	return strings.Contains(sent.Message, body) || sent.Payload != nil && strings.Contains(*sent.Payload, body)
 }
 
 func setComposedReviewTransport(f *composedOutside, listener *statesListener) *composedReviewTransport {
@@ -686,14 +735,23 @@ func setComposedReviewTransport(f *composedOutside, listener *statesListener) *c
 				http.Error(w, "uncommitted review destination", http.StatusConflict)
 				return
 			}
-			if drop := control.drop.Load(); drop != nil && strings.Contains(sent.Message, *drop) {
-				http.Error(w, "review fixture application send dropped", http.StatusServiceUnavailable)
+			if control.predecessor.Load() {
+				http.NotFound(w, req)
+				return
+			}
+			if drop := control.drop.Load(); drop != nil && composedReviewSendContains(sent, *drop) {
+				http.Error(w, "review fixture send dropped", http.StatusServiceUnavailable)
+				return
+			}
+			if wrong := control.wrong.Load(); wrong != nil && strings.Contains(sent.Message, wrong.body) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(listenerwire.ReviewSendResponse{Recipient: wrong.recipient,
+					EventID: "fixture-wrong-recipient", IdempotencyKey: sent.IdempotencyKey})
 				return
 			}
 			req.Body = io.NopCloser(bytes.NewReader(raw))
 			gate := control.gate.Load()
-			if gate == nil || (!strings.Contains(sent.Message, gate.body) &&
-				(sent.Payload == nil || !strings.Contains(*sent.Payload, gate.body))) || !control.gate.CompareAndSwap(gate, nil) {
+			if gate == nil || !composedReviewSendContains(sent, gate.body) || !control.gate.CompareAndSwap(gate, nil) {
 				reviews.ServeHTTP(w, req)
 				return
 			}
@@ -717,6 +775,10 @@ func setComposedReviewTransport(f *composedOutside, listener *statesListener) *c
 			}
 			reviews.ServeHTTP(w, req)
 		case listenerwire.ResolveReviewSendPath:
+			if control.predecessor.Load() {
+				http.NotFound(w, req)
+				return
+			}
 			raw, err := io.ReadAll(req.Body)
 			var attempt listenerwire.ResolveReviewSendRequest
 			if err != nil || json.Unmarshal(raw, &attempt) != nil {

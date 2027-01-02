@@ -379,6 +379,13 @@ type SendRequest struct {
 // ReviewSendPath publishes a direct review only through a listener that guards its original key.
 const ReviewSendPath = "/v1/messages/send-review"
 
+// ReviewSendResponse reports which exact connected recipient and key the listener stored.
+type ReviewSendResponse struct {
+	Recipient      string `json:"recipient"`
+	EventID        string `json:"event_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 // ResolveReviewSendPath is the daemon-only endpoint for resolving a review's original direct send.
 const ResolveReviewSendPath = "/v1/messages/resolve-review-send"
 
@@ -392,8 +399,8 @@ type ResolveReviewSendRequest struct {
 // A false answer precludes a later direct send under the same key.
 // When the original delivery window is unavailable, Accepted is nil and Uncertain is true.
 type ResolveReviewSendResponse struct {
-	Accepted *bool `json:"accepted"`
-	Uncertain bool `json:"uncertain,omitempty"`
+	Accepted  *bool `json:"accepted"`
+	Uncertain bool  `json:"uncertain,omitempty"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.

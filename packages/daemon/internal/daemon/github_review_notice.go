@@ -139,6 +139,11 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 		}
 	}
 	if row.FirstPublish != nil && row.FirstPublish.Topic == "" {
+		head, err := r.readReviewHead(ctx, *review)
+		if err != nil {
+			return err
+		}
+		payload.Reason = gitHubReviewText(*review, head)
 		return r.notice(ctx, row, payload)
 	}
 	snapshot, err := client.WorkflowSnapshot(ctx, review.SourceIssue)
@@ -253,8 +258,12 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 	if err := r.heldBack(ctx, topic, first.DedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	if old := row.FirstPublish; old != nil {
-		first.Message, first.Payload = old.Message, old.Payload
+	if row.FirstPublish != nil {
+		encoded, err := json.Marshal(notice)
+		if err != nil {
+			return err
+		}
+		first.Payload = string(encoded)
 		if _, err := r.replaceReviewPublish(ctx, row, first); err != nil {
 			return err
 		}
