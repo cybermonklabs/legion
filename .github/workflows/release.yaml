@@ -580,6 +580,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
       - uses: ./.github/actions/worker-notice-sources
         id: worker_notices
+        timeout-minutes: 4
         with:
           source-directory: .release-source
       - name: Plan the test image's Legion version
@@ -729,6 +730,7 @@ jobs:
       - uses: ./.github/actions/worker-notice-sources
         if: &has_dist_recipe steps.dist_recipe.outputs.present == 'true'
         id: notices
+        timeout-minutes: 4
         with:
           source-directory: .release-source
           save-repository-cache: 'false'
@@ -746,6 +748,7 @@ jobs:
         if: *has_dist_recipe
         uses: *docker_build_push
         env: *docker_summary_off
+        timeout-minutes: 9
         with:
           context: .release-source
           file: .release-source/packages/daemon/docker/worker.Dockerfile
