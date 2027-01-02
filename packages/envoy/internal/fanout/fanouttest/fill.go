@@ -263,9 +263,17 @@ var ErrVoid = errors.New("the filling is void")
 
 // Write writes the filling into the empty mailboxes and bucket, compares both with the plan, and says what it
 // did in rec and who leads the streams of their servers then. Where server is named, it is to keep the leads
-// that made shows: the filling is ErrVoid once one of them moved.
+// that made shows: the filling is ErrVoid, and ends, once one of them moved.
 func (f *Filling) Write(ctx context.Context, sets *Sets, server string, made Leads, rec *FillRecord) (*Filled, Leads, error) {
-	filled, err := f.write(ctx, sets, rec)
+	filling, stop := context.WithCancel(ctx)
+	defer stop()
+	if server != "" {
+		go func() {
+			defer stop()
+			sets.Mailboxes.awaitMove(filling, made)
+		}()
+	}
+	filled, err := f.write(filling, sets, rec)
 	leads, leadsErr := sets.Mailboxes.ReadLeads(ctx)
 	if moved := leads.MovedSince(made); server != "" && leadsErr == nil && moved != "" {
 		rec.Void = append(rec.Void, moved)

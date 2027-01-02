@@ -91,6 +91,19 @@ func (l Leads) MovedSince(before Leads) string {
 	return strings.Join(moved, "; ")
 }
 
+func (r *Rig) awaitMove(ctx context.Context, before Leads) {
+	for {
+		select {
+		case <-time.After(movesEach):
+		case <-ctx.Done():
+			return
+		}
+		if leads, err := r.ReadLeads(ctx); err == nil && leads.MovedSince(before) != "" {
+			return
+		}
+	}
+}
+
 // ReadersAtEnd is the server that each slice's reader of the log was on when run ended, from where it was
 // at the start. The replica opens its readers one after the other, the first slice's first, and deletes
 // them as it ends. A reader has one copy, in memory, so it moves only as a new one, which its slice notes.
@@ -204,7 +217,10 @@ func (r *Rig) Ready(ctx context.Context, server string, starts []time.Time) (Lea
 	return leads, nil
 }
 
-const leadWithin = 2 * time.Second
+const (
+	leadWithin = 2 * time.Second
+	movesEach  = time.Second
+)
 
 func askLeader(ctx context.Context, ask func(context.Context) error) error {
 	asking, stop := context.WithTimeout(ctx, leadWithin)

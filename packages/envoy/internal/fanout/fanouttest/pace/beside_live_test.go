@@ -509,6 +509,36 @@ func TestListsThatOnlyTheSecondReadingGaveCountAsRead(t *testing.T) {
 	}
 }
 
+type stopsAtAList struct {
+	fanouttest.FixtureLists
+	stop func()
+}
+
+func (s stopsAtAList) DecodeList(subject string, header map[string][]string, body []byte) (route.ListEntry, error) {
+	s.stop()
+	return s.FixtureLists.DecodeList(subject, header, body)
+}
+
+func TestAPlayStoppedWhileItReadsTheListsAgainNamesNoCopyAsLost(t *testing.T) {
+	t.Parallel()
+	play, end := context.WithCancelCause(testnats.Context(t))
+	defer end(nil)
+	stop := func() { end(Signal{Name: "terminated", At: time.Now()}) }
+	rec := playsOneMessage(play, t, listedLate, time.Millisecond, stopsAtAList{stop: stop}, storesCopies(0), func(ctx context.Context, js nats.JetStreamContext, _ *nats.Msg) error {
+		_, err := storesEntry(ctx, js, lateList(followed), 1)
+		return err
+	})
+	if r := rec.Result; r.Ended != "" || r.Signal == nil || r.Run.Stopped == "" || !rec.Read || len(rec.Lists) != 1 || len(rec.Stored) != 0 {
+		t.Fatalf("a play that was stopped as it read a late list: it ended with %q, stopped for %q, was read: %v, with %d lists and %d copies; want it stopped and read, with the list", r.Ended, r.Run.Stopped, rec.Read, len(rec.Lists), len(rec.Stored))
+	}
+	if err := rec.ReadHosts([]string{driversRecord(t, 1, rec.Stored, time.Millisecond, time.Time{})}); err != nil {
+		t.Fatal(err)
+	}
+	if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || !strings.Contains(summary, "\npace NO RESULT ") || strings.Contains(summary, "has no copy of") {
+		t.Errorf("the judge gives %v, want no result and no copy named as lost:\n%s", err, summary)
+	}
+}
+
 func TestCopiesThatOnlyTheLastReadingGaveCountAsRead(t *testing.T) {
 	t.Parallel()
 	play, stop := context.WithCancel(testnats.Context(t))

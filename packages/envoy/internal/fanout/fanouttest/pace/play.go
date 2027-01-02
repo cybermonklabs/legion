@@ -142,6 +142,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		rec.Stored, copiesErr = beside.AwaitCopies(reading, again, w, loaded, before, rec.Stored)
 		r.noteEnd(ctx, nil)
 	}
+	r.noteEnd(ctx, nil)
 	if len(rec.Stored) > 0 {
 		before = rec.Stored[len(rec.Stored)-1].Seq
 	}

@@ -3,6 +3,7 @@ package fanouttest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,41 @@ func TestALeadThatMovedWithoutAnAnswerIsSeen(t *testing.T) {
 	defer stop()
 	if leads, err := r.MoveLeads(ctx, "n2"); err != nil || leads.NotLed("n2") != "" || !moved.Load() {
 		t.Fatalf("a lead that moved without an answer is not seen: %+v, %v", leads, err)
+	}
+}
+
+func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
+	server, _ := testnats.StartOptions(t, &natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true})
+	conn, err := nats.Connect(server.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	var moved atomic.Bool
+	if _, err := conn.Subscribe("$JS.API.>", func(*nats.Msg) { moved.Store(true) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		last := "n2"
+		if moved.Load() {
+			last = "n3"
+		}
+		fmt.Fprint(w, streamsLedBy("n2", "n2", last))
+	}))
+	t.Cleanup(monitor.Close)
+	r := &Rig{URLs: []string{server.ClientURL()}, Monitors: []string{monitor.URL, monitor.URL, monitor.URL}}
+	made, err := r.ReadLeads(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 10*movesEach)
+	defer stop()
+	rec := &FillRecord{}
+	if _, _, err := (&Filling{}).Write(ctx, oneSet(r), "n2", made, rec); !errors.Is(err, ErrVoid) || len(rec.Void) != 1 || !strings.Contains(rec.Void[0], "moved from n2 to n3") {
+		t.Fatalf("a lead left its server during the filling, whose question got no answer: %v, void %q; want the filling void", err, rec.Void)
 	}
 }
 

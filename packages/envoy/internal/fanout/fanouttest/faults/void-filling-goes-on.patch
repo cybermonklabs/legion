@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fill.go b/packages/envoy/internal/fanout/fanouttest/fill.go
+--- a/packages/envoy/internal/fanout/fanouttest/fill.go
++++ b/packages/envoy/internal/fanout/fanouttest/fill.go
+@@ -270,7 +270,7 @@
+ 	if server != "" {
+ 		go func() {
+ 			defer stop()
+-			sets.Mailboxes.awaitMove(filling, made)
++			<-filling.Done()
+ 		}()
+ 	}
+ 	filled, err := f.write(filling, sets, rec)

@@ -175,10 +175,7 @@ go_test(
 )
 
 # keep
-_FILLS_DISKS = [
-    "TestAFillingGivesTheStoresThatItPlanned",
-    "TestAFillingIsVoidOnceALeadLeftItsServer",
-]
+_FILLS_DISKS = ["TestAFillingGivesTheStoresThatItPlanned"]
 
 # keep
 _KILLS_SERVERS = ["TestAReplicaGoesOnAfterAServerIsKilled"]
@@ -201,10 +198,7 @@ go_test_part(
     size = "small",
     timeout = "short",
     of = "fanouttest_test",
-    args = [
-        "-test.run=" + anchored(_FILLS_DISKS),
-        "-test.parallel=1",
-    ],
+    args = ["-test.run=" + anchored(_FILLS_DISKS)],
     deadline = 60,
     gotags = ["natslive"],
     tags = part_of("fanouttest_natslive_test"),
@@ -312,6 +306,7 @@ go_control_run_test(
         ("interrupted-answer-is-dropped", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:100ms 4:50ms]"),
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop/some_stored_only_after_the_stop", "; want 20 of 100"),
+        ("lead-lost-in-the-filling", "TestAFillingIsVoidOnceALeadLeftItsServer", "a lead left its server during the filling, whose question got no answer: context canceled"),
         ("mail-without-an-own-end-left-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/no_entry_of_it_at_all", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
         ("missing-cpu-figure-ends-the-play", "TestAWatchGoesOnWhereTheContainerShowsNoCPU/no_bound", "the watch does not start: open"),
         ("needed-blocks-of-another-server", "TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes", "8 sessions with a block each on n2"),
@@ -331,6 +326,7 @@ go_control_run_test(
         ("unanswered-quiet-copy-counts-nothing", "TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd", "two quiet copies, one of them without an answer:"),
         ("unanswered-request-holds-the-leads", "TestALeadThatMovedWithoutAnAnswerIsSeen", "a lead that moved without an answer is not seen:"),
         ("unowed-copy-is-only-counted", "TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails", "TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails/a_copy_that_nobody_is_owed_by_the_bars_\"\"\tfailures [], want \"1 of 401 stored copies are owed to nobody\" alone"),
+        ("void-filling-goes-on", "TestAFillingIsVoidOnceALeadLeftItsServer", "a lead left its server during the filling, whose question got no answer: context deadline exceeded"),
     ]
 ]
 
@@ -351,7 +347,6 @@ go_control_run_test(
     )
     for fault, case, message in [
         ("filling-without-its-comparison", "TestAFillingGivesTheStoresThatItPlanned", "mailboxes with one copy more than the filling planned: <nil>"),
-        ("lead-lost-in-the-filling", "TestAFillingIsVoidOnceALeadLeftItsServer", "a lead left its server during the filling: <nil>"),
         ("old-blocks-stay-in-memory", "TestAFillingGivesTheStoresThatItPlanned", "of the old blocks and"),
         ("window-sessions-share-a-block", "TestAFillingGivesTheStoresThatItPlanned", "holds the newest copies of"),
     ]
@@ -439,6 +434,7 @@ control_run_inventory_test(
         ":control_unanswered_quiet_copy_counts_nothing",
         ":control_unanswered_request_holds_the_leads",
         ":control_unowed_copy_is_only_counted",
+        ":control_void_filling_goes_on",
         ":control_window_sessions_share_a_block",
     ],
 )
