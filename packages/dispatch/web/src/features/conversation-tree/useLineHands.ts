@@ -37,6 +37,7 @@ export interface LineGround {
   readonly menuRow: string | null;
   readonly moveNow: RefObject<(id: string, way: MoveWay) => void>;
   readonly options: Pick<OptionEdits, "into" | "make" | "takes">;
+  readonly select: (id: string, scroll?: boolean) => void;
   readonly setMenuRow: (id: string | null) => void;
   readonly setSelected: (id: string | null) => void;
   readonly shown: readonly string[];
@@ -56,6 +57,7 @@ export function useLineHands({
   menuRow,
   moveNow,
   options,
+  select,
   setMenuRow,
   setSelected,
   shown,
@@ -81,10 +83,10 @@ export function useLineHands({
       held.setKind(key, kind, rest, place === "here" ? undefined : place);
     };
     const reachable = (key: string) => kindsReachable(key, parentOf, linesNow.current.kindsAt);
-    const closeTo = (target: string | undefined) => {
-      if (target === undefined) return;
-      setSelected(target);
-      focusRowSoon(target);
+    const discard = (key: string) => {
+      const back = previousOf(key);
+      if (back !== undefined) select(back, false);
+      linesNow.current.lines.remove(key);
     };
     const savedOf = (line: Line): string | undefined =>
       line.stored === undefined
@@ -208,13 +210,12 @@ export function useLineHands({
         if (event.key === "Escape") {
           event.preventDefault();
           if (holdsNoWords(line) && line.stored === undefined) {
-            const back = previousOf(key);
-            held.remove(key);
-            closeTo(back);
+            discard(key);
             return;
           }
           held.leave(key);
-          closeTo(key);
+          setSelected(key);
+          focusRowSoon(key);
           return;
         }
         if (
@@ -225,9 +226,7 @@ export function useLineHands({
           line.create === undefined
         ) {
           event.preventDefault();
-          const back = previousOf(key);
-          held.remove(key);
-          closeTo(back);
+          discard(key);
         }
       },
       leave: (key: string) => {
@@ -258,7 +257,7 @@ export function useLineHands({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [cut, focusRowSoon, moveNow, options, setMenuRow, setSelected, through, treeNow]);
+  }, [cut, focusRowSoon, moveNow, options, select, setMenuRow, setSelected, through, treeNow]);
 }
 
 function stepOfLine(
