@@ -15,6 +15,7 @@ import (
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -103,6 +104,10 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return core.PathSessionPersonRefusal(ctx, k.Database(), person, session)
+}
+
+func (k AskKit) MayFollow(r *http.Request, session string) error {
+	return RefuseUnreachedFollower(r, k.Database(), session, requestkit.Of(k.Server).ProjectOfAsk)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {

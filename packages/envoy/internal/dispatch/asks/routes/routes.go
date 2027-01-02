@@ -62,6 +62,8 @@ type Kit interface {
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
+	// MayFollow refuses a new follower of the ask that the path names, which what its limited writer says there does not reach.
+	MayFollow(r *http.Request, session string) error
 
 	// PlanPictures gives each image upload that a dry run plans on owner the picture its upload
 	// would store, in order, each as if the earlier ones were stored, or the refusal the upload would
