@@ -40,3 +40,6 @@ An address helper must not be used in a file that runs in an archive: composed_w
 - Control: composed_workflows_test on main d61a40279a without the change fails at migration 20270101135900 too (base-composed.log), so the earlier red of that target was main's.
 - Size proof: its guide could not build schema 18 on today's main (image.link, since 26). Recipe corrected in scripts/e2e/docs/plan-task-size.md, a docs commit on top of 2aaf30800f. Run again as last-size2.
 - check-states.sh reached its limit at 453d5c19b6. Runs last-states (2aaf30800f) and base-states (main 454c76d704) decide whether the change did it.
+- late-completion.sh at 2aaf30800f (merged with main): exit 0, 503 s. Run 20270102T045112Z-2aaf30800f1b-c55a
+- 05:04Z: first-daemon (older head 60b834eae6) ended: one failure, TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch (shard 110), the block delete repaired at a26e820c3b.
+- 05:04Z: last-composed (453d5c19b6, merged with main) ended: all passed but TestQualifiedReferencesAcrossTwoDispatchBuilds (needs LEGION_E2E_QREFS_OLD_DISPATCH and _OLD_ROOT) and TestComposedWorkflowReturnLifecycleLive (4 cases wait 5 minutes for issue.pull_request_attribution_changed, one is refused PLAN_INPUT "no task checks work"). Control on main 454c76d704: base-cycle.
