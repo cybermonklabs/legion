@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch makes a person's own token at `POST /api/v2/tokens` and sets its scopes at `PATCH /api/v2/tokens/{id}`.
+  The addresses under `/api/v2/me/agent-tokens` stay, and the same callers may use both.
+  Two answers differ at the new addresses.
+  A member of the body that is absent or does not fit its type is `400 INVALID_INPUT`, where the old addresses answer `AGENT_TOKEN_INPUT` or `TOKEN_SCOPES_INPUT` for some of these.
+  A `PATCH` of a token that the caller may not see is `404` before its `Idempotency-Key` is read, so no answer tells that the key was used for that token.
+time: 2027-01-02T02:30:00Z
+custom:
+  Issue: INFRA-10470
