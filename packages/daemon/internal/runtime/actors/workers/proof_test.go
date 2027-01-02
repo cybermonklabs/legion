@@ -145,9 +145,6 @@ func TestStoppedConfirmsOnlyTheKubeletOrComputeEndOfTheRecordedWorker(t *testing
 	}
 }
 
-// Locate records the node's UID and its Compute Engine project, zone, instance name and id, which
-// the node's provider ID and annotation give; a node outside Compute Engine gives no instance, and
-// a missing node is an error.
 // The drain of a worker ends 30 minutes after the kubelet's SIGTERM, at the pod's deletion time
 // less its grace period, or at the deletion time when that comes first. A pod that shows no
 // deletion, a pod of another UID and a missing pod give no end.
@@ -187,10 +184,21 @@ func TestDrainEndsComesFromTheWorkerPodsDeletion(t *testing.T) {
 	}
 }
 
+func scheduledPod(uid, node string, at time.Time) *corev1.Pod {
+	pod := workerPod(uid)
+	pod.Spec.NodeName = node
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(at)}}
+	return pod
+}
+
+// Locate records the node's UID and its Compute Engine project, zone, instance name and id, which
+// the node's provider ID and annotation give; a node outside Compute Engine gives no instance, and
+// a missing node is an error.
 func TestLocateRecordsTheNodesUIDAndInstance(t *testing.T) {
 	t.Parallel()
 	placement := substrate.Placement{Namespace: "ate-workers", Pod: "worker-a", PodUID: "pod-uid", Node: "node-a"}
-	proof := Proof{Kube: fake.NewClientset(workerNode("node-uid", corev1.ConditionTrue, finishedAt))}
+	pod := scheduledPod("pod-uid", "node-a", finishedAt.Add(-2*time.Hour))
+	proof := Proof{Kube: fake.NewClientset(pod, workerNode("node-uid", corev1.ConditionTrue, finishedAt))}
 	got, err := proof.Locate(t.Context(), "act-1", placement)
 	want := recordedWorker()
 	if err != nil || got != want {
@@ -198,16 +206,56 @@ func TestLocateRecordsTheNodesUIDAndInstance(t *testing.T) {
 	}
 	kind := workerNode("node-uid", corev1.ConditionTrue, finishedAt)
 	kind.Spec.ProviderID = "kind://docker/legion/node-a"
-	got, err = Proof{Kube: fake.NewClientset(kind)}.Locate(t.Context(), "act-1", placement)
+	got, err = Proof{Kube: fake.NewClientset(pod, kind)}.Locate(t.Context(), "act-1", placement)
 	if err != nil || got.NodeUID != "node-uid" || got.Instance != "" || got.InstanceID != 0 {
 		t.Fatalf("Locate on a node outside Compute Engine = %+v, %v; want its UID and no instance", got, err)
 	}
 	noID := workerNode("node-uid", corev1.ConditionTrue, finishedAt)
 	delete(noID.Annotations, InstanceIDAnnotation)
-	if _, err := (Proof{Kube: fake.NewClientset(noID)}).Locate(t.Context(), "act-1", placement); err == nil {
+	if _, err := (Proof{Kube: fake.NewClientset(pod, noID)}).Locate(t.Context(), "act-1", placement); err == nil {
 		t.Fatal("Locate took a GKE node that names no instance id")
 	}
-	if _, err := (Proof{Kube: fake.NewClientset()}).Locate(t.Context(), "act-1", placement); err == nil {
+	if _, err := (Proof{Kube: fake.NewClientset(pod)}).Locate(t.Context(), "act-1", placement); err == nil {
 		t.Fatal("Locate of a missing node answered no error")
+	}
+}
+
+// A placement names its node by name. Locate takes the node of that name only when the worker pod
+// of the placement's pod UID is scheduled to it and the node was made no later than that
+// scheduling. A node of that name made after the scheduling is a replacement, and its UID would let
+// the replacement's heartbeat confirm the stop of a pod that ran on the node before it; a pod of
+// another UID, a pod on another node, a pod with no scheduling, and a missing pod give no node
+// either. The control is the node made before the scheduling, which Locate takes; a Locate that
+// reads the node by name alone takes the replacement, and the test fails there.
+func TestLocateTakesOnlyTheNodeThatTheWorkerPodWasScheduledTo(t *testing.T) {
+	t.Parallel()
+	placement := substrate.Placement{Namespace: "ate-workers", Pod: "worker-a", PodUID: "pod-uid", Node: "node-a"}
+	scheduled := finishedAt.Add(-2 * time.Hour)
+	node := func(uid string, made time.Time) *corev1.Node {
+		n := workerNode(uid, corev1.ConditionTrue, finishedAt)
+		n.CreationTimestamp = metav1.NewTime(made)
+		return n
+	}
+	unscheduled := scheduledPod("pod-uid", "node-a", scheduled)
+	unscheduled.Status.Conditions = nil
+	for _, tc := range []struct {
+		name    string
+		objects []runtime.Object
+		want    string
+	}{
+		{"the node the pod was scheduled to", []runtime.Object{scheduledPod("pod-uid", "node-a", scheduled), node("node-uid", scheduled.Add(-time.Hour))}, "node-uid"},
+		{"a node of the same name made after the scheduling", []runtime.Object{scheduledPod("pod-uid", "node-a", scheduled), node("replacement-uid", scheduled.Add(time.Hour))}, ""},
+		{"a pod of another UID", []runtime.Object{scheduledPod("other-uid", "node-a", scheduled), node("node-uid", scheduled.Add(-time.Hour))}, ""},
+		{"a pod on another node", []runtime.Object{scheduledPod("pod-uid", "node-b", scheduled), node("node-uid", scheduled.Add(-time.Hour))}, ""},
+		{"a pod with no scheduling", []runtime.Object{unscheduled, node("node-uid", scheduled.Add(-time.Hour))}, ""},
+		{"no pod", []runtime.Object{node("node-uid", scheduled.Add(-time.Hour))}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Proof{Kube: fake.NewClientset(tc.objects...)}.Locate(t.Context(), "act-1", placement)
+			if got.NodeUID != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("Locate = %+v, %v; want node UID %q", got, err, tc.want)
+			}
+		})
 	}
 }

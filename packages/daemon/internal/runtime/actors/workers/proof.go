@@ -59,15 +59,40 @@ type Proof struct {
 var _ actors.StopProof = Proof{}
 
 // Locate completes the worker of an activation from its placement with the node's UID and, on a
-// GKE node, its Compute Engine project, zone, instance name and id.
+// GKE node, its Compute Engine project, zone, instance name and id. A placement names its node by
+// name, and a node of that name made later is another node, so Locate takes the node only when the
+// worker pod with the placement's pod UID is scheduled to that node name, and the node was made no
+// later than the pod's scheduling: the node the pod was bound to. Any other answer is an error, and
+// the worker then holds no node.
 func (p Proof) Locate(ctx context.Context, activation string, placement substrate.Placement) (actors.Worker, error) {
 	worker := actors.Worker{Activation: activation, Placement: placement}
-	if placement.Node == "" {
-		return worker, errors.New("the placement names no node")
+	if placement.Node == "" || placement.Namespace == "" || placement.Pod == "" || placement.PodUID == "" {
+		return worker, errors.New("the placement names no node or no worker pod")
+	}
+	pod, err := p.Kube.CoreV1().Pods(placement.Namespace).Get(ctx, placement.Pod, metav1.GetOptions{})
+	if err != nil {
+		return worker, fmt.Errorf("read worker pod %s/%s: %w", placement.Namespace, placement.Pod, err)
+	}
+	if string(pod.UID) != placement.PodUID || pod.Spec.NodeName != placement.Node {
+		return worker, fmt.Errorf("worker pod %s/%s is pod %s on node %q, not the placement's pod %s on node %s",
+			placement.Namespace, placement.Pod, pod.UID, pod.Spec.NodeName, placement.PodUID, placement.Node)
+	}
+	var scheduled *metav1.Time
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionTrue {
+			scheduled = &condition.LastTransitionTime
+		}
+	}
+	if scheduled == nil || scheduled.IsZero() {
+		return worker, fmt.Errorf("worker pod %s/%s shows no time it was scheduled", placement.Namespace, placement.Pod)
 	}
 	node, err := p.Kube.CoreV1().Nodes().Get(ctx, placement.Node, metav1.GetOptions{})
 	if err != nil {
 		return worker, fmt.Errorf("read node %s: %w", placement.Node, err)
+	}
+	if node.CreationTimestamp.After(scheduled.Time) {
+		return worker, fmt.Errorf("node %s was made at %s, after worker pod %s/%s was scheduled at %s: it is another node of that name",
+			placement.Node, node.CreationTimestamp.UTC().Format(time.RFC3339), placement.Namespace, placement.Pod, scheduled.UTC().Format(time.RFC3339))
 	}
 	worker.NodeUID = string(node.UID)
 	if project, zone, instance, ok := gceInstance(node.Spec.ProviderID); ok {
