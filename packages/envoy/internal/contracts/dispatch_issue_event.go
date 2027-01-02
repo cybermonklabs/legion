@@ -40,10 +40,12 @@ const (
 	dispatchArtifactVersion = "artifact.version"
 )
 
-// DispatchArtifactAttributionEvent reports whether an event of a document names agents in its payload.
+// DispatchArtifactAttributionEvent reports whether an event of a document, or of a folder of an issue's documents,
+// names agents in its payload.
 func DispatchArtifactAttributionEvent(kind string) bool {
 	switch kind {
-	case "artifact.created", "artifact.renamed", "artifact.removed", dispatchArtifactVersion:
+	case "artifact.created", "artifact.renamed", "artifact.removed", dispatchArtifactVersion, "artifact.placed",
+		"folder.created", "folder.renamed", "folder.moved", "folder.removed":
 		return true
 	default:
 		return false

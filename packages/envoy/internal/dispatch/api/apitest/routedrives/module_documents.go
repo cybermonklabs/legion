@@ -35,6 +35,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/agents/{session_id}/artifacts": {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/artifacts/{id}/versions":       {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
 	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/folders":                       {Target: "/api/v2/folders?issue=$issue&limit=10", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+n\b`)},
 	"GET /api/v2/projects/{key}/artifacts":      {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/definitions/{id}":              {Target: "/api/v2/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
 	"GET /api/v2/definitions/{id}/stream":       {Target: "/api/v2/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
