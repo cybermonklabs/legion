@@ -101,13 +101,12 @@ func TestVerifiedRootParentTodo(t *testing.T) {
 		name                        string
 		parentAtClose, parentAtTodo string
 		bound, listingsOnly         bool
-		generation                  uint64
 	}{
-		{name: "bound-before-close", parentAtClose: xpParent, parentAtTodo: xpParent, bound: true, generation: 2},
-		{name: "plain-link-after-close", parentAtTodo: xpParent, generation: 2},
-		{name: "link-removed-while-closed", parentAtClose: xpParent, generation: 1},
-		{name: "link-changed-after-close", parentAtClose: xpParent, parentAtTodo: "ACME-3", generation: 2},
-		{name: "link-set-after-close", parentAtTodo: xpParent, listingsOnly: true, generation: 2},
+		{name: "bound-before-close", parentAtClose: xpParent, parentAtTodo: xpParent, bound: true},
+		{name: "plain-link-after-close", parentAtTodo: xpParent},
+		{name: "link-removed-while-closed", parentAtClose: xpParent},
+		{name: "link-changed-after-close", parentAtClose: xpParent, parentAtTodo: "ACME-3"},
+		{name: "link-set-after-close", parentAtTodo: xpParent, listingsOnly: true},
 	} {
 		deliveries := []string{"direct", "missed"}
 		if history.listingsOnly {
@@ -200,24 +199,21 @@ func TestVerifiedRootParentTodo(t *testing.T) {
 					list()
 				}
 
-				wantCursor, wantReadmitted := board.todo.Revision, board.todo.Revision
-				if history.generation == 1 {
-					wantCursor, wantReadmitted = board.link.Revision, 0
-				}
 				got := state("after Todo")
 				if got.Tree != xpRoot || intake.ParentKey(got.Parent) != parent || got.StoppedBy != "" ||
-					got.Generation != history.generation || got.LastDispatchSeq != wantCursor || got.ReadmittedSeq != wantReadmitted ||
-					record.InWorkflow(got) != (history.generation == 2) {
-					t.Fatalf("Todo revision %d: want generation %d, cursor %d, readmission %d, parent %q",
-						board.todo.Revision, history.generation, wantCursor, wantReadmitted, parent)
+					got.Generation != 2 || got.LastDispatchSeq != board.todo.Revision || got.ReadmittedSeq != board.todo.Revision || !record.InWorkflow(got) {
+					t.Fatalf("want generation 2 in the workflow, readmitted and read at the Todo at %d, with parent %q", board.todo.Revision, parent)
 				}
-				if !history.listingsOnly && history.generation == 2 {
+				if !history.listingsOnly {
 					start := supervise.Claim{Token: mustClaimToken(t, xpRoot, claim.RoleArchitect), Issue: xpRoot, Tree: xpRoot,
 						Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: 1}
 					err := rig.w.checkArchitectProcessStart(ctx, start)
 					t.Logf("architect start for generation %d: %v", got.Generation, err)
-					if !errors.Is(err, supervise.ErrLaunchWaits) {
-						t.Errorf("want the architect start of the linked root to wait, got %v", err)
+					if history.bound && !errors.Is(err, supervise.ErrLaunchWaits) {
+						t.Errorf("want the architect start of the root that a task of its parent binds to wait, got %v", err)
+					}
+					if !history.bound && err != nil {
+						t.Errorf("want the architect of the linked root to start, got %v", err)
 					}
 				}
 			})

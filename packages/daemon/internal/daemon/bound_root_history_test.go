@@ -50,23 +50,29 @@ func TestASessionsTodoReopensNoVerifiedCloseOfARootATaskBinds(t *testing.T) {
 
 func TestAPersonsTodoStartsARootParkedAfterACloseThatNeverArrived(t *testing.T) {
 	t.Parallel()
-	for _, edit := range []rootEdit{renameOfAFreeRoot, linkEdits[len(linkEdits)-1], renameOfABoundRoot} {
-		t.Run(edit.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHistoryRig(t, edit)
-			serving := h.issue().Generation
-			h.store(provenClose)
-			for _, step := range []rootStep{parkRoot, todoRoot} {
-				h.deliver(h.store(step))
-				h.admit()
-			}
-			if got := h.end(); got.Ends != "runs" || !got.Slotted || got.Failing != "" {
-				t.Fatalf("a person's todo after a park and a close that never arrived leaves %+v, want the root to run", got)
-			}
-			if err := h.startReadmittedArchitect(serving); err != nil {
-				t.Errorf("the start after that todo = %v, want the architect to start", err)
-			}
-		})
+	for name, steps := range map[string][]rootStep{
+		"a park": {parkRoot, todoRoot},
+		"a park and the label removed in one edit, the label again":                {{status: "backlog", unlabels: true}, relabelled, todoRoot},
+		"a move to in_progress and the label removed in one edit, the label again": {{status: "in_progress", unlabels: true}, relabelled, todoRoot},
+	} {
+		for _, edit := range []rootEdit{renameOfAFreeRoot, linkEdits[len(linkEdits)-1], renameOfABoundRoot} {
+			t.Run(name+"/"+edit.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				serving := h.issue().Generation
+				h.store(provenClose)
+				for _, step := range steps {
+					h.deliver(h.store(step))
+					h.admit()
+				}
+				if got := h.end(); got.Ends != "runs" || !got.Slotted || got.Failing != "" {
+					t.Fatalf("a person's todo after %s and a close that never arrived leaves %+v, want the root to run", name, got)
+				}
+				if err := h.startReadmittedArchitect(serving); err != nil {
+					t.Errorf("the start after that todo = %v, want the architect to start", err)
+				}
+			})
+		}
 	}
 }
 
