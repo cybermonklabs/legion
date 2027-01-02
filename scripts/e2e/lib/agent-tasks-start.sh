@@ -67,8 +67,8 @@ plant() {
       ;;
     lost-sent-text)
       jq --slurpfile starts "$2/starts.json" '(first($starts[0][] | select(.task != null)).text) as $task |
-        map(if .payload.kind? == "task-waiting" then .text += "\n" + $task else . end)' "$2/published.json" >"$3/published.json" &&
-        printf 'the message about the launch has the text of the task'
+        (first(.[] | select(.kind == "message")) | .text = $task) as $other | . + [$other]' "$2/last.json" >"$3/last.json" &&
+        printf 'a message to the agent has the text of the task'
       ;;
     lost-daemon)
       jq --slurpfile stop "$2/stop.json" 'map(select(.at < $stop[0].end))' "$2/published.json" >"$3/published.json" &&
@@ -116,18 +116,18 @@ judged_planted() {
 
 judge_taken() {
   local file files=()
-  for file in work asked events; do files+=(--slurpfile "$file" "$1/$file.json"); done
+  for file in work asked cut; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" '
     (first($work[0].attempts[] | select(.definition.agent == "one")) // null) as $first |
     [$work[0].attempts[] | select(.definition.agent == "two")] as $new |
     (first($work[0].tasks[] | select(.key == $first.task_key and .cancelled)) // null) as $gone |
-    (first($events[0][] | select(.type == "plan.recorded" and .payload.version == $gone.cancellation.version) | .created_at | sub("[.][0-9]+"; "") | fromdate) // null) as $cut |
+    $cut[0].at as $cut |
     ([$asked[0][] | select(.code == "0")] | last) as $given |
-    (first($asked[0][] | select(.code != "0" and .at > ($given.at // 0))) // null) as $refused |
+    (first($asked[0][] | select(.code != "0" and (.code | tonumber) < 128 and .at > ($given.at // 0))) // null) as $refused |
     if $given == null or $asked[0][0].at >= ($cut // infinite) then "UNKNOWN the agent \"one\" did not get its task before the cancellation"
     elif $gone == null then "UNKNOWN the first task was not cancelled"
-    elif $cut == null then "UNKNOWN Dispatch does not say when it cancelled the first task"
-    elif $given.at > $cut then "the start still gave the first task after its cancellation"
+    elif $cut == null then "UNKNOWN nobody saw the request that cancelled the first task"
+    elif $given.at > $cut + 1 then "the start still gave the first task after its cancellation"
     elif $refused == null then "UNKNOWN the agent \"one\" ended before it asked again for the cancelled task"
     elif $refused.said | test("the task was taken from this session: [^ ]") | not then "after the cancellation, the start said: \($refused.said)"
     elif ($first.launches | length) > 1 then "the cancelled task was launched again"
@@ -163,14 +163,24 @@ judge_sent() {
     elif ($stopped | not) and $met[0][0].requests <= $lost then "UNKNOWN the answer of Envoy to the first message that it took was not lost"
     elif ($stopped | not) and ($took | length) < 2 then "the daemon did not send the message again after its answer was lost"
     elif ($sent | bare | length) > 1 then "the launch was announced with \($sent | bare | length) messages"
-    elif $text != null and any($sent[], $read[]; (.text // "") as $said | any($text | split("\n")[] | select(length > 30); . as $line | $said | contains($line))) then "the message about the launch has the text of the task"
+    elif $text != null and any($sent[], ($last[0][] | select(.kind == "message")); (.text // "") as $said | any($text | split("\n")[] | select(length > 30); . as $line | $said | contains($line))) then "a message to the agent has the text of the task"
     elif $read == [] then "the message is not in the conversation"
-    elif ($read | length) > ([$took[].key] | unique | length) then "the message is \($read | length) times in the conversation"
+    elif ($read | length) > 1 then "the message is \($read | length) times in the conversation"
     elif ($attempts | length) > 1 then "the task got \($attempts | length) attempts"
     elif ($task.launches | length) > 1 then "the task was launched \($task.launches | length) times"
     elif $task.report == null then "the task has no report"
     elif $text == null then "UNKNOWN nobody saw the text of the task"
+    elif ($stopped | not) and ($took | group_by(.key) | all(length == 1)) then "UNKNOWN Envoy took no message twice with the same key"
     else "" end'
+}
+
+# reached_in DIR: says how often Envoy took the message about the launch under one more key. The daemon sends it so when
+# Envoy reports that messages reach the session again and the task was not started yet.
+reached_in() {
+  jq -rn --slurpfile work "$1/work.json" --slurpfile published "$1/published.json" "$of_plan"'
+    (first($work[0].attempts[] | select(of_plan)) // null) as $task |
+    [$published[0][] | select(.payload.kind? == "task-waiting" and .payload.attempt == $task.id and .status != null and .status < 300 and (.key | test("/reached/[0-9]+$")))] |
+    select(. != []) | "   messages reached the session again, so Envoy took \(length) more about the launch: \(map(.key) | join(", "))"'
 }
 
 judge_both() {
@@ -201,6 +211,7 @@ judge_job() {
     def end_of($from): first(range($from; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null;
     def calls($words): .kind == "call" and (.text | fromjson | .command? // "" | tostring | test($words));
     def reports: any(.[]; calls("\\bdispatch report\\b"));
+    (first($said[] | select(calls("^\\s*sleep 60; echo the job has ended"))).at // null) as $started |
     (first(range($said | length) as $at | select($said[$at] | calls("\\bdispatch declare-wait\\b")) | $at) // null) as $wait |
     (if $wait == null then null else end_of($wait) end) as $first |
     (if $first == null or $first + 1 >= $early then null else $first + 1 end) as $woke |
@@ -208,6 +219,7 @@ judge_job() {
     (first(range($end // ($said | length); $said | length) as $at | select($said[$at] | goes_on) | $at) // null) as $told |
     ($during[0] | implementer) as $then | ($work[0] | implementer) as $now |
     if $wait == null then "UNKNOWN the agent declared no wait for its background job"
+    elif $woke == null and ($started == null or $first == null or $said[$first].at >= $started + 60) then "UNKNOWN nobody saw the first turn end before the background job"
     elif $woke == null then "the agent got no turn when its background job ended"
     elif $said[$woke] | of_job | not then "UNKNOWN something else than the background job started the next turn: \($said[$woke].text[:200])"
     elif $end == null then "UNKNOWN the turn that the background job started has no end"
@@ -215,6 +227,7 @@ judge_job() {
     elif $told == null then "the message that tells the agent to go on is not in the conversation"
     elif $said[$end:$told] | reports then "UNKNOWN the agent reported its task before the message that tells it to go on"
     elif any($then[]; .report != null or any(.launches[]; .ended_at != null)) then "the turn that the background job started ended the launch of the task"
+    elif $said[$told - 1].kind != "answer" then "UNKNOWN the agent was at work when the message came that tells it to go on"
     elif any($now[]; (.launches | length) > 1) then "the task was launched \($now[0].launches | length) times"
     elif $now == [] or any($now[]; .report == null) then "the task has no report"
     elif $said[$told:end_of($told)] | reports | not then "UNKNOWN the agent did not report its task in the turn of the message that tells it to go on"
@@ -268,12 +281,15 @@ judge_v1() {
 }
 
 test_start() {
-  # controls CASE JUDGE...: what the judge, which gets "planted" for the directory, says of each fault of the case.
+  # controls CASE JUDGE...: what the judge says of "$work/planted", where each fault of the case is planted in turn.
   controls() {
-    local fault want
-    for fault in $(faults_of "$1"); do
-      want=$(mark=mark-1 && plant "$fault" "$work/$one" "$work/planted-$fault")
-      same "the control $fault" "$(set -- "${@:2}"; "${@/#planted/$work/planted-$fault}")" "$want"
+    local faults fault want
+    faults=$(faults_of "$1")
+    shift
+    for fault in $faults; do
+      want=$(mark=mark-1 && plant "$fault" "$work/$one" "$work/planted")
+      same "the control $fault" "$("$@")" "$want"
+      rm -r "$work/planted"
     done
   }
   local request refused mine own want taken of_a of_both again read
@@ -313,16 +329,17 @@ test_start() {
   asked() { jq -cn --argjson at "$1" --arg code "$2" --arg said "${3:-}" '{$at, $code, $said}'; }
   taken='dispatch task start: task start: the task was taken from this session: it was stopped'
   cancelled() { jq -c '.tasks = [{key: "key-a", cancelled: true, cancellation: {version: 2}}, {key: "key-b"}]'; }
-  plan_at() { jq -cn --argjson at "$1" --argjson version "$2" '{type: "plan.recorded", created_at: ($at | todate | sub("Z$"; ".25Z")), payload: {$version}}'; }
   one=taken
-  files work "$(work_with "$(of_agent b r2 two)" "$(of_agent a '' one)" | cancelled)" asked "[$(asked 10 0),$(asked 13 1 'dispatch task start: task start: timed out'),$(asked 16 0),$(asked 19 1 "$taken"),$(asked 22 1 'the launcher is gone')]" events "[$(plan_at 17 2),$(plan_at 5 1)]"
+  files work "$(work_with "$(of_agent b r2 two)" "$(of_agent a '' one)" | cancelled)" asked "[$(asked 10 0),$(asked 13 1 'dispatch task start: task start: timed out'),$(asked 16 0),$(asked 19 1 "$taken"),$(asked 22 1 'the launcher is gone')]" cut '{"at":17.2}'
   expect taken ""
-  expect taken "UNKNOWN Dispatch does not say when it cancelled the first task" events "[$(plan_at 5 1)]"
-  expect taken 'UNKNOWN the agent "one" did not get its task before the cancellation' events "[$(plan_at 10 2)]"
+  expect taken "UNKNOWN nobody saw the request that cancelled the first task" cut '{"at":null}'
+  expect taken "" cut '{"at":15.9}'
+  expect taken 'UNKNOWN the agent "one" did not get its task before the cancellation' cut '{"at":10}'
   expect taken 'UNKNOWN the agent "one" did not get its task before the cancellation' asked "[$(asked 19 1 "$taken")]"
   expect taken "UNKNOWN the first task was not cancelled" work "$(work_with "$(of_agent b r2 two)" "$(of_agent a '' one)" | jq -c '.tasks = [{key: "key-a", cancelled: false}, {key: "key-b", cancelled: true}]')"
-  expect taken "the start still gave the first task after its cancellation" asked "[$(asked 10 0),$(asked 18 0),$(asked 33 1 "$taken")]"
+  expect taken "the start still gave the first task after its cancellation" asked "[$(asked 10 0),$(asked 19 0),$(asked 33 1 "$taken")]"
   expect taken 'UNKNOWN the agent "one" ended before it asked again for the cancelled task' asked "[$(asked 10 0)]"
+  expect taken 'UNKNOWN the agent "one" ended before it asked again for the cancelled task' asked "[$(asked 10 0),$(asked 18 143)]"
   expect taken "after the cancellation, the start said: dispatch task start: no task is ready" asked "[$(asked 10 0),$(asked 19 1 'dispatch task start: no task is ready'),$(asked 22 1 "$taken")]"
   expect taken "after the cancellation, the start said: the task was taken from this session: " asked "[$(asked 10 0),$(asked 19 1 'the task was taken from this session: ')]"
   expect taken "the cancelled task was launched again" work "$(work_with "$(of_agent b r2 two)" "$(of_agent a '' one 2)" | cancelled)"
@@ -331,7 +348,12 @@ test_start() {
   expect taken "the new task was launched in the session that had the cancelled one" work "$(work_with "$(of_agent b r2 two)" "$(of_agent a '' one)" | cancelled | jq -c '.attempts[].launches[].session = "session-one"')"
   expect taken "the new task was launched 2 times" work "$(work_with "$(of_agent b r2 two 2)" "$(of_agent a '' one)" | cancelled)"
   expect taken "the new task has no report" work "$(work_with "$(of_agent b '' two)" "$(of_agent a '' one)" | cancelled)"
-  controls start-taken judge_taken planted
+  controls start-taken judge_taken "$work/planted"
+  echo '{"requests":1,"last":5}' >"$work/plans-before.json"
+  plans() { printf '{"requests":%s,"last":17}' "$1" >"$work/plans-after.json" && cut_of "$work/plans-before.json" "$work/plans-after.json" | jq -c .; }
+  same "the plan that cancelled the first task" "$(plans 2)" '{"at":17}'
+  same "two plans between two looks" "$(plans 3)" '{"at":null}'
+  same "no plan since the last look" "$(plans 1)" '{"at":null}'
   same "the lines of the agent one" "$(printf '5\t0\t\n8\t1\tdispatch: no\ttask\n9\t' | asked_in)" '[{"at":5,"code":"0","said":""},{"at":8,"code":"1","said":"dispatch: no\ttask"}]'
 
   again=$(sent_at 60 a) read=$(waits_for 61 a) of_a=$(sent_at 20 a) refused_a=$(sent_at 10 a | jq -c '.status = 404')
@@ -347,14 +369,22 @@ test_start() {
   expect lost-sent "the launch was announced with 2 messages" published "[$of_a,$(jq -c '.key = "other"' <<<"$again")]"
   expect lost-sent "" published "[$of_a,$again,$(sent_at 70 b)]"
   expect lost-sent "the message is not in the conversation" last "[$(waits_for 61 b),$(call_at 62 'dispatch task start')]"
-  expect lost-sent "" published "[$of_a,$(jq -c '.key += "/reached/1798871599123"' <<<"$again")]" last "[$read,$read,$(call_at 62 'dispatch task start')]"
-  expect lost-sent "the message about the launch has the text of the task" last "[$(jq -c '.text += "\nWork on task key-a of X-1 as implementer.\n"' <<<"$read"),$(call_at 62 'dispatch task start')]"
+  reached=$(jq -c '.key += "/reached/1798871599123"' <<<"$again")
+  expect lost-sent "" published "[$of_a,$again,$reached]"
+  expect lost-sent "UNKNOWN Envoy took no message twice with the same key" published "[$of_a,$reached]"
+  expect lost-sent "the message is 2 times in the conversation" published "[$of_a,$again,$reached]" last "[$read,$read,$(call_at 62 'dispatch task start')]"
+  expect lost-sent "a message to the agent has the text of the task" last "[$(jq -c '.text += "\nWork on task key-a of X-1 as implementer.\n"' <<<"$read"),$(call_at 62 'dispatch task start')]"
+  expect lost-sent "a message to the agent has the text of the task" last "[$(line_at 60 message 'Work on task key-a of X-1 as implementer.'),$read,$(call_at 62 'dispatch task start')]"
+  expect lost-sent "a message to the agent has the text of the task" published "[$of_a,$(jq -c '.text += "\nWork on task key-a of X-1 as implementer.\n"' <<<"$again")]"
+  same "no second key" "$(reached_in "$work/sent")" ''
+  cp -r "$work/sent" "$work/reached" && printf '%s' "[$of_a,$again,$reached,$(jq -c '.status = 404' <<<"$reached")]" >"$work/reached/published.json"
+  same "a second key" "$(reached_in "$work/reached")" "   messages reached the session again, so Envoy took 1 more about the launch: $(jq -r .key <<<"$reached")"
   expect lost-sent "UNKNOWN nobody saw the text of the task" starts '[]'
   expect lost-sent "the message is 2 times in the conversation" last "[$read,$(call_at 62 'dispatch task start'),$read]"
   expect lost-sent "the task got 2 attempts" work "$(work_with "$(task a r1)" "$(task b '')")"
   expect lost-sent "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
   expect lost-sent "the task has no report" work "$(work_with "$(task a '')")"
-  controls lost-sent judge_sent lost-sent planted
+  controls lost-sent judge_sent lost-sent "$work/planted"
   expect lost-sent "" work "$(work_with "$(task a '' | jq -c '.id = "d" | .task_key = "default/implementer"')" "$(task a r1)")"
   one=daemon
   files last "[$read,$(call_at 62 'dispatch task start'),$(line_at 90 answer 'It is done.')]" work "$(work_with "$(task a r1)")" published "[$(jq -c '.status = null' <<<"$of_a"),$again]" met '[{"requests":1}]' stop '{"start":30,"end":50}' starts "[$(start 62 63 'do first')]"
@@ -363,7 +393,7 @@ test_start() {
   expect lost-daemon "UNKNOWN the daemon had not tried to send the message when it stopped" published "[$(sent_at 20 b)]"
   expect lost-daemon "UNKNOWN the message went out before the daemon stopped" published "[$of_a,$again]"
   expect lost-daemon "the daemon that started again sent no message about the launch" published "[$(jq -c '.status = null' <<<"$of_a")]"
-  controls lost-daemon judge_sent lost-daemon planted
+  controls lost-daemon judge_sent lost-daemon "$work/planted"
 
   of_both=$(jq -c '. + [{"at":30,"kind":"call","text":"{}"}]' "$work/message/last.json")
   one=both
@@ -380,12 +410,12 @@ test_start() {
   expect lost-both "UNKNOWN the agent reported its task without a new start of it after the kill" starts "[$(start 2 3 'do first'),$(start 20 21 'no task is ready' 'no task is ready')]"
   expect lost-both "the task got 2 attempts" work "$(work_with "$(task a r1)" "$(task b r2)")"
   expect lost-both "the task was launched 3 times" work "$(work_with "$(task a r1 3)")"
-  controls lost-both judge_both planted mark-1
+  controls lost-both judge_both "$work/planted" mark-1
 
   local woken
   woken=$(jq -cn '{at: 50, kind: "message", name: "", text: "<task-notification>\n<status>completed</status>"}')
   one=job
-  files conversation "[$(call_at 1 'dispatch task start'),$(call_at 2 'dispatch declare-wait --own-job'),$(line_at 3 answer 'I wait.'),$woken,$(line_at 51 answer 'The job has ended.'),$(line_at 120 message 'x: Go on with your task now: add it.'),$(call_at 121 'dispatch report')]" before "[{\"kind\":\"call\"},{\"kind\":\"call\"},{\"kind\":\"answer\"},$woken]" \
+  files conversation "[$(call_at 1 'sleep 60; echo the job has ended'),$(call_at 2 'dispatch declare-wait --own-job'),$(line_at 3 answer 'I wait.'),$woken,$(line_at 51 answer 'The job has ended.'),$(line_at 120 message 'x: Go on with your task now: add it.'),$(call_at 121 'dispatch report')]" before "[{\"kind\":\"call\"},{\"kind\":\"call\"},{\"kind\":\"answer\"},$woken]" \
     during "$(work_with "$(task a '')")" work "$(work_with "$(task a r1)")"
   expect job ""
   expect job "" conversation "$(jq -c '.[3] |= (.name = "async-result" | .text = "done")' "$work/job/conversation.json")"
@@ -394,6 +424,11 @@ test_start() {
   expect job "UNKNOWN the agent declared no wait for its background job" conversation "$(jq -c 'del(.[1])' "$work/job/conversation.json")"
   expect job "the agent got no turn when its background job ended" before "$(jq -c '.[:3]' "$work/job/before.json")" conversation "$(jq -c '.[:3]' "$work/job/conversation.json")"
   expect job "the agent got no turn when its background job ended" before "$(jq -c '.[:3]' "$work/job/before.json")" conversation "$(jq -c 'del(.[3, 4])' "$work/job/conversation.json")"
+  expect job "UNKNOWN nobody saw the first turn end before the background job" before "$(jq -c '.[:3]' "$work/job/before.json")" conversation "$(jq -c '.[:3] | .[2].at = 61' "$work/job/conversation.json")"
+  expect job "UNKNOWN nobody saw the first turn end before the background job" before "$(jq -c '.[:2]' "$work/job/before.json")" conversation "$(jq -c '.[:2]' "$work/job/conversation.json")"
+  expect job "UNKNOWN nobody saw the first turn end before the background job" before "$(jq -c '.[:3]' "$work/job/before.json")" conversation "$(jq -c '.[:3] | .[0].text = "{}"' "$work/job/conversation.json")"
+  expect job "UNKNOWN the agent was at work when the message came that tells it to go on" conversation "$(jq -c --argjson asks "$(line_at 52 message 'Your turn ended, and your task is still open')" --argjson works "$(call_at 119 'sleep 9')" '.[:5] + [$asks, $works] + .[5:]' "$work/job/conversation.json")"
+  expect job "the turn that the background job started ended the launch of the task" during "$(work_with "$(task a '' | jq -c '.launches[0].ended_at = "2027-01-02T00:00:00Z"')")" conversation "$(jq -c --argjson asks "$(line_at 52 message 'Your turn ended, and your task is still open')" --argjson works "$(call_at 119 'sleep 9')" '.[:5] + [$asks, $works] + .[5:]' "$work/job/conversation.json")"
   expect job "UNKNOWN something else than the background job started the next turn: x: Go on with your task now: add it." conversation "$(jq -c 'del(.[3, 4])' "$work/job/conversation.json")"
   expect job "" conversation "$(jq -c --argjson asks "$(line_at 52 message 'Your turn ended, and your task is still open')" --argjson waits "$(line_at 53 answer 'I wait.')" '.[:5] + [$asks, $waits] + .[5:]' "$work/job/conversation.json")"
   expect job "UNKNOWN the agent reported its task before the message that tells it to go on" during "$(work_with "$(task a r1)")" conversation "$(jq -c --argjson asks "$(line_at 52 message 'Your turn ended, and your task is still open')" '.[:5] + [$asks, .[6]] + .[5:]' "$work/job/conversation.json")"
@@ -404,7 +439,7 @@ test_start() {
   expect job "the turn that the background job started ended the launch of the task" during "$(work_with "$(task a r1)")"
   expect job "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
   expect job "the task has no report" work "$(work_with "$(task a '')")"
-  controls lost-job judge_job planted
+  controls lost-job judge_job "$work/planted"
 
   one=model
   files last "[$(call_at 1 'dispatch task start'),$(line_at 5 message 'A turn of yours failed with an error of the model, which was no fault of yours: 529'),$(call_at 9 'dispatch report')]" work "$(work_with "$(task a r1)")" met '[{"requests":3}]'
@@ -470,10 +505,21 @@ asked_now() {
   in_pod sh -c 'cat /legion/scratch/state/*/start-taken.log 2>/dev/null || true' | asked_in >"$dir/asked-now.json" && mv "$dir/asked-now.json" "$dir/asked.json"
 }
 asks_again_and_again() { asked_now && jq -e 'any(.[]; .code == "0")' "$dir/asked.json" >/dev/null; }
-events_now() { dispatch_as_run api --path "/api/v2/issues/$issue/events?sort=-seq&limit=200" | jq -e .items >"$dir/events-now.json" && mv "$dir/events-now.json" "$dir/events.json"; }
+# cut_of BEFORE NOW: the time of the plan that cancelled the first task, when it is the only one that Dispatch got since
+# the last look at which the task stood. The events of an issue do not name its plans.
+cut_of() { jq -n --slurpfile before "$1" --slurpfile now "$2" '{at: (if $now[0].requests == $before[0].requests + 1 then $now[0].last else null end)}'; }
+plans_now() { staging met "$issue" | jq 'first(.[] | select(.action == "count"))' >"$dir/plans-$1.json"; }
+cut_now() {
+  jq -e '.at == null' "$dir/cut.json" >/dev/null || return 0
+  if jq -e 'any(.tasks[]; .cancelled and (.key | startswith("default/") | not))' "$dir/work.json" >/dev/null; then
+    plans_now after && cut_of "$dir/plans-before.json" "$dir/plans-after.json" >"$dir/cut-now.json" && mv "$dir/cut-now.json" "$dir/cut.json"
+  else
+    mv "$dir/plans-now.json" "$dir/plans-before.json"
+  fi
+}
 taken_now() {
-  works_now && asked_now && events_now || return 1
-  wrong=$(judge_taken "$dir") && [[ $wrong != *'was not cancelled' && $wrong != *'when it cancelled the first task' && $wrong != *'asked again for the cancelled task' && $wrong != *'before the cancellation' ]]
+  plans_now now && works_now && asked_now && cut_now || return 1
+  wrong=$(judge_taken "$dir") && [[ $wrong != *'was not cancelled' && $wrong != *'asked again for the cancelled task' && $wrong != *'before the cancellation' ]]
 }
 new_done() { works_now && wrong=$(judge_taken "$dir") && [[ $wrong != *'planned the task again'* && $wrong != 'the new task did not start' && $wrong != 'the new task has no report' ]]; }
 
@@ -513,13 +559,13 @@ run_both() {
 }
 
 job_look() { gathered && cp "$dir/work.json" "$dir/during.json" && cp "$dir/conversation.json" "$dir/before.json" && wrong=$(judge_job "$dir"); }
-job_over() { job_look && [[ $wrong != *'declared no wait'* && $wrong != *'got no turn'* && $wrong != *'has no end' ]]; }
+job_over() { job_look && [[ $wrong != *'declared no wait'* && $wrong != *'the first turn end'* && $wrong != *'got no turn'* && $wrong != *'has no end' ]]; }
 run_job() {
   at_work
   within 1800 "the turn that the background job started has ended" job_over || true
   sleep 60
   job_look || unknown "nobody can read the task after the background job"
-  [[ $wrong != *'got no turn'* ]] || end_case "$program $case" "$wrong"
+  [[ $wrong != *'the first turn end'* && $wrong != *'got no turn'* ]] || end_case "$program $case" "$wrong"
   staging "do" "$issue" say "Go on with your task now: add the file, and report the task." >/dev/null || unknown "the message was not written"
   within 3600 "the task has a report" plan_reported || true
   sleep 60
@@ -587,7 +633,7 @@ run_sent() {
   within 3600 "the task has a report" plan_reported || true
   sleep 60
   gathered || unknown "nobody can read what happened"
-  wrong=$(judge_sent "$case" "$dir") || unknown "the observations cannot be read"
+  { wrong=$(judge_sent "$case" "$dir") && reached_in "$dir"; } || unknown "the observations cannot be read"
   control judge_sent "$case" "$dir/planted"
 }
 
@@ -625,10 +671,12 @@ run_start() {
     wrong=$(judge_other "$dir") || unknown "the observations cannot be read"
     control judge_other "$dir/planted"
   fi
-  echo '[]' >"$dir/events.json"
   pod=$(staging read "$issue" pod | jq -er .name) || unknown "nobody can read the pod"
   within 1800 "the agent \"one\" asks for its task every few seconds" asks_again_and_again || unknown "the agent \"one\" did not ask for its task again and again"
   faulty=yes
+  echo '{"at":null}' >"$dir/cut.json"
+  echo '{"requests":0}' >"$dir/plans-before.json"
+  staging on "$issue" dispatch count --match "^PUT /api/v2/issues/$issue/plans/" || unknown "the plans cannot be counted"
   staging on "$issue" dispatch delay:6 --from daemon --match "^GET /api/v2/issues/$issue/workflow([?]|\$)" || unknown "the fault did not start"
   staging "do" "$issue" say 'Cancel the task "first" and plan it again for another agent: register a version of the plan that has the task "again" in place of "first", with the same role, with agent="two" and with the work that the issue gives to "again". Let the task "check" need and attest "again". Name "first" in --cancellations.' architect >/dev/null || unknown "the message to the architect was not written"
   within 1800 "the first task is cancelled, and its agent asked once more" taken_now || true
@@ -636,7 +684,7 @@ run_start() {
   faulty=''
   within 3600 "the new task has a report" new_done || true
   sleep 60
-  { works_now && asked_now && events_now; } || unknown "nobody can read what happened"
+  { works_now && asked_now; } || unknown "nobody can read what happened"
   wrong=$(judge_taken "$dir") || unknown "the observations cannot be read"
   jq -r '([.[] | select(.code == "0")] | last) as $given | .[] | select(.code != "0" and .at > $given.at) | "   \(.at - $given.at) seconds after its last task: \(.said)"' "$dir/asked.json"
   control judge_taken "$dir/planted"

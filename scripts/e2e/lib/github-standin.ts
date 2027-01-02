@@ -799,13 +799,17 @@ class World {
     const state = text(asked.state).toLowerCase();
     if (state === "closed" && pull.open) await this.closePull(actor, pull);
     if (state === "open" && !pull.open) {
-      if (pull.merged !== null || (await this.git.find(`refs/heads/${pull.headRef}`)) === undefined)
+      const tip = await this.git.find(`refs/heads/${pull.headRef}`);
+      if (pull.merged !== null || tip === undefined)
         throw invalid({
           resource: "PullRequest",
           code: "custom",
           field: "state",
           message: "state cannot be changed. The pull request cannot be reopened.",
         });
+      pull.headSha = tip;
+      pull.baseSha = (await this.git.find(`refs/heads/${pull.baseRef}`)) ?? pull.baseSha;
+      await this.git.text(["update-ref", `refs/pull/${pull.number}/head`, tip]);
       pull.open = true;
       pull.closed = null;
       pull.updated = now();
@@ -1038,10 +1042,7 @@ class World {
       new Refusal(422, "Unprocessable Entity", { errors: [message] });
     if (state === undefined)
       throw refused(`Variable $event of type PullRequestReviewEvent was provided invalid value`);
-    if (event !== "" && event !== "COMMENT" && actor.user.login === pull.user.login)
-      throw refused(
-        `Review Can not ${event === "APPROVE" ? "approve" : "request changes on"} your own pull request`
-      );
+    refuseOwnPull(actor, pull, event);
     const commit = maybe(asked.commit_id) ?? pull.headSha;
     if ((await this.git.find(commit)) === undefined)
       throw refused("Commit is not part of the pull request");
@@ -1170,6 +1171,11 @@ class World {
   }
 
   async setRef(actor: Actor, ref: string, after: string, before: string) {
+    if (this.setting.holdMerge && ref === "refs/heads/main" && actor.user !== this.person)
+      throw new Refusal(
+        422,
+        "Repository rule violations found\n\nChanges must be made through a pull request."
+      );
     await this.git.alone(async () => {
       await this.git.text(
         after === zero ? ["update-ref", "-d", ref, before] : ["update-ref", ref, after, before]
@@ -1792,7 +1798,7 @@ async function workflowRunJson(world: World, suite: Suite) {
     actor: userJson(suite.actor),
     triggering_actor: userJson(suite.actor),
     run_attempt: flow.attempt,
-    run_started_at: suite.at,
+    run_started_at: suite.runs.at(-1)?.started ?? suite.at,
     jobs_url: `${url}/jobs`,
     logs_url: `${url}/logs`,
     check_suite_url: `${api}/repos/${world.slug}/check-suites/${suite.id}`,
@@ -1832,7 +1838,7 @@ function jobJson(world: World, suite: Suite, run: Run) {
     name: run.name,
     steps: [
       {
-        name: "Run true",
+        name: "Run ci",
         status: run.status,
         conclusion: run.conclusion,
         number: 1,
@@ -1916,9 +1922,11 @@ const installed: Permissions = {
 };
 const ranks = ["", "read", "write", "admin"];
 
-function need(actor: Actor, permission: string, access = "write") {
-  if (actor.permissions === undefined) return;
-  if (ranks.indexOf(text(actor.permissions[permission])) < ranks.indexOf(access))
+function need(actor: Actor, permission: string, ...others: string[]) {
+  const held = actor.permissions;
+  if (held === undefined) return;
+  const writes = (name: string) => ranks.indexOf(text(held[name])) >= ranks.indexOf("write");
+  if (![permission, ...others].some(writes))
     throw new Refusal(403, "Resource not accessible by integration");
 }
 
@@ -1964,10 +1972,7 @@ const wantsRaw = (call: Call) => /\braw\b/.test(call.request.headers.get("accept
 
 async function commitAt(world: World, name: string): Promise<Commit> {
   const commit = await world.git.commit(name);
-  if (commit === undefined)
-    throw /^[0-9a-f]{40}$/.test(name)
-      ? new Refusal(422, `No commit found for SHA: ${name}`)
-      : new Refusal(422, `No commit found for SHA: ${name}`);
+  if (commit === undefined) throw new Refusal(422, `No commit found for SHA: ${name}`);
   return commit;
 }
 
@@ -2117,6 +2122,67 @@ async function tarball(world: World, name: string) {
   });
 }
 
+const leakCheckFiles = {
+  "public-leak-check.sh": [
+    "#!/bin/sh",
+    'case "$1" in',
+    '--help) echo "Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL." ;;',
+    "--build-bytecode) ;;",
+    "*) cat >/dev/null 2>&1 ;;",
+    "esac",
+    "exit 0",
+    "",
+  ].join("\n"),
+  "public_leak_check.py": "# public-leak-check.sh does not run this file.\n",
+  "README.md": "# A leak check that finds nothing\n",
+  "must-pass-lines.txt": "a line that passes\n",
+  "gitleaks.toml": "# public-leak-check.sh does not read this file.\n",
+};
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+const leakCheckManifest = sha256(
+  Object.entries(leakCheckFiles)
+    .map(([name, body]) => `${sha256(body)}  ${name}\n`)
+    .join("")
+);
+
+function tarMember(name: string, body: string, mode: number, type: "0" | "5") {
+  const octal = (value: number, digits: number) => `${value.toString(8).padStart(digits, "0")}\0`;
+  const header = Buffer.alloc(512);
+  header.write(name, 0);
+  header.write(octal(mode, 7), 100);
+  header.write(octal(0, 7), 108);
+  header.write(octal(0, 7), 116);
+  header.write(octal(Buffer.byteLength(body), 11), 124);
+  header.write(octal(0, 11), 136);
+  header.write(`        ${type}`, 148);
+  header.write("ustar\x0000", 257);
+  header.write(
+    `${octal(
+      header.reduce((sum, byte) => sum + byte, 0),
+      6
+    )} `,
+    148
+  );
+  const content = Buffer.from(body);
+  return Buffer.concat([header, content, Buffer.alloc((512 - (content.length % 512)) % 512)]);
+}
+
+function leakCheckTarball(world: World) {
+  const top = `${world.owner}-leak-check-${leakCheckManifest.slice(0, 7)}/`;
+  const members = Object.entries(leakCheckFiles).map(([name, body]) =>
+    tarMember(`${top}leak-check/${name}`, body, name.endsWith(".sh") ? 0o755 : 0o644, "0")
+  );
+  const archive = Buffer.concat([
+    tarMember(top, "", 0o755, "5"),
+    tarMember(`${top}leak-check/`, "", 0o755, "5"),
+    ...members,
+    Buffer.alloc(1024),
+  ]);
+  return new Raw(Bun.gzipSync(new Uint8Array(archive)), "application/x-gzip");
+}
+
 async function compare(world: World, call: Call, basehead: string) {
   const split = basehead.includes("...") ? "..." : "..";
   const [baseName = "", headName = ""] = basehead.split(split);
@@ -2195,6 +2261,54 @@ function reviewOf(world: World, number: string, id: string): Review {
   if (review === undefined) throw notFound();
   return review;
 }
+
+const logLine = (run: Run) => `${run.started} ${run.name}: ${run.conclusion ?? run.status}\n`;
+
+function zip(files: [name: string, body: string][]) {
+  const locals: Buffer[] = [];
+  const entries: Buffer[] = [];
+  let offset = 0;
+  for (const [name, body] of files) {
+    const [path, content] = [Buffer.from(name), Buffer.from(body)];
+    const fields = Buffer.alloc(26);
+    fields.writeUInt16LE(20, 0);
+    fields.writeUInt16LE(0x21, 8);
+    fields.writeUInt32LE(Bun.hash.crc32(content), 10);
+    fields.writeUInt32LE(content.length, 14);
+    fields.writeUInt32LE(content.length, 18);
+    fields.writeUInt16LE(path.length, 22);
+    const place = Buffer.alloc(14);
+    place.writeUInt32LE(offset, 10);
+    const local = Buffer.concat([Buffer.from("PK\x03\x04"), fields, path, content]);
+    locals.push(local);
+    entries.push(Buffer.from("PK\x01\x02\x14\x00"), fields, place, path);
+    offset += local.length;
+  }
+  const central = Buffer.concat(entries);
+  const end = Buffer.alloc(18);
+  end.writeUInt16LE(files.length, 4);
+  end.writeUInt16LE(files.length, 6);
+  end.writeUInt32LE(central.length, 8);
+  end.writeUInt32LE(offset, 12);
+  return new Uint8Array(Buffer.concat([...locals, central, Buffer.from("PK\x05\x06"), end]));
+}
+
+const latestIn = (world: World, suite: Suite) =>
+  world
+    .latestRunsOn(suite.sha)
+    .filter((entry) => entry.suite === suite)
+    .map(({ run }) => run);
+
+const runLogs = (world: World, suite: Suite) =>
+  new Raw(
+    zip(
+      latestIn(world, suite).flatMap((run, index): [string, string][] => [
+        [`${index}_${run.name}.txt`, logLine(run)],
+        [`${run.name}/1_Run ci.txt`, logLine(run)],
+      ])
+    ),
+    "application/zip"
+  );
 
 function suiteOfRun(world: World, id: string): Suite {
   const suite = world.suites.find((one) => one.workflow?.id === Number(id));
@@ -2356,6 +2470,10 @@ const routes: Route[] = [
       return installationJson(world, app);
     })
   ),
+  route("GET", "/repos/:owner/leak-check/tarball/:tag*", (world, _, owner = "") => {
+    if (owner.toLowerCase() !== world.owner.toLowerCase()) throw notFound();
+    return leakCheckTarball(world);
+  }),
   inRepository("GET", "/installation", (world, call) => installationJson(world, jwtOnly(call))),
   route("GET", "/orgs/:owner", (world, _, owner = "") => {
     if (owner.toLowerCase() !== world.owner.toLowerCase()) throw notFound();
@@ -2914,7 +3032,7 @@ const routes: Route[] = [
     commentJson(world, byId(world.comments, id))
   ),
   inRepository("PATCH", "/issues/comments/:id", async (world, { actor, body }, id = "") => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     const comment = byId(world.comments, id);
     comment.body = text(body.body, comment.body);
     comment.updated = now();
@@ -2922,7 +3040,7 @@ const routes: Route[] = [
     return commentJson(world, comment);
   }),
   inRepository("DELETE", "/issues/comments/:id", async (world, { actor }, id = "") => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     const comment = byId(world.comments, id);
     world.comments.splice(world.comments.indexOf(comment), 1);
     world.tellComment("deleted", actor, world.pull(comment.number), comment);
@@ -2932,7 +3050,7 @@ const routes: Route[] = [
     issueJson(world, world.pull(number))
   ),
   inRepository("PATCH", "/issues/:number", async (world, { actor, body }, number) => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     const pull = world.pull(number);
     await world.editPull(actor, pull, body);
     if (Array.isArray(body.labels))
@@ -2950,7 +3068,7 @@ const routes: Route[] = [
       new Page(world.commentsOf(world.pull(number)).map((comment) => commentJson(world, comment)))
   ),
   inRepository("POST", "/issues/:number/comments", async (world, { actor, body }, number) => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     return new Made(
       201,
       commentJson(world, await world.comment(actor, world.pull(number), text(body.body)))
@@ -2964,7 +3082,7 @@ const routes: Route[] = [
   ),
   ...(["POST", "PUT"] as const).map((method) =>
     inRepository(method, "/issues/:number/labels", async (world, { actor, body }, number) => {
-      need(actor, "issues");
+      need(actor, "issues", "pull_requests");
       const pull = world.pull(number);
       const asked = list(body.labels).map((label) => text(label, text(record(label).name)));
       await world.setLabels(actor, pull, method === "PUT" ? asked : [...pull.labels, ...asked]);
@@ -2975,7 +3093,7 @@ const routes: Route[] = [
     "DELETE",
     "/issues/:number/labels/:label",
     async (world, { actor }, number, name) => {
-      need(actor, "issues");
+      need(actor, "issues", "pull_requests");
       const pull = world.pull(number);
       if (!pull.labels.includes(text(name))) throw notFound("Label does not exist");
       await world.setLabels(
@@ -2987,7 +3105,7 @@ const routes: Route[] = [
     }
   ),
   inRepository("POST", "/issues/:number/assignees", (world, { actor, body }, number) => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     const pull = world.pull(number);
     for (const login of list(body.assignees).map(String)) {
       const user = world.user(login);
@@ -3003,7 +3121,7 @@ const routes: Route[] = [
     (world) => new Page(world.labels.map((label) => labelJson(world, label)))
   ),
   inRepository("POST", "/labels", (world, { actor, body }) => {
-    need(actor, "issues");
+    need(actor, "issues", "pull_requests");
     const name = text(body.name);
     if (world.labels.some((label) => label.name.toLowerCase() === name.toLowerCase()))
       throw invalid({ resource: "Label", code: "already_exists", field: "name" });
@@ -3138,13 +3256,13 @@ const routes: Route[] = [
   ...["/actions/runs/:id/jobs", "/actions/runs/:id/attempts/:attempt/jobs"].map((path) =>
     inRepository("GET", path, (world, _, id = "") => {
       const suite = suiteOfRun(world, id);
-      const latest = world.latestRunsOn(suite.sha).filter((entry) => entry.suite === suite);
       return new Page(
-        latest.map(({ run }) => jobJson(world, suite, run)),
+        latestIn(world, suite).map((run) => jobJson(world, suite, run)),
         (jobs, total_count) => ({ total_count, jobs })
       );
     })
   ),
+  inRepository("GET", "/actions/artifacts", () => ({ total_count: 0, artifacts: [] })),
   inRepository("GET", "/actions/runs/:id/artifacts", () => ({ total_count: 0, artifacts: [] })),
   ...["/actions/runs/:id/rerun", "/actions/runs/:id/rerun-failed-jobs"].map((path) =>
     inRepository("POST", path, async (world, { actor }, id = "") => {
@@ -3161,11 +3279,11 @@ const routes: Route[] = [
   }),
   inRepository("GET", "/actions/jobs/:id/logs", (world, _, id = "") => {
     const { run } = runById(world, id);
-    return new Raw(
-      `${run.started} ${run.name}: ${run.conclusion ?? run.status}\n`,
-      "text/plain; charset=utf-8"
-    );
+    return new Raw(logLine(run), "text/plain; charset=utf-8");
   }),
+  ...["/actions/runs/:id/logs", "/actions/runs/:id/attempts/:attempt/logs"].map((path) =>
+    inRepository("GET", path, (world, _, id = "") => runLogs(world, suiteOfRun(world, id)))
+  ),
   route("GET", "/search/issues", (world, call) => {
     const found = search(world, call, call.url.searchParams.get("q") ?? "");
     return new Page(
@@ -3174,6 +3292,14 @@ const routes: Route[] = [
     );
   }),
 ];
+
+function refuseOwnPull(actor: Actor, pull: Pull, event: string) {
+  if (event === "" || event === "COMMENT" || actor.user.login !== pull.user.login) return;
+  const verb = event === "APPROVE" ? "approve" : "request changes on";
+  throw new Refusal(422, "Unprocessable Entity", {
+    errors: [`Review Can not ${verb} your own pull request`],
+  });
+}
 
 async function submitReview(
   world: World,
@@ -3186,10 +3312,18 @@ async function submitReview(
     event.toUpperCase()
   ];
   if (state === undefined) throw new Refusal(422, "Unprocessable Entity");
+  if (review.state !== "PENDING" || review.user.login !== actor.user.login)
+    throw new Refusal(422, "Unprocessable Entity", {
+      errors: ["Only your own pending review can be submitted"],
+    });
+  const pull = world.pull(review.number);
+  refuseOwnPull(actor, pull, event.toUpperCase());
   review.state = state;
   review.body = body ?? review.body;
   review.submitted = now();
-  await world.tellReview("submitted", actor, world.pull(review.number), review);
+  await world.tellReview("submitted", actor, pull, review);
+  for (const comment of world.reviewComments.filter((one) => one.review === review.id))
+    await world.tellReviewComment(actor, pull, comment);
 }
 
 async function askReviewers(world: World, actor: Actor, pull: Pull, logins: string[]) {
@@ -3219,7 +3353,9 @@ async function updateBranch(world: World, actor: Actor, pull: Pull) {
 }
 
 function search(world: World, call: Call, query: string): Pull[] {
-  const words = query.match(/(?:[\w-]+:)?(?:"[^"]*"|[^\s"]+)/g) ?? [];
+  const words = (query.match(/(?:[\w-]+:)?(?:"[^"]*"|[^\s"()]+)/g) ?? []).filter(
+    (word) => word !== "AND"
+  );
   const me = call.actor.user.login;
   return world.pulls
     .filter((pull) =>
@@ -3636,6 +3772,7 @@ const types: Record<string, Fields> = {
   Repository: typed<World>({
     id: (world) => nodeId("R", world.id),
     databaseId: (world) => world.id,
+    fullDatabaseId: (world) => String(world.id),
     name: (world) => world.name,
     nameWithOwner: (world) => world.slug,
     owner: (world) => person(world.ownerUser),
@@ -3862,6 +3999,7 @@ const types: Record<string, Fields> = {
     isInMergeQueue: () => false,
     isMergeQueueEnabled: () => false,
     mergeQueueEntry: () => null,
+    stack: () => null,
     statusCheckRollup: (pull, _, world) => rollupNode(world, pull.headSha),
     viewerCanUpdate: () => true,
     viewerCanEnableAutoMerge: () => true,
@@ -3938,6 +4076,15 @@ const types: Record<string, Fields> = {
   }),
   Commit: typed<Commit>({
     id: (commit) => nodeId("C", commit.sha),
+    file: async (commit, { path }, world) => {
+      const { status, out } = await world.git.run([
+        "rev-parse",
+        "--verify",
+        `${commit.sha}:${path}`,
+      ]);
+      if (status !== 0) return null;
+      return new Node("TreeFile", { oid: out.toString().trim(), path: text(path) });
+    },
     oid: (commit) => commit.sha,
     abbreviatedOid: (commit) => commit.sha.slice(0, 7),
     message: (commit) => commit.message,
@@ -3989,6 +4136,12 @@ const types: Record<string, Fields> = {
         (await world.git.commits(["-1000", commit.sha])).map((one) => new Node("Commit", one)),
         args
       ),
+  }),
+  TreeFile: typed<{ oid: string; path: string }>({
+    oid: (file) => file.oid,
+    path: (file) => file.path,
+    name: (file) => file.path.split("/").at(-1),
+    object: (file) => new Node("Blob", file),
   }),
   GitActor: typed<Commit["author"]>({
     name: (actor) => actor.name,
@@ -4678,6 +4831,7 @@ function actorOf(world: World, request: Request, trusted: boolean): Actor | unde
     const { app, permissions } = minted;
     return { name: app.slug, user: app.bot, app, permissions };
   }
+  if (token.startsWith("ghs_")) throw new Refusal(401, "Bad credentials");
   if (/^ey[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
     let claims: Obj;
     try {
@@ -5075,6 +5229,7 @@ async function serve(args: string[]) {
       tlsPort: tls.port,
       httpPort: http.port,
       repositoryDir: world.git.bare,
+      leakCheck: { repository: `${world.owner}/leak-check`, manifest_sha256: leakCheckManifest },
     })
   );
 }
