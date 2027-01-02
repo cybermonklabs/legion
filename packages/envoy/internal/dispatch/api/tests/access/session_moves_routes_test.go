@@ -93,6 +93,7 @@ func TestTheRecordOfAMoveTakesTheMembersOfItsState(t *testing.T) {
 		"no Sandbox":                       with(consumed, "sandbox_uid", ""),
 		"no person":                        with(consumed, "person", ""),
 		"a blank person":                   with(consumed, "person", " "),
+		"a person of a no-break space":     with(consumed, "person", "\u00a0"),
 		"a generation of a reserved move":  with(consumed, "generation", generation),
 		"a source of a reserved move":      with(consumed, "legacy_source_sandbox_uid", otherSandbox),
 		"an assignment with no generation": with(assigned, "generation", ""),

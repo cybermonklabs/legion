@@ -1679,7 +1679,7 @@ The six share one module, which pins their dependency versions, and one image; t
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
-  An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
+  An internal address is a second address of a row (`RouteRow.Internal`), the only one of a row whose `Versions` is `OnlyInternal`, or an operation of a module's own, and never a copy of a row.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.

@@ -53,11 +53,15 @@ func (h sessionMoveHandlers) record(ctx context.Context, in *sessionmoves.Record
 	if !named {
 		return nil, apicode.RefuseInput("sandbox_uid", apicode.InvalidInput, "sandbox_uid is the uid of the Sandbox, a lowercase UUID that is not all zeros")
 	}
+	person := model.CanonicalLogin(body.Person)
+	if person == "" {
+		return nil, apicode.RefuseInput("person", apicode.InvalidInput, "person is the owner's label or full login, and cannot be blank")
+	}
 	if body.State == sessionmoves.Consumed {
 		if body.Generation != nil || body.LegacySourceSandboxUID != nil {
 			return nil, apicode.Refuse(apicode.InvalidInput, "generation and legacy_source_sandbox_uid go with the state assigned alone")
 		}
-		consumed, err := s.consumeSessionMove(ctx, in.SessionID, model.CanonicalLogin(body.Person), sandbox)
+		consumed, err := s.consumeSessionMove(ctx, in.SessionID, person, sandbox)
 		if err != nil {
 			return nil, err
 		}
@@ -70,14 +74,14 @@ func (h sessionMoveHandlers) record(ctx context.Context, in *sessionmoves.Record
 	if err != nil {
 		return nil, apicode.RefuseInput("generation", apicode.InvalidInput, "generation must be an RFC 3339 time in UTC")
 	}
-	move := sessionMoveAssignment{session: in.SessionID, person: model.CanonicalLogin(body.Person), sandbox: sandbox, generation: generation}
+	move := sessionMoveAssignment{session: in.SessionID, person: person, sandbox: sandbox, generation: generation}
 	if body.LegacySourceSandboxUID != nil {
 		admitted, _, err := in.Callers().Admitted()
 		if err != nil {
 			return nil, err
 		}
-		if !s.Deps.SessionMoveLegacy.Admits(admitted.(model.Actor)) {
-			return nil, apicode.Refuse(apicode.SessionMoveConsumerRequired, "only the configured central watch can assign a legacy move")
+		if err := s.assignsLegacyMoves(admitted.(model.Actor)); err != nil {
+			return nil, err
 		}
 		source, named := sandboxUID(*body.LegacySourceSandboxUID)
 		if !named || source == sandbox {

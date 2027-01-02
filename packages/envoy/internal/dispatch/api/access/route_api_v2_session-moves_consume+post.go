@@ -3,18 +3,18 @@ package access
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/session-moves/consume", Caller: routing.Caller{Kind: routing.CallerSessionMoveConsumer}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOpenOnly,
-		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		OwnerRules: []ownerrule.Rule{sessionmoves.OwnerManagesSessionMoves},
 		Description: "Consume a live session move reservation for a Sandbox uid. Send the expected session id and owner label or full login. " +
 			"Dispatch checks both against the reservation before consuming it. A retry for the current Sandbox returns the assignment unchanged. " +
 			"Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names " +

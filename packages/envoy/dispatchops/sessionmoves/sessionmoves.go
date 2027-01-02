@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// OwnerManagesSessionMoves reserves the verified live session's own move, or reads and changes
+// assignments for a configured session-watch credential after its capability checks.
+const OwnerManagesSessionMoves ownerrule.Rule = "manage a verified session's Sandbox move"
 
 // Operations is the module's set.
 var Operations = routing.NewSet("sessionmoves", routing.Policy{
@@ -61,7 +64,7 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 		Caller: routing.Caller{Kind: routing.CallerBoxSession},
 		Sight:  routing.SightOwn, OnRequestPool: true,
 		Scope: routing.ScopeSession, NoRequestKey: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		OwnerRules: []ownerrule.Rule{OwnerManagesSessionMoves},
 		Programs:   []routing.Program{routing.TheoremSession},
 		NoCommand:  "program-only:session-move",
 		Refusals: []apicode.Refusal{
@@ -98,7 +101,7 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordAn
 		Caller: routing.Caller{Kind: routing.CallerSessionMoveConsumer},
 		Sight:  routing.SightOpenOnly, OnRequestPool: true,
 		Scope: routing.ScopeSession, NoRequestKey: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		OwnerRules: []ownerrule.Rule{OwnerManagesSessionMoves},
 		Programs:   []routing.Program{routing.SessionWatch},
 		NoCommand:  "program-only:session-watch",
 		Refusals: []apicode.Refusal{

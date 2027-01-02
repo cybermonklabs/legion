@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 
 func (s *Server) recordLegacySessionMove(ctx context.Context, move sessionMoveAssignment) (sessionMoveAssigned, error) {
 	var held bool
-	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, sessionmoves.OwnerManagesSessionMoves, func(q store.Queryer) error {
 		current, err := core.CurrentSessionMove(ctx, q, move.session)
 		held = current.MatchesAssignment(move.sandbox.String(), move.generation)
 		return err

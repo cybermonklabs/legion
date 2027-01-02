@@ -10,10 +10,6 @@ const OwnerRecordsSessionUse ownerrule.Rule = "record a credential's use of a se
 // session is hidden or unplaced. The event keeps that session's protection for its readers.
 const OwnerRecordsAgentMarkEvent ownerrule.Rule = "append the event of the caller's own agent mark"
 
-// OwnerManagesSessionMoves reserves the verified live session's own move, or reads and changes
-// assignments for a configured session-watch credential after its capability checks.
-const OwnerManagesSessionMoves ownerrule.Rule = "manage a verified session's Sandbox move"
-
 // OwnerReadsPodMetrics reads the server's cached figures and records demand only for sessions
 // the route has already filtered for the viewer. Request SQL cannot read the cache directly.
 const OwnerReadsPodMetrics ownerrule.Rule = "read and demand pod metrics for visible sessions"

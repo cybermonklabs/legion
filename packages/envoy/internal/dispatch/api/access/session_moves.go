@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -177,7 +178,7 @@ func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
 
 func (s *Server) changeSessionMoves(ctx context.Context, change func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.StoreOf(ctx).Pool, func(tx pgx.Tx) error {
-		return store.AsOwner(ctx, tx, store.OwnerManagesSessionMoves, change)
+		return store.AsOwner(ctx, tx, sessionmoves.OwnerManagesSessionMoves, change)
 	})
 }
 
@@ -363,8 +364,8 @@ func (s *Server) postAssignedSessionMove(w http.ResponseWriter, r *http.Request)
 	}
 	var source *uuid.UUID
 	if input.LegacySourceSandboxUID != nil {
-		if !s.Deps.SessionMoveLegacy.Admits(caller) {
-			core.WriteError(w, r, apicode.SessionMoveConsumerRequired, "only the configured central watch can assign a legacy move")
+		if err := s.assignsLegacyMoves(caller); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		stopped, named := sandboxUID(*input.LegacySourceSandboxUID)
@@ -401,6 +402,13 @@ func (s *Server) postAssignedSessionMove(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, assigned)
 }
 
+func (s *Server) assignsLegacyMoves(caller model.Actor) error {
+	if !s.Deps.SessionMoveLegacy.Admits(caller) {
+		return apicode.Refuse(apicode.SessionMoveConsumerRequired, "only the configured central watch can assign a legacy move")
+	}
+	return nil
+}
+
 func canonicalFullLogin(person string) bool {
 	local, domain, _ := strings.Cut(person, "@")
 	return local != "" && domain != "" && !strings.Contains(domain, "@") && strings.IndexFunc(person, unicode.IsSpace) < 0 &&
@@ -431,7 +439,7 @@ func (s *Server) assignSessionMove(ctx context.Context, move sessionMoveAssignme
 
 func (s *Server) recordSessionMove(ctx context.Context, move sessionMoveAssignment) (sessionMoveAssigned, error) {
 	var hasMove bool
-	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, sessionmoves.OwnerManagesSessionMoves, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)
 			    or exists (select 1 from session_moves where session_id = $1 and consumed_at is null)`,
