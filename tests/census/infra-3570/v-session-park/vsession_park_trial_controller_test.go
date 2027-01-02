@@ -185,6 +185,10 @@ func TestVSessionParkTrialController(t *testing.T) {
 	scratch.env = append(scratch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
 	scratch.start()
 	b.base = scratch.base
+	provenOn := b.person(http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true})
+	if provenOn.Status != http.StatusOK {
+		provenOn = b.person(http.MethodPatch, "/api/v1/projects/"+project, map[string]any{"proven_sessions": true})
+	}
 	protectedSettings := vspBoardProjects(b, project, open)
 	controllerA := "ses_controller_a_" + randomSuffix(t)[:6]
 	controllerB := "ses_controller_b_" + randomSuffix(t)[:6]
@@ -230,7 +234,7 @@ func TestVSessionParkTrialController(t *testing.T) {
 		}
 		ev.part("protected-park-refused", verdict, fmt.Sprintf("in %s, which DISPATCH_PARENT_STATUS_RULE_PROJECTS names (proven_sessions %v), the ordinary proven session %s's PATCH /api/v1/issues/%s {status: backlog, expected_sequence: %d} = %d %s; %s stays %s at sequence %d",
 			project, protectedSettings[project], ordinary, rootKey, rootBefore.LastSeq, refused.Status, refused.Body, rootKey, rootShown.Status, rootShown.LastSeq),
-			map[string]any{"projects": protectedSettings, "answer": refused, "before": rootBefore, "after": rootShown})
+			map[string]any{"projects": protectedSettings, "proven_sessions_write": provenOn, "answer": refused, "before": rootBefore, "after": rootShown})
 	}
 	parent := rootKey
 	putOutboxIssue(t, pool, records, record.Issue{Key: rootKey, Project: project, Tree: rootKey, Title: "Verifying root",
