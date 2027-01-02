@@ -141,6 +141,7 @@ interface ClaudeRecordSnapshot {
   readonly held: readonly ClaudeRecordRow[]
   readonly holds: (row: ClaudeRecordRow) => boolean
   readonly wasAnswered: (row: ClaudeRecordRow) => boolean
+  readonly isUnread: (row: ClaudeRecordRow) => boolean
   readonly unread: readonly number[]
 }
 export function requestedRows({ holds, rows, wasAnswered }: ClaudeRecordSnapshot) {
@@ -523,6 +524,7 @@ export function createClaudeRecordRows(options: {
             held: [...held.values()],
             holds: ({ uuid }) => conversation.holds(uuid),
             wasAnswered: ({ uuid }) => conversation.wasAnswered(uuid),
+            isUnread: ({ uuid }) => conversation.isUnread(uuid),
           },
         }
       } finally {
