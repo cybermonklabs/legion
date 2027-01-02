@@ -42,20 +42,25 @@ func milestoneAskKeys(records []workflowstore.Milestone, changes map[string]*Mil
 	return keys
 }
 
-var milestoneAskQuery = `select a.id::text, a.question, a.state, a.person, a.issue_key from ` +
-	askrows.Seen("$2", askrows.ID, askrows.Question, askrows.State, askrows.Person, askrows.IssueKey) +
-	` a where a.id = any($1::uuid[]) and a.issue_key is not null and ` + refs.VisibleKind("issue", "a.issue_key", "$3")
+var milestoneAskQuery = `with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select a.id::text, a.question, a.state, a.person, a.issue_key from ` +
+	askrows.Seen("(select arg from ask_visibility)", askrows.ID, askrows.Question, askrows.State, askrows.Person, askrows.IssueKey) +
+	` a where a.id = any($1::uuid[]) and a.issue_key is not null and ` + refs.VisibleKind("ask", "a.id::text", "$3") +
+	` and ` + refs.VisibleKind("issue", "a.issue_key", "$3")
 
 func milestoneAskSummaries(ctx context.Context, q store.Queryer, keys map[string]bool) (map[string]MilestoneAsk, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	actor, _, admitted := core.AdmittedCallerIn(ctx)
-	viewer, held := core.ViewerFrom(ctx)
-	if !admitted || !held {
+	if !admitted {
 		return nil, core.ErrNoAdmittedCaller
 	}
-	rows, err := q.Query(ctx, milestoneAskQuery, slices.Collect(maps.Keys(keys)), access.VisibilityArgument(viewer), refs.VisibilityArg(actor))
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, milestoneAskQuery, slices.Collect(maps.Keys(keys)), credential, refs.VisibilityArg(actor))
 	if err != nil {
 		return nil, fmt.Errorf("read visible milestone asks: %w", err)
 	}

@@ -174,8 +174,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       dispatch milestone remove --issue KEY --id ID",
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
-    introduction:
-      "Give your own honest delivery estimate with --expected-at and update it when facts change. Use --due-date only for a date a person gave you.",
+    introduction: "",
   },
 };
 

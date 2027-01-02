@@ -498,7 +498,7 @@ func RowSecurityCheckInEventsDownSQL() (string, error) {
 	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
 }
 
-const milestoneEventsMigration = "20270101214812_events_milestone_judged"
+const milestoneEventsMigration = "20270102002730_events_milestone_judged"
 
 // RowSecurityMilestoneEventsSQL renders the stamp that takes the project of a milestone record from the issue it names.
 func RowSecurityMilestoneEventsSQL() (string, error) {

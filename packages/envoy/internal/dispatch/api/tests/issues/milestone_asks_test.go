@@ -130,3 +130,25 @@ func TestMilestoneAskWaitsHideUnreadableQuestionsInReadsAndReplays(t *testing.T)
 		t.Errorf("the authorized read lost the retained ask: %+v", held)
 	}
 }
+
+func TestMilestoneAskWaitsRecheckSightInTheAskQuery(t *testing.T) {
+	t.Parallel()
+	gate := newStatementGate("select a.id::text, a.question, a.state, a.person, a.issue_key")
+	tour := testserver.NewRouteTourTracing(t, gate)
+	owner, other := tour.Issue(t), tour.Issue(t)
+	ask := apitest.CreateReferenceAPIAsk(t, tour.Handler, other.Key, "Can we publish now?")
+	path := "/api/v2/issues/" + owner.Key
+	body := milestonePatch(firstMilestone, map[string]any{"name": "Release", "waits_for": milestoneAskWaits(ask.ID)})
+	reply := milestoneReplyAfterProjectBecomesPrivate(t, tour, other.Key, gate, func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, path, body, "bob")
+	})
+	apitest.RequireRefused(t, reply, http.StatusNotFound, "ASK_NOT_FOUND")
+}
+
+func TestMilestoneAskWaitsRefuseNullForCaseFoldedField(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	waits := map[string]any{"milestones": []string{}, "issues": []string{}, "ASKS": nil}
+	body := milestonePatch(firstMilestone, map[string]any{"name": "Release", "waits_for": waits})
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPatch, "", milestonePerson, body), http.StatusBadRequest, "MILESTONE_INPUT")
+}
