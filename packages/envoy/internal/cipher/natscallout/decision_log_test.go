@@ -41,7 +41,10 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-const hashForm = "^[0-9a-f]{32}$"
+const (
+	hashForm   = "^[0-9a-f]{32}$"
+	cutAccount = "system:serviceaccount:example-ns:example-broker"
+)
 
 func TestASignedAndAnUnsignedAnswerHaveOneHash(t *testing.T) {
 	t.Parallel()
@@ -83,6 +86,19 @@ func TestASignedAndAnUnsignedAnswerHaveOneHash(t *testing.T) {
 	require.Regexp(t, hashForm, hash)
 	again, _, _ := labelsHash(reversed(labels))
 	require.Equal(t, hash, again)
+}
+
+func TestTheHashOfTheRightsHasTheKeyOfTheLabels(t *testing.T) {
+	t.Parallel()
+	user := jwt.NewUserClaims("UUSER")
+	rightsBy := func(label func() (func(kind, id string) string, ReadResult)) string {
+		return (&answerer{deps: Deps{Label: label}}).line(Request{}, user, Decision{}, nil, receipt{}, time.Time{}).Rights
+	}
+	one := rightsBy(readLabel(newLabel(t, labelKey(0))))
+	require.NotEqual(t, one, rightsBy(readLabel(newLabel(t, labelKey(1)))), "the same rights have one hash by two keys")
+	require.Equal(t, one, rightsBy(readLabel(newLabel(t, labelKey(0)))))
+	require.Regexp(t, "^envoy-rights:[0-9a-f]{32}$", one)
+	require.Empty(t, rightsBy(func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }), "rights without the key")
 }
 
 func eachField(value reflect.Value, name string, visit func(name string, field reflect.Value)) {
@@ -186,6 +202,7 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 	require.True(t, undecided(refuse(labelNotSent, "")))
 	require.True(t, undecided(refuse(labelServiceToken, "").because(fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))))
 	require.False(t, undecided(refuse(labelServiceToken, "").because(errors.New("the token did not verify"))))
+	require.True(t, undecided(refuse(labelOperatorNotHeld, "").because(errNoHoldRow)))
 }
 
 type signInRow struct {
@@ -226,7 +243,10 @@ func signIns(t *testing.T) []signInRow {
 	service := Deps{Label: readLabel(label), LoginDraw: func() float64 { return 0 }, ClickHouseIssuer: issuerPublic, ServiceToken: serviceTokens(map[string]platformToken{
 		"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
+		"cut-token":      {account: cutAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
+	unreadHold := service
+	unreadHold.Hold = holdUnknown.Hold
 	unreadLabels := service
 	unreadLabels.Label = func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }
 	unreadEnds := service
@@ -242,6 +262,8 @@ func signIns(t *testing.T) []signInRow {
 	link, list := label("path", linkOf("a-link")), label("list", "a-list")
 	session := a.request(t, "nonce-of-the-session")
 	listener, operator := serviceRequest("listener-token"), serviceRequest("operator-token")
+	census, cut := operator, serviceRequest("cut-token")
+	census.User, cut.User = natscred.HoldCensusUser, natscred.ConnectionCutUser
 	letIn := func(kind, user string, lasts int64) signinlog.Line {
 		return signinlog.Line{Kind: kind, User: user, Answer: signinlog.Yes, Lasts: lasts}
 	}
@@ -250,6 +272,8 @@ func signIns(t *testing.T) []signInRow {
 		line.Unread = unread
 		return line
 	}
+	cutWithoutTheHold := letIn("service", natscred.ConnectionCutUser, 900)
+	cutWithoutTheHold.Unread = "hold"
 	onLegacy, onNative := letIn("session", "", 600), letIn("session", "", 600)
 	onLegacy.Path, onLegacy.Link = "legacy", link
 	onNative.Path, onNative.Link, onNative.List = "native", link, list
@@ -265,6 +289,10 @@ func signIns(t *testing.T) []signInRow {
 		{name: "let in: the operator with an unread key", deps: unreadLabels, req: operator, want: withoutReading("labels", 600)},
 		{name: "let in: the operator with unread ends", deps: unreadEnds, req: operator, want: withoutReading("ends", 60)},
 		{name: "let in: the operator with both unread", deps: unreadBoth, req: operator, want: withoutReading("ends labels", 60)},
+		{name: "let in: the operator with an unread hold", deps: unreadHold, req: operator, want: withoutReading("hold", 600)},
+		{name: "let in: the login that cuts with an unread hold", deps: unreadHold, req: cut, want: cutWithoutTheHold},
+		{name: "a user for the hold alone with an unread hold", deps: unreadHold, req: census, want: signinlog.Line{Kind: "service", Answer: "operator_user_not_held", Undecided: true}},
+		{name: "a user for the hold alone without a hold", deps: service, req: census, want: refusedAs("service", "operator_user_not_held")},
 		{name: "not sent", deps: on(sessionpath.Native), req: session, unsent: true, want: signinlog.Line{Kind: "session", Answer: "not_sent", Undecided: true}},
 		{name: "past the waiting bound", deps: on(sessionpath.Native), req: session, past: waitingRefusal(1), want: refusedAs("session", "waiting_bound")},
 		{name: "an issuer that cannot be reached", deps: noIssuer, req: listener, want: signinlog.Line{Kind: "service", Answer: "service_token_not_verified", Undecided: true}},
@@ -347,7 +375,8 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	}
 	deps.Clock, deps.Log, deps.Program, deps.Hub = clk, slog.New(handler), "cipher", "native"
 	a := &answerer{
-		issuer: s.issuer, xkey: s.xkey, account: config.GlobalNATSAccount, protected: s.inventory, level: natslevel.Newest(), deps: deps, services: holdServices,
+		issuer: s.issuer, xkey: s.xkey, account: config.GlobalNATSAccount, protected: s.inventory, level: natslevel.Newest(), deps: deps,
+		services: append(slices.Clone(holdServices), config.NATSService{Kind: config.NATSConnectionCut, Account: inCluster(cutAccount), AllProjects: true}),
 		decide: func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			clk.Advance(7 * time.Millisecond)
 			return Decide(ctx, deps, services, req)
@@ -384,7 +413,10 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	require.Empty(t, answer.Error)
 	user, err := jwt.DecodeUserClaims(answer.Jwt)
 	require.NoError(t, err)
-	want.Name, want.Account, want.Rights = user.Name, user.Audience, rightsHash(user)
+	want.Name, want.Account = user.Name, user.Audience
+	if label, _ := row.deps.Label(); label != nil {
+		want.Rights = label("rights", rightsHash(user))
+	}
 	want.Labels, _, _ = labelsHash(slices.DeleteFunc(slices.Clone(user.Tags), natslevel.IsTag))
 	return want
 }

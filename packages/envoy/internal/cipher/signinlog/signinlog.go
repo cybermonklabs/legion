@@ -24,9 +24,9 @@ type Line struct {
 	User       string `json:"user,omitempty"`      // the user that a service asked for, where it was let in
 	Answer     string `json:"answer"`              // Yes, or the label of the refusal
 	Undecided  bool   `json:"undecided,omitempty"` // no answer of this program's own: something could not be read, asked or sent in time
-	Unread     string `json:"unread,omitempty"`    // let in without what could not be read: "ends", "labels" or "ends labels"
+	Unread     string `json:"unread,omitempty"`    // let in without what could not be read: "ends", "labels" and "hold", with a space between
 	Account    string `json:"account,omitempty"`   // the NATS account that it was put in
-	Rights     string `json:"rights,omitempty"`    // a hash of what it may do
+	Rights     string `json:"rights,omitempty"`    // a hash of what it may do by the key of the labels, "" where that key is not read
 	Labels     string `json:"labels,omitempty"`    // a hash of its labels but for link and list
 	Path       string `json:"path,omitempty"`      // the session's path
 	Link       string `json:"link,omitempty"`      // the label of the stored path, "" where none is stored
