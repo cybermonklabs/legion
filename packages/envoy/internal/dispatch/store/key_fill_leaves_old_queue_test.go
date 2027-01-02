@@ -7,11 +7,13 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
 const (
 	waitingPost, waitingMessage = "7c000000-0000-4000-8000-0000000000e1", "7c000000-0000-4000-8000-0000000000e2"
+	waitingDocument             = "7c000000-0000-4000-8000-0000000000e3"
 
 	oldQueueLeavesVersion = 20270102060417
 )
@@ -50,12 +52,13 @@ func TestTheOldQueueTablesLeaveTheKeyFill(t *testing.T) {
 	}
 }
 
-// seedWaitingPosts writes a comment and a message on KEYCASE-1. The comment waits in the queue, and the kept copy of each
-// has ended.
+// seedWaitingPosts writes a comment on a document of SEEDA and a message on KEYCASE-1. The comment waits in the queue, and
+// the kept copy of each has ended.
 func seedWaitingPosts(t *testing.T, db *Store) {
 	t.Helper()
 	seedContentProjects(t, db)
-	changeRow(t, db, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', $2, 'For one role.')`, waitingPost, carolWrites)
+	changeRow(t, db, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'SEEDA', 'runbook', 'Runbook', 'doc', $2)`, waitingDocument, carolWrites)
+	changeRow(t, db, `insert into comments (id, artifact_id, author, body) values ($1, $2, $3, 'For one role.')`, waitingPost, waitingDocument, carolWrites)
 	changeRow(t, db, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', $2, 'For one role.')`, waitingMessage, carolWrites)
 	changeRow(t, db, `insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:reviewer', 'btw')`, waitingPost)
 	changeRow(t, db, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'role:reviewer', 1, 'btw', 'pending')`, waitingPost)
@@ -81,7 +84,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
 		changeRow(t, db, `alter table `+table+` rename to `+table+`_gone`)
 	}
 	for what, statement := range map[string]string{
-		"their issue moves":    `update issues set project_key = 'SEEDB', number = 3 where key = 'KEYCASE-1'`,
+		"the document moves":   `update artifacts set project_key = 'SEEDB'`,
 		"the comment is saved": `update comments set body = 'Said anew.'`,
 		"the message is saved": `update messages set body = 'Said anew.'`,
 	} {
@@ -99,7 +102,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
 	for _, table := range oldQueueTables {
 		changeRow(t, db, `alter table `+table+`_gone rename to `+table)
 	}
-	want := map[string]string{"comments": "SEEDB", "messages": "SEEDB", "comment_mentions": "SEEDB", "comment_deliveries": "SEEDB",
+	want := map[string]string{"comments": "SEEDB", "messages": "SEEDA", "comment_mentions": "SEEDB", "comment_deliveries": "SEEDB",
 		"delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA"}
 	if held := projects(slices.Collect(maps.Keys(want))...); !maps.Equal(held, want) {
 		t.Errorf("after the move and the key fill the rows hold the projects %v, want %v", held, want)
@@ -188,14 +191,38 @@ func TestTheOldQueueAloneLeavesThePropagations(t *testing.T) {
 	}
 }
 
-// TestAPostThatWaitsWhileItsIssueMoves queues one post as the build before does and one as this build does.
-func TestAPostThatWaitsWhileItsIssueMoves(t *testing.T) {
+// TestAnIssueWithAPostStaysInItsProject: the key of an issue names its project, and its comments hold that key. So only a
+// document takes the posts on it to another project.
+func TestAnIssueWithAPostStaysInItsProject(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	seedContentProjects(t, db)
+	changeRow(t, db, `insert into comments (issue_key, author, body) values ('KEYCASE-1', $1, 'Words.')`, carolWrites)
+	for statement, refused := range map[string]string{
+		`update issues set project_key = 'SEEDB' where key = 'KEYCASE-1'`:                              pgerrcode.CheckViolation,
+		`update issues set project_key = 'SEEDB', key = 'SEEDB-1', number = 1 where key = 'KEYCASE-1'`: pgerrcode.ForeignKeyViolation,
+	} {
+		if _, err := db.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is(refused) {
+			t.Errorf("%s answers %v, want it refused with %s", statement, err, refused)
+		}
+	}
+}
+
+// TestAPostThatWaitsWhileItsDocumentMoves queues one post as the build before does and one as this build does.
+func TestAPostThatWaitsWhileItsDocumentMoves(t *testing.T) {
 	t.Parallel()
 	db, request := openDirectPostStore(t)
 	const before, after, target = directPrivate, "DIRNEW", "session:" + agentOfPrivate
 	changeRow(t, db, `insert into projects (key, name, default_assignee, visibility, owner) values ($1, 'direct new', 'alice', 'private', 'alice')`, after)
-	changeRow(t, db, `insert into issues (key, project_key, number, title, rank, created_by) values ('ROW-1', $1, 1, 'It moves', '00000000000000000001', $2)`, before, carolWrites)
-	older, newer := attemptWithoutKey(t, db.Pool, target), attemptWithoutKey(t, db.Pool, target)
+	document := storeFile(t, db, nil, "project_key", before, carolWrites)
+	post := func() (comment string) {
+		if err := db.Pool.QueryRow(t.Context(), commentOnFile, document, carolWrites).Scan(&comment); err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, db, `insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at) values ($1, $2, 1, 'aside', 'pending', now())`, comment, target)
+		return comment
+	}
+	older, newer := post(), post()
 	olderQueues(t, db.Pool, "comment", older, target, "older")
 	newerQueues(t, db.Pool, newer, target, "newer")
 
@@ -224,8 +251,8 @@ func TestAPostThatWaitsWhileItsIssueMoves(t *testing.T) {
 		}
 	}
 	require("as written", rows{before, before, before})
-	changeRow(t, db, `update issues set project_key = $1 where key = 'ROW-1'`, after)
-	moved := rows{Comment: after, Attempt: after, Queued: before}
+	changeRow(t, db, `update artifacts set project_key = $1 where id = $2`, after, document)
+	moved := rows{Comment: after, Attempt: before, Queued: before}
 	require("after the move", moved)
 	oneRowExec(t, db.Pool, "claim as the build before", olderClaimsBoth, older, target)
 	oneRowExec(t, db.Pool, "claim as this build", `update comment_deliveries set claimed_at = now() where `+oneRowAttempt, newer, target)
