@@ -835,9 +835,19 @@ func TestAnAgentWithoutMailHearsThatItsPathHasEnded(t *testing.T) {
 	refused := "path_too_old"
 	l, told := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return pathRefused(refused) })
 	var forgotten []string
-	l.forget = func(id string) bool { forgotten = append(forgotten, id); return true }
+	onItsWay := true
+	l.forget = func(id string) bool {
+		if onItsWay {
+			return false
+		}
+		forgotten = append(forgotten, id)
+		return true
+	}
 	require.NoError(t, l.register(t.Context()))
 	refused = "path_ended"
+	require.ErrorContains(t, l.register(t.Context()), refused, "Envoy is not asked again soon")
+	require.Len(t, *told, 1, "the older notice can come after this one")
+	onItsWay = false
 	for range 2 {
 		require.NoError(t, l.register(t.Context()))
 	}

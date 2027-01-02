@@ -302,7 +302,10 @@ func (l *link) cutOff(why error) bool {
 		}
 		return true
 	}
-	if worse && l.forget(own.CutOff) {
+	if worse && !l.forget(own.CutOff) {
+		return false
+	}
+	if worse {
 		l.said(own.CutOff)
 	}
 	if ended {
