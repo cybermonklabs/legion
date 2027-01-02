@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "inside.go",
         "lines.go",
+        "rows.go",
         "textparts.go",
         "words.go",
     ],
@@ -29,5 +30,6 @@ go_test(
     deps = [
         ":textparts",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/uploadtest",
     ],
 )

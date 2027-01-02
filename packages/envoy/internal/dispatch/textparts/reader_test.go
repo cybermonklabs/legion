@@ -4,16 +4,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
+	"github.com/sjawhar/envoy/internal/dispatch/uploadtest"
 )
 
 var (
@@ -59,6 +62,9 @@ func readDocument(text string) (document, error) {
 	if err != nil {
 		return document{}, err
 	}
+	if len(starts) != len(tree.Children) {
+		return document{}, errors.New("the text has a mark that one reading keeps and the other drops")
+	}
 	blocks := make([]textparts.Block, len(starts))
 	for index, start := range starts {
 		if start < 0 {
@@ -78,13 +84,13 @@ func readDocument(text string) (document, error) {
 }
 
 type comparison struct {
-	whole         string
-	refused       bool
-	needless      bool
-	parts         int
-	read          int
-	difference    string
-	wholeDocument *pmdoc.Node
+	whole      string
+	refused    bool
+	needless   bool
+	parts      int
+	rows       int
+	read       int
+	difference string
 }
 
 func (d document) compare(text string) comparison {
@@ -98,19 +104,15 @@ func (d document) compare(text string) comparison {
 	if whole != "" {
 		return result
 	}
-	if result.difference = d.misplaced(parts, text); result.difference != "" {
+	borders, starts := map[int]bool{len(d.text): true}, map[int]int{}
+	for index, block := range d.blocks {
+		borders[block.Start], starts[block.Start] = true, index
+	}
+	borders[0], starts[0], starts[len(d.text)] = true, 0, len(d.blocks)
+	if result.difference = misplaced(d.text, text, borders, parts); result.difference != "" {
 		return result
 	}
-	var definitions []string
-	if wholeErr == nil {
-		definitions = pmdoc.FootnoteDefinitionLabels(tree)
-		result.wholeDocument = tree
-	}
-	starts := make(map[int]int, len(d.blocks)+1)
-	for index, block := range d.blocks {
-		starts[block.Start] = index
-	}
-	starts[0], starts[len(d.text)] = 0, len(d.blocks)
+	definitions := d.definitions()
 	var nodes []*pmdoc.Node
 	kept := map[int]int{}
 	keep := func(from, to int) {
@@ -120,36 +122,56 @@ func (d document) compare(text string) comparison {
 		}
 	}
 	next := 0
+	otherwise := ""
 	for _, part := range parts {
 		from, to := starts[part.Stored.Start], starts[part.Stored.End]
 		keep(next, from)
 		next = to
-		read, before, after, err := d.readPart(part, from, to, text, definitions)
+		if to == from+1 && d.blocks[from].Kind == "table" {
+			stored, written := d.text[part.Stored.Start:part.Stored.End], text[part.New.Start:part.New.End]
+			if rows, ok := textparts.Rows(stored, written); ok {
+				read, table, difference, err := readRows(stored, written, d.nodes[from], rows, outside(definitions, from, from))
+				result.read += read
+				result.rows++
+				if err != nil {
+					result.needless = wholeErr == nil
+					return result
+				}
+				if result.difference = difference; difference != "" {
+					return result
+				}
+				nodes = append(nodes, table)
+				continue
+			}
+		}
+		read, before, neighbour, err := d.readPart(part, from, to, text, outside(definitions, from-1, to+1))
 		result.read += read
 		if err != nil {
 			result.needless = wholeErr == nil
 			return result
 		}
-		nodes = append(nodes, before...)
-		if after != "" {
-			result.difference = after
-			return result
+		if neighbour != "" {
+			otherwise = neighbour
 		}
+		nodes = append(nodes, before...)
 	}
 	keep(next, len(d.blocks))
 	if wholeErr != nil {
-		result.difference = fmt.Sprintf("the parts read, and the whole text is refused: %v", wholeErr)
+		if otherwise == "" {
+			result.difference = fmt.Sprintf("the parts read, and the whole text is refused: %v", wholeErr)
+		}
 		return result
 	}
 	if !reflect.DeepEqual(withoutMintedIDs(nodes), withoutMintedIDs(tree.Children)) {
-		result.difference = fmt.Sprintf("the parts give\n%s\nand the whole text\n%s", rendered(nodes), rendered(tree.Children))
+		result.difference = fmt.Sprintf("%s the parts give\n%s\nand the whole text\n%s", otherwise, rendered(nodes), rendered(tree.Children))
 		return result
 	}
+	result.needless = otherwise != ""
 	result.difference = d.rewritten(tree, kept)
 	return result
 }
 
-func (d document) readPart(part textparts.Part, from, to int, text string, definitions []string) (read int, nodes []*pmdoc.Node, difference string, err error) {
+func (d document) readPart(part textparts.Part, from, to int, text string, stands string) (read int, nodes []*pmdoc.Node, neighbour string, err error) {
 	piece := text[part.New.Start:part.New.End]
 	before, after := 0, 0
 	if to < len(d.blocks) {
@@ -169,69 +191,123 @@ func (d document) readPart(part textparts.Part, from, to int, text string, defin
 		before = 1
 	}
 	read = len(piece)
-	lead := 0
+	count := strings.Count(stands, standInText)
 	if from > 1 {
-		piece, lead = "Before.\n\n"+piece, 1
+		piece = stands + "Before.\n\n" + piece
+	} else {
+		piece += "\n\n" + stands
 	}
-	stands := definitionsOutside(piece, definitions)
-	tree, err := readTree(pmdoc.WithStandInDefinitions(piece, stands))
+	tree, err := readTree(piece)
 	if err != nil {
 		return read, nil, "", err
 	}
-	nodes = tree.Children[lead : len(tree.Children)-len(stands)]
+	nodes = tree.Children
+	if from > 1 {
+		nodes = nodes[min(count+1, len(nodes)):]
+	} else {
+		nodes = nodes[:max(len(nodes)-count, 0)]
+	}
 	if len(nodes) < before+after {
-		return read, nil, fmt.Sprintf("a part with its neighbours reads as %d blocks", len(nodes)), nil
+		return read, nil, "", errors.New("a part with its neighbours reads as too few blocks")
 	}
 	if before > 0 && !reflect.DeepEqual(withoutMintedIDs(nodes[:1]), withoutMintedIDs(d.nodes[from-1:from])) {
-		return read, nil, "the block before a part reads differently: " + rendered(nodes[:1]), nil
+		neighbour = fmt.Sprintf("The block before a part reads as %q:", rendered(nodes[:1]))
 	}
 	if last := len(nodes) - 1; after > 0 && !reflect.DeepEqual(withoutMintedIDs(nodes[last:]), withoutMintedIDs(d.nodes[to:to+1])) {
-		return read, nil, "the block after a part reads differently: " + rendered(nodes[last:]), nil
+		neighbour = fmt.Sprintf("The block after a part reads as %q:", rendered(nodes[last:]))
 	}
-	return read, nodes[before : len(nodes)-after], "", nil
+	return read, nodes[before : len(nodes)-after], neighbour, nil
 }
 
-func definitionsOutside(piece string, definitions []string) []string {
-	if len(definitions) == 0 {
-		return nil
+func readRows(stored, written string, table *pmdoc.Node, parts []textparts.Part, stands string) (read int, node *pmdoc.Node, difference string, err error) {
+	starts, borders := map[int]int{}, map[int]bool{}
+	head := 0
+	for at, line := 0, 0; at <= len(stored); line++ {
+		if line == 2 {
+			head = at
+		}
+		if line >= 2 {
+			starts[at], borders[at] = line-1, true
+		}
+		if at == len(stored) || stored[at] == '\n' {
+			break
+		}
+		at += strings.IndexByte(stored[at:]+"\n", '\n') + 1
 	}
-	tree, err := readTree(pmdoc.WithStandInDefinitions(piece, definitions))
-	if err != nil {
-		return definitions
+	if difference = misplaced(stored, written, borders, parts); difference != "" {
+		return 0, nil, difference, nil
 	}
-	inside := map[string]bool{}
-	for _, node := range tree.Children[:len(tree.Children)-len(definitions)] {
+	children := table.Children[:1:1]
+	next := 1
+	for _, part := range parts {
+		rows := written[part.New.Start:part.New.End]
+		children = append(children, table.Children[next:starts[part.Stored.Start]]...)
+		next = starts[part.Stored.End]
+		read += head + len(rows)
+		tree, err := readTree(stands + "Before.\n\n" + stored[:head] + rows)
+		if err != nil {
+			return read, nil, "", err
+		}
+		got := tree.Children[len(tree.Children)-1]
+		if len(tree.Children) != 2+strings.Count(stands, standInText) || got.Type != "table" || len(got.Children) != 1+strings.Count(rows, "\n") {
+			return read, nil, fmt.Sprintf("the rows %q do not read as one table", rows), nil
+		}
+		children = append(children, got.Children[1:]...)
+	}
+	return read, &pmdoc.Node{Type: "table", Attrs: table.Attrs, Children: append(children, table.Children[next:]...)}, "", nil
+}
+
+var (
+	writtenLabel = regexp.MustCompile(`\[\^((?:\\.|[^\]\\])+)\]:`)
+	escapedMark  = regexp.MustCompile(`\\([[:punct:]])`)
+)
+
+const standInText = "a definition that stands elsewhere"
+
+type definition struct {
+	block int
+	text  string
+}
+
+func (d document) definitions() []definition {
+	var all []definition
+	for index, node := range d.nodes {
 		for _, label := range pmdoc.FootnoteDefinitionLabels(node) {
-			inside[label] = true
+			for _, found := range writtenLabel.FindAllStringSubmatch(d.text[d.blocks[index].Start:d.blocks[index].End], -1) {
+				if html.UnescapeString(escapedMark.ReplaceAllString(found[1], "$1")) == label {
+					all = append(all, definition{index, found[0] + " " + standInText + "\n\n"})
+					break
+				}
+			}
 		}
 	}
-	var outside []string
-	for _, label := range definitions {
-		if !inside[label] {
-			outside = append(outside, label)
-		}
-	}
-	return outside
+	return all
 }
 
-func (d document) misplaced(parts []textparts.Part, text string) string {
-	borders := map[int]bool{0: true, len(d.text): true}
-	for _, block := range d.blocks {
-		borders[block.Start] = true
+func outside(definitions []definition, from, to int) string {
+	var stands strings.Builder
+	for _, definition := range definitions {
+		if definition.block < from || definition.block >= to {
+			stands.WriteString(definition.text)
+		}
 	}
-	stored, written := 0, 0
+	return stands.String()
+}
+
+func misplaced(stored, text string, borders map[int]bool, parts []textparts.Part) string {
+	was, is := 0, 0
 	for index, part := range parts {
 		switch {
 		case !borders[part.Stored.Start] || !borders[part.Stored.End]:
-			return fmt.Sprintf("part %d, %v, does not begin and end at the border of a block", index, part)
-		case index > 0 && part.Stored.Start == stored:
-			return fmt.Sprintf("part %d, %v, has no block between it and the part before it", index, part)
-		case part.Stored.Start < stored || part.New.Start < written || d.text[stored:part.Stored.Start] != text[written:part.New.Start]:
+			return fmt.Sprintf("part %d, %v, does not begin and end at a border", index, part)
+		case index > 0 && part.Stored.Start == was:
+			return fmt.Sprintf("part %d, %v, has nothing between it and the part before it", index, part)
+		case part.Stored.Start < was || part.New.Start < is || stored[was:part.Stored.Start] != text[is:part.New.Start]:
 			return fmt.Sprintf("the texts differ before part %d, %v", index, part)
 		}
-		stored, written = part.Stored.End, part.New.End
+		was, is = part.Stored.End, part.New.End
 	}
-	if d.text[stored:] != text[written:] {
+	if stored[was:] != text[is:] {
 		return "the texts differ after the last part"
 	}
 	return ""
@@ -312,12 +388,24 @@ func (g *generator) piece() string {
 	return "text\n\n"
 }
 
+func (g *generator) table() string {
+	cells := []string{"1", "text", "*a*", "`b`", "`a\\|b`", "a[^1]", "", "[a](/b)", "<b>", "\\", "- x", "```"}
+	table := "| a | b |\n| - | :-: |\n"
+	for range 2 + g.IntN(8) {
+		table += "| " + cells[g.IntN(len(cells))] + " | " + cells[g.IntN(len(cells))] + " |\n"
+	}
+	return table + "\n"
+}
+
 func (g *generator) stored() (document, bool) {
 	var text strings.Builder
 	for range 1 + g.IntN(3) {
 		text.WriteString(strings.TrimRight(g.texts[g.IntN(len(g.texts))], "\n") + "\n\n")
 		for range g.IntN(3) {
 			text.WriteString(g.piece())
+		}
+		if g.IntN(3) == 0 {
+			text.WriteString(g.table())
 		}
 	}
 	stored := strings.TrimRight(text.String(), "\n") + "\n"
@@ -360,8 +448,20 @@ func (g *generator) change(text string) string {
 	}
 	lines := strings.SplitAfter(text, "\n")
 	at := g.IntN(len(lines))
+	if g.IntN(3) == 0 {
+		for from := range len(lines) {
+			if row := (at + from) % len(lines); strings.HasPrefix(lines[row], "| ") {
+				at = row
+				break
+			}
+		}
+	}
 	written := writtenLines[g.IntN(len(writtenLines))]
-	switch g.IntN(10) {
+	switch g.IntN(12) {
+	case 10:
+		lines[at] += lines[at]
+	case 11:
+		lines[at] = strings.Replace(lines[at], "| ", "| x ", 1)
 	case 0, 1:
 		lines[at] = ""
 	case 2, 3:
@@ -378,23 +478,42 @@ func (g *generator) change(text string) string {
 	return strings.Join(lines, "")
 }
 
+func TestPartsOfAnUploadReadAsTheWholeText(t *testing.T) {
+	t.Parallel()
+	for _, upload := range uploadtest.Uploads(t) {
+		t.Run(upload.Name, func(t *testing.T) {
+			t.Parallel()
+			d, err := readDocument(upload.Stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := d.compare(pmdoc.LineFeeds(upload.Uploaded))
+			if result.difference != "" {
+				t.Error(result.difference)
+			}
+			t.Logf("needs %s, parts %d, refused %t, needless %t, whole %q", upload.Needs, result.parts, result.refused, result.needless, result.whole)
+		})
+	}
+}
+
 func TestPartsReadAsTheWholeText(t *testing.T) {
 	t.Parallel()
 	g := newGenerator(t)
+	compared, different := 0, 0
 	counts := map[string]int{}
 	for pair := *firstPair; pair < *firstPair+uint64(*generatedPairs); pair++ {
 		g.Rand = rand.New(rand.NewPCG(pair, 7))
 		d, ok := g.stored()
 		if !ok {
-			counts["no stored text"]++
 			continue
 		}
+		compared++
 		text := g.changed(d.text)
 		result := d.compare(text)
 		if result.difference != "" {
 			t.Errorf("pair %d: %s\nstored %q\nnew    %q", pair, result.difference, d.text, text)
-			if counts["different"]++; counts["different"] == 10 {
-				t.Fatal("more pairs may differ")
+			if different++; different == 10 {
+				t.Fatalf("10 of %d pairs differ, and more may", compared)
 			}
 			continue
 		}
@@ -406,14 +525,15 @@ func TestPartsReadAsTheWholeText(t *testing.T) {
 		case result.whole != "":
 			counts[verdict+", whole: "+result.whole]++
 		case result.needless:
-			counts["read, and a part refused"]++
+			counts["read, and the parts ask for the whole text"]++
 		default:
 			counts[verdict+", parts"]++
 			counts[fmt.Sprintf("parts %d", min(result.parts, 4))]++
+			counts["tables read by rows"] += result.rows
 		}
 	}
-	if counts["read, parts"] < *generatedPairs/4 {
-		t.Errorf("only %d of %d pairs are answered by parts: %v", counts["read, parts"], *generatedPairs, counts)
+	if counts["read, parts"] < compared/3 || counts["tables read by rows"] == 0 {
+		t.Errorf("parts answer only %d of %d pairs, and rows %d tables", counts["read, parts"], compared, counts["tables read by rows"])
 	}
-	t.Logf("%v", counts)
+	t.Logf("%d pairs compared: %v", compared, counts)
 }

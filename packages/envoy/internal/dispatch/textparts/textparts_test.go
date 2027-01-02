@@ -7,17 +7,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
-func blocksOf(stored string) []textparts.Block {
+func blocksOf(pieces ...string) []textparts.Block {
+	if len(pieces) == 1 {
+		pieces = strings.SplitAfter(pieces[0], "\n\n")
+	}
 	var blocks []textparts.Block
-	for start := 0; start < len(stored); {
-		end, next := len(stored), len(stored)
-		if gap := strings.Index(stored[start:], "\n\n"); gap >= 0 {
-			end, next = start+gap, start+gap+2
-		} else {
-			end--
-		}
-		blocks = append(blocks, textparts.Block{Range: textparts.Range{Start: start, End: end}, Kind: kindOf(stored[start:end])})
-		start = next
+	start := 0
+	for _, piece := range pieces {
+		block := strings.TrimRight(piece, "\n")
+		blocks = append(blocks, textparts.Block{Range: textparts.Range{Start: start, End: start + len(block)}, Kind: kindOf(block)})
+		start += len(piece)
+	}
+	if start == 0 {
+		return nil
 	}
 	return blocks
 }
@@ -32,12 +34,14 @@ func kindOf(block string) string {
 		return "bullet_list"
 	case strings.HasPrefix(block, "1. "):
 		return "ordered_list"
-	case strings.HasPrefix(block, "```"):
+	case strings.HasPrefix(block, "```") || strings.HasPrefix(block, "    "):
 		return "code_block"
 	case strings.HasPrefix(block, "[^"):
 		return "footnote_definition"
 	case strings.HasPrefix(block, ":::"):
 		return "plan_task"
+	case strings.HasPrefix(block, "| "):
+		return "table"
 	}
 	return "paragraph"
 }
@@ -97,7 +101,7 @@ func TestChangedAnswersTheBlocksThatDiffer(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			requireParts(t, test.stored, test.text, test.parts)
+			requireParts(t, test.stored, blocksOf(test.stored), test.text, test.parts)
 		})
 	}
 }
@@ -106,6 +110,7 @@ func TestChangedReachesPastTheBlocksThatDiffer(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, stored, text string
+		blocks             []string
 		parts              [][2]string
 	}{
 		{
@@ -141,6 +146,26 @@ func TestChangedReachesPastTheBlocksThatDiffer(t *testing.T) {
 			parts: [][2]string{{"b\n\n  c\n\n", "- b\n\n  c\n\n"}},
 		},
 		{
+			name: "an empty line put before a quote", stored: "a\n\nb\n> 2. c\n\nd\n\ne\n", text: "a\n\nb\n\n> 2. c\n\nd\n\ne\n",
+			blocks: []string{"a\n\n", "b\n", "> 2. c\n\n", "d\n\n", "e\n"}, parts: [][2]string{{"> 2. c\n\n", "\n> 2. c\n\n"}},
+		},
+		{
+			name: "indented code that goes before a list", stored: "z\n\n    b\n\n2. c\n\nd\n", text: "z\n\n2. c\n\nd\n",
+			parts: [][2]string{{"    b\n\n2. c\n\n", "2. c\n\n"}},
+		},
+		{
+			name: "a block put between indented code and a quote", stored: "z\n\n    b\n\n> -\n\nd\n", text: "z\n\n    b\n\nx\n\n> -\n\nd\n",
+			parts: [][2]string{{"> -\n\n", "x\n\n> -\n\n"}},
+		},
+		{
+			name: "text that becomes indented code before a quote", stored: "z\n\nb\n\n> -\n\nd\n", text: "z\n\n    b\n\n> -\n\nd\n",
+			parts: [][2]string{{"z\n\nb\n\n> -\n\n", "z\n\n    b\n\n> -\n\n"}},
+		},
+		{
+			name: "text between indented code and a quote that goes", stored: "z\n\n    b\n\nc\n\n> -\n\nd\n", text: "z\n\n    b\n\n> -\n\nd\n",
+			parts: [][2]string{{"c\n\n> -\n\n", "> -\n\n"}},
+		},
+		{
 			name: "a block put before the first", stored: "&#xFEFF;a\n\nb\n\nc\n", text: "x\n\n&#xFEFF;a\n\nb\n\nc\n",
 			parts: [][2]string{{"&#xFEFF;a\n\n", "x\n\n&#xFEFF;a\n\n"}},
 		},
@@ -151,7 +176,74 @@ func TestChangedReachesPastTheBlocksThatDiffer(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			requireParts(t, test.stored, test.text, test.parts)
+			blocks := blocksOf(test.stored)
+			if test.blocks != nil {
+				blocks = blocksOf(test.blocks...)
+			}
+			requireParts(t, test.stored, blocks, test.text, test.parts)
+		})
+	}
+}
+
+func TestRowsAnswersTheRowsThatDiffer(t *testing.T) {
+	t.Parallel()
+	const head = "| a |\n| - |\n"
+	const four = head + "| 1 |\n| 2 |\n| 3 |\n| 4 |\n"
+	for _, test := range []struct {
+		name, stored, next string
+		parts              [][2]string
+	}{
+		{name: "equal tables", stored: four, next: four},
+		{"a row", four + "\n", head + "| 1 |\n| 2 |\n| x |\n| 4 |\n\n", [][2]string{{"| 2 |\n| 3 |\n| 4 |\n", "| 2 |\n| x |\n| 4 |\n"}}},
+		{"the first row", four, head + "| x |\n| 2 |\n| 3 |\n| 4 |\n", [][2]string{{"| 1 |\n| 2 |\n", "| x |\n| 2 |\n"}}},
+		{"the last row", four, head + "| 1 |\n| 2 |\n| 3 |\n| x |\n", [][2]string{{"| 3 |\n| 4 |\n", "| 3 |\n| x |\n"}}},
+		{"every row", head + "| 1 |\n| 2 |\n", head + "| x |\n| y |\n| z |\n", [][2]string{{"| 1 |\n| 2 |\n", "| x |\n| y |\n| z |\n"}}},
+		{"a row put in", four, head + "| 1 |\n| 2 |\n| x |\n| 3 |\n| 4 |\n", [][2]string{{"| 2 |\n| 3 |\n", "| 2 |\n| x |\n| 3 |\n"}}},
+		{"a row put at the end", four, four + "| x |\n", [][2]string{{"| 4 |\n", "| 4 |\n| x |\n"}}},
+		{"a row that goes", four, head + "| 1 |\n| 2 |\n| 4 |\n", [][2]string{{"| 2 |\n| 3 |\n| 4 |\n", "| 2 |\n| 4 |\n"}}},
+		{"all rows but one that go", four, head + "| 1 |\n", [][2]string{{"| 1 |\n| 2 |\n| 3 |\n| 4 |\n", "| 1 |\n"}}},
+		{"a cell put before a row", four, head + "| 1 |\n| x | 2 |\n| 3 |\n| 4 |\n", [][2]string{{"| 1 |\n| 2 |\n| 3 |\n", "| 1 |\n| x | 2 |\n| 3 |\n"}}},
+		{
+			"rows with one row between them", four, head + "| x |\n| 2 |\n| y |\n| 4 |\n",
+			[][2]string{{"| 1 |\n| 2 |\n| 3 |\n| 4 |\n", "| x |\n| 2 |\n| y |\n| 4 |\n"}},
+		},
+		{
+			"rows far apart", four + "| 5 |\n| 6 |\n", head + "| x |\n| 2 |\n| 3 |\n| 4 |\n| 5 |\n| y |\n",
+			[][2]string{{"| 1 |\n| 2 |\n", "| x |\n| 2 |\n"}, {"| 5 |\n| 6 |\n", "| 5 |\n| y |\n"}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			parts, ok := textparts.Rows(test.stored, test.next)
+			if !ok {
+				t.Fatal("Rows asks for the whole table; want parts")
+			}
+			requireTexts(t, test.stored, test.next, parts, test.parts)
+		})
+	}
+}
+
+func TestRowsAsksForTheWholeTable(t *testing.T) {
+	t.Parallel()
+	const head = "| a |\n| - |\n"
+	const two = head + "| 1 |\n| 2 |\n"
+	for _, test := range []struct{ name, stored, next string }{
+		{"another header", two, "| x |\n| - |\n| 1 |\n| 2 |\n"},
+		{"another alignment", two, "| a |\n| :- |\n| 1 |\n| 2 |\n"},
+		{"a line that is no row any more", two, head + "# x\n| 2 |\n"},
+		{"an empty line between two rows", two, head + "| 1 |\n\n| 2 |\n"},
+		{"a block after the table", two + "\n", two + "\nx\n\n"},
+		{"a last row without a line end", two, head + "| 1 |\n| x |"},
+		{"a stored row without a line end", head + "| 1 |\n| 2 |", head + "| x |\n| 2 |"},
+		{"no row left", two, head},
+		{"no row before", head, two},
+		{"nothing left", two, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if parts, ok := textparts.Rows(test.stored, test.next); ok || parts != nil {
+				t.Errorf("Rows = %v, %t; want the whole table", parts, ok)
+			}
 		})
 	}
 }
@@ -161,10 +253,13 @@ func TestChangedAsksForTheWholeText(t *testing.T) {
 	for _, test := range []struct{ name, stored, text, whole string }{
 		{"no block", "", "a\n", "every block changed"},
 		{"every block", "a\n\nb\n", "c\n\nd\n", "every block changed"},
+		{"an empty text", "a\n\nb\n", "", "every block changed"},
 		{"a carriage return", "a\n\nb\n\nc\n", "a\n\nx\r\n\r\nc\n", "line ends or a leading mark that the store does not write"},
 		{"a leading mark", "a\n\nb\n\nc\n", "\ufeffa\n\nb\n\nc\n", "line ends or a leading mark that the store does not write"},
 		{"a fence left open", "a\n\nb\n\nc\n", "a\n\n```\nx\n\nc\n", "a fence or a typed block stays open"},
 		{"a typed block left open", "a\n\nb\n\nc\n", "a\n\n:::callout{}\nx\n\nc\n", "a fence or a typed block stays open"},
+		{"a fence open in the item before", "a\n\n- b\n  ```\n  c\n\nd\n\ne\n", "a\n\n- b\n  ```\n  c\n\n\nd\n\ne\n", "a fence or a typed block stays open"},
+		{"text after a last fence that stays open", "a\n\n```\nb\n", "a\n\n```\nb\n\nc\n", "a fence or a typed block stays open"},
 		{"a closing line with fewer colons", "a\n\nb\n\nc\n", "a\n\n::::callout{}\nx\n:::\n\nc\n", "a fence or a typed block stays open"},
 		{"a fence in an item that the next line ends", "a\n\nb\n\nc\n", "a\n\n- x\n  ```\n  y\n```\n\nc\n", "a fence or a typed block that its own indentation does not close"},
 		{"a closing line deeper than its fence in an item", "a[^1]\n\nb\n\nc\n", "a[^1]\n\n- ```\n  x\n    ```\n  [^1]: n\n  ```\n\nc\n", "a fence or a typed block that its own indentation does not close"},
@@ -173,6 +268,8 @@ func TestChangedAsksForTheWholeText(t *testing.T) {
 		{"a definition put in", "a[^1]\n\nb\n\nc\n", "a[^1]\n\n[^1]: n\n\nc\n", "a footnote definition changed"},
 		{"a definition that becomes code", "a[^1]\n\n[^1]: n\n\nc\n", "a[^1]\n\n```\n[^1]: n\n```\n\nc\n", "a footnote definition changed"},
 		{"a definition inside a quote", "a[^1]\n\nb\n\nc\n", "a[^1]\n\n> [^1]: n\n\nc\n", "a footnote definition inside another block"},
+		{"a definition inside an item", "a[^1]\n\nb\n\nc\n", "a[^1]\n\n- b\n\n    [^1]: n\n\nc\n", "a footnote definition inside another block"},
+		{"a definition that opens a fence", "a[^1]\n\n[^1]: n\n\nc\n", "a[^1]\n\n[^1]: ```\n    b\n    ```\n\nc\n", "a footnote definition inside another block"},
 		{"a link definition put in", "[a]\n\nb\n\nc\n", "[a]\n\n[a]: /x\n\nc\n", "a link definition"},
 		{"a link definition whose label has two lines", "[a b]\n\nb\n\nc\n", "[a b]\n\n[a\nb]: /x\n\nc\n", "a link definition"},
 		{"a link definition that stays", "[a]: /x\n\nb\n\nc\n", "[a]: /x\n\n[a]\n\nc\n", "a link definition"},
@@ -183,6 +280,14 @@ func TestChangedAsksForTheWholeText(t *testing.T) {
 		{
 			"an id that an unchanged block has", ":::plan_task{#n}\n- x\n:::\n\nb\n\nc\n\nd\n",
 			":::plan_task{#n}\n- x\n:::\n\nb\n\n:::plan_task{id=\"n\"}\n- y\n:::\n\nd\n", "a block id stands twice",
+		},
+		{
+			"an id that the stored text repeats in an unchanged block", "a\n\n:::plan_task{#n}\n- x\n:::\n\nb\n\n:::plan_task{#n}\n- y\n:::\n",
+			"a\n\nb\n\n:::plan_task{#n}\n- y\n:::\n", "a block id stands twice",
+		},
+		{
+			"an id that the stored text repeats in two parts", "a\n\n:::plan_task{#n}\n- x\n:::\n\nb\n\n:::plan_task{#n}\n- y\n:::\n",
+			"a\n\nb\n\n:::plan_task{#n}\n- z\n:::\n", "a block id stands twice",
 		},
 		{
 			"an id in two parts", "a\n\nb\n\nc\n\nd\n\ne\n",
@@ -199,12 +304,17 @@ func TestChangedAsksForTheWholeText(t *testing.T) {
 	}
 }
 
-func requireParts(t *testing.T, stored, text string, want [][2]string) {
+func requireParts(t *testing.T, stored string, blocks []textparts.Block, text string, want [][2]string) {
 	t.Helper()
-	parts, whole := textparts.Changed(stored, blocksOf(stored), text)
+	parts, whole := textparts.Changed(stored, blocks, text)
 	if whole != "" {
 		t.Fatalf("Changed asks for the whole text because of %q; want parts", whole)
 	}
+	requireTexts(t, stored, text, parts, want)
+}
+
+func requireTexts(t *testing.T, stored, text string, parts []textparts.Part, want [][2]string) {
+	t.Helper()
 	var got [][2]string
 	for _, part := range parts {
 		got = append(got, [2]string{stored[part.Stored.Start:part.Stored.End], text[part.New.Start:part.New.End]})

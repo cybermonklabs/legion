@@ -14,12 +14,14 @@ func (f *finder) reachingPast(holes []hole) string {
 		return wholeLink
 	}
 	for _, h := range holes {
+		if h.from > 0 {
+			if reason := readLines(f.piece(h.from - 1)).reason(); reason != "" {
+				return reason
+			}
+		}
 		read := readLines(f.text[h.start:h.end])
-		switch {
-		case read.whole != "":
-			return read.whole
-		case len(read.open) > 0 || read.fence.size > 0:
-			return wholeOpen
+		if reason := read.reason(); reason != "" {
+			return reason
 		}
 		var labels []string
 		if old := f.stored[f.start(h.from):f.start(h.to)]; strings.Contains(old, "]:") {
@@ -88,6 +90,13 @@ func readLines(text string) reading {
 		text = text[len(firstLine(text)):]
 	}
 	return r
+}
+
+func (r reading) reason() string {
+	if r.whole == "" && (len(r.open) > 0 || r.fence.size > 0) {
+		return wholeOpen
+	}
+	return r.whole
 }
 
 func (r *reading) read(text string) {
@@ -276,6 +285,11 @@ func firstLine(text string) string {
 	return text
 }
 
+func lastLine(text string) string {
+	text = strings.TrimRight(text, " \t\n")
+	return text[strings.LastIndexByte(text, '\n')+1:]
+}
+
 func blank(text string) bool {
 	return strings.Trim(text, " \t\n") == ""
 }
@@ -293,32 +307,23 @@ func untilEmptyLine(text string) string {
 }
 
 func (f *finder) repeatsID(holes []hole) bool {
-	var named map[string]int
-	for _, h := range holes {
-		blockIDs(f.text[h.start:h.end], func(id string) bool {
-			if named == nil {
-				named = map[string]int{}
-			}
-			named[id]++
-			return true
-		})
-	}
-	for _, count := range named {
-		if count > 1 {
-			return true
+	was, is := map[string]bool{}, map[string]bool{}
+	repeated := false
+	add := func(ids map[string]bool) func(id string) bool {
+		return func(id string) bool {
+			repeated = repeated || ids[id]
+			ids[id] = true
+			return !repeated
 		}
 	}
 	for _, h := range holes {
-		blockIDs(f.stored[f.start(h.from):f.start(h.to)], func(id string) bool {
-			delete(named, id)
-			return true
-		})
+		blockIDs(f.stored[f.start(h.from):f.start(h.to)], add(was))
+		blockIDs(f.text[h.start:h.end], add(is))
 	}
-	repeated := false
 	kept := func(from, to int) {
-		if len(named) > 0 && !repeated {
+		if !repeated && len(was)+len(is) > 0 {
 			blockIDs(f.stored[from:to], func(id string) bool {
-				_, repeated = named[id]
+				repeated = was[id] || is[id]
 				return !repeated
 			})
 		}

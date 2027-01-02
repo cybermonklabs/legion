@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/../../../.." || exit 1
 export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"
 go vet ./internal/dispatch/{doctext,docupload,textparts,uploadtest,pmdoc} || exit 1
-go test ./internal/dispatch/textparts -run 'Inside|Words' 2>&1 | cut -c1-900 | head -c 9000
+go test ./internal/dispatch/textparts 2>&1 | cut -c1-900 | head -c 9000
 go test ./internal/dispatch/uploadtest 2>&1 | cut -c1-900 | grep -v '^ *uploads_test.go.*knowing' | head -c 30000
 go test -c -o /tmp/docupload.test ./internal/dispatch/docupload || exit 1
 go test ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc -run "Piece|Codec|WithInline|BlockJSON|GoCopy|Go" 2>&1 | cut -c1-600 | head -c 9000

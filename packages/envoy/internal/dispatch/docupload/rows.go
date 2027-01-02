@@ -19,9 +19,13 @@ func rowsInside(s *stretch) []*stretch {
 	if block.Type != "table" || l.table != nil {
 		return nil
 	}
-	head, stored, ok := tableLines(l.text[place.Start:place.End])
-	nextHead, next, nextOK := tableLines(strings.Trim(s.text, "\n"))
-	if !ok || !nextOK || head != nextHead || len(stored) != len(block.Children)-1 || len(stored) == 0 || len(next) == 0 {
+	stored, next := l.text[place.Start:place.End], strings.Trim(s.text, "\n")
+	head, lines, ok := tableLines(stored)
+	if !ok || !strings.HasPrefix(next, head) || len(lines) != len(block.Children)-1 {
+		return nil
+	}
+	parts, ok := textparts.Rows(stored+"\n", next+"\n")
+	if !ok || len(parts) == 0 {
 		return nil
 	}
 	within := l.base + place.Start
@@ -29,29 +33,19 @@ func rowsInside(s *stretch) []*stretch {
 		within = 0
 	}
 	rows := &level{
-		blocks: block.Children[1:], places: make([]textparts.Block, len(stored)), text: strings.Join(stored, "\n") + "\n",
+		blocks: block.Children[1:], places: make([]textparts.Block, len(lines)), text: stored[len(head):] + "\n",
 		base: within + len(head), parent: l.parent, gap: "\n", table: &table{head: head, heading: block.Children[0]},
 	}
-	spaced, spacedNext := spacedRows(stored), spacedRows(next)
 	at := 0
-	for index, row := range stored {
-		rows.places[index] = textparts.Block{Range: textparts.Range{Start: at, End: at + len(row)}, Kind: "table_row"}
-		at += len(row) + 1
+	for index, line := range lines {
+		rows.places[index] = textparts.Block{Range: textparts.Range{Start: at, End: at + len(line)}, Kind: "table_row"}
+		at += len(line) + 1
 	}
-	parts, why := textparts.Changed(spaced.text, spaced.rows, spacedNext.text)
-	if why != "" || len(parts) == 0 {
-		return nil
+	for index := range parts {
+		parts[index].Stored.Start -= len(head)
+		parts[index].Stored.End -= len(head)
 	}
-	out := make([]*stretch, len(parts))
-	for index, part := range parts {
-		from, to := spaced.at(part.Stored.Start), spaced.at(part.Stored.End)
-		changed := next[spacedNext.at(part.New.Start):spacedNext.at(part.New.End)]
-		out[index] = &stretch{in: rows, from: from, to: to, outer: s}
-		if len(changed) > 0 {
-			out[index].text = strings.Join(changed, "\n") + "\n"
-		}
-	}
-	return out
+	return rows.stretches(parts, next+"\n", s)
 }
 
 func tableLines(text string) (head string, rows []string, ok bool) {
@@ -71,34 +65,6 @@ func tableLines(text string) (head string, rows []string, ok bool) {
 		}
 	}
 	return head, rows, true
-}
-
-type spaced struct {
-	text string
-	rows []textparts.Block
-}
-
-func spacedRows(rows []string) spaced {
-	var text strings.Builder
-	out := spaced{rows: make([]textparts.Block, len(rows))}
-	for index, row := range rows {
-		if index > 0 {
-			text.WriteString("\n\n")
-		}
-		out.rows[index] = textparts.Block{Range: textparts.Range{Start: text.Len(), End: text.Len() + len(row)}, Kind: "table_row"}
-		text.WriteString(row)
-	}
-	text.WriteByte('\n')
-	out.text = text.String()
-	return out
-}
-
-func (s spaced) at(offset int) int {
-	row := 0
-	for row < len(s.rows) && s.rows[row].Start < offset {
-		row++
-	}
-	return row
 }
 
 func (t *table) rowsOf(reading doctext.Reading) (rows []*pmdoc.Node, text string, starts []int, ok bool) {

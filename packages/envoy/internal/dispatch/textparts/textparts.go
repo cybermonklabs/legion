@@ -38,6 +38,11 @@ const (
 // A block owns the empty lines after it, and a part holds whole blocks of the stored text. Between
 // two parts both texts hold the same bytes. A reader adds the unchanged block on each side of a
 // part. Two equal texts have no parts and no reason.
+//
+// The parts say nothing of what only the whole document shows: whether an unchanged block reads
+// back as it is stored, whether the document stays within its limits, and whether a part reads at
+// all. A part that is refused, or beside which an unchanged block reads otherwise than it is stored,
+// gives no answer for the text.
 func Changed(stored string, blocks []Block, text string) (parts []Part, whole string) {
 	if stored == text {
 		return nil, ""
@@ -48,14 +53,14 @@ func Changed(stored string, blocks []Block, text string) (parts []Part, whole st
 	if opensWithRule(stored) || opensWithRule(text) {
 		return nil, wholeRuleFirst
 	}
-	f := finder{stored: stored, text: text, blocks: blocks}
+	f := finder{stored: stored, text: text, blocks: blocks, opening: untilEmptyLine}
 	holes := f.grow(f.differing())
 	if whole = f.reachingPast(holes); whole != "" {
 		return nil, whole
 	}
 	parts = make([]Part, len(holes))
 	for index, h := range holes {
-		parts[index] = Part{Stored: Range{f.start(h.from), f.start(h.to)}, New: Range{h.start, h.end}}
+		parts[index] = f.part(h)
 	}
 	return parts, ""
 }
@@ -63,6 +68,11 @@ func Changed(stored string, blocks []Block, text string) (parts []Part, whole st
 type finder struct {
 	stored, text string
 	blocks       []Block
+	opening      func(text string) string
+}
+
+func (f *finder) part(h hole) Part {
+	return Part{Stored: Range{f.start(h.from), f.start(h.to)}, New: Range{h.start, h.end}}
 }
 
 type hole struct{ from, to, start, end int }
@@ -139,7 +149,7 @@ func (f *finder) sameOpenings(h hole) []opening {
 	sightings := make([]sighting, 0, h.to-h.from)
 	of := make([]int32, h.to-h.from)
 	for block := h.from; block < h.to; block++ {
-		lines := untilEmptyLine(f.piece(block))
+		lines := f.opening(f.piece(block))
 		known, ok := index[lines]
 		if !ok {
 			known = int32(len(sightings))
@@ -152,7 +162,7 @@ func (f *finder) sameOpenings(h hole) []opening {
 	places := make([]place, 0, h.to-h.from)
 	last := make([]int32, len(sightings))
 	for at := h.start; at < h.end; {
-		lines := untilEmptyLine(f.text[at:h.end])
+		lines := f.opening(f.text[at:h.end])
 		if lines == "" {
 			at += strings.IndexByte(f.text[at:h.end]+"\n", '\n') + 1
 			continue
@@ -240,7 +250,7 @@ func (f *finder) grow(holes []hole) []hole {
 }
 
 func (f *finder) reachesForward(h hole) bool {
-	if !f.apart(h.end) {
+	if !apart(f.text, h.end) || !apart(f.stored, f.start(h.to)) {
 		return true
 	}
 	next := h.to
@@ -251,7 +261,7 @@ func (f *finder) reachesForward(h hole) bool {
 		return false
 	}
 	part := f.text[h.start:h.end]
-	if h.start == 0 && (h.to == 0 || blank(part)) || indented(f.piece(next)) {
+	if h.start == 0 && (h.to == 0 || blank(part)) || indented(f.piece(next)) || f.opensContainer(next) && f.isBesideCode(h) {
 		return true
 	}
 	if !f.isList(next) {
@@ -267,7 +277,7 @@ func (f *finder) reachesForward(h hole) bool {
 }
 
 func (f *finder) reachesBack(h hole) bool {
-	if !f.apart(h.start) {
+	if !apart(f.text, h.start) {
 		return true
 	}
 	part := f.text[h.start:h.end]
@@ -277,15 +287,33 @@ func (f *finder) reachesBack(h hole) bool {
 	return indented(part) || opensItem(firstLine(part)) && f.isList(f.filledBefore(h.from))
 }
 
-func (f *finder) apart(at int) bool {
-	if at == 0 || at == len(f.text) {
+func (f *finder) opensContainer(block int) bool {
+	line := firstLine(f.stored[f.blocks[block].Start:])
+	return line[0] == '>' || opensItem(line)
+}
+
+func (f *finder) isBesideCode(h hole) bool {
+	part := f.text[h.start:h.end]
+	if f.isIndentedCode(f.filledBefore(h.to)) || blank(part) && f.isIndentedCode(f.filledBefore(h.from)) {
 		return true
 	}
-	if f.text[at-1] != '\n' {
+	column, _ := indentation(lastLine(part), 0)
+	return column >= 4
+}
+
+func (f *finder) isIndentedCode(block int) bool {
+	return block >= 0 && f.blocks[block].Kind == "code_block" && indented(f.stored[f.blocks[block].Start:])
+}
+
+func apart(text string, at int) bool {
+	if at == 0 || at == len(text) {
+		return true
+	}
+	if text[at-1] != '\n' {
 		return false
 	}
-	before := strings.TrimRight(f.text[:at-1], " \t")
-	return before == "" || before[len(before)-1] == '\n' || blank(firstLine(f.text[at:]))
+	before := strings.TrimRight(text[:at-1], " \t")
+	return before == "" || before[len(before)-1] == '\n' || blank(firstLine(text[at:]))
 }
 
 func (f *finder) emptied(block int) bool {
