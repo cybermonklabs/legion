@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # usage: job.sh <name> <script> ; runs the script at er-wt's HEAD, unpacks the artifacts; starts again where the Job never ran
 set -u
-head=$(git -C "${CHECKOUT:-/legion/scratch/tmp/er-wt}" rev-parse HEAD)
+head=${REF:-$(git -C "${CHECKOUT:-/legion/scratch/tmp/er-wt}" rev-parse HEAD)}
 out=/legion/scratch/tmp/er-tools/out-$1; mkdir -p "$out"
 for _ in 1 2 3 4 5; do
   : > "$out/log"

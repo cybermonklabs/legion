@@ -10,4 +10,6 @@ Copy this directory to `/legion/scratch/tmp/er-tools` and a checkout of `infra-8
 - `job.sh record record.sh` records Go's answers at the head; `fetch.sh <gs url> <file>` fetches the artifacts; `rows_diff.py <new> <old>` compares them.
 - `show.py <operation> <number>` prints a generated edit of seed 41, from `gen/`, which the serving Job also makes.
 - `split.py <checkout> <base> <final>` makes one commit for each block of the plan, with `messages.txt`.
+- `follow.sh <pod> <log>` follows a serving pod whose client has ended.
+- `only-go.sh` and `only-go.mjs` make two edits from each example of `only-go-takes.txt`, record the answers of Go and compare.
 - `docs12.sh <commit> <name>` runs the 12 targets of `docs_test` that failed once.
