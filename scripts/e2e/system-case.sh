@@ -77,6 +77,9 @@ if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$settings"
 fi
 
+# The person of staging-run.ts holds only the shared token, which the copy's limit on new issues refuses.
+printf 'DISPATCH_ISSUE_CREATE_SCOPE=off\n' >"$evidence/dispatch.env"
+
 bun "$root/scripts/e2e/lib/scripted-model.ts" --listen 127.0.0.1:8790 --steps "$steps" --log "$evidence/model.jsonl" >"$evidence/model.log" 2>&1 &
 model=$!
 export KIND_CASE_MODEL_LOG=$evidence/model.jsonl MODEL_TOKEN_COMMAND='printf scripted'
@@ -90,7 +93,7 @@ ran() {
 export -f ran
 export evidence
 # shellcheck disable=SC2016 # the inner shell reads its own arguments
-bun "$root/scripts/e2e/agent-system.ts" --binaries "$binaries" --program "$program" --settings "$settings" \
+bun "$root/scripts/e2e/agent-system.ts" --binaries "$binaries" --program "$program" --settings "$settings" --dispatch-env "$evidence/dispatch.env" \
   --model http://127.0.0.1:8790 -- bash -o pipefail -c 'ran "$@"' case "${command[@]}" 2>&1 | tee "$evidence/copy.log" || true
 [ -s "$evidence/answered" ] || fail "the copy did not start: $(grep -v '^$' "$evidence/copy.log" | tail -n 2)"
 judged=$(<"$evidence/answered")
