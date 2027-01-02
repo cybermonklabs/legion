@@ -946,6 +946,7 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	}
 	want["internalUrls"] = []string{"nats://example-bus.example-namespace.internal.example:4222"}
 	want["natsReplicas"] = float64(1)
+	want["serverNames"] = []string{"envoy-nats"}
 	want["websocketUrl"] = ""
 	want["websocketDnsName"] = ""
 	want["alarmTopicArn"] = "arn:example:example-nats-alarms"
