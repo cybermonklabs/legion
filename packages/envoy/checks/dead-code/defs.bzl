@@ -8,8 +8,6 @@ itself fails. So a flag that lets the tool pass over a finding, such as golangci
 --issues-exit-code=0, hides none, and a file that does not compile fails the action: deadcode exits
 1 on it, and golangci-lint prints it as a finding of `typecheck`.
 
-The output holds the tool's whole report.
-
 A build_test over the target gives it a label that `ci` runs. The work is in the action, so the
 limit on the time of a small test does not hold for it, and Bazel keeps its result until a declared
 source changes.
