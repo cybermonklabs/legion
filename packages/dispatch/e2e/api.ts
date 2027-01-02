@@ -927,12 +927,26 @@ export function createComment(
   return post("/api/v1/issues/{key}/comments", { body: input, params: { key: issue } }, options);
 }
 
+async function decideSuggestion(
+  id: string,
+  decision: Body<"/api/v2/comments/{id}/decision", "put">["decision"],
+  options: ApiOptions
+) {
+  const { artifact_id } = (await getComment(id, options)).comment;
+  if (artifact_id === null) throw new Error(`comment ${id} stands in no document`);
+  return put(
+    "/api/v2/comments/{id}/decision",
+    { body: { decision, precondition: await documentBase(artifact_id, options) }, params: { id } },
+    options
+  );
+}
+
 export function acceptSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/accept", { body: {}, params: { id } }, options);
+  return decideSuggestion(id, "accepted", options);
 }
 
 export function rejectSuggestion(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/comments/{id}/reject", { body: {}, params: { id } }, options);
+  return decideSuggestion(id, "rejected", options);
 }
 
 export function resolveComment(id: string, options: ApiOptions = {}) {
