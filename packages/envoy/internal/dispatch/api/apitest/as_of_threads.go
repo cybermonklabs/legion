@@ -151,11 +151,12 @@ const AskedQuestions = `
 		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at,
 			jsonb_build_object('kind', 'session', 'id', $4::text) as author
 		from generate_series(1, $2::int) g
-	), answered as (
-		select id, jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'Yes.', 'at', at) as answer from ask where $5
 	), opened as (
-		insert into asks (id, issue_key, author, question, created_at, state, answer)
-		select id, $1, author, 'A question?', at, case when $5 then 'answered' else 'open' end, answer from ask left join answered using (id)
+		insert into asks (id, issue_key, author, question, created_at)
+		select id, $1, author, 'A question?', at from ask
+		returning id, jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'Yes.', 'at', created_at) as answer
+	), answered as (
+		select id, answer, by_hand.settle(id, 'answered', answer) from opened where $5
 	), written as (
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,

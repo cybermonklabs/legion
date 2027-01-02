@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -362,7 +363,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 	bobs := record("bob")
 	ended := record("alice")
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, ended.ID)
+	facts.EndRequest(t, database.Pool, ended.ID, time.Now().Add(-time.Second))
 	comments := func() int {
 		t.Helper()
 		var count int
@@ -632,7 +633,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 			t.Fatalf("the %s's write under alice's live run: status=%d body=%s, want 200", write.kind, first.Code, first.Body.String())
 		}
 	}
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID)
+	facts.EndRequest(t, database.Pool, run.ID, time.Now().Add(-time.Second))
 	for index, write := range writes {
 		kept := send(write.method, write.path, write.id, run.ID, keys[index], write.body)
 		if kept.Code != http.StatusOK || kept.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
