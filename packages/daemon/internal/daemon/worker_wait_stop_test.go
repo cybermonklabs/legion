@@ -30,8 +30,9 @@ import (
 // worker stays stopped until a person lifts the stop, and then hears of the end once.
 
 const (
-	waiterWait = "live-wait"
-	waiterTask = "Carry on with the first part."
+	waiterWait        = "live-wait"
+	waiterTask        = "Carry on with the first part."
+	waiterOutboxTries = 5
 )
 
 // stoppedWaiters is the whole daemon with an implementer for each of some issues, which one blocker can block.
@@ -72,6 +73,7 @@ func newStoppedWaiters(t *testing.T, issues int, blocked bool) (*stoppedWaiters,
 			(*passed)(row.Issue)
 		}
 	}
+	r.o.outboxSweep = 50 * time.Millisecond
 	r.boot()
 	for n, worker := range workers {
 		run := openRunOf(t, r.pool, r.records, worker.Issue, worker.Token)
@@ -124,25 +126,55 @@ func (r *stoppedWaiters) rowsDue(worker supervise.Claim) {
 	r.makeDue(record.OutboxKindSupervise, worker.Issue)
 }
 
-// staysStopped looks for some seconds, in which every row of the outbox that waits is tried again.
-func (r *stoppedWaiters) staysStopped(worker supervise.Claim, launches int) {
+func (r *stoppedWaiters) rowsTried(worker supervise.Claim) bool {
 	r.t.Helper()
-	var wrong string
-	if testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
-		r.rowsDue(worker)
-		held, launched := r.claim(worker.Token), len(r.rt.launchesOf(worker.Token))
-		if held.State != supervise.StateQueued || !held.StopHolds() || launched != launches {
-			wrong = fmt.Sprintf("the stopped implementer is %s, its stop holds: %t, and it was launched %d times, want it queued and stopped, and %d launches",
-				held.State, held.StopHolds(), launched, launches)
+	kinds := []record.OutboxKind{record.OutboxKindWaitDue, record.OutboxKindSupervise}
+	untried := 0
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, worker.Issue, kinds, r.clock.Now().UTC())
+		if err != nil {
+			return err
 		}
-		return wrong != ""
-	}) {
-		r.t.Fatal(wrong)
+		if err := tx.QueryRow(ctx, `select count(*) from outbox where kind = any($1) and issue = $2 and lease_token <> ''`,
+			[]string{string(kinds[0]), string(kinds[1])}, worker.Issue).Scan(&untried); err != nil {
+			return err
+		}
+		untried += len(due)
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return untried == 0
+}
+
+func (r *stoppedWaiters) whileTried(worker supervise.Claim, check func()) {
+	r.t.Helper()
+	for range waiterOutboxTries {
+		r.rowsDue(worker)
+		r.eventually("the outbox to try each row of "+worker.Issue+" that it can take", func() bool { return r.rowsTried(worker) })
+		r.settled(worker.Token)
+		check()
 	}
 }
 
-// retries asks for the agent again as a person does, and plays its new process, which answers each prompt with a turn. It
-// returns what the agent was prompted until nothing came for some seconds.
+func (r *stoppedWaiters) restart() {
+	r.t.Helper()
+	boot := r.awaitBootSettled(r.t, 0)
+	r.pauseDaemonRig.restart()
+	r.awaitBootSettled(r.t, boot)
+}
+
+func (r *stoppedWaiters) staysStopped(worker supervise.Claim, launches int) {
+	r.t.Helper()
+	r.whileTried(worker, func() {
+		held, launched := r.claim(worker.Token), len(r.rt.launchesOf(worker.Token))
+		if held.State != supervise.StateQueued || !held.StopHolds() || launched != launches {
+			r.t.Fatalf("the stopped implementer is %s, its stop holds: %t, and it was launched %d times, want it queued and stopped, and %d launches",
+				held.State, held.StopHolds(), launched, launches)
+		}
+	})
+}
+
 func (r *stoppedWaiters) retries(worker supervise.Claim, fresh bool) []string {
 	r.t.Helper()
 	launches := len(r.rt.launchesOf(worker.Token))
@@ -204,15 +236,22 @@ func (r *stoppedWaiters) hears(agent *shim, worker supervise.Claim) []string {
 	r.t.Helper()
 	var heard []string
 	var line []byte
-	for quiet := 0; quiet < 10; {
-		if err := agent.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+	quiet := 0
+	r.rowsDue(worker)
+	r.eventually("the implementer to end each turn it was given, and the outbox's tries to bring no other", func() bool {
+		if err := agent.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 			r.t.Fatal(err)
 		}
 		part, err := agent.lines.ReadBytes('\n')
 		if line = append(line, part...); err != nil {
-			quiet++
+			if held := r.claim(worker.Token); held.State != supervise.StateIdle || held.Pending != nil || !r.rowsTried(worker) {
+				return false
+			}
+			if quiet++; quiet == waiterOutboxTries {
+				return true
+			}
 			r.rowsDue(worker)
-			continue
+			return false
 		}
 		frame, err := shimwire.Decode(line)
 		if err != nil {
@@ -232,7 +271,8 @@ func (r *stoppedWaiters) hears(agent *shim, worker supervise.Claim) []string {
 			agent.send(shimwire.AgentEnd{})
 			agent.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
 		}
-	}
+		return false
+	})
 	return heard
 }
 
@@ -250,7 +290,6 @@ func (r *stoppedWaiters) heardOnce(worker supervise.Claim, heard []string, want 
 	}
 }
 
-// wakesNoMore brings the end of the wait once more, and starts the daemon again.
 func (r *stoppedWaiters) wakesNoMore(worker supervise.Claim) {
 	r.t.Helper()
 	ended := r.waitOf(worker)
@@ -264,11 +303,14 @@ func (r *stoppedWaiters) wakesNoMore(worker supervise.Claim) {
 	again(1)
 	r.restart()
 	again(2)
-	if testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+	woken := func() bool {
 		held := r.claim(worker.Token)
 		return held.Pending != nil && held.Pending.WaitID != "" ||
 			r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'waitId' <> ''`, worker.Issue) != 0
-	}) {
+	}
+	woke := woken()
+	r.whileTried(worker, func() { woke = woke || woken() })
+	if woke {
 		r.t.Errorf("the end of a wait that the implementer has heard of woke it once more: it holds %+v", r.claim(worker.Token).Pending)
 	}
 	if now := r.waitOf(worker); now == nil || now.EndedAt == nil || !now.EndedAt.Equal(*ended.EndedAt) {
