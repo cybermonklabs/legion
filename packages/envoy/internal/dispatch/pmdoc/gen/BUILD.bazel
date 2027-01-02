@@ -164,9 +164,8 @@ with_tools_test(
     tools = _TOOLS,
 )
 
-# gen/differential.sh on new texts alone, with an editor that reads each heading as level 1 (a fault
-# that the base has too, a new one, and one of a run with no base) and with a writer that loses a
-# backslash.
+# The rules of gen/differential.sh on new texts: each case gives it a reader, a writer or a page with
+# a known fault, at the head, at the base or at both.
 with_tools_test(
     name = "differential_rules",
     size = "small",

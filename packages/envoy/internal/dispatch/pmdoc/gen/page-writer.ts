@@ -7,23 +7,34 @@ import { window } from "./page-window.ts";
 
 export async function createWriter(blockSchema: BlockSchema) {
   const { schema } = await createHeadlessProof({ blockSchema });
-  const ydoc = new Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  const root = window.document.createElement("div");
-  window.document.body.appendChild(root);
-  const handle = await createProofEditor(root as unknown as HTMLElement, {
-    heatMapMode: "hidden",
-    onMarkClick: () => {},
-    onMarkHover: () => {},
-    user: { color: "#0369a1", name: "writer" },
-    ydoc,
-    blockSchema,
-  });
-  return (doc: DocumentJSON) => {
-    ydoc.transact(() => {
-      fragment.delete(0, fragment.length);
-      prosemirrorToYXmlFragment(documentFromJSON(schema, doc), fragment);
+  const openPage = async () => {
+    const ydoc = new Doc();
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    const root = window.document.createElement("div");
+    window.document.body.appendChild(root);
+    const handle = await createProofEditor(root as unknown as HTMLElement, {
+      heatMapMode: "hidden",
+      onMarkClick: () => {},
+      onMarkHover: () => {},
+      user: { color: "#0369a1", name: "writer" },
+      ydoc,
+      blockSchema,
     });
-    return handle.getMarkdown();
+    return (doc: DocumentJSON) => {
+      ydoc.transact(() => {
+        fragment.delete(0, fragment.length);
+        prosemirrorToYXmlFragment(documentFromJSON(schema, doc), fragment);
+      });
+      return handle.getMarkdown();
+    };
+  };
+  let write = await openPage();
+  return async (doc: DocumentJSON) => {
+    try {
+      return write(doc);
+    } catch {
+      write = await openPage();
+      return write(doc);
+    }
   };
 }

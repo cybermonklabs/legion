@@ -600,6 +600,18 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["NEW no text from the server"],
   },
   {
+    change: "the base loses a list's spacing and the head its words",
+    base: side(doc(list(true)), { textStored: doc(list(false)) }),
+    head: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
+    found: ["NEW server's text"],
+  },
+  {
+    change: "the base loses a list's words and the head its spacing alone",
+    base: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
+    head: side(doc(list(true)), { textStored: doc(list(false)) }),
+    found: ["HELD server's spacing, which was: server's text"],
+  },
+  {
     change: "another reader is wrong at the head than at the base",
     base: side(read, { version: other }),
     head: side(read, { stored: other }),

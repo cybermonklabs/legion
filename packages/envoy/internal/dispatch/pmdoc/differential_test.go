@@ -97,32 +97,31 @@ func diffRead(reading *diffReading) (*Node, bool) {
 		return nil, false
 	}
 	doc, err := FromJSON(reading.PM)
-	if err != nil {
-		return nil, true
-	}
-	raw, err := doc.JSON()
-	if err != nil {
-		return nil, true
-	}
-	var tree map[string]any
-	if err := json.Unmarshal(raw, &tree); err != nil {
-		return nil, true
-	}
-	if padShortRows(tree) {
-		raw, err = json.Marshal(tree)
-		if err != nil {
-			return nil, true
-		}
-		doc, err = FromJSON(raw)
-		if err != nil {
-			return nil, true
-		}
-	}
-	return doc, false
+	return doc, err != nil
 }
 
 func diffTree(reading *diffReading) *Node {
 	doc, _ := diffRead(reading)
+	if doc == nil {
+		return nil
+	}
+	raw, err := doc.JSON()
+	if err != nil {
+		return nil
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		return nil
+	}
+	if !padShortRows(tree) {
+		return doc
+	}
+	if raw, err = json.Marshal(tree); err != nil {
+		return nil
+	}
+	if doc, err = FromJSON(raw); err != nil {
+		return nil
+	}
 	return doc
 }
 
