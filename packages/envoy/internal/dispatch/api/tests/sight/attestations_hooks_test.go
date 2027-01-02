@@ -9,13 +9,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func seedHiddenAttestation(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenAttestation(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := tour.Database.Pool.Begin(ctx)

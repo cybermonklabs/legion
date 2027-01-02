@@ -31,7 +31,7 @@ var oneHopTables = []copyTable{
 	{"architecture_sources", []string{"project_key", "id", "repo", "branch", "installation_id", "created_by"}},
 	{"architecture_snapshots", []string{"id", "project_key", "commit", "files"}},
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
-	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
+	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
 	{"artifact_retirements", []string{"artifact_id"}},
 	{"artifact_deletions", []string{"artifact_id", "deleted_at", "deleted_by", "delete_count"}},
@@ -162,7 +162,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	names := map[[2]string]string{}
 	issue := func(key, project string, number int, title, parent string) {
 		add("issues", key, project, number, title, edgesFixtureActor, fmt.Sprintf("%s%08d", project, number), nullable(parent))
-		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false", at)
+		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false")
 		names[[2]string{"issue", key}] = title
 	}
 	documents := map[string]fixtureDocument{}
