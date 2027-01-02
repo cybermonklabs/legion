@@ -11,17 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/natsholdwire"
 )
 
 const ReadDeadline = 500 * time.Millisecond
 
-type Reading struct {
-	Gen      uint64
-	Phase    string
-	HoldID   string
-	SignedAt time.Time
-	Sig      string
-}
+type Reading = natsholdwire.Reading
 
 func (s Store) selectReading() string {
 	return `select ` + rowColumns + ` from ` + s.table("nats_hold") + ` where id OPERATOR(pg_catalog.=) 1`

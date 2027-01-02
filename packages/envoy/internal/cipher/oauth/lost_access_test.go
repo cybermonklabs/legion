@@ -48,7 +48,7 @@ const (
 
 // keepsIn has d keep its answers in f's own database, where a loss that f is told of finds them.
 func (d *holdDispatch) keepsIn(f *fixture) *holdDispatch {
-	d.access.Keep(&cipherstore.Store{Pool: f.pool}, nil, nil)
+	d.access.Keep(cipherstore.Over(f.pool), nil, nil)
 	return d
 }
 
@@ -650,7 +650,7 @@ func TestALimitedMembersOwnSignInGivesNoToken(t *testing.T) {
 			f := newSignInFixture(t)
 			d.keepsIn(f.fixture)
 			enrollments, err := enroll.New(&enroll.Service{
-				Store: &cipherstore.Store{Pool: f.pool}, Lease: time.Hour,
+				Store: cipherstore.Over(f.pool), Lease: time.Hour,
 				Subjects: f.config.Registry, Policy: f.config.Registry.Policy(), Projects: d.access,
 			}, requests.PendingEnder{})
 			if err != nil {

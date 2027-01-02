@@ -552,7 +552,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 		t.Fatalf("open the sweep's pool: %v", err)
 	}
 	defer sweepPool.Close()
-	sweeper, err := New(Service{Store: &store.Store{Pool: sweepPool}}, RequestsRecordWriter)
+	sweeper, err := New(Service{Store: store.Over(sweepPool)}, RequestsRecordWriter)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

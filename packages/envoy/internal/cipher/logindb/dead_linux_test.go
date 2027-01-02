@@ -21,7 +21,7 @@ import (
 func poolsOf(t *testing.T) map[string]*pgxpool.Pool {
 	t.Helper()
 	login := open(t, storetest.URL(t))
-	broker, err := store.New(t.Context(), setting, storetest.URL(t))
+	broker, err := store.NewDB(t.Context(), setting, storetest.URL(t))
 	require.NoError(t, err)
 	t.Cleanup(broker.Close)
 	return map[string]*pgxpool.Pool{
