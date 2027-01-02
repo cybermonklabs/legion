@@ -278,7 +278,8 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
   ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
-  --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+  --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
+  -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 setting_flags
 ((traced == 0)) || set -x
 dispatch_url=http://127.0.0.1:$dispatch_port

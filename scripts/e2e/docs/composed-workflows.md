@@ -121,7 +121,7 @@ The broader workflow verification also needs the protected delivery and real-age
 
 The previous Dispatch build creates the reader case's database.
 The last release that holds the covered migrations then serves on it until it has copied the delivery state of the older events, since the current build refuses a database that lacks a covered migration or that copy.
-The server built with `testhooks` migrates it forward before the case's first step.
+The `migrate` of the server built with `testhooks` moves it forward before the case's first step.
 The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
 The evidence records that writer beside the unchanged pinned producer's captures.

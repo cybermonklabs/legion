@@ -82,7 +82,7 @@ The job knows an index by its schema and its name held apart (`store.IndexName`)
 `platform.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`platform.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
 At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`platform.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
-Before each read it settles the first-try rows (`Store.SettleFirstTries`, below).
+Once the process's release prerequisites pass, and before each read from then on, it settles the first-try rows (`Store.SettleFirstTries`, below); until then it only reads.
 Where that fails it logs `dispatch: clearing the first tries of settled index builds failed` at ERROR and reads all the same, so a line can then name an index whose row it would have deleted.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
 
@@ -93,7 +93,7 @@ It writes none for an index that the set it runs retires.
 A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
 Each read of the declarations (`Store.DeclaredIndexes`) answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`, except a row whose index the reading build retires.
 It writes nothing: `Store.SettleFirstTries` deletes the version-zero first-try rows of built indexes, and neither deletes a migration's declaration.
-Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
+Where the table does not stand, as on a database no migration run of this build has reached yet, which a server reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
 A migration declaration goes when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
 It also goes when a run finds the index built and its set holds no file of the migration, which the newest baseline covers: from then on a migration can drop that index, its column or its table as it can on a database made from the baseline.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
@@ -190,6 +190,6 @@ The test cannot see a function body, or a branch of a `do` body, that no migrati
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).
 
 **Tests set the bound and the job's times.**
-`dispatchd-test`, the Dispatch server built with `-tags testhooks`, takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
+`dispatchd-test`, the Dispatch server built with `-tags testhooks`, takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
 It also takes `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE` and `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY`, which shorten the job's minute and the overdue check's age and interval, and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which starts no job in the process.
 A store test shortens the job's lock bounds through the store's unexported fields.

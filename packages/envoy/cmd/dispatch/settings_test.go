@@ -684,7 +684,7 @@ values ('supertag', 'plan_role', 'creatable_since', 'value', $1::text, now(), '{
 	}
 }
 
-func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
+func TestMigrateGrantsAnOwnerFromTheOwnerFallback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -696,23 +696,20 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed a project with no owner: %v", err)
 	}
-	refused := startDispatchProcess(t, database.Pool.Config().ConnString())
-	refused.WaitExit(t, "its start over a project with no owner")
-	output := refused.Output.String()
-	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Errorf("unset: Dispatch exited %d over a project with no owner, want 1:\n%s", code, output)
-	}
-	for _, named := range []string{"STRAY", "DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
+	output := releaseResult(t, stepEnvironment(t, database), 1, "STRAY", "migrate")
+	for _, named := range []string{"DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
 		if !strings.Contains(output, named) {
-			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
+			t.Errorf("unset: migrate refused without naming %q:\n%s", named, output)
 		}
 	}
-	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
-	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
-	served.waitHealthy(t)
+	withFallback := stepEnvironment(t, database)
+	withFallback["DISPATCH_PROJECT_OWNER_FALLBACK"] = "operator@example.com"
+	for range 2 {
+		releaseResult(t, withFallback, 0, "", "migrate")
+	}
 	var owner string
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
-		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
+		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after migrate = %q, %v; want the operator", owner, err)
 	}
 	var appended, records int
 	var revision int64
@@ -732,17 +729,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
 			appended, actor, payload, records, recordOwner, want)
-	}
-	const granted = events.CommittedMetric + `{type="project.access_changed"}`
-	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
-		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
-	}
-	served.Terminate(t)
-	served.WaitExit(t, "SIGTERM")
-	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
-	again.waitHealthy(t)
-	if count := metricSample(t, string(again.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 0 {
-		t.Errorf("a boot with no ownerless project counted %v under %s, want none", count, granted)
 	}
 }
 
@@ -917,17 +903,31 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 	}
 }
 
-func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+func TestTheMigrateStepSettingTakesOnlyOn(t *testing.T) {
 	t.Parallel()
 	requireConfigCheck(t, nil, 0, "OK")
-	for _, value := range []string{"on", "off"} {
-		t.Run(value, func(t *testing.T) {
-			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
-		})
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, 0, "OK")
+	for _, value := range []string{"", "yes"} {
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 1, "DISPATCH_MIGRATE_STEP: invalid")
 	}
-	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
-	t.Run("invalid", func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
-		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
-	})
+}
+
+func TestTheServerAndTheStepRefuseAStartWithoutTheMigrateStep(t *testing.T) {
+	t.Parallel()
+	const refusal = "a server does no release work at its start; run `envoy-dispatch migrate` before it"
+	off := map[string]string{"DISPATCH_MIGRATE_STEP": "off"}
+	requireConfigCheck(t, off, 1, "DISPATCH_MIGRATE_STEP: invalid; "+refusal)
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	maps.Copy(env, off)
+	before := publicCatalog(t, db)
+	releaseResult(t, env, 1, refusal, "migrate")
+	server := stepProcess(t, db, env)
+	releaseProcessExit(t, server.Process, 1)
+	if out := server.Output.String(); !strings.Contains(out, "DISPATCH_MIGRATE_STEP=off is refused") || !strings.Contains(out, refusal) {
+		t.Errorf("the server refused DISPATCH_MIGRATE_STEP=off without naming the step:\n%s", out)
+	}
+	if after := publicCatalog(t, db); !reflect.DeepEqual(before, after) {
+		t.Error("a refused step or server changed the database's tables")
+	}
 }

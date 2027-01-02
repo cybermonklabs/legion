@@ -51,6 +51,8 @@ class Healthy(http.server.BaseHTTPRequestHandler):
 root = Path(__file__).parent
 if sys.argv[1:2] == ["load-card-corpus"]:
     sys.exit("the corpus names an issue twice")
+if sys.argv[1:2] == ["migrate"]:
+    sys.exit(0)
 probing = sys.argv[1:] == ["settings"]
 (root / ("probed" if probing else "served")).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
 if probing:
@@ -204,6 +206,7 @@ class SuppliedBinaryTest(unittest.TestCase):
             if name.startswith("DISPATCH_TEST_")
         }
         self.assertEqual(given, expected)
+        self.assertEqual(launched.served.get("DISPATCH_MIGRATE_STEP"), "on")
         self.assertEqual(launched.queried, operation == "load", launched.output)
 
     def assert_refused(self, launched, reason):

@@ -225,6 +225,24 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 	}, b.child...)
 }
 
+const dispatchStartScript = `if [ "$#" -eq 0 ]; then
+  stopped='' step=''
+  stop_step() {
+    stopped=1
+    [ -z "$step" ] || { kill -TERM "$step"; sleep 1; kill -TERM "$step"; } 2>/dev/null || :
+  }
+  trap stop_step TERM INT
+  /usr/local/bin/envoy-dispatch migrate &
+  step=$!
+  [ -z "$stopped" ] || stop_step
+  while wait "$step"; status=$?; kill -0 "$step" 2>/dev/null; do :; done
+  trap - TERM INT
+  [ -z "$stopped" ] || exit 143
+  [ "$status" -eq 0 ] || exit "$status"
+fi
+exec /usr/local/bin/envoy-dispatch "$@"
+`
+
 func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
 	s, args := b.s, b.args
 	inputs := pulumi.StringMap{
@@ -347,13 +365,13 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "name", Value: s.name},
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
+			{Key: "entryPoint", Value: []string{"/bin/sh", "-c", dispatchStartScript, "envoy-dispatch"}},
 			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
 			{Key: "environment", Value: env},
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
+				{Key: "command", Value: []string{"CMD-SHELL", fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/has-served ]; then curl -sf "$u/livez"; else curl -sf "$u/readyz" && touch /tmp/has-served; fi || exit 1`, dispatchPort)}},
 				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},

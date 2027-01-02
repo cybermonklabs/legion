@@ -3,8 +3,8 @@
 //
 // Cases mode makes one scratch database for each case it runs, on the loopback PostgreSQL 18 server
 // that DATABASE_URL names (with pgvector, and pg_textsearch preloaded; its login creates databases
-// and extensions), starts the envoy-dispatch binary --binary names on it, which migrates it at
-// boot, and drives the case through SQL, reading only the database. Each case writes its verdict,
+// and extensions), runs `migrate` of the envoy-dispatch binary --binary names on it, starts that
+// binary, and drives the case through SQL, reading only the database. Each case writes its verdict,
 // with every predicate it failed, to <output>/<case>/verdict.json and prints it; a case whose step
 // failed for any other cause, a build, a boot, an SQL error or a server that exited before the
 // driver stopped it, records that error, which is never taken for a rejected wrong build. A case's
@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 // allCases are the cases of the check, in the order cases mode reports them. Case c also runs (d)
@@ -429,11 +430,11 @@ func endedBySIGTERM(exit error) error {
 	return fmt.Errorf("the server exited %v when the driver stopped it, not by SIGTERM", exit)
 }
 
-// start runs binary on dsn with the environment of a scratch server and nothing of this process's
-// own but PATH and TMPDIR, its files under dir/label, and waits, at most bound, for it to listen
-// and answer /healthz 200. Its port comes from scripts/e2e/lib/held-port.py, which holds it open
-// until the server takes it. A server that does not serve within bound, or exits first, is stopped
-// and answered with errNotServing.
+// start runs binary on dsn, after its migrate step, with the environment of a scratch server and
+// nothing of this process's own but PATH and TMPDIR, its files under dir/label, and waits, at most
+// bound for the step and bound for the server, for it to listen and answer /healthz 200. Its port comes from scripts/e2e/lib/held-port.py, which holds it open
+// until the server takes it. A step that fails, and a server that does not serve within bound or
+// exits first, which is stopped, are answered with errNotServing.
 func start(ctx context.Context, binary, root, dsn, dir, label string, bound time.Duration) (_ serverProcess, err error) {
 	end := stage(filepath.Base(dir) + "/" + label + "-readiness")
 	defer func() { end(err == nil) }()
@@ -458,6 +459,13 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 	}
 	cmd.Dir = home
 	cmd.Stdout, cmd.Stderr = log, log
+	stepCtx, endStep := context.WithTimeout(ctx, bound)
+	err = testdispatchstep.Run(stepCtx, binary, cmd)
+	endStep()
+	if err != nil {
+		_ = log.Close()
+		return serverProcess{}, fmt.Errorf("%w: %v", errNotServing, err)
+	}
 	if err = cmd.Start(); err != nil {
 		_ = log.Close()
 		return serverProcess{}, err

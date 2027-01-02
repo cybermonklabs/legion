@@ -57,15 +57,20 @@ type GitHub interface {
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
-// OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
-// replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
-// (bus.EnsureKeyValue), for as long as ctx, the sweep's, lasts.
-func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: retention, Storage: nats.FileStorage, Replicas: replicas})
-	if err != nil {
+// OpenState opens the sweep's KV bucket on conn, through js, for as long as ctx, the sweep's,
+// lasts. It never makes the bucket and never changes its copies: the topology Job makes it from its
+// row, and an operator makes it by hand on a single NATS server, which cannot hold the row's copies.
+func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (bus.KeyValue, error) {
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.WebhookRedeliveryBucket)
+	switch {
+	case err == nil:
+		return kv, nil
+	case !bus.BucketMissing(err):
 		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.WebhookRedeliveryBucket, err)
+	case !errors.Is(err, bus.ErrStreamNotMade):
+		err = bus.MissingStore("KV_"+bus.WebhookRedeliveryBucket, false, false, err)
 	}
-	return kv, nil
+	return bus.KeyValue{}, fmt.Errorf("open %s KV bucket, which Dispatch never makes: %w; on a single NATS server, make it with the command that running-dispatch.md gives under \"The webhook redelivery bucket\"", bus.WebhookRedeliveryBucket, err)
 }
 
 type Outcome string

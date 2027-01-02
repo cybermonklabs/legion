@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
@@ -33,7 +34,7 @@ func TestTheComponentRendersTheRoleDelivery(t *testing.T) {
 
 	t.Run("each role entry and the migrate Job", func(t *testing.T) {
 		args := dispatchRoleArgs()
-		args.MigrateStep = true
+		args.MigrateStep = pulumi.BoolRef(true)
 		args.OwnReplyInbox = true
 		args.RoleDelivery = "service"
 		m := renderDispatchRoles(t, args)

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1597,6 +1598,9 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
+	if err := testdispatchstep.Run(testwait.Context(t), d.binary, command); err != nil {
+		t.Fatalf("migrate scratch Dispatch's database: %v", err)
+	}
 	err := command.Start()
 	if err != nil {
 		t.Fatalf("start scratch Dispatch: %v", err)

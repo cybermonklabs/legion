@@ -26,7 +26,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server's `migrate` runs on it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
   The driver reads it too, as `CHECK_STATES_PUBLISH_E2E_DATABASE_URL`, with `psql`: the states the settler stored (`check_states`, with the pull requests and the `event_seq` that `check_state_sets` holds at each head), the seq of each event an envelope carried (`events`), the marks `ACME-1` owes (`check_states_owed`), each handoff's stored `check_states_serial`, and, in `test-handoff-unsettled`, a connection of its own that holds the settler's lease of the issue
