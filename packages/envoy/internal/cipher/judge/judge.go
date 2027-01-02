@@ -481,7 +481,7 @@ func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return requests.SanitizeRedacted(err.Error(), maxRawAnswer)
+	return "[redacted]"
 }
 
 func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdictRow) {
