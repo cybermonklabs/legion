@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -186,7 +187,7 @@ func (g *staleStartGate) requireRefused(t *testing.T, r *tasksRig, client *dispa
 	if got := testwait.Receive(t, "Dispatch's answer to the held confirmation", g.answer); got != http.StatusConflict {
 		t.Errorf("Dispatch answered HTTP %d to the held confirmation of %s after %s, want 409", got, attempt, lost)
 	}
-	testwait.Eventually(t, "the daemon to settle the held confirmation of "+attempt, func() bool {
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
 		if taskRoleRuntimeStarts(r, role) != starts {
 			return true
 		}
@@ -196,7 +197,9 @@ func (g *staleStartGate) requireRefused(t *testing.T, r *tasksRig, client *dispa
 			}
 		}
 		return false
-	})
+	}) {
+		t.Errorf("the daemon logged no refusal of the held confirmation of %s after %s within 15s", attempt, lost)
+	}
 	r.d.stop()
 	if got := taskRoleRuntimeStarts(r, role); got != starts {
 		t.Errorf("the runtime started %d %s processes after %s, want %d", got-starts, role, lost, 0)
