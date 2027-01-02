@@ -1,1 +1,1 @@
-GET /api/v2/issues/{key}/steps
+GET /api/v2/issues/{key}/runs
