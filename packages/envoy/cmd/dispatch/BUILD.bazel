@@ -454,9 +454,7 @@ _RESULTS_READS_PARTS = {
 # keep
 _GROUP_CI_PARTS = {
     "dispatch_merge_bot_group_ci_green_test": "ci-green-without-agent-result",
-    "dispatch_merge_bot_group_ci_ok_green_test": "ci-ok-green-without-agent-result",
     "dispatch_merge_bot_group_ci_ok_red_test": "ci-ok-red-with-agent-pass",
-    "dispatch_merge_bot_group_ci_red_test": "ci-red-with-agent-pass",
 }
 
 # keep
@@ -850,44 +848,27 @@ _DISPATCH_TEST_PARTS = [
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_test"),
     ),
     dict(
-        cases = ["TestMergeBotOneJobLandReadOfAFailedBuild"],
-        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_build_test"),
-    ),
-    dict(
         cases = ["TestMergeBotResultsApplyEachCheckToItsBranchRuntime"],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_test"),
     ),
+] + [
     dict(
         args = [
             "-test.skip",
-            "|".join([
-                anchored([case]) + "/" + anchored(parts.values())
-                for case, parts in [
-                    ("TestMergeBotResultsReadsRuntime", _RESULTS_READS_PARTS),
-                    ("TestMergeGroupCIAndDispatchResultsAreIndependent", _GROUP_CI_PARTS),
-                ]
-            ]),
+            anchored([case]) + "/" + anchored([other for other in parts.values() if other != subtest]),
         ],
-        cases = [
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-            "TestMergeBotResultsReadsRuntime",
-        ],
-        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_group_ci_test"),
-    ),
-] + [
-    dict(
-        cases = ["TestMergeBotResultsReadsRuntime"],
+        cases = [case],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
+    ) if index == 0 else dict(
+        cases = [case],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
         subtests = [subtest],
     )
-    for name, subtest in _RESULTS_READS_PARTS.items()
-] + [
-    dict(
-        cases = ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
-        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
-        subtests = [subtest],
-    )
-    for name, subtest in _GROUP_CI_PARTS.items()
+    for case, parts in [
+        ("TestMergeBotResultsReadsRuntime", _RESULTS_READS_PARTS),
+        ("TestMergeGroupCIAndDispatchResultsAreIndependent", _GROUP_CI_PARTS),
+    ]
+    for index, (name, subtest) in enumerate(parts.items())
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntime"],

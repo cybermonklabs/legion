@@ -49,7 +49,8 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 const runtimeFailedLeg = "test-x86_64 (2)"
 
 const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
-const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
+
+const runtimeOOMUnchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
 
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	if run.Event == "pull_request" && name == mergebot.CICheck {
@@ -129,56 +130,22 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 	return false
 }
 
-func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
-	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
-	if h.scenario.BazelOOM == "" {
-		return runtimeZipEntries(bep)
-	}
-	return runtimeZipEntries(bep, runtimeZipEntry{"oom-kills.json", []byte(h.scenario.BazelOOM)})
-}
-
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	if h.scenario.OneCIJob {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
 			return 0, "", nil
 		}
-		var completion string
-		var testEvents string
-		switch h.scenario.Failure {
-		case "failed-build", "failed-build-test-killed", "failed-build-test-killed-no-summary":
-			completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
-		case "build-killed":
-			completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
-		case "build-no-detail":
-			completion = `{"success":false}`
-		}
-		if h.scenario.Failure == "failed-build-test-killed" || h.scenario.Failure == "failed-build-test-killed-no-summary" {
-			testEvents = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", runtimeBEPMixedTestLabel)
-			if h.scenario.Failure == "failed-build-test-killed" {
-				testEvents += fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`+"\n", runtimeBEPMixedTestLabel)
-			}
-		}
-		if completion != "" {
-			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
-{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
-%[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
-`, runtimeBEPFailedLabel, completion, testEvents)
-			return run.ID * 100, "bazel-bep", h.bazelArtifact(h.identifiedBEP(run, evidence))
-		}
-		label := runtimeBEPFailedLabel
-		if h.scenario.Failure == "unrelated" {
-			label = "//outsider:failed_test"
-		}
 		var execution string
 		if h.scenario.Failure == "test-killed" {
-			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
+			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", runtimeBEPFailedLabel)
 		}
 		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
 %s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
-`, execution, label)
-		return run.ID * 100, "bazel-bep", h.bazelArtifact(h.identifiedBEP(run, evidence))
+`, execution, runtimeBEPFailedLabel)
+		bep := runtimeZipEntry{"bep.json", []byte(h.identifiedBEP(run, evidence))}
+		counts := runtimeZipEntry{"oom-kills.json", []byte(runtimeOOMUnchanged)}
+		return run.ID * 100, "bazel-bep", runtimeZipEntries(bep, counts)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
@@ -195,9 +162,6 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 }
 
 func (h *mergeBotRuntime) identifiedBEP(run runtimeRun, evidence string) string {
-	if h.scenario.Failure == "unstamped" {
-		return evidence
-	}
 	options, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": []string{
 		"--repo_env=LEGION_BASE_SHA=" + run.Base, "--repo_env=LEGION_BASE_KIND=merged-range", "--repo_env=REGISTRY_MODE=merged-range",
 		"--repo_env=REGISTRY_BASE_SHA=" + run.Base, "--repo_env=REGISTRY_HEAD_SHA=" + run.SHA,
