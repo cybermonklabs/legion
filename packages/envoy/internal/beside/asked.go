@@ -215,12 +215,19 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 	return err == nil
 }
 
-func (l *link) leave(ctx context.Context) error {
+func (l *link) leave(ctx context.Context, registered []string) error {
 	was := l.wants()
 	if len(was.Leaving) == 0 {
 		return nil
 	}
-	ending := was.ending()
+	var refused []string
+	for _, refusal := range was.Refused {
+		refused = append(refused, refusal.Topic)
+	}
+	refused = forms(refused)
+	ending := slices.DeleteFunc(was.ending(), func(topic string) bool {
+		return slices.Contains(refused, topic) && !slices.Contains(registered, topic)
+	})
 	if len(ending) == 0 {
 		return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
 	}

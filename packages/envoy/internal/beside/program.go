@@ -324,7 +324,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	}
 	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
 	l.served()
-	return answer, l.leave(ctx)
+	return answer, l.leave(ctx, answer.Topics)
 }
 
 func refusedText(reason string) string {
