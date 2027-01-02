@@ -51,7 +51,7 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 			"records the id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +
 			"Only the session's own box sign-in token, which the secrets broker minted from its box's Google identity, may " +
 			"reserve, and only while Envoy lists the session live, its current registration uses that token's key, and " +
-			"registration_proof matches the proof that Envoy returned to that registration. Another session's id in the path, a missing or " +
+			"registration_proof matches the proof that Envoy returned to that registration. Another session's id in the path, an empty or " +
 			"wrong proof, a pod's token and an empty DISPATCH_SESSION_MOVE_CONSUMERS list are 403 NOT_AUTHOR. " +
 			"The watch consumes a reservation once, within 15 minutes, for that Sandbox alone. A reservation that still holds is not replaced: " +
 			"a second one of the session is 403 NOT_AUTHOR, and so is one for a Sandbox that has a move already. " +

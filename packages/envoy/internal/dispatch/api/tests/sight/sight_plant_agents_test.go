@@ -62,7 +62,7 @@ func (p sightPlanter) plantMembersAgents() {
 	}
 	p.plantSearches()
 	p.plantCommandBar(issue)
-	for sandbox, session := range map[string]string{sightMovedSandbox: sightUUIDSession, sightLeftSandbox: sightBothUUIDSession} {
+	for sandbox, session := range map[string]string{sightMovedSandbox: sightUUIDSession, sightLeftSandbox: sightBothUUIDSession, sightHeldSandbox: apitest.SightHiddenSession} {
 		p.exec("a move of a session that worked on HIDDEN", `insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
 			values ($1, $2, 'box@project.iam.gserviceaccount.com', $3::uuid, clock_timestamp() + interval '1 hour')`, session, apitest.SightControl, sandbox)
 	}
