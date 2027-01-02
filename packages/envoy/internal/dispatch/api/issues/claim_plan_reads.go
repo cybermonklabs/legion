@@ -14,8 +14,11 @@ import (
 )
 
 func claimPlanCurrentClause(issue string) string {
-	return `not (` + core.LegionManagedIssueSQL(issue) + `)
-		and not exists (
+	return `not (` + core.LegionManagedIssueSQL(issue) + `) and ` + claimPlanHasNoLegionWorkflow(issue)
+}
+
+func claimPlanHasNoLegionWorkflow(issue string) string {
+	return `not exists (
 			select 1 from workflow_task_slots s
 			where s.issue_key = ` + issue + ` and s.task_key = '` + workflowstore.PlanningTaskKey + `'
 		)
@@ -36,16 +39,17 @@ var claimPlanCanBeCurrentStatement = `select ` + claimPlanCurrentClause("$1")
 
 const claimPlanAttributes = `n.attributes->'` + graphstore.KindClaimPlan + `'`
 
-func currentClaimPlanRows(match string) string {
-	return `
+const claimPlanRows = `
 	from workflow_nodes n
-	where n.kind = '` + graphstore.KindClaimPlan + `' and ` + match + ` and ` + claimPlanCurrentClause("n.id")
-}
+	where n.kind = '` + graphstore.KindClaimPlan + `' and `
 
-var currentClaimPlansStatement = `select n.id, ` + claimPlanAttributes + currentClaimPlanRows(`n.id = any($1)`)
+var currentClaimPlansStatement = `select n.id, ` + claimPlanAttributes + claimPlanRows + `n.id = any($1) and ` + claimPlanCurrentClause("n.id")
 
-func CurrentClaimPlanAttributesSQL(issueKey string) string {
-	return `(select ` + claimPlanAttributes + currentClaimPlanRows(`n.id = `+issueKey) + `)`
+func CurrentClaimPlanAttributesSQL(issueKey, legionManaged string) string {
+	return `case when not (` + legionManaged + `) then (
+		select case when ` + claimPlanHasNoLegionWorkflow("n.id") + ` then ` + claimPlanAttributes + ` end` +
+		claimPlanRows + `n.id = ` + issueKey + `
+	) end`
 }
 
 func readCurrentClaimPlan(ctx context.Context, q store.Queryer, issue string) (*workflowstore.ClaimPlan, error) {

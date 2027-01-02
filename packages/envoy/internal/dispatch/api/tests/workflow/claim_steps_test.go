@@ -281,6 +281,8 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 		for _, target := range []string{
 			"/api/v2/issues?project=" + project,
 			"/api/v2/issues?key=" + rig.Issue.Key,
+			"/api/v2/issues?ancestor=" + parent,
+			"/api/v2/issues?ancestor=" + parent + "&changed_after=0",
 			"/api/v2/issues?key=" + rig.Issue.Key + "&changed_after=0",
 			"/api/v2/projects/" + project + "/issues",
 		} {
@@ -336,7 +338,8 @@ func TestTakingAnIssueIntoLegionStopsUsingItsClaimPlan(t *testing.T) {
 	if reply := rig.Call(t, http.MethodPatch, "", person, milestone("document-task", "claim-task", "shared-task")); reply.Code != http.StatusOK {
 		t.Errorf("the milestone should accept tasks from both sources: %d %s", reply.Code, reply.Body)
 	}
-	apitest.WantStatus(t, "give the issue to Legion", rig.Call(t, http.MethodPatch, "", person, map[string]any{"labels_add": []string{"legion"}}), http.StatusOK)
+	apitest.WantStatus(t, "give the issue to Legion through its parent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+		"/api/v2/issues/"+parent, map[string]any{"labels_add": []string{"legion"}}, "alice"), http.StatusOK)
 	after := readIssue(rig.Issue.Key)
 	if after.Progress.ClaimSteps != nil || !sameTasks(after.Timeline.Tasks, withoutClaim.Timeline.Tasks) {
 		t.Errorf("the transfer should show the plan document and stop counting claim steps: %+v", after)

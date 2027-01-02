@@ -143,7 +143,7 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 		from listed cross join lateral (select one.* from issues one where one.key = listed.key offset 0) i
 	), subjects as (
 		select key from built
-	), ` + refs.IssueChainTermByKey(chain, "built i", issueSeenV2("$19")) + `, ` +
+	), ` + refs.IssueChainTermByKey(chain, "built i", issueSeenV2("$19"), false) + `, ` +
 		issueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issueComponentsTermsAtCutOn(chain)) + `
 	select (select count(*) from matched) as total, (select count(*) from fetched) = ` + fetch + ` as more, i.place, i.in_page,
 	       ` + issueSummaryColumnsV2Of(values) + `, null::jsonb, null::bigint

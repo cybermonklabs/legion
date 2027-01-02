@@ -177,7 +177,7 @@ func rankOf(issue string) string {
 				else pm.priority_id not in (
 					select held.priority_id from priority_members held where (` + seen("held") + `) is not true
 				) or exists (
-				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen) + `
+				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen, false) + `
 				select from seen_chain c
 				join priority_members origin on origin.issue_key = c.key and origin.priority_id = pm.priority_id and origin.own
 				where c.depth > 0 and c.seen_open
