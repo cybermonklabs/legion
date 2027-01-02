@@ -1265,7 +1265,7 @@ talks() {
   while :; do
     if staging read conversation "$role" >"$dir/conversation.new" 2>"$dir/conversation.err" &&
       mv -- "$dir/conversation.new" "$dir/conversation.json" &&
-      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" \
+      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" --argjson now "$(date +%s)" \
         "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5

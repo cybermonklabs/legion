@@ -36,6 +36,9 @@ save_reading() {
 }
 
 # shellcheck disable=SC2016
+at_work='[.[] | select(.kind == "result") | .id] as $ended | [commands[] | select((.at // 0) > $now - 60 and (.id | IN($ended[]) | not))] | length'
+
+# shellcheck disable=SC2016
 save_judge='
   def wrong($run):
     . as $r | {"save-fails": [1, "architect"], "six-saves-fail": [6, "controller"]}[$run] as [$agents, $owner] |
@@ -112,6 +115,9 @@ self_test_save() {
   jq -c '. + [.[0] | (.key = "w" | .at = 1314), (.at = 1315) | .status = null]' "$work/published.json" >"$work/waits.json"
   mv "$work/waits.json" "$work/published.json"
   save_reading | jq -e '.unanswered == "controller: six outside their pods" and (.told | length) == 3' >/dev/null || echo "a notice without an answer is not seen"
+  jq -cn '[{at: 900, id: "z"}, {at: 985, id: "a"}, {at: 992, id: "b"}, {at: 993, id: "c"}, {at: 994, id: "d", text: "another"} |
+    {kind: "call", name: "bash", text: "agent-restart-call"} + .] + [{at: 991, id: "a", kind: "result"}]' |
+    jq -e --argjson now 1000 "$talk $at_work == 2" >/dev/null || echo 'the number of agents at work is wrong'
   second=''
   both reading before.json >"$work/one.json" && cmp -s "$work/one.json" "$work/before.json" || echo 'a run with one issue reads another one too'
   rm -r "$work"
@@ -151,6 +157,8 @@ saves_fail() {
     sleep 5
   done
   sleep 60
+  # shellcheck disable=SC2016
+  [ "$program" = codex ] || both talks 600 "$at_work >= $agents" || unknown "not every agent is at work, so nothing waits to be saved"
   both take claims
   both keep_before
   if [ "$what" = save-fails ]; then
