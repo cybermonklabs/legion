@@ -207,6 +207,7 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
       readonly rowTaken?: true | undefined;
       /** The state of `envoy-agent`'s file that this list was made from. A second list from it counts for nothing. */
       readonly takenFrom?: string | undefined;
+      readonly readThrough?: string | undefined;
     })
   | {
       readonly operation: "change";
@@ -740,6 +741,7 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       ended: z.record(text, time).optional(),
       rowTaken: z.literal(true).optional(),
       takenFrom: text.optional(),
+      readThrough: text.optional(),
       native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
     }),
     z

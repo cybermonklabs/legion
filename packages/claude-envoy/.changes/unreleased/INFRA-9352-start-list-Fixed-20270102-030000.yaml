@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Where one Claude Code or Codex session runs in two processes, and one of them starts after `envoy-agent` brought the session''s messages, a topic that the agent asks for in the other one meanwhile no longer ends. A topic that it leaves there meanwhile does not come back.'
+time: 2027-01-02T03:00:00.000000000Z
+custom:
+    Issue: INFRA-9352
