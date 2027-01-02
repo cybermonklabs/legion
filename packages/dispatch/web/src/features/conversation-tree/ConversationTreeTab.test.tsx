@@ -3065,6 +3065,30 @@ test("a first focus held past its frame leaves the focus on the body when the re
   );
 });
 
+test("Conversation shown again with every row below the window leaves the focus on the control the reader has", async () => {
+  await withTree(server(), async ({ row, show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    act(() => show(false));
+    const link = controlBesideTheTree();
+    act(() => link.focus());
+    const rows = drawnRows();
+    expect(rows.length).toBeGreaterThan(0);
+    const places = rows.map((id) =>
+      spyOn(row(id), "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 20, 800, 40)
+      )
+    );
+    try {
+      act(() => show(true));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "a row out of the window took the focus").toBe(link);
+    } finally {
+      for (const place of places) place.mockRestore();
+      link.remove();
+    }
+  });
+});
+
 test("Conversation shown again puts the focus on the row the reader had, where it stands, or on the first row in the window when that row is out of it", async () => {
   await withTree(server(), async ({ row, show, user }) => {
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));

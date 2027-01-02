@@ -508,7 +508,7 @@ test("a read that no longer holds the focused row gives the focus to the row bes
   });
 });
 
-test("Ctrl+Z on a post the server will not delete leaves the post and says why on its row", async () => {
+test("Ctrl+Z on a post the server will not delete leaves the post and says why on its row, and the row's later removal by another person moves no focus", async () => {
   const store: Store = {
     held: undefined,
     nodes: sampleNodes(),
@@ -518,7 +518,7 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
     }),
     sent: [],
   };
-  await withTree(store, async ({ row, user }) => {
+  await withTree(store, async ({ client, row, user }) => {
     await writeOnePost(row, user, store);
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
@@ -528,6 +528,16 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
       )
     );
     expect(row("comment/c-new-0").getAttribute("data-tree-state")).toBe("live");
+
+    act(() => row("comment/c-new-0").focus());
+    store.nodes = store.nodes.filter((node) => node.id !== "c-new-0");
+    await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(drawnRows()).not.toContain("comment/c-new-0"));
+    await act(() => Bun.sleep(20));
+    expect(
+      document.activeElement,
+      "the refused take back moved the focus when another person's write took the row away"
+    ).toBe(document.body);
   });
 });
 

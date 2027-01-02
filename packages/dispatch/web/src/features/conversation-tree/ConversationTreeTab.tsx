@@ -129,11 +129,15 @@ function rowInWindow(list: HTMLElement, chosen: string | null): string | undefin
     const { top } = row.getBoundingClientRect();
     return top >= 0 && top < window.innerHeight;
   };
+  const reachesIntoWindow = (row: Element) => {
+    const { bottom, top } = row.getBoundingClientRect();
+    return bottom > 0 && top < window.innerHeight;
+  };
   const held = rows.find((row) => row.getAttribute(ROW_ATTRIBUTE) === chosen);
   const row =
     held !== undefined && startsInWindow(held)
       ? held
-      : (rows.find(startsInWindow) ?? rows.find((each) => each.getBoundingClientRect().bottom > 0));
+      : (rows.find(startsInWindow) ?? rows.find(reachesIntoWindow));
   return row?.getAttribute(ROW_ATTRIBUTE) ?? undefined;
 }
 
@@ -198,11 +202,15 @@ function ReadersTree({
   const onTakeAway = useCallback((rows: readonly string[]) => {
     for (const row of rows) takenAway.current.add(row);
   }, []);
+  const onTakeAwayRefused = useCallback((rows: readonly string[]) => {
+    for (const row of rows) takenAway.current.delete(row);
+  }, []);
   const acts = useNodeActs({
     forget,
     issueKey,
     login: reader,
     onTakeAway,
+    onTakeAwayRefused,
     onUndone: setCameBack,
     treeNow,
     unsavedWords,
