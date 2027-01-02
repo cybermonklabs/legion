@@ -97,8 +97,6 @@ export function createService(settings, deps = {}) {
   const trees = createTrees({ store, gitBase: settings.gitBase, gitBinary: settings.gitBinary });
   const access = createAccess({
     gitBase: settings.gitBase,
-    home: trees.home,
-    gitBinary: settings.gitBinary,
     now,
     accessTtlMs: settings.accessTtlMs,
   });

@@ -153,7 +153,10 @@ export async function fakeGitHub(root, tokens) {
       if (user === "x-access-token") token = pass;
     }
     const allowed = token !== null ? tokens[token] : undefined;
-    requests.push({ method: req.method, path: url.pathname, token });
+    // body: the request's bytes as they arrive (a Buffer array), protocol: its Git-Protocol header.
+    const entry = { method: req.method, path: url.pathname, token, protocol: req.headers["git-protocol"] ?? "", body: [] };
+    requests.push(entry);
+    req.on("data", (chunk) => entry.body.push(chunk));
     if (!match || allowed === undefined) {
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="GitHub"' });
       res.end("Invalid username or token.\n");

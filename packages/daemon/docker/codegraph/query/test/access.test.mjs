@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { createAccess, parseRef } from "../src/access.mjs";
+import { createAccess, parseRef, repoUrl } from "../src/access.mjs";
+import { runGit } from "../src/git.mjs";
 import { fakeGitHub, git, tmpdir, upstream } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";
@@ -64,9 +65,42 @@ test("refuses with 403 a token that GitHub rejects and a token that may not clon
 
 test("answers 404 for a branch or pull request that does not exist", async () => {
   const a = access();
-  for (const ref of ["no-such-branch", "pr:999"]) {
+  for (const ref of ["no-such-branch", "pr:999", "feat"]) {
     const got = await a.check({ repo: REPO, token: "ghs_reader", ref });
     assert.deepEqual({ ok: got.ok, status: got.status }, { ok: false, status: 404 }, ref);
+  }
+});
+
+// The pkt-lines of a protocol v2 request body, as text ("0000" and "0001" as themselves).
+function pktLines(buffer) {
+  const lines = [];
+  for (let i = 0; i + 4 <= buffer.length; ) {
+    const n = Number.parseInt(buffer.subarray(i, i + 4).toString("latin1"), 16);
+    if (!(n >= 4)) lines.push(buffer.subarray(i, i + 4).toString("latin1"));
+    else lines.push(buffer.subarray(i + 4, i + n).toString("utf8").replace(/\n$/, ""));
+    i += n >= 4 ? n : 4;
+  }
+  return lines;
+}
+
+// git ls-remote sends no ref-prefix for its patterns, so it downloads every ref of the repository (118,769 for legion,
+// about 2 s from the cluster) and filters them itself. One check must ask GitHub for HEAD and the asked ref only.
+test("one check is one protocol v2 ls-refs request that asks GitHub for HEAD and the requested ref only", async () => {
+  for (const [ref, prefixes] of [
+    ["", ["HEAD"]],
+    ["feature", ["HEAD", "refs/heads/feature"]],
+    ["pr:1", ["HEAD", "refs/pull/1/head"]],
+    [up.commits.c1, ["HEAD"]],
+  ]) {
+    const n = gh.requests.length;
+    const got = await access().check({ repo: REPO, token: "ghs_reader", ref });
+    assert.equal(got.ok, true, `${ref}: ${got.reason}`);
+    const sent = gh.requests.slice(n);
+    assert.deepEqual(sent.map((r) => `${r.method} ${r.path} ${r.protocol}`), ["POST /cybermonklabs/legion.git/git-upload-pack version=2"], `${ref}: one v2 request`);
+    const lines = pktLines(Buffer.concat(sent[0].body));
+    assert.equal(lines[0], "command=ls-refs", ref);
+    assert.deepEqual(lines.filter((l) => l.startsWith("ref-prefix ")).map((l) => l.slice(11)).sort(), prefixes, `${ref}: the ref prefixes asked`);
+    assert.equal(sent[0].token, "ghs_reader");
   }
 });
 
@@ -104,7 +138,8 @@ test("caches the decision for 300 s per token and repository, and reads a branch
   assert.ok(count() > n, "the decision is taken again after 300 s");
 });
 
-test("passes the token to git in the environment only, with no prompt and no credential helper", async () => {
+// The mirror fetches (trees.mjs) run git with the caller's token through runGit.
+test("runGit passes the token to git in the environment only, with no prompt and no credential helper", async () => {
   const shimDir = tmpdir("cgq-shim.");
   const record = path.join(shimDir, "calls.log");
   const shim = path.join(shimDir, "git");
@@ -113,9 +148,8 @@ test("passes the token to git in the environment only, with no prompt and no cre
     `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${record}'\nenv | grep -E '^(GIT_|HOME=)' | sort >> '${record}'\nexec git "$@"\n`,
     { mode: 0o755 },
   );
-  const a = access({ gitBinary: shim });
-  const got = await a.check({ repo: REPO, token: "ghs_reader", ref: "feature" });
-  assert.equal(got.ok, true);
+  const got = await runGit(["ls-remote", repoUrl(gh.base, REPO), "refs/heads/feature"], { gitBinary: shim, home, token: "ghs_reader" });
+  assert.equal(got.code, 0, got.stderr.toString());
   const log = fs.readFileSync(record, "utf8");
   const argvLines = log.split("\n").filter((l) => l.startsWith("ARGV "));
   assert.ok(argvLines.length >= 1);

@@ -1,9 +1,13 @@
-// R18, "the principal may clone": the caller's own token must succeed at `git ls-remote` of the repository, which also
-// resolves the ref, so the check spends no REST API budget. Decisions are cached per (SHA-256 of the token,
-// repository) for 300 s; the token itself is never kept. A branch, pull request or default ref is read at GitHub on
-// every check (one ls-remote of that ref), so an answer names GitHub's head at the request (c-r35).
+// R18, "the principal may clone": the caller's own token must be accepted by the repository's git upload-pack endpoint,
+// the request git ls-remote makes, which also resolves the ref, so the check spends no REST API budget. Decisions are
+// cached per (SHA-256 of the token, repository) for 300 s; the token itself is never kept. A branch, pull request or
+// default ref is read at GitHub on every check, so an answer names GitHub's head at the request (c-r35).
+//
+// The check is one protocol v2 ls-refs request with a ref-prefix for HEAD and the asked ref only. git ls-remote sends
+// no ref-prefix for its patterns: it downloads every ref (118,769 for legion, about 2 s from the cluster; this request
+// takes about 0.15 s) and filters them itself.
 import crypto from "node:crypto";
-import { refusedByRemote, runGit } from "./git.mjs";
+import { basicHeader } from "./git.mjs";
 
 const SHA = /^[0-9a-fA-F]{40}$/;
 
@@ -34,33 +38,35 @@ export function repoUrl(gitBase, repo) {
   return `${gitBase.replace(/\/+$/, "")}/${owner}/${name}.git`;
 }
 
-function parseLsRemote(text) {
+function pkt(line) {
+  const bytes = Buffer.from(line, "utf8");
+  return Buffer.concat([Buffer.from((bytes.length + 4).toString(16).padStart(4, "0")), bytes]);
+}
+
+// The ls-refs reply: "<oid> <name>[ symref-target:<ref>][ peeled:<oid>]" lines, then a flush packet. null when it is
+// not one.
+function parseLsRefs(buffer) {
   const refs = new Map();
   let head = null;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("ref: ")) {
-      const [target, name] = line.slice(5).split("\t");
-      if (name === "HEAD") head = target;
-      continue;
-    }
-    const [sha, name] = line.split("\t");
-    if (name && /^[0-9a-f]{40}$/.test(sha)) refs.set(name, sha);
+  for (let i = 0; ; ) {
+    if (i + 4 > buffer.length) return null;
+    const n = Number.parseInt(buffer.subarray(i, i + 4).toString("latin1"), 16);
+    if (n === 0) return { refs, head };
+    if (!(n >= 5) || i + n > buffer.length) return null;
+    const [oid, name, ...attributes] = buffer.subarray(i + 4, i + n).toString("utf8").replace(/\n$/, "").split(" ");
+    if (!/^[0-9a-f]{40}$/.test(oid) || !name) return null;
+    refs.set(name, oid);
+    const target = attributes.find((a) => a.startsWith("symref-target:"));
+    if (name === "HEAD" && target) head = target.slice("symref-target:".length);
+    i += n;
   }
-  return { refs, head };
 }
 
 export function tokenHash(token) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-export function createAccess({
-  gitBase = "https://github.com",
-  home,
-  gitBinary,
-  now = Date.now,
-  accessTtlMs = 300_000,
-  timeoutMs = 30_000,
-} = {}) {
+export function createAccess({ gitBase = "https://github.com", now = Date.now, accessTtlMs = 300_000, timeoutMs = 30_000 } = {}) {
   const decisions = new Map(); // `${tokenHash}\n${repo}` -> { allowed, until }
 
   const sweep = (map) => {
@@ -69,14 +75,39 @@ export function createAccess({
     for (const [key, value] of map) if (value.until <= t) map.delete(key);
   };
 
-  async function lsRemote(repo, token, parsed) {
-    const url = repoUrl(gitBase, repo);
-    const args = ["ls-remote"];
-    if (parsed.kind === "default") args.push("--symref", url, "HEAD");
-    else if (parsed.kind === "commit") args.push(url, "HEAD");
-    else if (parsed.kind === "branch") args.push("--symref", url, "HEAD", parsed.refName); // is it the default branch?
-    else args.push(url, parsed.refName);
-    return runGit(args, { gitBinary, home, token, timeoutMs });
+  // { status: "ok", refs, head } | { status: "refused" } (401, 403, 404: GitHub's answers to a credential that may not
+  // read the repository) | { status: "failed" } (no answer, another status, or a reply that is not ls-refs).
+  async function lsRefs(repo, token, prefixes) {
+    const body = Buffer.concat([
+      pkt("command=ls-refs\n"),
+      pkt("object-format=sha1\n"),
+      Buffer.from("0001"),
+      pkt("symrefs\n"),
+      ...prefixes.map((p) => pkt(`ref-prefix ${p}\n`)),
+      Buffer.from("0000"),
+    ]);
+    try {
+      const res = await fetch(`${repoUrl(gitBase, repo)}/git-upload-pack`, {
+        method: "POST",
+        headers: {
+          Authorization: basicHeader(token).slice("Authorization: ".length),
+          "Content-Type": "application/x-git-upload-pack-request",
+          Accept: "application/x-git-upload-pack-result",
+          "Git-Protocol": "version=2",
+          "User-Agent": "git/codegraph-query",
+        },
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const reply = Buffer.from(await res.arrayBuffer());
+      if ([401, 403, 404].includes(res.status)) return { status: "refused" };
+      if (res.status !== 200) return { status: "failed" };
+      const listed = parseLsRefs(reply);
+      return listed ? { status: "ok", ...listed } : { status: "failed" };
+    } catch {
+      return { status: "failed" };
+    }
   }
 
   // { ok: true, commit, refKind, refName, authMs } or { ok: false, status, reason }. A branch ref that names the default
@@ -91,9 +122,10 @@ export function createAccess({
     if (decision && decision.until > t && !decision.allowed) return refusal(repo);
     if (decision && decision.until > t && decision.allowed && parsed.kind === "commit")
       return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
-    const result = await lsRemote(repo, token, parsed);
-    if (result.code !== 0) {
-      if (result.timedOut || !refusedByRemote(result.stderr)) return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
+    // HEAD in every request: the default ref is HEAD, and a branch ref that names HEAD's branch is the default branch.
+    const result = await lsRefs(repo, token, parsed.kind === "branch" || parsed.kind === "pr" ? ["HEAD", parsed.refName] : ["HEAD"]);
+    if (result.status === "failed") return { ok: false, status: 502, reason: "GitHub did not answer the access check" };
+    if (result.status === "refused") {
       sweep(decisions);
       decisions.set(decisionKey, { allowed: false, until: now() + accessTtlMs });
       return refusal(repo);
@@ -101,7 +133,7 @@ export function createAccess({
     sweep(decisions);
     decisions.set(decisionKey, { allowed: true, until: now() + accessTtlMs });
     if (parsed.kind === "commit") return { ok: true, commit: parsed.commit, refKind: "commit", refName: null, authMs: now() - started };
-    const listed = parseLsRemote(result.stdout.toString("utf8"));
+    const listed = result; // exact names: a ref-prefix also returns longer names (refs/heads/feat gives refs/heads/feature)
     const refName = parsed.kind === "default" ? listed.head : parsed.refName;
     const commit = parsed.kind === "default" ? listed.refs.get("HEAD") : listed.refs.get(parsed.refName);
     if (!commit || !refName) return { ok: false, status: 404, reason: "the ref does not exist in the repository" };
