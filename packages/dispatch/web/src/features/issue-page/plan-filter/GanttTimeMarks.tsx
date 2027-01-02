@@ -497,7 +497,7 @@ export function TimeMarks({
           style={{ gridTemplateColumns: `${checkedPosition}% minmax(0, 1fr)` }}
         >
           <span
-            className={`min-w-0 max-w-full font-semibold break-words ${pageMarkBg} ${pageTimelineCheckedText}`}
+            className={`min-w-0 max-w-full font-semibold break-words ${pageMarkBg} ${pageInkText}`}
             data-at={iso(checked.at)}
             data-plan-checked-label=""
             style={{

@@ -776,7 +776,9 @@ export const pageGanttLink = "stroke-page-quiet forced-colors:stroke-[CanvasText
 export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[CanvasText]";
 /** The reader's last look on a timeline: a line of round dots in the quiet slate of its own, so it
  *  reads as neither the due day's dashes nor the finish's solid rule, the time since it in a faint
- *  tint of that slate, and its words in the slate. */
+ *  tint of that slate, and its words in the slate over the page. On the phone its words sit on the
+ *  mark band beside the due day's, where the slate is too light to read, so they take the ink the
+ *  due day's words take. */
 export const pageTimelineChecked =
   "bg-[radial-gradient(circle,var(--color-page-agent)_1.25px,transparent_1.75px)] bg-size-[3px_6px] bg-repeat-y forced-colors:bg-[radial-gradient(circle,CanvasText_1.25px,transparent_1.75px)]";
 export const pageTimelineCheckedSpan = "bg-page-agent/20 forced-colors:bg-transparent";
