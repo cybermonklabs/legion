@@ -26,6 +26,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.EnvoyRefillingRetryAfter,
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second)),
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		// arch: receives id=web-agents at="Dispatch server"
 		(&Server{Server: s}).listAgents(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents"),

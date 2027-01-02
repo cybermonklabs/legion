@@ -78,6 +78,7 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
+	// arch: sends id=broker-listener-http-wake in="Secrets broker" to="Envoy listener" via="HTTP or HTTPS listener API" crosses="final credential-request state and request identifier sent to the waiting session" direction="two-way" when="BROKER_ENVOY_URL with BROKER_ENVOY_WAKE_LANE unset for new notices"
 	resp, err := e.HTTP.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("send to the listener: %w", redact.Error(err, e.URL))

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `envoy-role-service` answers `successors` only where the reply address of the question lies under `roles` in
+  the inbox of its caller. A question with another reply address gets no answer, and the service logs it.
+time: 2026-12-31T08:20:00Z
+custom:
+  Issue: INFRA-8535

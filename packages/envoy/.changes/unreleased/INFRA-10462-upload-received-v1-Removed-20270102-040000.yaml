@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  `GET /api/v1/request-keys/{key}/received` is gone and answers 410 `API_V1_ENDED`. Use
+  `GET /api/v2/request-keys/{key}/received`, which answers the same `received` and `length`.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10462

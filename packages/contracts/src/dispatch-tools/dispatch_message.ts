@@ -14,7 +14,8 @@ export function dispatch_message() {
     order: 2100,
     example: { issue: "DSP-1", body: "Implementation started." },
     description:
-      "Send a reply or completed result a person needs now, not a progress report. Use dispatch ask for an action only a person can take. " +
+      "Post a message on an issue or answer a direct message, with a reply or completed result a person needs now, not a progress report. " +
+      "Use dispatch ask for an action only a person can take. " +
       "For a design question, put an ask block in the issue's document. " +
       "For a design decision, put a decision block in the spec's Decisions section. " +
       "Use dispatch comment for document feedback. " +
