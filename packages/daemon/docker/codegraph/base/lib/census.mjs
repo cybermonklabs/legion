@@ -47,7 +47,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import tty from "node:tty";
-import { countCheckout } from "./count.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
 import { storeRoot } from "./podstore.mjs";
 
@@ -250,8 +249,11 @@ function isDir(dir) {
 }
 
 // The per-repository lines of one pass: [{ field: value }], in FIELDS order. store is store-state's result (or null
-// when it failed), engineHash gc's own engine (or null), sources the list (localSources).
-export function censusLines({ env, store, engineHash, sources, now = Date.now() }) {
+// when it failed), engineHash gc's own engine (or null), sources the list (localSources). count.mjs loads here, not at
+// the top: the pod step and every command import this module (noteNamed), and the counter stays out of their module
+// graph, as codegraph-base.mjs keeps each command's module out of the others'.
+export async function censusLines({ env, store, engineHash, sources, now = Date.now() }) {
+  const { countCheckout } = await import("./count.mjs");
   const dir = censusDir(env);
   const start = podStart(env);
   const at = new Date(now).toISOString();

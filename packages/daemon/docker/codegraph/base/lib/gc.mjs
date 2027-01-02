@@ -152,7 +152,7 @@ export async function reportPass({ root, env, isWithdrawn = withdrawalMarks(env)
     try {
       store = await storeState(root, { isWithdrawn, waitSeconds: lockWaitSeconds(env) });
     } catch {}
-    const lines = censusLines({
+    const lines = await censusLines({
       env,
       store,
       engineHash: ownEngine(env),
