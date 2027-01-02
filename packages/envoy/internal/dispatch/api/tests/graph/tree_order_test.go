@@ -369,6 +369,31 @@ func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *test
 	rig.wantOrder("a comment and a requirement placed after a deleted comment", question, gone, rule, afterGone, next)
 }
 
+func TestAnAfterTakesAPostsIDHoweverItIsWritten(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	root := "dispatch://" + rig.issue
+	for _, spelled := range []struct {
+		name string
+		of   func(id string) string
+	}{
+		{"in capitals", strings.ToUpper},
+		{"without hyphens", func(id string) string { return strings.ReplaceAll(id, "-", "") }},
+		{"in braces", func(id string) string { return "{" + id + "}" }},
+	} {
+		question := rig.ask(root, "")
+		rig.answer(question)
+		first, last := rig.post("First.", question, ""), rig.post("Last.", question, "")
+		_, id := treeKeyOf(rig.issue, first)
+		after := strings.TrimSuffix(first, id) + spelled.of(id)
+		comment := root + "/comment/" + rig.item("comment", "/api/v2/issues/"+rig.issue+"/comments",
+			rig.placed(map[string]any{"body": "Between."}, question, after), "alice")
+		ask := root + "/ask/" + rig.item("ask", "/api/v2/issues/"+rig.issue+"/asks",
+			rig.placed(map[string]any{"question": "Between?"}, question, after), nodeOperationsAgent)
+		rig.wantOrder("a comment, then an ask, after an id "+spelled.name, question, first, ask, comment, last)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARequirementAnEarlierReleaseRankedStandsAtTheTimeItWasMade(t *testing.T) {
 	t.Parallel()

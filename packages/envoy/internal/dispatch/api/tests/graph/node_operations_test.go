@@ -1526,6 +1526,11 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 	if got := rig.informedBy(twice); !slices.Equal(got, []string{"comment/" + agentPost}) {
 		t.Fatalf("a post named by its comment and its message address informs the requirement as %v, want the comment alone", got)
 	}
+	capitals := agentComment[:len(agentComment)-len(agentPost)] + strings.ToUpper(agentPost)
+	shouted := apitest.DecodeBody[nodeOperationsAnswer](t, created("a comment's id in capitals", nodeOperationsAgent, capitals)).Nodes[0]
+	if got := rig.informedBy(shouted); !slices.Equal(got, []string{"comment/" + agentPost}) {
+		t.Fatalf("informed_by %s stores the link to %v, want [comment/%s]", capitals, got, agentPost)
+	}
 	twiceID := twice.Address[len(twice.Address)-36:]
 	apitest.SeedExec(t, rig.database, "the tuples an older build wrote", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
