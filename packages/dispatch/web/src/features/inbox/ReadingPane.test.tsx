@@ -4195,6 +4195,7 @@ test("an issue message conversation reads the comment with the message's id", as
 
 test("an Agent row shows the session's name and reads that session's conversations", async () => {
   const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const { view } = renderThread(plannerAgentRow());
   try {
@@ -4209,6 +4210,7 @@ test("an Agent row shows the session's name and reads that session's conversatio
   } finally {
     view.unmount();
     listAgentComments.mockRestore();
+    getComment.mockRestore();
     listAgents.mockRestore();
   }
 });

@@ -32,9 +32,9 @@ import {
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
-import { agentCommentsQuery, issueQuery } from "../../api/queries";
+import { issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
+import type { AgentComment } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
 import { dsHeight, dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
@@ -134,7 +134,7 @@ import {
   checkInLinesByTurn,
   NO_CHECK_IN_LINES,
 } from "./check-ins/check-in-lines";
-import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
+import { type FirstRead, firstRead } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
@@ -147,6 +147,7 @@ import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { UnreadDot } from "./UnreadDot";
+import { useAgentThread } from "./useAgentThread";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -1205,29 +1206,14 @@ function AgentThreadBody({
   turnActions: TurnActions | undefined;
 }): ReactNode {
   const sessionId = thread.session.id;
-  const options = agentCommentsQuery(sessionId);
-  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
-  const messages = useQuery({
-    ...options,
-    queryFn: () => timing.read((press) => api.listAgentComments(sessionId, press)),
-  });
+  const { gone, opening, read, reads } = useAgentThread(thread);
   const live = useAgentStates({ sessions: [sessionId] });
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
-  const read: AgentCommentRow | undefined = messages.data?.find(
-    (candidate) => candidate.id === thread.thread_id
-  );
-  useInboxOpenResult(
-    timing.open,
-    messages.isSuccess && read !== undefined ? messages.data : undefined,
-    thread.thread_id
-  );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  const opening = firstReadOfItem(messages, read !== undefined);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read);
   const replies = read?.replies ?? NO_REPLIES;
-  const gone = useFailedRead(options.queryKey)?.gone === true;
   const replyTo =
     agent === undefined
       ? undefined
@@ -1258,7 +1244,7 @@ function AgentThreadBody({
         attempts: failedMentions(post.deliveries ?? []).filter(
           (attempt) => attempt.accepted_as !== "user_turn" && attempt.withdrawn_at == null
         ),
-        reads: [options.queryKey],
+        reads,
         thread: replies,
       },
       noted ? { answered, receipt: taken?.write_receipt, refused, sessionId, withdrawn } : undefined

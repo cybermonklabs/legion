@@ -7,6 +7,7 @@
  *  waits for the read; on the Inbox a question's thread still draws its box with the card, after
  *  the read. */
 
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
@@ -893,10 +894,23 @@ function leaveOut(body: unknown, id: string): unknown {
   );
 }
 
-async function holdAgentListReads(page: Page, newer: () => string): Promise<HeldList> {
+async function holdConversationReads(page: Page, newer: () => string): Promise<HeldList> {
   const asked = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   let how: ListAnswer = "whole";
+  await page.route(
+    (url) => url.pathname === DISPATCH_TIMING_GET_ROUTES.comment.replace("{id}", newer()),
+    async (route) => {
+      await gate.promise;
+      if (how === "whole") await route.fallback();
+      else {
+        await route.fulfill({
+          json: { code: "TEST_REFUSED", error: "the conversation is refused" },
+          status: how === "without" ? 404 : how,
+        });
+      }
+    }
+  );
   await page.route(AGENT_LIST_READS, async (route) => {
     if (route.request().method() !== "GET") {
       await route.fallback();
@@ -935,7 +949,7 @@ const LIST_ANSWERS: readonly { readonly how: ListAnswer; readonly name: string }
   },
   {
     how: "without",
-    name: "comes back without the conversation: the box goes, the words stay as its draft, and the focus goes to its first turn",
+    name: "comes back without the conversation, whose own read is refused with 404: the box goes, the words stay as its draft, and the focus goes to its first turn",
   },
   {
     how: 403,
@@ -962,7 +976,7 @@ for (const answer of LIST_ANSWERS) {
     await clickRow(page, SURFACES[0], agentRowId(earlier));
     await expect(inThread(pane, "Still green.").first()).toBeVisible();
     let newer = "";
-    const list = await holdAgentListReads(page, () => newer);
+    const list = await holdConversationReads(page, () => newer);
     newer = await seedAgentThread({ body: NEWER_WORDS, replies: [NEWER_REPLY] });
     const row = page.locator(SURFACES[0].root).locator(`[data-inbox-row="${agentRowId(newer)}"]`);
     await expect(row.first()).toBeVisible({ timeout: 30_000 });
