@@ -180,9 +180,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   To compare a change that repairs unloadable packages, the selection of `ci`, `Main cache` and the merge bot reads the base with those packages empty.
-  It selects their tests and every test that depends on them.
-  A warning names those packages.
+  It selects their tests and every test that depends on them, also one that `RELATED_TESTS` or a type-check list names.
+  A warning says that the base has such packages, and the log names them.
+  The check of demoted and removed tests cannot see the base's tests in those packages, so it does not refuse a change that also removes one of them, tags it manual or makes it larger: the warning of `ci` asks the reviewer to read the test rules of those packages.
   The inventory check compares their budgets with the base's exception lists.
+  It finds those packages with the checker's `bazel/bazel_patterns.py`, as the selection does, so a checker from before that command leaves such a base unread.
   The case-cap and slow test checks use the repaired rules for these packages.
   A base that Bazel cannot read for another reason, such as a failed download, still fails the job.
   Tests that run outside the sandbox must also declare every input they read.
