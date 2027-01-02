@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 )
 
 // TestLegionObservationsNameNothingHidden stores what a visible project's daemon reported of an issue and an ask of another
@@ -179,10 +180,10 @@ func TestLegionObservationsAreHeldToSightInBatches(t *testing.T) {
 	seen := rig.Issue(t, apitest.BrokerTestProject, "Visible work", nil)
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	const stored = 2*apilegion.LegionObservationsBatchForTest + 1
-	apitest.LegionExec(t, rig.Database, `insert into legion_observations (project, issue_key, field, value, observed_at)
+	apitest.LegionExec(t, rig.Database, legionseed.Insert+`
 		select $1::text, $2::text, $3::text, jsonb_build_object('cap', 2, 'p0Holders', place % 2, 'active', jsonb_build_array((array[$4::text, $5::text])[1 + place % 2])),
 			$6::timestamptz + place * interval '1 second'
-		from generate_series(1, $7::int) place`,
+		from generate_series(1, $7::int) place`+legionseed.Project,
 		apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldAdmission, hidden, otherHidden, at, stored)
 	for index, active := range []string{fmt.Sprintf(`[%q]`, seen), fmt.Sprintf(`[%q, %q]`, seen, hidden)} {
 		apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldAdmission,

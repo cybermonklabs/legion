@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -284,10 +284,9 @@ func seedObservationHistory(t *testing.T, database *store.Store, from, to time.T
 	add("HISB", "HISA-tied-0000", "phase", `"foreign"`, from)
 	add("HISB", "", "admission", `null`, from.Add(time.Microsecond))
 	insertObservationHistory(t, database, population)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+	if _, err := database.Pool.Exec(context.Background(), legionseed.Insert+`
 		select project, 'old-' || n, 'phase', 'null'::jsonb, $1::timestamptz
-		from (values ('HISA'), ('HISB')) projects(project) cross join generate_series(1,20000) n`, from.Add(-30*24*time.Hour)); err != nil {
+		from (values ('HISA'), ('HISB')) projects(project) cross join generate_series(1,20000) n`+legionseed.Project, from.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("seed older observations for selective SQL plans: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze legion_observations"); err != nil {
@@ -298,12 +297,23 @@ func seedObservationHistory(t *testing.T, database *store.Store, from, to time.T
 
 func insertObservationHistory(t *testing.T, database *store.Store, population []observationHistorySeed) {
 	t.Helper()
-	rows := make([][]any, 0, len(population))
-	for _, row := range population {
-		rows = append(rows, []any{row.Project, row.Issue, row.Field, row.Value, row.ObservedAt})
+	projects := make([]string, len(population))
+	issues := make([]string, len(population))
+	fields := make([]string, len(population))
+	values := make([]string, len(population))
+	times := make([]time.Time, len(population))
+	for i, row := range population {
+		projects[i], issues[i], fields[i], values[i], times[i] = row.Project, row.Issue, row.Field, string(row.Value), row.ObservedAt
 	}
-	if count, err := database.Pool.CopyFrom(context.Background(), pgx.Identifier{"legion_observations"}, []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows)); err != nil || count != int64(len(rows)) {
-		t.Fatalf("insert observation population: inserted %d of %d: %v", count, len(rows), err)
+	tag, err := database.Pool.Exec(context.Background(), legionseed.Insert+`
+		select project, issue, field, value::jsonb, at
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[])
+			as seeded(project, issue, field, value, at)`+legionseed.Project, projects, issues, fields, values, times)
+	if err != nil {
+		t.Fatalf("insert observation population of %d rows: %v", len(population), err)
+	}
+	if tag.RowsAffected() == 0 && len(population) > 0 {
+		t.Fatalf("insert observation population of %d rows projected no current row", len(population))
 	}
 }
 

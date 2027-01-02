@@ -473,6 +473,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_embeddings_enqueue",
 		"messages_embeddings_enqueue",
 		"asks_embeddings_enqueue",
+		"legion_observations_current",
 	})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select proname
@@ -483,6 +484,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"embeddings_enqueue_comment",
 		"embeddings_enqueue_message",
 		"embeddings_enqueue_ask",
+		"legion_observations_current",
 	})
 
 	expectedConstraints := []string{
@@ -2016,4 +2018,41 @@ func seedCoreWithADefaultAssignee(t *testing.T, store *Store) {
 	`); err != nil {
 		t.Fatalf("seed project CORE naming a default assignee: %v", err)
 	}
+}
+
+const legionObservationsCurrentDropVersion = 20270102105105
+
+func TestTheDropOfTheLegionObservationsTriggerKeepsBothTables(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, migrationBefore(t, legionObservationsCurrentDropVersion))
+	execFixture(t, ctx, store, "seed the project", `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`)
+	observe := func(value string, hour int) {
+		t.Helper()
+		execFixture(t, ctx, store, "record the phase", `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', 'INFRA-1', 'phase', to_jsonb($1::text), $2)
+		`, value, time.Date(2026, 12, 31, hour, 0, 0, 0, time.UTC))
+	}
+	const history = `select string_agg(value #>> '{}', ',' order by observed_at) from legion_observations`
+	const held = `select string_agg(value #>> '{}', ',') from legion_current`
+	expect := func(when, wantHistory, wantHeld string) {
+		t.Helper()
+		if got := readText(t, store, history); got != wantHistory {
+			t.Errorf("%s legion_observations holds %q, want %q", when, got, wantHistory)
+		}
+		if got := readText(t, store, held); got != wantHeld {
+			t.Errorf("%s legion_current holds %q, want %q", when, got, wantHeld)
+		}
+	}
+	observe("planning", 1)
+	observe("implementing", 2)
+	expect("before the drop", "planning,implementing", "implementing")
+
+	if err := store.MigrateThrough(ctx, legionObservationsCurrentDropVersion); err != nil {
+		t.Fatalf("drop the trigger: %v", err)
+	}
+	expect("after the drop", "planning,implementing", "implementing")
+	observe("testing", 3)
+	expect("after an insert into the history alone", "planning,implementing,testing", "implementing")
 }

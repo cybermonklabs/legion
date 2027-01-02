@@ -177,7 +177,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"issues_search_items_queue":                            {},
 	"issues_search_term_queue":                             {},
 	"item_blocks_owe":                                      {},
-	"legion_observations_current":                          {},
 	"link_comment_thread_follow":                           {},
 	"meaning_vectors_delete_copies":                        {},
 	"meaning_vectors_document_marked":                      {},
