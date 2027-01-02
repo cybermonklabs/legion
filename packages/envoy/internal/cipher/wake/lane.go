@@ -66,7 +66,7 @@ func (l *Lane) send(ctx context.Context, owed owedWake) error {
 	if err != nil {
 		return refusedError{err}
 	}
-	item := contracts.MessageEnvelope(message, contracts.LegacyAgentSubject(owed.SessionID), owed.DedupeKey)
+	item := contracts.MessageEnvelope(message, contracts.AgentSubject(contracts.NoProject, owed.SessionID), owed.DedupeKey)
 	item.EventID, item.IssuedAt = owed.EventID, owed.RecordedAt.UnixMilli()
 	body, err := json.Marshal(item)
 	if err != nil {

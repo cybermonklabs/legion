@@ -266,7 +266,7 @@ func (h *mailHub) requireHeardOnce(seq uint64, form string, reason native.DeadLe
 		require.Empty(t, copyrules.LaneMessageRefusal(each.Subject, each.HeaderBlock), "each reader of the lane takes the notice")
 		var told contracts.Envelope
 		require.NoError(t, json.Unmarshal(each.Data, &told))
-		require.Equal(t, contracts.LegacyAgentSubject(sentFrom), told.Topic)
+		require.Equal(t, contracts.AgentSubject(contracts.NoProject, sentFrom), told.Topic)
 		if "refusal.catchup."+told.EventID == records[0].id {
 			require.Equal(t, "notice.catchup."+told.EventID, each.id)
 			notices = append(notices, each)
