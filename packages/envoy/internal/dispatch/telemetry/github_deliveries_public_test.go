@@ -126,6 +126,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	if applied := migrateThrough(t, store, namedRepositoryVersion); !slices.Equal(applied, []int{namedRepositoryVersion}) {
 		t.Fatalf("the fix's run applied %v, want %d alone", applied, namedRepositoryVersion)
 	}
+	store.StartReader(t)
 	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
 
