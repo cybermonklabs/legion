@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "credential_id": {
+      "description": "Null unless an approval made a credential.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decided_at": {
+      "description": "When the request was decided or dismissed, by the broker's clock. Null after an approval or a denial that this call made, since the broker then gives no time.",
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "pending",
+        "expired",
+        "approved",
+        "denied",
+        "dismissed"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "record_id",
+    "state",
+    "decided_at",
+    "credential_id"
+  ],
+  "type": "object"
+}
