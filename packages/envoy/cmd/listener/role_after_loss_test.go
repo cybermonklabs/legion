@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// losesTheLease deletes the lease of sidesRole as an operator does, and notes the loss at the time noted, or nowhere
-// where that is zero.
 func (r *sidesRig) losesTheLease(t *testing.T, noted time.Time) {
 	t.Helper()
 	role, err := rolelease.ParseRole(sidesRole)
