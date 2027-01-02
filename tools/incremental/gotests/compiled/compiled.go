@@ -9,16 +9,15 @@
 package compiled
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,7 +31,6 @@ const magic = "\x00go120ld"
 
 // The parts of a file (cmd/internal/goobj, "Blocks"), and the sizes of what stands in them.
 const (
-	blockImports   = 0
 	blockPackages  = 1
 	blockFiles     = 2
 	blockSymbols   = 3
@@ -50,7 +48,6 @@ const (
 	inlinedSize    = 24
 	auxFunction    = 1
 	auxTables      = 2
-	importSize     = 16
 	none           = 1<<31 - 1
 	hashed64       = none - 1
 	hashed         = none - 2
@@ -65,32 +62,70 @@ const (
 
 // object is one such file.
 type object struct {
-	pkg  string
+	pkg string
+	// own says that the package is the project's. Of others the version fixes what they are.
+	own  bool
 	data []byte
 	at   [blocks]uint32
 	// starts are the numbers in this file at which each kind of symbol begins: those with a name in the package, two kinds that are named by their content, those
 	// that any package can define, and those that it only uses.
 	starts   [6]int
-	imports  []string
 	packages []string
 	files    []string
-	// first is the number of its first symbol among those of all files. others are the packages that stand here too, and used the symbols that any package can
-	// define and those that this one only uses: the number of the one that the linker takes by that name, or -1.
-	first  int
-	others []*object
-	used   []int32
+	// first is the number of its first symbol among those of all files. others are the packages that it names by a number, and used the symbols that any package
+	// can define and those that this one only uses: the number of the name, or, where the file keeps a symbol to itself, the symbol's own number, turned round.
+	first   int
+	others  []*object
+	used    []int32
+	program *Program
 }
 
-// Program is what the compiler made of the packages asked for.
+// name is what symbols of any package can be called. Packages can have copies of one thing, and the program has one of them.
+type name struct {
+	text    string
+	version uint16
+	// copies are the symbols that the files have by that name, and node is the one that counts.
+	copies []int32
+	node   int32
+	// more are the other copies that the program can have as well: it does not show which one it took.
+	more []int32
+	// at is where that stands in the program, or 0, and against what speaks against it.
+	at      uint64
+	against error
+}
+
+// has notes that a file has a symbol by that name. What only one package can have stands before the copies that each makes for itself.
+func (n *name) has(o *object, i int) {
+	if o.oneOfMany(i) || len(n.copies) == 0 {
+		n.copies = append(n.copies, int32(o.first+i))
+	} else {
+		n.copies = slices.Insert(n.copies, 0, int32(o.first+i))
+	}
+}
+
+// isText says whether the name is one of instructions. Of what no file has, a name with a version of its own is taken for one.
+func (n *name) isText(p *Program) bool {
+	if n.node < 0 {
+		return n.version == 0
+	}
+	o, i := p.at(int(n.node))
+	return o.isText(i)
+}
+
+// Program is what the compiler made of a program.
 type Program struct {
 	objects []*object
-	// main is the package of the program itself, from which the linker starts.
-	main *object
 	// byPackage are the files of the compiler, without those of the assembler.
 	byPackage map[string]*object
+	names     []name
+	// functions are those of the project's own files, and of has for each symbol one more than the number of the function that it is, or 0.
 	functions []Function
-	// of has for each symbol one more than the number of the function that it is, or 0.
-	of []int32
+	of        []int32
+	// proof holds all that against the program. strangers are functions of the project in the program that no file has.
+	proof     *proof
+	strangers []string
+	// others are, for a copy that the program can have, the other ones that it can have as well.
+	others map[int][]int32
 }
 
 // Function is one function that the compiler made. A declaration can have many: those without a name in it, and one for each kind of type that a
@@ -101,15 +136,42 @@ type Function struct {
 	Files []string
 	Line  int
 	node  int
-	// inlined are the functions whose calls in it are replaced with their code, without those that stand in such code.
-	inlined []int
+	// inlined are the functions whose calls in it are replaced with their code, without those that stand in such code, and numbers which of all such calls
+	// those are.
+	inlined, numbers []int
 	// label is its name where others use it.
 	label string
 }
 
-// Left reads the files of those packages that want says out of a program, whose own package is main. dir is where the go command worked, by GOTMPDIR, and left what it gave to the linker, by
-// -work. There is nothing to read, and no error, where the program stood there already as it is: then the go command links nothing.
-func Left(dir, main string, want func(pkg string) bool) (*Program, error) {
+// Left reads the files of a built program's packages, and holds them against the program itself. own says which packages are the project's. dir is where the
+// go command worked, by GOTMPDIR, and left what it gave to the linker, by -work. There is nothing to read, and no error, where the program stood there
+// already as it is: then the go command links nothing.
+func Left(dir, program string, own func(pkg string) bool) (*Program, error) {
+	p, err := left(dir, own)
+	if p == nil || err != nil {
+		return nil, err
+	}
+	l, err := open(program)
+	if err != nil {
+		return nil, err
+	}
+	return p, p.hold(l, own, false)
+}
+
+func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("the compiler's files have another form than this plug-in knows: %v", r)
+		}
+	}()
+	p.proof = p.prove(l, whole)
+	p.proof.several()
+	p.strangers = p.proof.strangers(own)
+	return nil
+}
+
+// left finds the list of packages that the go command made for the linker, and read reads the files of all of them.
+func left(dir string, own func(pkg string) bool) (*Program, error) {
 	lists, err := filepath.Glob(filepath.Join(dir, "go-build*", "b*", "importcfg.link"))
 	if err != nil || len(lists) == 0 {
 		return nil, err
@@ -117,25 +179,20 @@ func Left(dir, main string, want func(pkg string) bool) (*Program, error) {
 	if len(lists) > 1 {
 		return nil, fmt.Errorf("the go command linked %d programs, not one", len(lists))
 	}
-	return read(lists[0], main, want)
+	return read(lists[0], own)
 }
 
-// Read is read, for the script that compares.
-func Read(list, main string, want func(pkg string) bool) (*Program, error) {
-	return read(list, main, want)
-}
-
-// read takes the list of the packages that the go command made for the linker.
-func read(list, main string, want func(pkg string) bool) (*Program, error) {
+func read(list string, own func(pkg string) bool) (*Program, error) {
 	text, err := os.ReadFile(list)
 	if err != nil {
 		return nil, err
 	}
 	p := &Program{byPackage: map[string]*object{}}
+	ours := 0
 	for line := range strings.Lines(string(text)) {
 		rest, is := strings.CutPrefix(strings.TrimSpace(line), "packagefile ")
 		pkg, file, ok := strings.Cut(rest, "=")
-		if !is || !ok || !want(pkg) && pkg != main {
+		if !is || !ok {
 			continue
 		}
 		if !filepath.IsAbs(file) {
@@ -145,28 +202,21 @@ func read(list, main string, want func(pkg string) bool) (*Program, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := p.archive(pkg, data); err != nil {
+		if err := p.archive(pkg, data, own(pkg)); err != nil {
 			return nil, fmt.Errorf("%s: %w", pkg, err)
 		}
-		if pkg == main {
-			p.main = p.byPackage[pkg]
-			if !want(pkg) {
-				p.objects = slices.DeleteFunc(p.objects, func(o *object) bool { return o.pkg == pkg })
-				delete(p.byPackage, pkg)
-			}
+		if own(pkg) {
+			ours++
 		}
 	}
-	if len(p.objects) == 0 {
+	if ours == 0 {
 		return nil, fmt.Errorf("%s names no package of this project", list)
-	}
-	if p.main == nil {
-		return nil, fmt.Errorf("%s does not name %s, the program itself", list, main)
 	}
 	return p, p.link()
 }
 
 // archive takes the files with code out of a package's archive.
-func (p *Program) archive(pkg string, data []byte) error {
+func (p *Program) archive(pkg string, data []byte, own bool) error {
 	rest, ok := bytes.CutPrefix(data, []byte("!<arch>\n"))
 	if !ok {
 		return errors.New("it is no archive")
@@ -185,13 +235,14 @@ func (p *Program) archive(pkg string, data []byte) error {
 		}
 		_, code, ok := bytes.Cut(part, []byte("\n!\n"))
 		if !ok || !bytes.HasPrefix(part, []byte("go object ")) || !bytes.HasPrefix(code, []byte(magic)) {
-			// The C compiler made it. A package with C or assembly of ours is known by the whole program.
+			// The C compiler made it. A package with C of ours is known by the whole program.
 			continue
 		}
 		o, err := newObject(pkg, code)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
+		o.own = own
 		p.objects = append(p.objects, o)
 		if name == "_go_.o" {
 			p.byPackage[pkg], found = o, true
@@ -216,11 +267,13 @@ func newObject(pkg string, data []byte) (o *object, err error) {
 	for i := 1; i < len(o.starts); i++ {
 		o.starts[i] = int(o.at[blockSymbols+i]-o.at[blockSymbols]) / symbolSize
 	}
-	for at := o.at[blockImports]; at < o.at[blockImports+1]; at += importSize {
-		o.imports = append(o.imports, o.text(at))
-	}
 	for at := o.at[blockPackages]; at < o.at[blockPackages+1]; at += 8 {
-		o.packages = append(o.packages, o.text(at))
+		// The dots behind the last slash of a path are written as %2e (cmd/internal/objabi.PathToPrefix).
+		pkg, err := url.PathUnescape(o.text(at))
+		if err != nil {
+			return nil, err
+		}
+		o.packages = append(o.packages, pkg)
 	}
 	for at := o.at[blockFiles]; at < o.at[blockFiles+1]; at += 8 {
 		name := o.text(at)
@@ -277,17 +330,25 @@ func refAt(b []byte) ref {
 	return ref{binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:])}
 }
 
-// lines gives each place in a symbol that the linker fills in, with what belongs there, and each table beside a function that says what its
-// instructions do not: how the values that it was called with are shown, and what it does as it ends. What a package does at its start also names the
-// packages that come before, which are no place in it. The order that the linker makes of that stands in the program (groups.Started).
-func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
-	start := bytes.HasSuffix(o.called(i), startTask)
+// places gives each place in a symbol that the linker fills in, with what belongs there. A line of the file without a size is none: with such lines the
+// compiler tells the linker what has to stay in the program, and which packages start before this one. The order that the linker makes of that stands in
+// the program (groups.Started).
+func (o *object) places(i int) iter.Seq2[[]byte, ref] {
 	return func(yield func(what []byte, r ref) bool) {
 		for all := o.part(blockRelocAt, blockRelocs, i, relocSize); len(all) > 0; all = all[relocSize:] {
-			if start && all[4] == 0 {
-				continue
+			if all[4] > 0 && !yield(all[:15], refAt(all[15:])) {
+				return
 			}
-			if !yield(all[:15], refAt(all[15:])) {
+		}
+	}
+}
+
+// lines gives these, and each table beside a function that says what its instructions do not: how the values that it was called with are shown, and what it
+// does as it ends.
+func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
+	return func(yield func(what []byte, r ref) bool) {
+		for what, r := range o.places(i) {
+			if !yield(what, r) {
 				return
 			}
 		}
@@ -299,7 +360,7 @@ func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
 	}
 }
 
-// node is the number among all of a symbol as a file names it, or -1 for what stands in no file here.
+// node is the number among all of a symbol as a file names it, or -1 for what stands in no file.
 func (o *object) node(r ref) int {
 	switch r.pkg {
 	case self:
@@ -309,7 +370,10 @@ func (o *object) node(r ref) int {
 	case hashed:
 		return o.first + o.starts[2] + int(r.i)
 	case none:
-		return int(o.used[r.i])
+		if name := o.byName(r); name != nil {
+			return int(name.node)
+		}
+		return int(^o.used[r.i])
 	case builtin, 0:
 		return -1
 	}
@@ -319,16 +383,38 @@ func (o *object) node(r ref) int {
 	return -1
 }
 
-// outside adds what a symbol is called that stands in no file here. Of a package from outside, its version fixes what stands under a number.
-func (o *object) outside(b []byte, r ref) []byte {
-	switch r.pkg {
-	case none:
-		b = append(b, o.called(o.starts[3]+int(r.i))...)
-		return append(b, 0)
-	case builtin, 0:
-		return binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(b, r.pkg), r.i)
+// byName gives the name by which a file means a symbol, or nil where it does so by a number, or by a name that it keeps to itself.
+func (o *object) byName(r ref) *name {
+	if r.pkg != none || o.used[r.i] < 0 {
+		return nil
 	}
-	return binary.LittleEndian.AppendUint32(append(append(b, o.packages[r.pkg]...), 0), r.i)
+	return &o.program.names[o.used[r.i]]
+}
+
+// entry gives the name of a symbol of this file under which other files can have it too, or nil.
+func (o *object) entry(i int) *name {
+	if i < o.starts[3] {
+		return nil
+	}
+	return o.byName(ref{none, uint32(i - o.starts[3])})
+}
+
+// calls is what a file calls a symbol that it names.
+func (o *object) calls(r ref) string {
+	if r.pkg == none {
+		return o.name(o.starts[3] + int(r.i))
+	}
+	if n := o.node(r); n >= 0 {
+		q, i := o.program.at(n)
+		return q.name(i)
+	}
+	return fmt.Sprintf("number %d of %d", r.i, r.pkg)
+}
+
+// fixed says that the version of a package from outside fixes what a symbol is: all that such a package has for itself. What each package makes for itself
+// that needs it is none of that, because the program can have the copy of any of them.
+func (o *object) fixed(i int) bool {
+	return !o.own && !o.oneOfMany(i) && (i < o.starts[1] || i >= o.starts[3])
 }
 
 // at finds the file of a symbol. A file that holds none, such as that of a package of constants, begins at the same number as the next one.
@@ -338,7 +424,7 @@ func (p *Program) at(node int) (*object, int) {
 	return o, node - o.first
 }
 
-// link numbers all symbols and finds the functions.
+// link numbers all symbols and names, and finds the functions.
 func (p *Program) link() (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -346,52 +432,55 @@ func (p *Program) link() (err error) {
 		}
 	}()
 	slices.SortStableFunc(p.objects, func(x, y *object) int { return strings.Compare(x.pkg, y.pkg) })
-	// The names that a package does not keep to itself, by the way in which a function takes its values, and the symbol behind each, counted from 1.
-	next, names := 0, map[uint16]map[string]int32{}
+	// The way in which a function takes its values belongs to its name.
+	next, known := 0, map[uint16]map[string]int32{}
 	for _, o := range p.objects {
-		o.first = next
+		o.first, o.program = next, p
 		next += o.defined()
 		for _, pkg := range o.packages {
 			o.others = append(o.others, p.byPackage[pkg])
 		}
 		for i := o.starts[3]; i < o.starts[5]; i++ {
-			of := names[o.version(i)]
+			version, here := o.version(i), i < o.defined()
+			if here && version == staticABI {
+				o.used = append(o.used, ^int32(o.first+i))
+				continue
+			}
+			of := known[version]
 			if of == nil {
 				of = map[string]int32{}
-				names[o.version(i)] = of
+				known[version] = of
 			}
-			if _, is := of[string(o.called(i))]; !is {
-				of[string(o.called(i))] = 0
+			at, is := of[string(o.called(i))]
+			if !is {
+				at = int32(len(p.names))
+				text := o.name(i)
+				of[text] = at
+				p.names = append(p.names, name{text: text, version: version, node: -1})
+			}
+			o.used = append(o.used, at)
+			if here {
+				p.names[at].has(o, i)
 			}
 		}
 	}
-	loaded, err := p.loaded()
-	if err != nil {
-		return err
+	// A file can also mean by its name what another package has for itself and numbers, as with go:linkname.
+	for _, o := range p.objects {
+		for i := range o.starts[1] {
+			if at, is := known[o.version(i)][string(o.called(i))]; is && o.version(i) != staticABI {
+				p.names[at].has(o, i)
+			}
+		}
 	}
-	for _, o := range loaded {
-		for i := range o.defined() {
-			if i >= o.starts[1] && i < o.starts[3] || o.version(i) == staticABI {
-				continue
-			}
-			if at, is := names[o.version(i)][string(o.called(i))]; is && (at == 0 || p.over(int(at-1), o, i)) {
-				names[o.version(i)][string(o.called(i))] = int32(o.first + i + 1)
-			}
+	for i := range p.names {
+		if n := &p.names[i]; len(n.copies) > 0 {
+			n.node = n.copies[0]
 		}
 	}
 	p.of = make([]int32, next)
 	for _, o := range p.objects {
-		for i := o.starts[3]; i < o.starts[5]; i++ {
-			if at := o.first + i; i < o.defined() && o.version(i) == staticABI {
-				o.used = append(o.used, int32(at))
-			} else {
-				o.used = append(o.used, names[o.version(i)][string(o.called(i))]-1)
-			}
-		}
-	}
-	for _, o := range p.objects {
 		for i := range o.defined() {
-			if !o.isText(i) {
+			if !o.own || !o.isText(i) {
 				continue
 			}
 			f := Function{Name: o.name(i), node: o.first + i}
@@ -408,43 +497,6 @@ func (p *Program) link() (err error) {
 	return nil
 }
 
-// loaded gives the files in the order in which the linker reads them (cmd/link/internal/ld, loadlib): from the program on, each package's imports behind
-// all that wait already. Packages from outside import none of ours, so they change nothing in the order of these.
-func (p *Program) loaded() (files []*object, err error) {
-	line, seen := []*object{p.main}, map[string]bool{p.main.pkg: true}
-	for i := 0; i < len(line); i++ {
-		for _, o := range p.objects {
-			if o.pkg == line[i].pkg {
-				files = append(files, o)
-			}
-		}
-		for _, pkg := range line[i].imports {
-			if o := p.byPackage[pkg]; o != nil && !seen[pkg] {
-				seen[pkg] = true
-				line = append(line, o)
-			}
-		}
-	}
-	if len(files) != len(p.objects) {
-		return nil, fmt.Errorf("the program leads to %d files of %d", len(files), len(p.objects))
-	}
-	return files, nil
-}
-
-// over says that the linker takes symbol i of this file in place of the one that it has by that name (cmd/link/internal/loader, addSym). Of copies that each
-// package makes for itself it takes the largest, and of equally large ones the first. They differ where one package puts the code of a call in its place
-// and another does not.
-func (p *Program) over(old int, o *object, i int) bool {
-	q, j := p.at(old)
-	switch {
-	case o.oneOfMany(i):
-		return q.oneOfMany(j) && q.size(j) < o.size(i)
-	case q.oneOfMany(j):
-		return true
-	}
-	return len(q.content(j)) == 0 && len(o.content(i)) > 0
-}
-
 // read takes what the compiler says of a function beside its instructions.
 func (f *Function) read(o *object, info []byte) {
 	number := func(at int) int { return int(int32(binary.LittleEndian.Uint32(info[at:]))) }
@@ -459,7 +511,7 @@ func (f *Function) read(o *object, info []byte) {
 		// The call that was replaced stands in the function's own file. The list below has the files of the code in its place too.
 		f.Files = append(f.Files, o.files[binary.LittleEndian.Uint32(one[4:])])
 		if node := o.node(refAt(one[12:])); node >= 0 {
-			f.inlined = append(f.inlined, node)
+			f.inlined, f.numbers = append(f.inlined, node), append(f.numbers, i)
 		}
 	}
 	if len(f.Files) == 0 {
@@ -478,6 +530,12 @@ type Said struct {
 	// Code is what the compiler made of each declaration that has code, and Starts of what each package runs before the first test.
 	Code   map[string]string `json:"code"`
 	Starts map[string]string `json:"starts"`
+	// Unproven are the symbols of which the program does not have what the files say, each with what speaks against it. They count as changed. Strangers are
+	// functions of the project in the program that no file has, and then nothing is known of it.
+	Unproven  []string `json:"unproven,omitempty"`
+	Strangers []string `json:"strangers,omitempty"`
+	// Copies are things of which several packages have a copy of their own, and the program does not show which of two that differ it has. All of them count.
+	Copies []string `json:"copies,omitempty"`
 	// Functions are those with a declaration, and Without those with none.
 	Functions int `json:"functions"`
 	Without   int `json:"without"`
@@ -540,7 +598,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			err = fmt.Errorf("the compiler's files have another form than this plug-in knows: %v", r)
 		}
 	}()
-	said = &Said{Code: map[string]string{}, Starts: map[string]string{}}
+	said = &Said{Code: map[string]string{}, Starts: map[string]string{}, Strangers: p.strangers}
 	homes, count := make([][]string, len(p.functions)), map[string]int{}
 	for i := range p.functions {
 		f := &p.functions[i]
@@ -560,6 +618,10 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 		}
 	}
 	w := &walk{p: p, known: make([]byte, len(p.of)), digests: make([]sum, len(p.of)), index: make([]int32, len(p.of)), low: make([]int32, len(p.of))}
+	for node, why := range p.proof.against {
+		w.digests[node], w.known[node] = p.unproven(node), done
+		said.Unproven = append(said.Unproven, fmt.Sprintf("%s: %v", p.title(node), why))
+	}
 	for i := range p.functions {
 		f := &p.functions[i]
 		if len(homes[i]) > 0 {
@@ -582,24 +644,39 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 	}
 	for _, o := range p.objects {
 		for i := range o.defined() {
-			if !o.isText(i) && bytes.Contains(o.called(i), marks) {
+			if o.own && !o.isText(i) && bytes.Contains(o.called(i), marks) {
 				w.known[o.first+i] = ran
 			}
 		}
 	}
 	parts := map[string][]sum{}
 	for i, ids := range homes {
+		node := p.functions[i].node
 		if len(ids) == 0 {
 			continue
 		}
-		node := p.functions[i].node
-		o, at := p.at(node)
-		for _, r := range o.lines(at) {
-			if to := o.node(r); to >= 0 && w.known[to] == 0 {
-				w.visit(to)
+		if p.proof.against[node] == nil && p.elsewhere(node) {
+			continue
+		}
+		text := p.unproven(node)
+		if p.proof.against[node] == nil {
+			err := readable(func() error {
+				o, at := p.at(node)
+				for _, r := range o.lines(at) {
+					for to := range p.to(o.node(r)) {
+						if w.known[to] == 0 {
+							w.visit(to)
+						}
+					}
+				}
+				text = w.sum(node, nil)
+				return nil
+			})
+			if err != nil {
+				w.drop()
+				said.Unproven = append(said.Unproven, fmt.Sprintf("%s: %v", p.title(node), err))
 			}
 		}
-		text := w.sum(node, nil)
 		for _, id := range ids {
 			parts[id] = append(parts[id], text)
 		}
@@ -608,7 +685,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 		said.Code[id] = together(all)
 	}
 	for _, o := range p.objects {
-		if o != p.byPackage[o.pkg] {
+		if !o.own || o != p.byPackage[o.pkg] {
 			continue
 		}
 		for i := range o.defined() {
@@ -621,12 +698,49 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			said.Starts[o.pkg] = hex.EncodeToString(w.digests[o.first+i][:])
 		}
 	}
+	for node, more := range p.others {
+		if slices.ContainsFunc(more, func(other int32) bool { return w.alone(int(other)) != w.alone(node) }) {
+			said.Copies = append(said.Copies, p.title(node))
+		}
+	}
+	slices.Sort(said.Copies)
 	if path := os.Getenv("WHY"); path != "" {
 		if err := w.why(path, homes); err != nil {
 			return nil, err
 		}
 	}
+	slices.Sort(said.Unproven)
 	return said, nil
+}
+
+// unproven is what a symbol comes to that the program does not have as the files say: another thing in each program.
+func (p *Program) unproven(node int) sum {
+	return sumOf([]byte("unproven in " + p.proof.l.content + ": " + p.title(node)))
+}
+
+// title is what a person reads of a symbol.
+func (p *Program) title(node int) (title string) {
+	defer func() {
+		if recover() != nil {
+			title = fmt.Sprintf("symbol %d", node)
+		}
+	}()
+	if of := p.of[node]; of > 0 {
+		return p.functions[of-1].Name
+	}
+	o, i := p.at(node)
+	return o.name(i) + " of " + o.pkg
+}
+
+// elsewhere says that the program has another copy of a function than this one. Where it has none, because the compiler put the code in place of each
+// call, all copies count: what they come to matters to nobody in this program.
+func (p *Program) elsewhere(node int) bool {
+	o, i := p.at(node)
+	if i >= o.defined() {
+		return false
+	}
+	name := o.entry(i)
+	return name != nil && name.at != 0 && int(name.node) != node && !slices.Contains(name.more, int32(node))
 }
 
 // sum is the beginning of a digest.
@@ -656,6 +770,20 @@ const (
 	ran  = 2
 )
 
+// to gives what a line leads to: one symbol, or each copy of which the program does not show that it is not the one.
+func (p *Program) to(to int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		if to < 0 || !yield(to) || len(p.others) == 0 {
+			return
+		}
+		for _, other := range p.others[to] {
+			if !yield(int(other)) {
+				return
+			}
+		}
+	}
+}
+
 // walk finds the digests of what counts with its content. Such things can name each other in a circle, as types do, and then each of them has the
 // digest of the whole circle in its own (Tarjan).
 type walk struct {
@@ -668,9 +796,44 @@ type walk struct {
 	text       []byte
 }
 
+// alone is what a copy comes to, where something led to it. A function that counts by its name for others is looked at again.
+func (w *walk) alone(node int) (own sum) {
+	if w.known[node] != done || w.p.of[node] == 0 || w.p.proof.against[node] != nil {
+		return w.digests[node]
+	}
+	if readable(func() error { own = w.sum(node, nil); return nil }) != nil {
+		return w.p.unproven(node)
+	}
+	return own
+}
+
+// drop ends a walk that came to something which its file does not have. All on the way there counts as changed.
+func (w *walk) drop() {
+	for _, node := range w.stack {
+		w.digests[node], w.known[node] = w.p.unproven(node), done
+	}
+	w.stack = w.stack[:0]
+}
+
 // named lets a function count by its name.
 func (w *walk) named(f *Function) {
 	w.digests[f.node], w.known[f.node] = sumOf([]byte("the function "+f.label)), done
+}
+
+// copies is what all copies that the program can have come to, where a symbol leads to them. That it leads to itself by its name says nothing more.
+func (w *walk) copies(node, to int, more []int32, inside map[int]sum) string {
+	if to == node || slices.Contains(more, int32(node)) {
+		return "itself"
+	}
+	all := []sum{}
+	for one := range w.p.to(to) {
+		if w.known[one] == done {
+			all = append(all, w.digests[one])
+		} else {
+			all = append(all, inside[one])
+		}
+	}
+	return together(all)
 }
 
 // sum is what a symbol comes to. Of those that stand in a circle with it, inside says what to take.
@@ -688,9 +851,15 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 	b = append(binary.LittleEndian.AppendUint32(b, uint32(len(content))), content...)
 	for what, r := range o.lines(i) {
 		to := o.node(r)
+		if more := w.p.others[to]; len(more) > 0 {
+			b = append(append(append(b, what...), 'm'), w.copies(node, to, more, inside)...)
+			continue
+		}
 		switch {
 		case to < 0:
-			b = o.outside(append(append(b, what...), 'o'), r)
+			// The linker makes it, or the C compiler, or it has a number that the version of Go fixes.
+			b = append(append(append(b, what...), 'o'), o.calls(r)...)
+			b = append(b, 0)
 		case w.known[to] == ran:
 			// Without which byte it is.
 			b = append(append(b, what[:min(len(what), 7)]...), 'r')
@@ -709,20 +878,25 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 
 // visit finds the digest of a symbol, and of all that it names.
 func (w *walk) visit(node int) {
+	if o, i := w.p.at(node); o.fixed(i) {
+		w.digests[node], w.known[node] = sumOf([]byte("outside "+o.pkg+"\x00"+o.name(i))), done
+		return
+	}
 	w.count++
 	w.index[node], w.low[node] = w.count, w.count
 	w.stack = append(w.stack, node)
 	o, i := w.p.at(node)
 	for _, r := range o.lines(i) {
-		to := o.node(r)
-		if to < 0 || w.known[to] != 0 {
-			continue
-		}
-		if w.index[to] == 0 {
-			w.visit(to)
-			w.low[node] = min(w.low[node], w.low[to])
-		} else {
-			w.low[node] = min(w.low[node], w.index[to])
+		for to := range w.p.to(o.node(r)) {
+			switch {
+			case w.known[to] != 0:
+			case w.index[to] == 0:
+				if w.visit(to); w.known[to] == 0 {
+					w.low[node] = min(w.low[node], w.low[to])
+				}
+			default:
+				w.low[node] = min(w.low[node], w.index[to])
+			}
 		}
 	}
 	if w.low[node] != w.index[node] {
@@ -753,65 +927,4 @@ func (w *walk) visit(node int) {
 		own := each[one]
 		w.digests[one], w.known[one] = sumOf(append([]byte(whole), own[:]...)), done
 	}
-}
-
-// why writes for each symbol that counts what it is by itself and what it names, for the script that looks for the first that changed.
-func (w *walk) why(path string, homes [][]string) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	out := bufio.NewWriter(f)
-	label := func(node int) string {
-		o, i := w.p.at(node)
-		if at := w.p.of[node]; at > 0 {
-			return "func " + w.p.functions[at-1].label
-		}
-		// Thousands of symbols differ in their number alone. What tells them apart from one build to another is what they come to.
-		if name := unnumbered(o.called(i)); !bytes.Equal(name, o.called(i)) {
-			return o.pkg + " | " + string(name) + "#" + hex.EncodeToString(w.digests[node][:4])
-		}
-		return o.pkg + " | " + string(o.called(i))
-	}
-	line := func(node int, ids []string, all sum) error {
-		o, i := w.p.at(node)
-		content := sumOf(o.content(i))
-		attributes := sumOf(append([]byte{o.symbol(i)[10]}, o.symbol(i)[13:]...))
-		var places []byte
-		to := []string{}
-		for what, r := range o.lines(i) {
-			n := o.node(r)
-			switch {
-			case n < 0:
-				places = o.outside(append(append(places, what...), 'o'), r)
-			case w.known[n] == ran:
-				places = append(places, 'r')
-			case w.p.of[n] > 0 && len(homes[w.p.of[n]-1]) > 0:
-				places = append(append(append(places, what...), 'f'), label(n)...)
-			default:
-				places = append(append(append(places, what...), 's'), label(n)...)
-				to = append(to, label(n))
-			}
-		}
-		where := sumOf(places)
-		return json.NewEncoder(out).Encode(map[string]any{
-			"label": label(node), "ids": ids, "sum": hex.EncodeToString(all[:6]), "content": hex.EncodeToString(content[:6]),
-			"attributes": hex.EncodeToString(attributes[:6]), "places": hex.EncodeToString(where[:6]), "size": len(o.content(i)), "to": to,
-		})
-	}
-	for i, ids := range homes {
-		if len(ids) > 0 {
-			if err := line(w.p.functions[i].node, ids, w.sum(w.p.functions[i].node, nil)); err != nil {
-				return err
-			}
-		}
-	}
-	for node, known := range w.known {
-		if at := w.p.of[node]; known == done && (at == 0 || len(homes[at-1]) == 0) {
-			if err := line(node, nil, w.digests[node]); err != nil {
-				return err
-			}
-		}
-	}
-	return errors.Join(out.Flush(), f.Close())
 }
