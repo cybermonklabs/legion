@@ -145,7 +145,7 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's claim %s names no account of the issuer %s", exchange.ErrClaimMissing, issuer.Account, issuer.Name)
 	}
-	if err := refuseWorkloadPrincipal(p.config.RoleFront, issuer, account); err != nil {
+	if err := refuseWorkloadPrincipal(p.config.RoleFront, issuer, account, trade.Subject); err != nil {
 		return exchange.Claims{}, err
 	}
 	entry, err := p.instanceEntry(account, instance)
@@ -256,9 +256,22 @@ func (p *Provider) Instances() identity.InstanceVerifier {
 	return instanceVerifier{issuers: verifiers, front: p.config.RoleFront}
 }
 
-// refuseWorkloadPrincipal refuses, under an enforcing role front, a token of issuer whose account
-// claim names a workload principal (identity.RefuseWorkloadCredential): such a principal acts only
-// through the front's mapping of its projected Kubernetes token, whichever issuer signed this one.
-func refuseWorkloadPrincipal(front rolefront.Front, issuer Issuer, account string) error {
+// refuseWorkloadPrincipal refuses, under an enforcing role front, a token of issuer, whose verified
+// claims are claims, that names no subject (identity.RefuseNoSubject); a token of Google's issuer
+// that names no verified email or whose email is a workload principal's
+// (identity.RefuseGoogleCredential), since its account claim need not be its email; and a token
+// whose account claim names a workload principal (identity.RefuseWorkloadCredential). Such a
+// principal acts only through the front's mapping of its projected Kubernetes token, whichever
+// issuer signed this one.
+func refuseWorkloadPrincipal(front rolefront.Front, issuer Issuer, account string, claims map[string]any) error {
+	subject, _ := claims["sub"].(string)
+	if err := identity.RefuseNoSubject(front, subject); err != nil {
+		return err
+	}
+	if oidc.CanonicalIssuer(issuer.URL) == oidc.GoogleIssuer {
+		if err := identity.RefuseGoogleCredential(front, claims); err != nil {
+			return err
+		}
+	}
 	return identity.RefuseWorkloadCredential(front, strings.TrimPrefix(account, AccountPrefix+issuer.Name+":"))
 }
