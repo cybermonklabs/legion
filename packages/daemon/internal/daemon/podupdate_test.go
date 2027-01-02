@@ -560,16 +560,19 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-func (r *podUpdateRig) notices() []record.ControllerNotice {
+func (r *podUpdateRig) notices() []record.Notice {
 	r.t.Helper()
-	var notices []record.ControllerNotice
-	for _, row := range r.rows(record.OutboxKindControllerNotice) {
-		var notice record.ControllerNotice
+	var notices []record.Notice
+	for _, row := range r.rows(record.OutboxKindNotice) {
+		var notice record.Notice
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatalf("decode controller notice %d: %v", row.ID, err)
+			r.t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
+			continue
 		}
 		if row.Issue != podUpdateIssue {
-			r.t.Fatalf("controller notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+			r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
 		}
 		notices = append(notices, notice)
 	}
@@ -1591,14 +1594,25 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	rows := rig.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
+	var rows []record.OutboxRow
+	for _, row := range rig.rows("notice") {
+		var told struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(row.Payload, &told); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if told.Kind == "update-stalled" {
+			rows = append(rows, row)
+		}
+	}
+	if controller := rig.rows("controller_notice"); len(rows) != 1 || len(controller) != 0 {
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
 		}
-		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), strings.Join(calls, " "), rig.logs.String())
+		t.Fatalf("the architect was told %d times and the controller %d times, want the architect once past the round's bound and the controller never\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(rows), len(controller), strings.Join(calls, " "), rig.logs.String())
 	}
 	var payload struct {
 		Update struct {
@@ -1613,7 +1627,7 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	}
 }
 
-func wantAnswered(t *testing.T, notice record.ControllerNotice, roles ...claim.Role) {
+func wantAnswered(t *testing.T, notice record.Notice, roles ...claim.Role) {
 	t.Helper()
 	if notice.Update == nil || len(notice.Update.Waiting) != len(roles) {
 		t.Fatalf("the notice waits on %+v, want %v", notice.Update, roles)

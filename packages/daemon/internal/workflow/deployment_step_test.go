@@ -622,11 +622,11 @@ func startErrorsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 func coreObligationControllerNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
 	var notices []record.Notice
-	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'controller_notice' and issue = $1
+	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'notice' and issue = $1
 		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key) {
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
-			t.Fatalf("decode a controller notice of %s: %v", key, err)
+			t.Fatalf("decode a step refusal notice of %s: %v", key, err)
 		}
 		notices = append(notices, notice)
 	}

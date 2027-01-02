@@ -70,27 +70,16 @@ func nativeLifecycleHint(key string, seq int64) intake.IssueHint {
 	return intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 1000 + seq, Revision: seq, Lifecycle: true}
 }
 
-// TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval is the native route's
-// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo. With taskSynchronize on, the workflow
-// does not clear a stop (engine_dispatch.go), so the issue worker's custody write must: the daemon's
-// own todo, written for the person's current approval of the root's primary spec, clears the root's
-// stop. Its event names the daemon's session, not the person; the person comes from the write's own
-// asker row. The daemon's todo that no approval asked for, an approval of another document, a
-// stale approval sequence and an approval a later status change overtook each leave the stop.
-func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testing.T) {
+func TestTheNativeRouteClearsAStopOnThePersonsOwnTodo(t *testing.T) {
 	t.Parallel()
-	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	const key, person = "LEGION-208", "smoke"
 	for _, tc := range []struct {
-		name, reviewed string
-		approval       int64
-		moved          bool
-		writes, clears bool
+		name  string
+		actor dispatch.Actor
+		clear bool
 	}{
-		{name: "the root's primary spec", reviewed: spec, approval: 3, writes: true, clears: true},
-		{name: "another document", reviewed: "some-notes", approval: 3},
-		{name: "a status change after approval", reviewed: spec, approval: 3, moved: true},
-		{name: "a stale approval sequence", reviewed: spec, approval: 2},
-		{name: "a daemon todo no approval asked for", reviewed: spec, writes: true},
+		{name: "a daemon todo with no person asking", actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}},
+		{name: "the person's own todo", actor: dispatch.Actor{Kind: "user", ID: person}, clear: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -104,34 +93,17 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			if got := readIssue(t, pool, key); got.StoppedBy != key {
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
-			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			write := record.PersonHandoverStatusWrite("todo", "backlog")
-			write.ApprovalSeq = tc.approval
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: approvals, log: quietLogger(),
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			if err := runner.execute(ctx, leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))); err != nil {
-				t.Fatal(err)
-			}
-			if wrote := len(approvals.statuses) == 1; wrote != tc.writes {
-				t.Fatalf("premise: the outbox wrote %v after %s, want a todo written: %t", approvals.statuses, tc.name, tc.writes)
-			}
-			// The daemon's todo as Dispatch stores it: its own session's move. Where the outbox wrote
-			// nothing, it is a daemon todo at the next sequence that no asker row names.
-			seq := approvals.issue.LastSeq
-			if !tc.writes {
-				seq++
-			}
 			board := &nativeStopBoard{events: map[int64]json.RawMessage{
-				1002:       nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
-				1000 + seq: nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil),
+				1002: nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
+				1003: nativeStatusMove(key, 3, tc.actor, "todo", nil),
 			}}
 			queue := nativeStopQueue(t, pool, records, board)
-			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
-			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(key, seq)); err != nil {
+			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3}
+			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(key, 3)); err != nil {
 				t.Fatal(err)
 			}
-			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
-				t.Fatalf("stop after %s on the native route is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clears)
+			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clear {
+				t.Fatalf("stop after %s on the native route is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clear)
 			}
 		})
 	}

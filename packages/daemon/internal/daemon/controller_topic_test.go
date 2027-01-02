@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -109,14 +109,6 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 	}
-	rowsOf := func(issue string) int {
-		t.Helper()
-		var rows int
-		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", issue).Scan(&rows); err != nil {
-			t.Fatalf("count the outbox rows of %s: %v", issue, err)
-		}
-		return rows
-	}
 	noticeRowsOf := func(issue string) int {
 		t.Helper()
 		var rows int
@@ -178,36 +170,36 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
+	root, err := claim.NewToken(token, failed, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
+		t.Fatalf("root task custody before refused launch: held=%v error=%v", held, err)
+	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	// A tree root architect whose claim ends with a failure budget spent asks the root's assignee one question, and no
+	// worker-died notice goes beside it: a root has no architect above it, so that notice would go to the failed
+	// architect itself (workflow's askRootRanOut). The question names the claim and the failure's cause.
+	question := "/api/v2/issues/" + failed + "/messages"
+	testwait.Eventually(t, "every notice row of the failed root architect finished and its root's assignee asked", func() bool {
+		return noticeRowsOf(failed) == 0 && len(ranOutQuestionBodiesTo(question)) > 0
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
+	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
+		t.Fatalf("root task custody after refused launch: held=%v error=%v", held, err)
 	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
+	if onArchitect = listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 0 {
+		t.Fatalf("root architect wire receipts = %+v, want no worker-died notice: the root's assignee is asked instead", onArchitect)
 	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
+		t.Fatalf("controller role took %+v and refused %+v for the root failure, want no copy", told, tried)
 	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
-	payload = record.Notice{}
-	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
-	}
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	if bodies := ranOutQuestionBodiesTo(question); len(bodies) != 1 || !strings.Contains(bodies[0], "Claim: `"+string(root)+"`") ||
+		!strings.Contains(bodies[0], "pane launch failed") {
+		t.Fatalf("Dispatch took the questions %q about the failed root architect, want one that names the claim %s and the cause %q",
+			bodies, root, "pane launch failed")
 	}
 }
 
@@ -230,6 +222,7 @@ func runOutDispatch(t *testing.T, project string) string {
 			}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", failed, err)
 			}
+		case servedRanOutQuestion(t, w, r):
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		}

@@ -127,6 +127,9 @@ func ArchitectStartTask(start ArchitectStart) string {
 	default:
 		writeFreshTree(&task, start)
 	}
+	if start.Root.Readmitted() != nil {
+		task.WriteString(" Read the tree's questions, answers and approvals in Dispatch before continuing.")
+	}
 	return task.String()
 }
 

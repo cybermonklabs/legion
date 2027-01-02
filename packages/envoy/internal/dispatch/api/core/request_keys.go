@@ -85,6 +85,14 @@ type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id stri
 var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	s.writeRefreshed(w, r, status, stored, fresh, false)
+}
+
+func (s *Server) WriteRefreshedPrivateAssigneeReceipt(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	s.writeRefreshed(w, r, status, stored, fresh, true)
+}
+
+func (s *Server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any, privateAssignee bool) {
 	encoded, err := json.Marshal(fresh)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("encode a replayed resource: %w", err))
@@ -104,6 +112,11 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 				}
 			}
 		}
+	}
+	if privateAssignee {
+		delete(current, "people")
+		WritePrivateAssigneeReceipt(w, status, current)
+		return
 	}
 	if r != nil && s.Deps.Store != nil {
 		var previous struct {

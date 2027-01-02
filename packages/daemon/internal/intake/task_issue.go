@@ -1035,13 +1035,19 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
+		decoded := decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}
 		if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.returnDispatchMessage(message, metadata)
+			outcome := nakOutcome("the issue worker could not settle the notification", "nak the issue notification", err)
+			switch hint.Kind {
+			case "issue.pull_request_attribution_changed", "pull_request.finalized":
+				outcome.dropUnowned = projectIssueKey(hint.Issue, c.spec.Project)
+			}
+			if run.failed(ctx, message, metadata, decoded, outcome) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
 			return
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decoded) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}

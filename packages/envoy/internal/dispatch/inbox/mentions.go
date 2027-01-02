@@ -94,7 +94,8 @@ var recordMentionsSQL = `with ` + mentionCandidatesSQL + `, project as (
 		       case when $6::text is null then $7::uuid end,
 		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
-		on conflict (login, thread_id) do nothing
+		on conflict (login, thread_id) do update set assignee_enrollment_private = false
+		where user_threads.assignee_enrollment_private
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,

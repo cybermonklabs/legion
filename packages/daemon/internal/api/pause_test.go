@@ -262,7 +262,7 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	t.Run("the operator's routes record the operator and tell the controller", func(t *testing.T) {
+	t.Run("the operator's routes record the operator without waking the controller", func(t *testing.T) {
 		h := newPauseHarness(t)
 		h.controllerSession()
 
@@ -274,22 +274,13 @@ func TestPauseRoutes(t *testing.T) {
 		h.clock.advance(5 * time.Minute)
 		var resumed ProjectResumeResponse
 		decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed)
-		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
-			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
+		if resumed.Pause.ID != began.ID || resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator ||
+			resumed.Pause.EndedAt == nil || !resumed.Pause.EndedAt.Equal(pauseStartsAt.Add(5*time.Minute)) {
+			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator five minutes later", resumed.Pause, began.ID)
 		}
 
-		notices := h.pauseNotices()
-		if len(notices) != 2 {
-			t.Fatalf("the operator's pause and resume queued %d notices, want one each: %+v", len(notices), notices)
-		}
-		pausedNotice, resumedNotice := notices[0], notices[1]
-		if pausedNotice.Kind != record.ProjectPausedNotice || pausedNotice.Pause == nil || pausedNotice.Pause.ID != began.ID ||
-			pausedNotice.Pause.By.Kind != record.PauseByOperator || !pausedNotice.Pause.At.Equal(pauseStartsAt) || pausedNotice.Pause.Reason != reason {
-			t.Fatalf("the pause's notice = %+v, want project-paused naming the operator, %s and %q", pausedNotice, pauseStartsAt, reason)
-		}
-		if resumedNotice.Kind != record.ProjectResumedNotice || resumedNotice.Pause == nil || resumedNotice.Pause.ID != began.ID ||
-			resumedNotice.Pause.By.Kind != record.PauseByOperator || !resumedNotice.Pause.At.Equal(pauseStartsAt.Add(5*time.Minute)) {
-			t.Fatalf("the resume's notice = %+v, want project-resumed naming the operator and when", resumedNotice)
+		if notices := h.pauseNotices(); len(notices) != 0 {
+			t.Fatalf("the operator's pause and resume queued %d notices, want none: %+v", len(notices), notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 
@@ -312,8 +303,8 @@ func TestPauseRoutes(t *testing.T) {
 		if resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
 			t.Fatalf("a resume through the operator's grant = %+v, want it the operator's", resumed.Pause)
 		}
-		if notices := h.pauseNotices(); len(notices) != 2 {
-			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want one each: %+v", len(notices), notices)
+		if notices := h.pauseNotices(); len(notices) != 0 {
+			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want none: %+v", len(notices), notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 	})

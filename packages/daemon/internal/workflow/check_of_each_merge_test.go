@@ -66,8 +66,10 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				if wake := decodeWake(t, row); !row.nextAt.Equal(rig.now.Add(CheckLookBound)) || !wake.RecheckHold || wake.Look != 1 || !wake.OpenedAt.Equal(first.OpenedAt) {
 					t.Fatalf("the check_wake row = %+v due %s, want the first check's hold recheck due at %s", wake, row.nextAt, rig.now.Add(CheckLookBound))
 				}
-				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 1 {
-					t.Fatalf("%s controller notices = %d, want one", record.ProductionCheckHeldNotice, got)
+				notices := outboxStrings(t, rig.pool, `select payload->>'kind' from outbox
+					where issue = $1 and kind = 'notice' and payload->>'kind' = 'production-check-held'`, waitRoot)
+				if len(notices) != 1 {
+					t.Fatalf("production-check-held architect notices = %v, want one", notices)
 				}
 				unchanged(t, rig, second)
 			}},

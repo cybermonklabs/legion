@@ -163,6 +163,7 @@ func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 	for _, want := range []nats.KeyValueConfig{
 		{Bucket: "envoy_merge_state", Storage: nats.FileStorage, History: 1, Replicas: 3},
 		{Bucket: "envoy_webhook_redelivery", Storage: nats.FileStorage, History: 1, Replicas: 3, TTL: 72 * time.Hour},
+		{Bucket: "envoy_exact_session_tasks", Storage: nats.FileStorage, History: 1, Replicas: 3},
 	} {
 		t.Run(want.Bucket, func(t *testing.T) {
 			row := rowNamed(t, "KV_"+want.Bucket)

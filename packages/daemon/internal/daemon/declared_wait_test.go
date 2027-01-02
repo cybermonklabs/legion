@@ -132,12 +132,20 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: leftRoot, Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 5})
-	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: leftRoot,
+			Repo: "acme/widgets", Number: 42, Branch: "legion/" + leftRoot, HeadSHA: "head", Failing: []string{}})
+	}); err != nil {
+		t.Fatalf("record pull request #42 of %s: %v", leftRoot, err)
+	}
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
-	r.runStarts(leftRoot, claim.RoleMerger)
-	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
+	const delivery = "merger-wait-entry"
+	r.must(token, supervise.RequestDeliver{Claim: token, ID: delivery, Task: "Merge the approved change.",
+		Role: claim.RoleMerger, Phase: phase.Merging, Generation: run.Ref.Generation(), Entry: run.Entry.Entry,
+		PlanTask: run.Ref.Task().String(), PhaseAssignment: true, PhaseAssignmentEntry: run.Entry.Entry})
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: delivery})
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
 		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
@@ -171,8 +179,11 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	}
 	id := answer.Wait.ID
 	requireWaitOnMergeRun(t, "the declaration's answer", answer.Wait, id, run)
+	if taken := answer.Wait.TakenDelivery; taken != delivery {
+		t.Fatalf("the wait names taken delivery %q, want %q", taken, delivery)
+	}
 	if stored := mergeRunOf(t, r.pool, r.records, leftRoot, token); stored.Ref != run.Ref || stored.Wait == nil || stored.Wait.ID != id ||
-		stored.Wait.Session != session || stored.Wait.EndedAt != nil {
+		stored.Wait.Session != session || stored.Wait.TakenDelivery != delivery || stored.Wait.EndedAt != nil {
 		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v", stored, id, session, run.Ref)
 	}
 	waits := recordedWaits()
@@ -189,6 +200,8 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 		t.Fatalf("decode the merger's owed answer: %v", err)
 	}
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
+	r.must(token, supervise.StreamTurnEnd{Claim: token})
+	r.must(token, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
 }
 
 func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {

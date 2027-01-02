@@ -1,0 +1,19 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/activity",
+      "addFieldPaths": [
+        "stallRecovery",
+        "stallRecovery.deadlineMs",
+        "stallRecovery.generation",
+        "stallRecovery.graceMs",
+        "stallRecovery.openMs",
+        "stallRecovery.tool",
+        "stallRecovery.toolCallId"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

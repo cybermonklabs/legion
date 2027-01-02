@@ -253,6 +253,11 @@ func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispa
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+
+func (r noArtifacts) ApprovedIssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {
+	return r.IssueResults(ctx, key)
+}
+
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
@@ -1197,29 +1202,6 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 		!strings.Contains(notice.Reason, "The status done was set on the issue all the same") ||
 		!strings.Contains(notice.Reason, reason) || !strings.Contains(notice.Reason, refusal.Error()) {
 		t.Fatalf("the notice = %+v, want it naming the status that stands, the refused reason and Dispatch's refusal", notice)
-	}
-}
-
-func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &outboxPublisher{}
-	publisher.holds(legionController, "ses_controller")
-
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("execute controller notice: %v", err)
-	}
-	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
-		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
-	}
-	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
-	}
-	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
 	}
 }
 
@@ -2371,7 +2353,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
 		}},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
 		{"a saved conflict notice", record.OutboxKindRoleMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueConflictNoticeOn(t, listener.publisher)
@@ -2627,18 +2608,6 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
-}
-
-func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), controllerRoleTopic
 }
 
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
