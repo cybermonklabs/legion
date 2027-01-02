@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Legion no longer reports that an agent "lost the session it recorded" when that session never had a turn.
+  Claude Code saves a conversation with its first turn. When its process ended before that, for example because the secrets broker refused the agent's key, each new process sent the architect and the issue this message again, although no work was lost.
+  A session that had a turn and is in no session store is still reported.
+time: 2027-01-02T11:38:56Z
+custom:
+    Issue: INFRA-8609
