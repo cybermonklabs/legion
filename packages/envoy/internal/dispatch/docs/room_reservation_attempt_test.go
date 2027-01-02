@@ -34,7 +34,7 @@ func TestAnEarlierAttemptCannotReleaseALaterRoomReservation(t *testing.T) {
 				t.Fatal("the committing attempt reserved no room versions")
 			}
 			if loading {
-				instance, _ := load.start(nil, nil, 0)
+				instance, _, _ := load.start(nil, nil, 0)
 				cursor = &instance.cursor
 			}
 			remaining := runs
@@ -72,7 +72,7 @@ func TestALoadResolvesOnlyReservationsItInherited(t *testing.T) {
 	load := &roomLoad{head: 4, generation: 1}
 	stale := load.took(nil, 0, []persistence.Version{5})
 	kept := load.took(nil, 1, []persistence.Version{5})
-	instance, _ := load.start(nil, nil, 0)
+	instance, _, _ := load.start(nil, nil, 0)
 	later := load.took(nil, 1, []persistence.Version{5})
 	resolveInFlightRuns(stale, false)
 	resolveInFlightRuns(kept, false)

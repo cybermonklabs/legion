@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/cluster"
@@ -113,6 +115,13 @@ func pageRefusalRows() []pageCheckRow {
 			})
 		}},
 		{name: "one-level-past-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth + 1)},
+		{name: "field-without-a-name", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("", 1, "x"))},
+		{name: "field-without-a-name-below-99-levels", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("a", 98, []any{crafted.NestedObjects("", 1, "x")}))},
+		{name: "field-without-a-name-in-a-mark", change: pageMark("paragraph", "link", map[string]any{"href": "https://example.com", "": true})},
+		{name: "field-without-a-name-in-the-map-of-the-marks", change: func(_ *testing.T, d *crdt.Doc) []byte {
+			marks := d.GetMap(marksMapName)
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { marks.Set(tx, "entry", crafted.NestedObjects("", 2, "x")) })
+		}},
 		{name: "one-level-past-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedEmptyArrays(101))},
 		{name: "node-attribute-101-arrays-around-a-scalar", change: pageAttribute("paragraph", "nested", crafted.NestedValue(101)), decoder: true},
 		{name: "mark-attribute-depth100", change: func(t *testing.T, d *crdt.Doc) []byte {
@@ -370,6 +379,7 @@ func TestAPageUpdateThatOnlyBreaksACountOrOrderRuleApplies(t *testing.T) {
 		{name: "malformed-entry-in-a-mark-payload", change: pageMark("paragraph", "link", map[string]any{"href": false})},
 		{name: "at-the-tree-bound", change: pageDepth(pmdoc.MaxTreeDepth)},
 		{name: "at-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedValue(100))},
+		{name: "objects-at-the-attribute-nesting-bound", change: pageAttribute("paragraph", "nested", crafted.NestedObjects("a", 100, "x"))},
 		{name: "mark-attribute-depth99", change: func(t *testing.T, d *crdt.Doc) []byte {
 			u, e := crafted.NestedLinkUpdate(d, crafted.NestedValue(99))
 			if e != nil {
@@ -455,6 +465,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 		{name: "removed undeclared attribute", kind: "undeclared", transient: true},
 		{name: "live undeclared attribute", kind: "undeclared"},
 		{name: "live undeclared NaN attribute", kind: "undeclared NaN"},
+		{name: "removed field without a name", kind: "nameless", transient: true},
+		{name: "live field without a name", kind: "nameless"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, room, page, _, logs := pageCheckRoom(t, row.seed)
@@ -466,8 +478,11 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 			}
 			known := writer.StateVector()
 			parent := "requirement"
-			if row.kind == "urgency" {
+			switch row.kind {
+			case "urgency":
 				parent = "ask"
+			case "nameless":
+				parent = "paragraph"
 			}
 			element := elementOfType(t, writer.GetXmlFragment(fragmentName), parent)
 			docspeer.Transact(writer, func(tx *crdt.Transaction) {
@@ -480,6 +495,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 					element.SetAttributeValue(tx, "undeclared", true)
 				case "undeclared NaN":
 					element.SetAttributeValue(tx, "undeclared", math.NaN())
+				case "nameless":
+					element.SetAttributeValue(tx, "nested", crafted.NestedObjects("", 2, "x"))
 				}
 			})
 			if row.transient {
@@ -491,6 +508,8 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 						element.Delete(tx, element.Len()-1, 1)
 					case "undeclared":
 						element.DeleteAttribute(tx, "undeclared")
+					case "nameless":
+						element.DeleteAttribute(tx, "nested")
 					}
 				})
 			}
@@ -540,6 +559,77 @@ func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 				t.Fatalf("refusal logged: %s", lines)
 			}
 		})
+	}
+}
+
+func TestAListedValueThatHoldsAFieldWithoutANameIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		kind    byte
+		content func(field string) func(*encoding.Encoder)
+	}{
+		{"an encoded value", anyContent, func(field string) func(*encoding.Encoder) {
+			return func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteAny(map[string]any{field: "x"})
+			}
+		}},
+		{"a value in JSON", jsonContent, func(field string) func(*encoding.Encoder) {
+			return func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteVarString(fmt.Sprintf(`{%q:"x"}`, field))
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, page, _, logs := pageCheckRoom(t, "First.\n")
+			requireSaved(t, page, "a field with a name", craftedItemInMarks(836, row.kind, row.content("note")))
+			page.sendSync(ygsync.EncodeUpdate(craftedItemInMarks(837, row.kind, row.content(""))))
+			page.readTheAnswers("the answer to a field without a name")
+			requireSizeClose(t, page, "a field without a name", contracts.DocumentUpdateRefusedCloseReason, [][2]uint64{{837, 0}})
+			if lines := logs.Lines("dispatch: refuse"); !strings.Contains(lines, "whose name is empty") {
+				t.Fatalf("the refusal's log line names no empty field name: %q", lines)
+			}
+		})
+	}
+}
+
+func TestADocumentThatHoldsAFieldWithoutANameTakesOtherEdits(t *testing.T) {
+	t.Parallel()
+	s, room, page, _, logs := pageCheckRoom(t, "First.\n\nSecond.\n")
+	if err := s.srv.Apply(withOwnerVerified(context.Background()), room, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(func(tx *crdt.Transaction) {
+			findElement(tx.GetXmlFragment(fragmentName), "paragraph").SetAttributeValue(tx, "nested", crafted.NestedObjects("", 2, "x"))
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 812)
+	blocks := writer.GetXmlFragment(fragmentName).Children()
+	holder, second := blocks[0].(*crdt.YXmlElement), blocks[1].(*crdt.YXmlElement)
+	if _, held := holder.GetAttributeValue("nested"); !held {
+		t.Fatal("the document does not hold the fixture's value")
+	}
+	for _, step := range []struct {
+		name string
+		edit func(*crdt.Transaction)
+	}{
+		{"an edit of another block", func(tx *crdt.Transaction) { firstPageText(t, second).Insert(tx, 0, "typed ", nil) }},
+		{"an edit of the block's text", func(tx *crdt.Transaction) { firstPageText(t, holder).Insert(tx, 0, "typed ", nil) }},
+		{"the value's deletion", func(tx *crdt.Transaction) { holder.DeleteAttribute(tx, "nested") }},
+	} {
+		update := docspeer.Transact(writer, step.edit)
+		answered := len(page.statuses)
+		page.sendSync(ygsync.EncodeUpdate(update))
+		page.readUntil("the answer to "+step.name, func() bool { return len(page.statuses) > answered })
+		if page.statuses[answered] != 1 || !pageHolds(t, s.srv.GetDoc(room), update) {
+			t.Fatalf("%s was not taken: statuses %v, log %s", step.name, page.statuses, logs.Lines("dispatch: refuse"))
+		}
+	}
+	if _, held := findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "paragraph").GetAttributeValue("nested"); held {
+		t.Fatal("the room still holds the deleted value")
 	}
 }
 
@@ -737,6 +827,7 @@ func TestAPageUpdateCarryingCollectedMarkedTextApplies(t *testing.T) {
 	target := firstPageText(t, elementOfType(t, probe.GetXmlFragment(fragmentName), "code_block"))
 	collected := 0
 	var liveFormat *crdt.ContentFormat
+	probe.SetJudgedOrigins(nil)
 	probe.SetApplyCheck(func(_ any, view *crdt.ApplyView) error {
 		for _, item := range view.Inserted(target) {
 			if _, ok := item.Content.(*crdt.ContentDeleted); ok {
@@ -865,7 +956,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "catch-up batch":
-				_, open, e := s.applyRemoteBatch(room, live, u, nil, 0)
+				_, open, e := s.applyRemoteBatch(room, live, u, guardedPart{}, &remoteUpdateOrigin{})
 				if e != nil || !open {
 					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
 				}
@@ -1010,7 +1101,7 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		applier := testwait.Receive(t, "page a's deletion to reach the room's apply", applying)
 		testwait.Until(t, "page a's deletion to wait for the document lock page b's judgement holds", func() (string, bool) {
 			trace, live := goroutinetest.Trace(applier)
-			return trace, live && strings.Contains(trace, " [sync.") && strings.Contains(trace, "sync.(*RWMutex).") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome")
+			return trace, live && strings.Contains(trace, " [sync.") && strings.Contains(trace, "sync.(*RWMutex).") && strings.Contains(trace, "docs.(*Service).onPeerUpdate")
 		})
 	waiting:
 		for {
@@ -1221,7 +1312,8 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 			})
 			live := copyPageDocument(t, state, 822)
 			count := 0
-			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, &serviceSeams{pageCheckJudged: func(crdt.InsertedItem) { count++ }}))
+			live.SetJudgedOrigins(nil)
+			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, &serviceSeams{pageCheckJudged: func(crdt.InsertedItem) { count++ }}, nil))
 			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
 				t.Fatal(e)
 			}
@@ -1334,6 +1426,362 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {
 		t.Fatalf("a log line holds the refused value:\n%s", logged)
 	}
+}
+
+type guardedRefusalResult struct {
+	won []crdt.ID
+	err error
+}
+
+type refusalBeforeItsWrite struct {
+	database *store.Store
+	room     string
+	service  *Service
+	url      string
+	history  guardedHistory
+	want     [][2]uint64
+	observed [][2]uint64
+	written  chan guardedRefusalResult
+	release  func()
+}
+
+func holdARefusalsWrite(t *testing.T) refusalBeforeItsWrite {
+	t.Helper()
+	f := makeGuardedHistory(t, true)
+	const inside crdt.ClientID = 74
+	writer := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), inside)
+	list := elementOfType(t, writer.GetXmlFragment(fragmentName), "bullet_list")
+	contained := docspeer.Transact(writer, func(tx *crdt.Transaction) { list.InsertElement(tx, 0, crdt.NewYXmlElement("list_item")) })
+	frame := mergedEdits(t, f.update, contained)
+	ranges, err := insertedRanges(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	held, let := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(let) })
+	testcleanup.Add(t, release)
+	hold := sync.OnceFunc(func() { close(held) })
+	service.beforeGuardedRefusal = func(string, []crdt.ID) {
+		hold()
+		<-let
+	}
+	written := make(chan guardedRefusalResult, 1)
+	service.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
+	server := newTestServer(t, service)
+	sender := dialWritableStatusFramePage(t, server.URL, room)
+	sender.handshake()
+	supplier := dialWritableStatusFramePage(t, server.URL, room)
+	supplier.handshake()
+	sender.sendSync(ygsync.EncodeUpdate(frame))
+	testwait.Until(t, "the waiting part to be stored", func() (int, bool) {
+		count := guardedMarkerCount(t, database, room)
+		return count, count > 0
+	})
+
+	live := service.srv.GetDoc(room)
+	observed := make(chan [][2]uint64, 1)
+	live.OnAfterTransaction(func(txn *crdt.Transaction) {
+		if isGuardedLanding(txn.Origin) {
+			select {
+			case observed <- service.instanceOf(live).refusedSuffixesOf(ranges):
+			default:
+			}
+		}
+	})
+	supplier.sendSync(ygsync.EncodeUpdate(f.predecessor))
+	testwait.Receive(t, "the refusal to reach its durable write", held)
+	return refusalBeforeItsWrite{
+		database: database, room: room, service: service, url: server.URL, history: f,
+		want:     [][2]uint64{{uint64(f.client), f.clock}, {uint64(inside), 0}},
+		observed: testwait.Receive(t, "the refused landing's observer", observed),
+		written:  written, release: release,
+	}
+}
+
+func (r refusalBeforeItsWrite) requireStoredRefusals(t *testing.T, when string, want int) {
+	t.Helper()
+	var stored int
+	if err := r.database.Pool.QueryRow(context.Background(), `select count(*) from doc_refused_clients where artifact_id = $1`, r.room).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != want {
+		t.Fatalf("%s the database holds %d refused clients, want %d", when, stored, want)
+	}
+}
+
+func (r refusalBeforeItsWrite) requireNothingRefusedStored(t *testing.T) {
+	t.Helper()
+	for _, row := range storedRows(t, r.database, r.room) {
+		for _, pair := range r.want {
+			requireGuardedClient(t, row.update, crdt.ClientID(pair[0]), pair[1], false)
+		}
+	}
+	if count := guardedMarkerCount(t, r.database, r.room); count != 0 {
+		t.Fatalf("the refused part still has %d markers", count)
+	}
+}
+
+func (r refusalBeforeItsWrite) requireRefusalWritten(t *testing.T, what string) {
+	t.Helper()
+	result := testwait.Receive(t, what, r.written)
+	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
+		t.Fatalf("%s is %v, %v, want %v", what, got, result.err, r.want)
+	}
+}
+
+func (r refusalBeforeItsWrite) failTheWrite(t *testing.T) {
+	t.Helper()
+	failTheFirstRefusalWrite(t, sizeRoom{service: r.service, room: r.room})
+}
+
+func (r refusalBeforeItsWrite) load(t *testing.T) {
+	t.Helper()
+	if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r refusalBeforeItsWrite) inAnotherProcess(t *testing.T) refusalBeforeItsWrite {
+	t.Helper()
+	service, written := newTestServiceOn(t, storetest.SecondProcess(t, r.database)), make(chan guardedRefusalResult, 1)
+	service.settle = time.Hour
+	service.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
+	r.service, r.url, r.written = service, newTestServer(t, service).URL, written
+	return r
+}
+
+func TestAFrameBetweenARefusalAndItsDurableWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the durable write fails=%t", fails), func(t *testing.T) {
+			t.Parallel()
+			r := holdARefusalsWrite(t)
+			if !reflect.DeepEqual(r.observed, r.want) {
+				t.Fatalf("the refused landing's observer found the room refusing %v, want %v", r.observed, r.want)
+			}
+			if fails {
+				r.failTheWrite(t)
+			}
+
+			var pages [2]*statusFramePage
+			var answered [len(pages)]int
+			ended := make(chan struct{}, len(pages))
+			for index := range pages {
+				page := dialWritableStatusFramePage(t, r.url, r.room)
+				page.handshake()
+				pages[index], answered[index] = page, len(page.statuses)
+				page.sendSync(ygsync.EncodeUpdate(r.history.update))
+				go func() {
+					defer func() { ended <- struct{}{} }()
+					page.readToTheEnd("the refused edit sent again before the durable write")
+				}()
+			}
+			testwait.Quiet(t, "the end of a page that sent the refused edit again before the durable write", ended, time.Second,
+				"a frame that waits for the write changes nothing that a test can read")
+			other := dialWritableStatusFramePage(t, r.url, r.room)
+			other.handshake()
+			requireSaved(t, other, "an edit of a client that nothing refused", insertedByAnotherClient(t, r.history, 73, " again"))
+			r.requireStoredRefusals(t, "before the durable write was let go", 0)
+
+			r.release()
+			if fails {
+				if result := testwait.Receive(t, "the failed durable refusal", r.written); result.err == nil {
+					t.Fatalf("the durable refusal won %v, want its write to fail", result.won)
+				}
+			} else {
+				r.requireRefusalWritten(t, "the durable refusal")
+			}
+			for range pages {
+				testwait.Receive(t, "the end of each page that sent the refused edit again", ended)
+			}
+			for index, page := range pages {
+				if fails {
+					requireEditKept(t, page, answered[index])
+					continue
+				}
+				requireRefusedUpdateClose(t, page, answered[index])
+				requireRefusalMessage(t, page, r.history.client, r.history.clock)
+			}
+			if fails {
+				r.requireStoredRefusals(t, "after the failed write", 0)
+				awaitRecovered(t, r.service, r.room)
+				r.load(t)
+				r.requireRefusalWritten(t, "the next load's durable refusal")
+			}
+			waitForLandedAppends(t, r.service, r.room)
+			r.requireNothingRefusedStored(t)
+		})
+	}
+}
+
+func TestALandingsRefusalThatIsNotStoredStartsItsRoomAgain(t *testing.T) {
+	t.Parallel()
+	const earlier crdt.ClientID = 75
+	for _, loading := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the write fails while the room loads=%t", loading), func(t *testing.T) {
+			t.Parallel()
+			r := holdARefusalsWrite(t)
+			waitForLandedAppends(t, r.service, r.room)
+			if _, err := r.database.Pool.Exec(context.Background(), `
+				insert into doc_refused_clients (artifact_id, client, from_clock, cause) values ($1, $2, 0, 'membership')
+			`, r.room, int64(earlier)); err != nil {
+				t.Fatal(err)
+			}
+			r.failTheWrite(t)
+			var decided *crdt.Doc
+			if loading {
+				r = r.inAnotherProcess(t)
+				ready := r.service.srv.OnRoomReady
+				r.service.srv.OnRoomReady = func(room string, live *crdt.Doc) {
+					if decided == nil {
+						decided = live
+					}
+					ready(room, live)
+					testwait.Pause(time.Second)
+				}
+				r.load(t)
+			} else {
+				decided = r.service.srv.GetDoc(r.room)
+				r.release()
+			}
+			if result := testwait.Receive(t, "the failed refusal of the landing", r.written); result.err == nil {
+				t.Fatalf("the landing's refusal won %v, want its write to fail", result.won)
+			}
+			awaitRecovered(t, r.service, r.room)
+			if r.service.srv.GetDoc(r.room) == decided {
+				t.Fatal("the room stays open after a refusal that no store holds")
+			}
+			r.requireStoredRefusals(t, "after the failed write", 1)
+
+			r.load(t)
+			r.requireRefusalWritten(t, "the next load's durable refusal")
+			waitForLandedAppends(t, r.service, r.room)
+			r.requireNothingRefusedStored(t)
+			r.requireStoredRefusals(t, "after the next load", 1+len(r.want))
+			page := dialWritableStatusFramePage(t, r.url, r.room)
+			page.handshake()
+			answered := len(page.statuses)
+			page.sendSync(ygsync.EncodeUpdate(insertedByAnotherClient(t, r.history, earlier, " earlier")))
+			page.readToTheEnd("the edit that an earlier refusal refuses")
+			requireRefusedUpdateClose(t, page, answered)
+			requireRefusalMessage(t, page, earlier, 0)
+		})
+	}
+}
+
+func TestARefusalLostBeforeItsDurableWriteIsMadeAgainByTheNextLoad(t *testing.T) {
+	t.Parallel()
+	r := holdARefusalsWrite(t)
+	waitForLandedAppends(t, r.service, r.room)
+	r.requireStoredRefusals(t, "before the next load", 0)
+
+	next := r.inAnotherProcess(t)
+	next.load(t)
+	next.requireRefusalWritten(t, "the next load's durable refusal")
+	r.requireNothingRefusedStored(t)
+
+	r.release()
+	if late := testwait.Receive(t, "the first process's late write", r.written); late.err != nil || len(late.won) != 0 {
+		t.Fatalf("the first process's late write won %v, %v, want nothing", late.won, late.err)
+	}
+	r.requireStoredRefusals(t, "after both writes", len(r.want))
+}
+
+func instanceThatRefuses(t *testing.T) *roomInstance {
+	t.Helper()
+	clients := &roomClients{}
+	testcleanup.Add(t, func() { runtime.KeepAlive(clients) })
+	return &roomInstance{clients: weak.Make(clients)}
+}
+
+func TestAnAttemptThatIsTakenBackRefusesNothingLater(t *testing.T) {
+	t.Parallel()
+	f := makeGuardedHistory(t, false)
+	frame := mergedEdits(t, f.update, insertedByAnotherClient(t, f, 73, " again"))
+	open := func(t *testing.T, maxPending int, check func(origin any) error) (*crdt.Doc, func(when string, landed bool)) {
+		t.Helper()
+		live := newCappedDocumentCopy(maxPending, crdt.WithClientID(75))
+		testcleanup.Add(t, live.Destroy)
+		if err := decodeStoredState(live, f.base); err != nil {
+			t.Fatal(err)
+		}
+		judge := textJudge(live.GetXmlFragment(fragmentName))
+		judge.instance = instanceThatRefuses(t)
+		live.SetGuardedParking(true)
+		live.SetJudgedOrigins(func(origin any) bool { return origin == "page" || isGuardedLanding(origin) })
+		live.SetApplyCheck(refusedSuffixCheck(judge, func(origin any, _ *crdt.ApplyView) error { return check(origin) }))
+		live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, cause error) { judge.knowRefused(items, cause) })
+		return live, func(when string, landed bool) {
+			t.Helper()
+			held := live.StateVector()
+			if got := held[f.client] > f.clock && held[73] > 0; got != landed {
+				t.Fatalf("%s the edit is in the document %t, want %t (clocks %v)", when, got, landed, held)
+			}
+			if judge.instance.refusesAny() {
+				t.Fatalf("%s the room refuses the suffixes %v", when, judge.instance.clients.Value().refused)
+			}
+		}
+	}
+	apply := func(t *testing.T, live *crdt.Doc, update []byte, origin any) {
+		t.Helper()
+		if err := crdt.ApplyUpdateV1(live, update, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, attempt := range map[string]error{
+		"a landing that the check holds":                      &crdt.HeldMessagesError{},
+		"a landing whose refusal names nothing that it holds": &crdt.RefusedItemsError{Items: []crdt.ID{{Client: 999}}, Cause: errors.New("another edit")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer := attempt
+			live, require := open(t, maxUpdateItems, func(origin any) error {
+				if isGuardedLanding(origin) {
+					return answer
+				}
+				return nil
+			})
+			apply(t, live, frame, "page")
+			apply(t, live, f.predecessor, nil)
+			require("after the attempt", false)
+			answer = nil
+			if err := live.ApplyGuardedUpdateV1(emptyUpdateV1); err != nil {
+				t.Fatal(err)
+			}
+			require("after the next attempt", true)
+		})
+	}
+	t.Run("a page's frame that the check refuses", func(t *testing.T) {
+		t.Parallel()
+		var answer error = &crdt.RefusedItemsError{Items: []crdt.ID{{Client: f.client, Clock: f.clock}}, Cause: errors.New("for now")}
+		live, require := open(t, maxUpdateItems, func(any) error { return answer })
+		apply(t, live, f.predecessor, nil)
+		if err := crdt.ApplyUpdateV1(live, frame, "page"); !errors.Is(err, answer) {
+			t.Fatalf("the frame was answered %v, want the check's refusal", err)
+		}
+		require("after the refused frame", false)
+		answer = nil
+		apply(t, live, frame, "page")
+		require("after the same frame again", true)
+	})
+	t.Run("a page's frame over the limit of waiting items", func(t *testing.T) {
+		t.Parallel()
+		live, require := open(t, 1, func(any) error { return nil })
+		if err := crdt.ApplyUpdateV1(live, frame, "page"); !errors.Is(err, crdt.ErrPendingCap) {
+			t.Fatalf("the frame was answered %v, want ErrPendingCap", err)
+		}
+		require("after the refused frame", false)
+		apply(t, live, f.predecessor, nil)
+		apply(t, live, frame, "page")
+		require("after the same frame again", true)
+	})
 }
 
 const sizeHoldSeed = ":::plan_task{#zero size=\"0m\"}\nZero.\n:::\n\n:::plan_task{#big size=\"20000m\"}\nBig.\n:::\n\n:::plan_task{#plain size=\"45\"}\nPlain.\n:::\n"
@@ -1459,7 +1907,8 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 				holds.noteCommit(view, fragment)
 				return nil
 			})
-			live.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+			live.SetJudgedOrigins(nil)
+			live.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil, nil))
 			writer := copyPageDocument(t, seed, 852)
 			for index, step := range row.steps {
 				update := step.change(t, writer)
@@ -1497,7 +1946,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	changed := setTaskSize("zero", float64(45))(t, writer)
 	setBack := setTaskSize("zero", float64(0))(t, writer)
 	scratch := copyPageDocument(t, seed, 862)
-	if err := restoreGuardedScratch(scratch, setBack); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: setBack}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -1530,7 +1979,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	again := setTaskSize("zero", float64(0))(t, copyPageDocument(t, seed, 873))
 
 	scratch := copyPageDocument(t, seed, 874)
-	if err := restoreGuardedScratch(scratch, texts); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: texts}); err != nil {
 		t.Fatalf("the first restore, of a part that writes no size: %v", err)
 	}
 	for _, row := range [][]byte{toForty, backToZero} {
@@ -1543,7 +1992,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 		t.Fatalf("after the durable rows zero holds size %v (%t), want 0", size, held)
 	}
 	before := crdt.EncodeStateAsUpdateV1(scratch, nil)
-	if err := restoreGuardedScratch(scratch, again); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: again}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(scratch, nil)) {

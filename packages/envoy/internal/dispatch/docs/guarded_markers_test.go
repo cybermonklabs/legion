@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, stored.refused, err
+}
+
+func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
+	s.storeRefusal(room, s.liveInstance(room).beginRefusal(items), refusalDecision{items: slices.Clone(items), cause: cause})
+}
 
 type guardedHistory struct {
 	base, predecessor, update, later []byte
@@ -73,7 +83,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
 	appendUpdates(t, persist, artifactID, history.base)
 	for _, update := range [][]byte{history.update, history.later} {
-		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update); err != nil {
+		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update, nil); err != nil {
 			t.Fatalf("append an edit that the server holds back: %v", err)
 		}
 	}
@@ -89,7 +99,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	if _, _, err := service.loadTree(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
-	unmerged := &guardedCuts{parts: map[int64][]byte{1: {0xff}, 2: {0xff}}}
+	unmerged := &guardedCuts{parts: map[int64]guardedPart{1: {update: []byte{0xff}}, 2: {update: []byte{0xff}}}}
 	if _, err := unmerged.guarded(context.Background()); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
 	}
@@ -99,8 +109,8 @@ type brokenHeldBackPart struct{ VersionedStore }
 
 func (s brokenHeldBackPart) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
-	if part, asked := ctx.Value(guardedLoadKey{}).(*[]byte); asked {
-		*part = []byte{0xff}
+	if part, asked := ctx.Value(guardedLoadKey{}).(*guardedPart); asked {
+		*part = guardedPart{update: []byte{0xff}}
 	}
 	return loaded, err
 }
@@ -131,7 +141,7 @@ func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool
 	p := NewPgVersioned(db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	if complete {
@@ -145,7 +155,7 @@ func TestAnAppendGateDoesNotTrustHistoryWithAGuardedGap(t *testing.T) {
 	_, p, room, f := storeGuardedHistory(t, false, false)
 	ctx := context.Background()
 	scratch := copyPageDocument(t, f.base, 73)
-	if err := restoreGuardedScratch(scratch, f.update); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{update: f.update}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -208,18 +218,45 @@ func requireGuardedRead(t *testing.T, state []byte, landed bool) {
 
 func TestAGuardedPartIsStoredWithItsMarker(t *testing.T) {
 	t.Parallel()
-	db, _, room, f := storeGuardedHistory(t, false, false)
+	db := storetest.Open(t)
+	room := createDocument(t, db, "Earlier.")
+	p := NewPgVersioned(db)
+	f := makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base)
+	ranges, err := insertedRanges(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletes := []guardedRange{{client: 74, clock: 2, length: 5}}
+	message := arrivedMessage(ranges, deletes, &messageSize{growth: -10000, visible: 17, hidden: 23, repeated: 29})
+	message.record.marks = &sync.Mutex{}
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, message.record); err != nil {
+		t.Fatal(err)
+	}
 	rows := storedRows(t, db, room)
 	if len(rows) != 2 || rows[1].contentChanged {
 		t.Fatalf("guarded rows = %#v", rows)
 	}
 	requireGuardedClient(t, rows[1].update, f.client, f.clock, true)
-	var version, client, clock, length int64
-	if err := db.Pool.QueryRow(context.Background(), `select version, client, clock, length from doc_guarded_ranges where artifact_id = $1`, room).Scan(&version, &client, &clock, &length); err != nil {
+	var version, client, clock, length, growth, visible, hidden, repeated int64
+	var waitingDeletes string
+	if err := db.Pool.QueryRow(context.Background(), `select version, client, clock, length, text_growth, visible_bytes, hidden_bytes, repeated_bytes, waiting_deletes::text from doc_guarded_ranges where artifact_id = $1`, room).Scan(&version, &client, &clock, &length, &growth, &visible, &hidden, &repeated, &waitingDeletes); err != nil {
 		t.Fatal(err)
 	}
 	if version != rows[1].version || client != int64(f.client) || uint64(clock) != f.clock || length == 0 {
 		t.Fatalf("marker = %d %d:%d+%d", version, client, clock, length)
+	}
+	if growth != -10000 || visible != 17 || hidden != 23 || repeated != 29 || waitingDeletes != "[[74, 2, 5, 0]]" {
+		t.Fatalf("stored size facts = %d, %d, %d, %d, %s, want -10000, 17, 23, 29, [[74, 2, 5, 0]]", growth, visible, hidden, repeated, waitingDeletes)
+	}
+	loaded, err := loadRoomHistory(context.Background(), p, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.guarded.messages) != 1 || loaded.guarded.messages[0].version != version ||
+		loaded.guarded.messages[0].size == nil || *loaded.guarded.messages[0].size != (messageSize{growth: -10000, visible: 17, hidden: 23, repeated: 29}) ||
+		!slices.Equal(loaded.guarded.messages[0].deletes, deletes) {
+		t.Fatalf("restored message facts = %+v", loaded.guarded.messages)
 	}
 }
 
@@ -300,7 +337,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update, nil); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)
@@ -333,12 +370,12 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	ctx := context.Background()
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
-		var holds bool
-		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+		var markers []byte
+		bounds, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &markers)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return bounds.low, bounds.high, rows, holds
+		return bounds.low, bounds.high, rows, len(markers) > 0
 	}
 	same := func(low, high int64, rows []storedRow, wantLow, wantHigh int64, want []storedRow, markers bool) bool {
 		equal := low == wantLow && high == wantHigh && len(rows) == len(want)
@@ -532,11 +569,7 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	for _, joined := range []bool{false, true} {
 		t.Run(fmt.Sprint("joined=", joined), func(t *testing.T) {
 			db, p, room, f := storeGuardedHistory(t, false, true)
-			ranges, err := insertedRanges(f.update)
-			if err != nil {
-				t.Fatal(err)
-			}
-			u := []BrowserUpdate{{Update: f.update, ContentChanged: true, landed: ranges}}
+			u := []BrowserUpdate{{Update: f.update, ContentChanged: true}}
 			if joined {
 				tx, err := db.Pool.Begin(context.Background())
 				if err != nil {
@@ -574,32 +607,42 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 
 func TestALandingTakesWhatItsEditRepeatsOutOfTheRow(t *testing.T) {
 	t.Parallel()
-	ctx, db := t.Context(), storetest.Open(t)
-	p, room, f := NewPgVersioned(db), createDocument(t, db, "Earlier."), makeGuardedHistory(t, false)
-	const other = crdt.ClientID(73)
-	page := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), other)
-	text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
-	beside := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "beside ", nil) })
-	land := mergedEdits(t, f.later, beside)
-	resent := mergedEdits(t, f.update, land)
-	landed, err := insertedRanges(land)
-	if err != nil {
-		t.Fatal(err)
+	for _, test := range []struct {
+		name   string
+		behind bool
+	}{{"the repeated text is stored before the edit that waits", false}, {"the repeated text is stored after it", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Open(t)
+			p, room, f := NewPgVersioned(db), createDocument(t, db, "Earlier."), makeGuardedHistory(t, false)
+			const other = crdt.ClientID(73)
+			page := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), other)
+			text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
+			beside := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "beside ", nil) })
+			land := mergedEdits(t, f.later, beside)
+			held := [][]byte{f.predecessor, f.update}
+			appendUpdates(t, p, room, f.base)
+			if !test.behind {
+				appendUpdates(t, p, room, held...)
+			}
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, mergedEdits(t, f.update, land), nil); err != nil {
+				t.Fatal(err)
+			}
+			waits := len(storedRows(t, db, room)) - 1
+			if test.behind {
+				appendUpdates(t, p, room, held...)
+			}
+			if _, err := p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: land, ContentChanged: true}}); err != nil {
+				t.Fatal(err)
+			}
+			if left := guardedMarkerCount(t, db, room); left != 0 {
+				t.Errorf("%d marks are left after the landing, want none", left)
+			}
+			row := storedRows(t, db, room)[waits].update
+			requireGuardedClient(t, row, f.client, 0, false)
+			requireGuardedClient(t, row, other, 0, false)
+		})
 	}
-	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, resent); err != nil {
-		t.Fatal(err)
-	}
-	appendUpdates(t, p, room, f.predecessor, f.update)
-	if _, err := p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: land, ContentChanged: true, landed: landed}}); err != nil {
-		t.Fatal(err)
-	}
-	if left := guardedMarkerCount(t, db, room); left != 0 {
-		t.Errorf("%d marks are left after the landing, want none", left)
-	}
-	row := storedRows(t, db, room)[1].update
-	requireGuardedClient(t, row, f.client, 0, false)
-	requireGuardedClient(t, row, other, 0, false)
 }
 
 func mergedEdits(t *testing.T, updates ...[]byte) []byte {
@@ -707,7 +750,7 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 	}{
 		{name: "the part that waits starts where the held one ends", waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
 		{name: "the part that waits repeats the held one", waiting: repeats},
-		{name: "the refusal starts behind the held part that is repeated", waiting: repeats, behind: 5},
+		{name: "the refusal starts inside the part that waits", waiting: repeats, behind: 5},
 		{name: "an unfinished prune takes the held part back", pruned: true, waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -721,7 +764,7 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			end := later[0].clock
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f)); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f), nil); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 			if test.pruned {
@@ -737,8 +780,7 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 			}
 			var from uint64
 			if test.behind > 0 {
-				end += test.behind
-				from = end
+				from = end + test.behind
 			}
 			won, refused, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
 			if want := []crdt.ID{{Client: f.client, Clock: end}}; err != nil || !slices.Equal(won, want) || !slices.Equal(refused, want) {
@@ -749,15 +791,8 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 				t.Error("the refusal changed the row that the document holds")
 			}
 			requireGuardedClient(t, rows[len(rows)-1].update, f.client, end, false)
-			if test.behind == 0 {
-				if left := guardedMarkerCount(t, database, room); left != 0 {
-					t.Errorf("%d marks are left after the refusal, want none", left)
-				}
-				return
-			}
-			left, err := insertedRanges(rows[len(rows)-1].update)
-			if want := []guardedRange{{client: f.client, length: end}}; err != nil || !slices.Equal(left, want) {
-				t.Errorf("after the refusal the row that waits holds %v, %v, want %v", left, err, want)
+			if left := guardedMarkerCount(t, database, room); left != 0 {
+				t.Errorf("%d marks are left after the refusal, want none", left)
 			}
 		})
 	}
@@ -765,19 +800,27 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 
 func TestACompactionKeepsWhatAWaitingPartRepeats(t *testing.T) {
 	t.Parallel()
-	for name, waiting := range map[string]struct{ folded, behind int }{
-		"the row that waits is folded":              {folded: 1},
-		"one of two rows that wait is folded":       {folded: 1, behind: 1},
-		"the row that waits stands behind the fold": {behind: 1},
+	for _, test := range []struct {
+		name           string
+		folded, behind int
+	}{
+		{name: "the row that waits is folded", folded: 1},
+		{name: "one of two rows that wait is folded", folded: 1, behind: 1},
+		{name: "the row that waits stands behind the fold", behind: 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			requireAFoldKeepsTheRepeat(t, waiting.folded, waiting.behind)
-		})
+		for message, size := range map[string]*messageSize{
+			"a message with no size": nil,
+			"a measured message":     {growth: 7, visible: 8, hidden: 3, repeated: 5},
+		} {
+			t.Run(test.name+", "+message, func(t *testing.T) {
+				t.Parallel()
+				requireAFoldKeepsTheRepeat(t, test.folded, test.behind, size)
+			})
+		}
 	}
 }
 
-func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
+func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int, size *messageSize) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -794,7 +837,7 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 	}
 	storeWaiting := func(rows int) {
 		for range rows {
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, both); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, both, nil); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 		}
@@ -802,6 +845,13 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 	storeWaiting(folded)
 	rows := storedRows(t, database, room)
 	storeWaiting(behind)
+	if size != nil {
+		if _, err := database.Pool.Exec(ctx, `
+			update doc_guarded_ranges set text_growth = $2, visible_bytes = $3, hidden_bytes = $4, repeated_bytes = $5 where artifact_id = $1
+		`, room, size.growth, size.visible, size.hidden, size.repeated); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ageUpdatesThrough(t, database, room, rows[len(rows)-1].version, time.Hour)
 	if result := compactUnderTail(t, p, room); result.outcome != compactCompacted {
 		t.Fatalf("the compaction while an edit waits answered %+v, want the rows folded", result)
@@ -824,7 +874,13 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 	}
 	requireGuardedClient(t, loaded.Update, f.client, held[0].clock, true)
 	requireGuardedClient(t, loaded.Update, f.client, later[0].clock, false)
-	requireGuardedClient(t, loaded.guarded, f.client, later[0].clock, true)
+	requireGuardedClient(t, loaded.guarded.update, f.client, later[0].clock, true)
+	wantWaiting := []guardedRange{{client: f.client, clock: marksStart, length: later[0].clock + later[0].length - marksStart}}
+	if messages := loaded.guarded.messages; len(messages) != folded+behind || slices.ContainsFunc(messages, func(message waitingMessage) bool {
+		return !slices.Equal(message.ranges, wantWaiting) || !sameSize(message.size, size)
+	}) {
+		t.Errorf("after the fold %+v waits, want %d messages of %v with the size %v", messages, folded+behind, wantWaiting, size)
+	}
 
 	service := newTestServiceOn(t, database)
 	service.settle = time.Hour
@@ -894,13 +950,13 @@ func TestACompactionOfEitherBuildKeepsTheMarkersTrue(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded, f.client, f.clock, true)
+			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
 			requireGuardedRead(t, mustGuardedState(t, loaded.Update, loaded.guarded), true)
 		})
 	}
 }
 
-func mustGuardedState(t *testing.T, kept, guarded []byte) []byte {
+func mustGuardedState(t *testing.T, kept []byte, guarded guardedPart) []byte {
 	t.Helper()
 	state, err := stateWithGuarded(context.Background(), kept, guarded, maxUpdateItems)
 	if err != nil {
@@ -964,22 +1020,21 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var keptParts, guardedParts [][]byte
+			var keptParts [][]byte
+			var guardedParts []guardedPart
 			for _, row := range rows {
 				kept, guarded, err := splitGuardedBlob(row.update, row.markers)
 				if err != nil {
 					t.Fatal(err)
 				}
 				keptParts = append(keptParts, kept)
-				if len(guarded) > 0 {
-					guardedParts = append(guardedParts, guarded)
-				}
+				guardedParts = append(guardedParts, guarded)
 			}
 			kept, err := mergeUpdates(keptParts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			guarded, err := mergeUpdates(guardedParts)
+			guarded, err := mergeGuardedParts(guardedParts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1000,14 +1055,14 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 				t.Fatal("compaction reader returned no folded state")
 			}
 			var markers []byte
-			if err := p.pool().QueryRow(context.Background(), `select jsonb_agg(array[client,clock,length]) from doc_guarded_ranges where artifact_id=$1`, r).Scan(&markers); err != nil {
+			if err := p.pool().QueryRow(context.Background(), `select jsonb_agg(array[client,clock,length,version,text_growth,visible_bytes,hidden_bytes,repeated_bytes]) from doc_guarded_ranges where artifact_id=$1`, r).Scan(&markers); err != nil {
 				t.Fatal(err)
 			}
 			kept, guarded, err := splitGuardedBlob(folded.state, markers)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(guarded) == 0 {
+			if len(guarded.update) == 0 {
 				t.Fatal("compaction reader discarded guarded bytes")
 			}
 			return mustGuardedState(t, kept, guarded)
@@ -1044,8 +1099,10 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 
 func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 	t.Parallel()
-	db, p, room, f := storeGuardedHistory(t, false, true)
-	appendUpdates(t, p, room, f.update)
+	db, _, room, f := storeGuardedHistory(t, false, true)
+	if _, err := db.Pool.Exec(context.Background(), `insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 4, $2, true)`, room, f.update); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := db.Pool.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -1062,10 +1119,10 @@ func TestAReaderCutsOnlyTheRowsItsMarkersName(t *testing.T) {
 			t.Fatal(err)
 		}
 		if row.version == 2 {
-			if len(cut) == 0 {
+			if len(cut.update) == 0 {
 				t.Fatal("marked row was not cut")
 			}
-		} else if !bytes.Equal(kept, row.update) || cut != nil {
+		} else if !bytes.Equal(kept, row.update) || len(cut.update) != 0 {
 			t.Fatalf("unmarked row %d was cut", row.version)
 		}
 	}
@@ -1113,7 +1170,7 @@ func TestAReadWithNoMarkersCutsNothing(t *testing.T) {
 	var cuts *guardedCuts
 	f := makeGuardedHistory(t, false)
 	kept, cut, err := cuts.split(1, f.update)
-	if err != nil || cut != nil || !bytes.Equal(kept, f.update) {
+	if err != nil || len(cut.update) != 0 || !bytes.Equal(kept, f.update) {
 		t.Fatalf("unmarked split changed bytes: %v", err)
 	}
 	db, p, room, _ := storeGuardedHistory(t, false, true)
@@ -1140,7 +1197,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed, nil); err != nil {
 		t.Fatal(err)
 	}
 	rows := storedRows(t, db, room)

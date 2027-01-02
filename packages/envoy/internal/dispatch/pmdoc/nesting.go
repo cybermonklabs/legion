@@ -301,6 +301,21 @@ func attrNestingError(kind, typ string, limit int, block BlockValues, carried ca
 	return nil
 }
 
+// HasNamelessField reports whether value is or holds an object with a field whose name is empty.
+func HasNamelessField(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return slices.ContainsFunc(v, HasNamelessField)
+	case map[string]any:
+		for name, held := range v {
+			if name == "" || HasNamelessField(held) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func nestsPast(value any, limit int) bool {
 	past := func(items iter.Seq[any]) bool {
 		if limit < 1 {

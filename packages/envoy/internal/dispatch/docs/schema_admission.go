@@ -99,16 +99,17 @@ type schemaAdmissionKey struct {
 // link around a picture writes on where the first one arrives after that, until it connects again:
 // closing it would take the cursor from whoever types there, and the page can lose the link alone.
 type schemaAdmission struct {
-	key         schemaAdmissionKey
-	page        schemaPage
-	liveSince   int
-	writable    bool
-	held        bool
-	revoked     bool
-	editor      bool
-	canWrite    SocketWriteCheck
-	earlierPage bool
-	deletes     int64
+	key           schemaAdmissionKey
+	page          schemaPage
+	liveSince     int
+	writable      bool
+	held          bool
+	revoked       bool
+	editor        bool
+	canWrite      SocketWriteCheck
+	earlierPage   bool
+	namesTooLarge bool
+	deletes       int64
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
