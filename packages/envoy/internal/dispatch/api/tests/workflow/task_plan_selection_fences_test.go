@@ -398,6 +398,44 @@ func TestSuppliedPlanRelayVerifiesTheArchitectOfTheParkedChildsTree(t *testing.T
 	}
 }
 
+func TestSuppliedPlanSelectorNeedsTheDocumentsTaskGraph(t *testing.T) {
+	t.Parallel()
+	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#docs role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n\n" +
+		":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
+	check := func(fields map[string]any) map[string]any {
+		return apitest.WithFields(apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}}), fields)
+	}
+	work, docs := apitest.GraphTask("work"), apitest.GraphTask("docs")
+	for _, tc := range []struct {
+		name     string
+		tasks    []map[string]any
+		selected bool
+	}{
+		{name: "the document's graph", tasks: []map[string]any{work, docs, check(nil)}, selected: true},
+		{name: "an authored block omitted", tasks: []map[string]any{work, check(nil)}},
+		{name: "a changed role", tasks: []map[string]any{work, docs, check(map[string]any{"role": "reviewer"})}},
+		{name: "changed needs", tasks: []map[string]any{work, docs, check(map[string]any{"needs": []string{"docs"}})}},
+		{name: "changed attests", tasks: []map[string]any{work, docs, check(map[string]any{"attests": []string{"docs"}})}},
+		{name: "a changed merge", tasks: []map[string]any{apitest.WithFields(work, map[string]any{"merges": true}), docs, check(nil)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
+			testserver.ActivateTaskTeamIssue(t, rig)
+			before := apitest.EventHead(t, rig.Database)
+			apitest.WantStatus(t, "the daemon relays the architect's plan", callPlanRelay(t, rig, rig.Daemon, "/plans/"+uuid.NewString(), "session-architect",
+				map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1, "tasks": tc.tasks}), http.StatusOK)
+			eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+			selector, found := apitest.AuthorizedPlanSelector(t, rig.Handler, rig.Database, before, eventID)
+			if found != tc.selected || tc.selected && selector != "session-architect" {
+				t.Fatalf("the authorized log names selector %q (present %t), want present %t", selector, found, tc.selected)
+			}
+		})
+	}
+}
+
 func callPlanRelay(t *testing.T, rig testserver.TaskWorkflowRig, caller testserver.TourCaller, path, relay string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rig.RequestFor(t, http.MethodPut, path, caller, body)
