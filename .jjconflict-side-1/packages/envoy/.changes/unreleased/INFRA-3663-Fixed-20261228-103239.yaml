@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `githubrate.Counter.Observe` gives a reading under a reset that has already passed by the
+  process's clock the used count and limit GitHub named in that answer for that reset. It gave
+  used 0 and limit 0, since the counter keeps no count of a passed reset. A reading still carries
+  no count of any other reset: when no answer named a count for the reading's reset, used and
+  limit are 0, and GitHub never names a limit of 0. The daemon and Dispatch write an error line,
+  not counts, for a reading whose reset has passed by the time they write it.
+  An idle answer, used 0, under the reading's reset now reads as 0 of the limit GitHub named, not
+  0 of 0, when the counter holds no count of that reset. A bucket with no used header or a limit of
+  0 is no answer and still carries no count.
+time: 2026-12-28T10:32:39Z
+custom:
+  Issue: INFRA-3663

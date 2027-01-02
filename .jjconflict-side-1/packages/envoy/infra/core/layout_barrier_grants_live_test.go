@@ -1,0 +1,189 @@
+package core_test
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
+)
+
+// Every other grant the tree builds or renders is refused both barriers on a server, and stores
+// nothing, beside the users TestOnlyTheHeldOperatorStoresABarrier judges: from the held render,
+// with a fixture stream capturing both barriers, the held daemon's grant (HeldDaemon), the session
+// user's (HeldSession), and HeldAPI of an explicit permissions daemon's grant and of a grant that
+// publishes > with the required denies; the intake receiver's grant (IntakeReceiver), the hold
+// census's (HoldCensus) and one session's (Session), each a static user of the global account,
+// where the fixture stream would capture a publish their grant admitted, though calloutd places the
+// census in the system account, where no stream captures; and the prepared operator
+// (Operator(prepare)) from calloutd. Each publish of either barrier draws the server's permissions
+// violation and leaves the stream's count, while the held operator's JetStream publish of each is
+// stored, so the stream ends with those two alone.
+func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
+	t.Parallel()
+	h := heldRigHub(t)
+	h.auth.Held = true
+	admin := adminIn("")
+	intake := &rigStatic{name: "fixture-intake-receiver", grant: natsgrant.IntakeReceiver()}
+	census := &rigStatic{name: "fixture-hold-census", grant: natsgrant.HoldCensus()}
+	sessionGrant, err := natsgrant.Session("layout-barrier-session")
+	require.NoError(t, err)
+	session := &rigStatic{name: "fixture-session", grant: sessionGrant}
+	s := startRigServer(t, "layout-barrier-grants", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, intake, census, session))
+	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	stream := createIn(t, static(t, s.url, admin.name, admin.seed).Conn, "LAYOUT_BARRIERS", barriers...)
+
+	held := h.startCallout(t, []string{s.url}, "held")
+	operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
+	require.NoError(t, err)
+	for _, barrier := range barriers {
+		requireStored(t, operator.Conn, stream, barrier)
+	}
+
+	refused := func(t *testing.T, c *rigClient) {
+		t.Helper()
+		for _, barrier := range barriers {
+			before := streamMsgs(t, stream)
+			requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
+			require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		connect func(t *testing.T) *rigClient
+	}{
+		{"held-daemon", func(t *testing.T) *rigClient { return static(t, s.url, rigDaemon, h.seeds[rigDaemon]) }},
+		{"held-session", func(t *testing.T) *rigClient { return mustConnect(t, s.url, rigSessions) }},
+		{"held-explicit-daemon", func(t *testing.T) *rigClient { return static(t, s.url, rigExplicitDaemon, h.seeds[rigExplicitDaemon]) }},
+		{"held-wildcard-allow", func(t *testing.T) *rigClient { return static(t, s.url, rigOperator, h.seeds[rigOperator]) }},
+		{"intake-receiver", func(t *testing.T) *rigClient { return connectStatic(t, s.url, intake) }},
+		{"hold-census", func(t *testing.T) *rigClient { return connectStatic(t, s.url, census) }},
+		{"session-grant", func(t *testing.T) *rigClient { return connectStatic(t, s.url, session) }},
+	} {
+		t.Run(row.name, func(t *testing.T) { refused(t, row.connect(t)) })
+	}
+	held.stop(t)
+	t.Run("prepared-operator", func(t *testing.T) {
+		prepared := h.startCallout(t, []string{s.url}, "prepare")
+		defer prepared.stop(t)
+		c, err := service(t, s.url, natsgrant.KindOperator, "", "")
+		require.NoError(t, err)
+		refused(t, c)
+	})
+	require.EqualValues(t, len(barriers), streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
+}
+
+// Catch-up's records land in the notification stream, at the first hold: on its render with
+// catch-up's storage calls as a fixture input, ENVOY_NOTIFICATIONS, which captures the visibility
+// record and the witness beside its own subjects, sits in its holder. catchup-store, under its
+// reviewed grant in its account, publishes the two and gets each PubAck from ENVOY_NOTIFICATIONS,
+// whose count rises; from every other account with no JetStream a client allowed every subject
+// draws the server's no-responders status on each, and the held operator's user of the stream's
+// account its permissions violation, the count unchanged (records).
+func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
+	t.Parallel()
+	step := natslayout.StepFirstHold
+	in := catchupInputs(t, nil)
+	l := declaredStep(t, step, in)
+	sides, added := storeSides(t, l, bus.Stream)
+	writer := fixture(reviewed.IdentityCatchupStore, reviewedWriterAccount(t, string(step), reviewed.IdentityCatchupStore))
+	added = append(added, writer)
+	everything := map[string]*rigStatic{}
+	for _, a := range l.Accounts {
+		if a.JetStream == nil {
+			everything[a.Name] = everythingIn(a.Name)
+			added = append(added, everything[a.Name])
+		}
+	}
+	r := startStepRig(t, step, &in, "held", added...)
+	records := []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"}
+	notifications := createIn(t, static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed).Conn, "ENVOY_NOTIFICATIONS", append(bus.StreamCarriedSubjects(), records...)...)
+	writerAccounts := map[string]bool{}
+	for _, f := range reviewed.Families() {
+		if slices.Contains(records, f.Pattern) {
+			for _, account := range f.WriterAccounts[string(step)] {
+				writerAccounts[account] = true
+			}
+		}
+	}
+	require.Equal(t, map[string]bool{writer.account: true}, writerAccounts, "the family table's writer accounts of catch-up's records")
+
+	t.Run("records", func(t *testing.T) {
+		t.Run("catchup-store", func(t *testing.T) {
+			c := connectStatic(t, r.s.url, writer)
+			for _, record := range records {
+				requireStored(t, c.Conn, notifications, record)
+			}
+		})
+		for _, account := range slices.Sorted(maps.Keys(everything)) {
+			if writerAccounts[account] {
+				continue
+			}
+			t.Run(strings.ToLower(account), func(t *testing.T) {
+				c := static(t, r.s.url, everything[account].name, everything[account].seed)
+				for _, record := range records {
+					requireNotStored(t, c.Conn, notifications, record)
+				}
+			})
+		}
+		t.Run("held-operator", func(t *testing.T) {
+			c, err := operatorUserIn(t, r.s.url, sides[bus.Stream].account)
+			require.NoError(t, err)
+			for _, record := range records {
+				before := streamMsgs(t, notifications)
+				requireRefusedPublish(t, c, record, "", []byte("not a record"))
+				require.Equal(t, before, streamMsgs(t, notifications), "a refused publish of %s was stored", record)
+			}
+		})
+	})
+}
+
+func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
+	t.Parallel()
+	buckets := []string{"KV_envoy_presence", "KV_envoy_fanout_liveness"}
+	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
+		t.Helper()
+		h := newRigHub(t, natslayout.StepFirstHold)
+		l := h.layout(t, nil)
+		if mutate != nil {
+			mutate(&l)
+		}
+		sides, added := storeSides(t, l, buckets...)
+		fanout := fanoutFixture()
+		s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout)...))
+		for _, b := range buckets {
+			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
+		}
+		return connectStatic(t, s.url, fanout)
+	}
+	t.Run("reviewed-grant", func(t *testing.T) {
+		c := reader(t, nil)
+		for _, b := range buckets {
+			got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
+			require.Len(t, got, 1, "%s's info", b)
+			require.Nil(t, apiErrorOf(got[0]), "%s's info: %s", b, got[0].Data)
+			require.Equal(t, b, streamInfoName(t, got[0].Data))
+		}
+	})
+	t.Run("without-info", func(t *testing.T) {
+		c := reader(t, func(l *natslayout.Layout) {
+			a := layoutAccount(t, l, natslayout.FanoutAccount)
+			before := len(a.ServiceImports)
+			a.ServiceImports = slices.DeleteFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == "$JS.API.INFO" })
+			require.Less(t, len(a.ServiceImports), before, "FANOUT imports no $JS.API.INFO")
+		})
+		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
+		require.True(t, slices.ContainsFunc(got, func(msg *natsgo.Msg) bool {
+			apiErr := apiErrorOf(msg)
+			return apiErr != nil && apiErr.ErrorCode == apiErrorCode(natsserver.JSNotEnabledForAccountErr)
+		}), "no 10039 among %d answers", len(got))
+	})
+}

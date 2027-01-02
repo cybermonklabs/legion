@@ -1,0 +1,14 @@
+# nats-read-pod-refusals-name-no-remedy: the pod revision refusal names no remedy.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -335,7 +335,7 @@
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
+ 		}
+ 		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
+-			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
++			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got,
+ 				message: fmt.Sprintf("the hub pod %s runs revision %q, not the update revision %q; %s", name, got, sts.UpdateRevision, restartRemedy(in.HubStatefulSet))}
+ 		}
+ 	}

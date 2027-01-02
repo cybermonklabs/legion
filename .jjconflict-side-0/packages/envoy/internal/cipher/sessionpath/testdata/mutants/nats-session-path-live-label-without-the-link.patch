@@ -1,0 +1,14 @@
+# nats-session-path-live-label-without-the-link: the label of a login's path is the same for each link.
+# package: ./cmd/cipherd/
+# must fail: TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel
+--- a/packages/envoy/internal/cipher/natscallout/labels.go
++++ b/packages/envoy/internal/cipher/natscallout/labels.go
+@@ -66,7 +66,7 @@
+ 		{"signin", answer.Records.SignIn},
+ 		{"registration", answer.Records.Registration},
+ 		{holder, name},
+-		{"path", link},
++		{"path", strings.Repeat("a", min(len(link), 1))},
+ 	}
+ }
+ 

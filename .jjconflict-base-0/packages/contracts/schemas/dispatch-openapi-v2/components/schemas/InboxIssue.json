@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "assignee"
+  ],
+  "type": "object"
+}

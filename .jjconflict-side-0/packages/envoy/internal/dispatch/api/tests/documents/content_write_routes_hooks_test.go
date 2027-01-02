@@ -1,0 +1,402 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type contentWriteProbe struct {
+	route, document string
+	status          int
+	send            func(t *testing.T) *httptest.ResponseRecorder
+}
+
+func undeclaredDocumentRoute(route core.ApiRouteForTest) bool {
+	if route.Method == http.MethodGet || route.WritesContent || route.TestHook.Marked() {
+		return false
+	}
+	return slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
+		return strings.Contains(route.Pattern, names)
+	})
+}
+
+// The declaration WritesContent is held to what each route's handler does, with no call graph:
+// every test server's routes write through contentWriteRecorder, which counts each call of an
+// entry point a write of caller content reaches by the route the request came in on. Here each
+// route declared WritesContent is sent one valid request (an upload over an existing document,
+// so it reaches ReplaceText), which must reach one of them for the document it names; and each
+// route undeclaredDocumentRoute takes - a title's correction, a named version, a review, an
+// ask's answer, a suggestion's accept, a comment's edit - is sent one valid request, which must
+// reach none for the document it acts on. A route of either kind with no request here fails, and
+// so does a request to a route the table does not hold. Every other route is held to the same
+// rule by the package's whole run, whose requests TestMain reads through the same recorder
+// (undeclaredContentWrites), and TestMain names each undeclared mutating route that a server of the
+// run mounted and no request of it reached (unreachedUndeclaredWrites). So a content write added
+// later without the declaration fails, and the declaration's field is held by
+// TestEveryContentWriteRouteTakesTheDeleteCount.
+//
+// The server is the route tour's (testserver.NewRouteTourServing): a comment's delivery and reply, a
+// subscriber's removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
+func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	handler := tour.Handler
+	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
+	issue, askID := apitest.SeedBlockAsk(t, handler, "Routes that write a document's text", "a1", askBlock, "Which one?")
+	spec := issue.PrimaryArtifactID
+	owner := "/api/v1/issues/" + issue.Key
+	notes := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
+	projectNotes := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
+	rebuiltV1, rebuiltV2 := tour.UnloadableDocument(t), tour.UnloadableDocument(t)
+	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
+	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
+	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
+	premortem := apitest.UploadDocument(t, handler, owner, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
+	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
+		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
+	})
+	apitest.RequireAgentWrite(t, "the agent's decisions", decisions, http.StatusCreated)
+	choices := apitest.DecodeBody[apitest.UploadedArtifact](t, decisions).Artifact
+	questionBlocks := func(blocks ...string) string {
+		markdown := "# Questions\n"
+		for _, block := range blocks {
+			markdown += "\n:::ask{#" + block + " urgency=\"med\" multiple=\"false\"}\nWhich store keeps " + block + "?\n\n" +
+				"- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
+		}
+		return markdown
+	}
+	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
+		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
+	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
+		questionBlocks("rewritten_v2", "instructed_v2", "put_v2")).Artifact
+	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
+	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
+	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
+	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
+	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
+
+	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
+		}
+	}
+	replacement := func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			// The modules' probes run after the v1 rename, and the slug alone outlives it.
+			return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+				"name": document.Slug, "content": content, "precondition": apitest.UploadBase(t, handler, document.ID),
+			}, "alice")
+		}
+	}
+	instructedRewrite := func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			response := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+id+"/"+route,
+				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
+			if response.Code != http.StatusAccepted {
+				return response
+			}
+			apitest.WaitAskRewrite(t, tour.Database, id, model.RewriteRewritten)
+			var question, instructions string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `
+				select asks.question, ask_rewrites.instructions from asks
+				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
+				t.Fatalf("%s: read the rewritten ask and run: %v", route, err)
+			}
+			const wantQuestion = "Which store keeps these records?"
+			if question != wantQuestion || instructions != apitest.TourContentWriteInstructions {
+				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
+					route, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
+			}
+			return response
+		}
+	}
+	insert := func(words string) map[string]any {
+		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words}}}
+	}
+	suggest := func(t *testing.T, quote, replaceWith string) string {
+		t.Helper()
+		created := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/comments", map[string]any{
+			"body": "suggested", "anchor": map[string]any{"artifact": "spec", "quote": quote},
+			"suggestion": map[string]string{"replace_with": replaceWith}, "actor": apitest.SessionActor(),
+		})
+		if created.Code != http.StatusCreated {
+			t.Fatalf("suggest a replacement of %q: status=%d body=%s", quote, created.Code, created.Body.String())
+		}
+		return apitest.DecodeBody[model.Comment](t, created).ID
+	}
+	comment := func(t *testing.T, input map[string]any) string {
+		t.Helper()
+		input["anchor"] = map[string]any{"artifact": threads.Slug, "quote": "A passage the comments quote."}
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/comments", input, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("comment on %s: status=%d body=%s", threads.Slug, created.Code, created.Body.String())
+		}
+		return apitest.DecodeBody[model.Comment](t, created).ID
+	}
+	remark := func(t *testing.T) string { return comment(t, map[string]any{"body": "A remark on the passage."}) }
+	mentioned := func(t *testing.T) string {
+		t.Helper()
+		id := comment(t, map[string]any{
+			"body": "Can the passage ship?", "mentions": []map[string]any{{"target": "session:" + apitest.TourRecipient}}, "delivery": "btw",
+		})
+		testserver.SettledCommentDeliveries(t, tour.Database, id)
+		return id
+	}
+	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
+	followedThread := remark(t)
+	const (
+		threadFollower = "session-probe-thread"
+		askFollowerV1  = "session-probe-follows-v1"
+	)
+	risks := make([]documents.PremortemEntry, 0, 11)
+	for risk := range 11 {
+		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+	}
+	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
+
+	f := &contentProbeFixture{
+		tour:              tour,
+		handler:           handler,
+		issueKey:          issue.Key,
+		askID:             askID,
+		spec:              spec,
+		notes:             notes,
+		projectNotes:      projectNotes,
+		rebuiltV2:         rebuiltV2,
+		removedV2:         removedV2,
+		reviewed:          reviewed,
+		plan:              plan,
+		questions:         questions,
+		rewrites:          rewrites,
+		threads:           threads,
+		question:          question,
+		rewritten:         rewritten,
+		followedV2:        followedV2,
+		followedThread:    followedThread,
+		threadFollower:    threadFollower,
+		snoozed:           snoozed,
+		snoozedUntil:      snoozedUntil,
+		request:           request,
+		replacement:       replacement,
+		instructedRewrite: instructedRewrite,
+		insert:            insert,
+		suggest:           suggest,
+		remark:            remark,
+		mentioned:         mentioned,
+		reply:             reply,
+	}
+	// A route can need more than one probe, which apitest.JoinRows refuses.
+	probes := slices.Concat([]contentWriteProbe{
+		{"POST /api/v1/issues/{key}/artifacts", notes.ID, http.StatusCreated,
+			replacement(owner+"/artifacts", notes, "Notes, uploaded at v1.\n")},
+		{"POST /api/v1/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
+			replacement("/api/v1/projects/TEST/artifacts", projectNotes, "Project notes at v1.\n")},
+		{"POST /api/v1/artifacts/{id}/edits", spec, http.StatusOK,
+			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
+		{"POST /api/v1/issues/{key}/artifacts/{slug}/edits", notes.ID, http.StatusOK,
+			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/edits", insert("Added by the issue's slug."))},
+		{"POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectNotes.ID, http.StatusOK,
+			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/edits", insert("Added by the project's slug."))},
+		{"POST /api/v1/artifacts/{id}/rebuild", rebuiltV1, http.StatusOK,
+			request(http.MethodPost, "/api/v1/artifacts/"+rebuiltV1+"/rebuild", map[string]any{"markdown": "Rebuilt at v1.\n"})},
+		{"PATCH /api/v1/asks/{id}", spec, http.StatusOK,
+			request(http.MethodPatch, "/api/v1/asks/"+askID, map[string]string{"question": "Which one, at v1?"})},
+
+		{"PATCH /api/v1/artifacts/{id}", notes.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v1/artifacts/"+notes.ID, map[string]string{"name": "Field notes"})},
+		{"DELETE /api/v1/artifacts/{id}", removedV1.ID, http.StatusNoContent,
+			request(http.MethodDelete, "/api/v1/artifacts/"+removedV1.ID, nil)},
+		{"POST /api/v1/artifacts/{id}/versions", spec, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v1"})},
+		{"POST /api/v1/issues/{key}/artifacts/{slug}/versions", notes.ID, http.StatusCreated,
+			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/versions", map[string]string{"summary": "Named by the issue's slug"})},
+		{"POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectNotes.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/versions", map[string]string{"summary": "Named by the project's slug"})},
+		{"POST /api/v1/artifacts/{id}/approval-requests", spec, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		}},
+		{"POST /api/v1/artifacts/{id}/asks", projectNotes.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v1?"})},
+		{"POST /api/v1/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v1."})},
+		{"POST /api/v1/artifacts/{id}/reviews", reviewed.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+reviewed.ID+"/reviews", map[string]any{"state": "approved", "reason": "It reads well."})},
+		{"POST /api/v1/artifacts/{id}/versions/{number}/reviews", reviewed.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+reviewed.ID+"/versions/1/reviews", map[string]any{"state": "approved"})},
+		{"POST /api/v1/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
+			request(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
+		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
+			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep",
+				map[string]any{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")})},
+		{"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", premortem.ID, http.StatusOK,
+			request(http.MethodPost, owner+"/artifacts/"+premortem.Slug+"/premortem-convert", map[string]any{"prevented_by": risks, "dry_run": false})},
+
+		{"POST /api/v1/asks/{id}/answer", questions.ID, http.StatusOK,
+			request(http.MethodPost, "/api/v1/asks/"+question("answered")+"/answer", map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})},
+		{"PUT /api/v1/asks/{id}/agreement", questions.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			answered := question("answered")
+			events := apitest.AnswerEventIDsOf(t, tour.Database, answered)
+			if len(events) == 0 {
+				t.Fatalf("ask %s holds no answer event to agree with", answered)
+			}
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+answered+"/agreement",
+				map[string]any{"answer_event_id": events[len(events)-1], "agreed": true}, "alice")
+		}},
+		{"POST /api/v1/asks/{id}/decline", questions.ID, http.StatusOK,
+			request(http.MethodPost, "/api/v1/asks/"+question("declined")+"/decline", map[string]any{"note": "Not mine to say."})},
+		{"POST /api/v1/asks/{id}/resolve", questions.ID, http.StatusOK,
+			request(http.MethodPost, "/api/v1/asks/"+question("resolved")+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled on the issue."})},
+		{"PUT /api/v1/asks/{id}/asked-of", questions.ID, http.StatusOK,
+			request(http.MethodPut, "/api/v1/asks/"+question("handed_on")+"/asked-of", map[string]any{"asked_of": "bob"})},
+		{"PUT /api/v1/asks/{id}/followers/{session_id}", questions.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
+				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})
+		}},
+		{"DELETE /api/v1/asks/{id}/followers/{session_id}", questions.ID, http.StatusNoContent, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
+				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})
+		}},
+
+		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
+		}},
+		{"PATCH /api/v1/comments/{id}", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+remark(t), map[string]any{"body": "A remark, edited at v1."}, "alice")
+		}},
+		{"DELETE /api/v1/comments/{id}", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+remark(t), nil, "alice")
+		}},
+		{"POST /api/v1/comments/{id}/resolve", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+remark(t)+"/resolve", map[string]any{}, "alice")
+		}},
+		{"POST /api/v1/comments/{id}/reopen", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			id := remark(t)
+			if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/resolve", map[string]any{}, "alice"); resolved.Code != http.StatusOK {
+				t.Fatalf("resolve the comment to reopen: status=%d body=%s", resolved.Code, resolved.Body.String())
+			}
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/reopen", map[string]any{}, "alice")
+		}},
+		{"POST /api/v1/comments/{id}/reject", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			id := comment(t, map[string]any{"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph the comments quote."}})
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/reject", map[string]any{}, "alice")
+		}},
+		{"PUT /api/v1/comments/{id}/followers/{session_id}", threads.ID, http.StatusNoContent,
+			request(http.MethodPut, "/api/v1/comments/"+followedThread+"/followers/"+threadFollower, nil)},
+		{"DELETE /api/v1/comments/{id}/followers/{session_id}", threads.ID, http.StatusNoContent,
+			request(http.MethodDelete, "/api/v1/comments/"+followedThread+"/followers/"+threadFollower, nil)},
+		{"POST /api/v1/comments/{id}/deliveries", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+		}},
+		{"POST /api/v1/comments/{id}/reply", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/reply", reply)
+		}},
+	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
+
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range core.RoutesAndEntries(apptest.Table(true)) {
+		routes[apptest.RouteName(route)] = route
+	}
+	visits := apptest.VisitsOfEntries(t, true, func(route core.ApiRouteForTest) bool {
+		return route.WritesContent || undeclaredDocumentRoute(route)
+	})
+	wroteAsDeclared, heldToNone := 0, 0
+	for _, probe := range probes {
+		route, held := routes[probe.route]
+		if !held {
+			t.Errorf("a request is sent to %s, which the route table does not hold", probe.route)
+			continue
+		}
+		before, requests := contentWritesUnder(probe.route, probe.document), tour.RouteRequests.RequestsTo(probe.route)
+		answered := probe.send(t)
+		if answered.Code != probe.status {
+			t.Errorf("%s answered %d %s, want %d", probe.route, answered.Code, answered.Body.String(), probe.status)
+			continue
+		}
+		if tour.RouteRequests.RequestsTo(probe.route) == requests {
+			t.Errorf("%s answered %d and the tour server's count of requests by route (routeCounting) stayed at %d", probe.route, answered.Code, requests)
+		}
+		if route.WritesContent || undeclaredDocumentRoute(route) {
+			visits.Add(route)
+		}
+		wrote := contentWritesUnder(probe.route, probe.document) - before
+		switch {
+		case route.WritesContent && wrote == 0:
+			t.Errorf("%s is declared WritesContent and its request reached none of ReplaceText, ApplyOps, RebuildDocument and SetAskBlockText", probe.route)
+		case !route.WritesContent && wrote > 0:
+			t.Errorf("%s writes caller content (%d calls of the document service's content writes) and is not declared WritesContent", probe.route, wrote)
+		case route.WritesContent:
+			wroteAsDeclared++
+		default:
+			heldToNone++
+		}
+	}
+	if wroteAsDeclared == 0 || heldToNone == 0 {
+		t.Fatalf("UNKNOWN: %d declared routes reached a content write and %d undeclared routes were held to none, want some of both, or nothing was judged",
+			wroteAsDeclared, heldToNone)
+	}
+	t.Logf("%d routes declared WritesContent reached a content write of the document service, and %d undeclared routes reached none", wroteAsDeclared, heldToNone)
+}
+
+type contentProbeFixture struct {
+	tour              *testserver.RouteTour
+	handler           http.Handler
+	issueKey          string
+	askID             string
+	spec              string
+	notes             model.Artifact
+	projectNotes      model.Artifact
+	rebuiltV2         string
+	removedV2         model.Artifact
+	reviewed          model.Artifact
+	plan              model.Artifact
+	questions         model.Artifact
+	rewrites          model.Artifact
+	threads           model.Artifact
+	question          func(block string) string
+	rewritten         func(block string) string
+	followedV2        string
+	followedThread    string
+	threadFollower    string
+	snoozed           string
+	snoozedUntil      string
+	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
+	replacement       func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder
+	instructedRewrite func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder
+	insert            func(words string) map[string]any
+	suggest           func(t *testing.T, quote, replaceWith string) string
+	remark            func(t *testing.T) string
+	mentioned         func(t *testing.T) string
+	reply             map[string]any
+}
+
+var contentWriteProbesByModule apitest.ModuleRows[func(f *contentProbeFixture) []contentWriteProbe]
+
+func contentWritesUnder(route, document string) int {
+	apitest.RecordedContentWrites.Lock()
+	defer apitest.RecordedContentWrites.Unlock()
+	total := 0
+	for call, count := range apitest.RecordedContentWrites.Calls {
+		if call.Route == route && call.Document == document && call.Entry != apitest.SeedEntry {
+			total += count
+		}
+	}
+	return total
+}

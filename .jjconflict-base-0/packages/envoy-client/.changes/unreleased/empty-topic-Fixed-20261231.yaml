@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `hostRecord` throws `InvalidRecordError` for a record that its schema refuses, and the relay ends the
+  frame that needed it, where such a record held back all messages of a session before.
+time: 2026-12-31T00:00:00Z
+custom:
+  Issue: INFRA-8612

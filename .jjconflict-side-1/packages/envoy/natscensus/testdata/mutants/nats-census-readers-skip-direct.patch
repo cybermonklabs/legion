@@ -1,0 +1,15 @@
+# nats-census-readers-skip-direct: the direct consumers of an answer are not searched.
+# package: ./natscensus/
+# must fail: TestALiveHubsDirectReaderIsKnownToOneServerAlone
+# must fail: TestADirectReaderOfTheLastServerIsFound
+--- a/packages/envoy/natscensus/readers.go
++++ b/packages/envoy/natscensus/readers.go
+@@ -91,7 +91,7 @@
+ 		found.Servers = append(found.Servers, AnsweredServer{Name: js.server, ID: js.ID})
+ 		for _, account := range js.Accounts {
+ 			for _, stream := range account.Streams {
+-				for _, consumer := range slices.Concat(stream.Consumers, stream.DirectConsumers) {
++				for _, consumer := range stream.Consumers {
+ 					for name, store := range stores[account.Name] {
+ 						now := takes(store.now, consumer.Config.DeliverSubject)
+ 						if !now && !takes(store.after, consumer.Config.DeliverSubject) {

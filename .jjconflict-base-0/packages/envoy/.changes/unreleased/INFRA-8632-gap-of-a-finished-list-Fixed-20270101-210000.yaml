@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where a session sends its whole list after a loss, the read service's answer now names the gap of
+  that loss also where another replica finished writing the list. Until now such an answer said that
+  the list is stored and named no gap. The session heard of the gap with its next heartbeat or page.
+time: 2027-01-01T21:00:00Z
+custom:
+  Issue: INFRA-8632

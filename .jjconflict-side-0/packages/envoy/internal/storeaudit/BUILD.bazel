@@ -1,0 +1,113 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# gazelle:build_tags storerelease
+
+# keep
+_BINARIES = {
+    "calloutd": {"//packages/envoy/internal/testnats/cmd/calloutd": []},
+    "envoy-dispatch": {
+        "//packages/envoy/cmd/dispatch:dispatch_audited": [],
+        "//packages/envoy/cmd/dispatch:dispatch_audited_testhooks": [
+            "-tags",
+            "testhooks",
+        ],
+    },
+    "envoy-infra": {"//packages/envoy/infra/cmd/envoy-infra": []},
+    "envoy-listener": {"//packages/envoy/cmd/listener:listener_audited": []},
+    "nats-server": {"//bazel/tools:nats_server_2_15_4": []},
+}
+
+# keep
+_MERGE_TESTS = {
+    "dispatch_api": "TestDispatchsAPIMakesNoStore",
+    "dispatch_listener": "TestTheListenerBesideDispatchMakesNoStore",
+    "dispatch_worker": "TestDispatchsWorkerMakesNoStore",
+    "webhook_listener": "TestTheWebhookListenerMakesNoStore",
+}
+
+go_test(
+    name = "storeaudit_test",
+    size = "small",
+    srcs = [
+        "audit_test.go",
+        "cluster_test.go",
+        "events_test.go",
+        "hubs_test.go",
+        "judge_test.go",
+        "launch_test.go",
+        "listener_test.go",
+        "processes_test.go",
+        "record_test.go",
+        "release_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_MERGE_TESTS.values()),
+    ],  # keep
+    data = [
+        label
+        for builds in _BINARIES.values()
+        for label in builds
+    ],  # keep
+    deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [
+                {
+                    "flags": flags,
+                    "path": "$(rlocationpath %s)" % label,
+                }
+                for label, flags in builds.items()
+            ],
+            "command": command,
+        }
+        for command, builds in _BINARIES.items()
+    ])},  # keep
+    shards = 1,  # keep
+    shared_inner = True,  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/topology",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "storeaudit_test_" + name,
+        size = "small",
+        of = "storeaudit_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        services = ["postgres"] if name in ("dispatch_api", "dispatch_worker") else [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:3300",
+        ],
+    )
+    for name, test in _MERGE_TESTS.items()
+]

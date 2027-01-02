@@ -1,0 +1,138 @@
+package daemon
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+const otherPodIssue = "LEGION-701"
+
+func seedOtherIssue(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	seedHistory(t, pool, true)
+	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		('legion-legion-legion-701-implementer', 'legion', $1, $1, 'implementer', 1, 'ses-701', '', 'idle',
+		'{"runtime":"tmux","claim":"poisoned","incarnation":"1:2"}', 0, 0, 0, 0)`, otherPodIssue); err != nil {
+		t.Fatalf("write the live claim of %s: %v", otherPodIssue, err)
+	}
+}
+
+func requireOneIssueReads(t *testing.T, path, target string, reads []claimsRead) {
+	t.Helper()
+	if len(reads) == 0 {
+		t.Errorf("%s read no claim of %s: this proves nothing", path, target)
+	}
+	for _, read := range reads {
+		args := read.stringArgs()
+		switch {
+		case len(projectReads([]claimsRead{read})) > 0, read.ofKind("live"):
+			t.Errorf("%s read %v, a read of the project's claims", path, read)
+		case slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, otherPodIssue) || strings.Contains(arg, "-701-") }):
+			t.Errorf("%s read %v, which names %s", path, read, otherPodIssue)
+		case !slices.Contains(args, target) &&
+			!slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, strings.ToLower(target)+"-") }):
+			t.Errorf("%s read %v, which names neither %s nor a claim of it", path, read, target)
+		}
+	}
+}
+
+func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
+	t.Parallel()
+	drifted, asked := "LEGION-501", "LEGION-502"
+	rig := newLimitRig(t, drifted, asked)
+	rig.drifts(asked)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	rig.tick()
+	rig.awaitRounds("the sweep opened the drifted issue's round", drifted)
+	seedHistory(t, rig.pool, true)
+	trace := &claimsTrace{}
+	rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
+
+	if refusal := route.refused(asked, http.StatusConflict, "POD_UPDATE_LIMITED"); !strings.Contains(refusal, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the refusal under the cap on open rounds says %q, want it to name pod_update_max_open_rounds (1)", refusal)
+	}
+	reads := claimsReads(t, trace.since(0))
+	if live := countReads(reads, "internal/store Store.LiveClaimsTx 1"); live != 1 {
+		t.Errorf("the request read the project's live claims %d times, want once", live)
+	}
+	if every := projectReads(reads); len(every) != 0 {
+		t.Errorf("the request read every claim of the project: %v", every)
+	}
+}
+
+func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
+	t.Parallel()
+	t.Run("the sweep's replacement", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		rig.awaitRound(claim.RoleTester, podUpdateRound)
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleTester, "e4f5a6b")
+		snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedOtherIssue(t, rig.pool)
+		trace := &claimsTrace{}
+		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
+		rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+		if calls := rig.replacements(); len(calls) != 1 {
+			t.Errorf("ReplacePod called %d times, want the one replacement every answer allows", len(calls))
+		}
+		requireOneIssueReads(t, "the sweep's replacement", podUpdateIssue, claimsReads(t, trace.since(0)))
+	})
+}
+
+var idleCandidateReads = []string{"internal/store Store.LeftPods 1"}
+
+func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		rig    func(t *testing.T) *idleRig
+		queued []string
+	}{
+		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
+			queued: []string{"issue_suspend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.rig(t)
+			seedHistory(t, rig.pool, true)
+			trace := &claimsTrace{}
+			rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
+
+			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, tc.queued) {
+				t.Errorf("the tick queued %v, want %v", queued, tc.queued)
+			}
+
+			listed := map[string]int{}
+			var own []claimsRead
+			for _, read := range claimsReads(t, trace.since(0)) {
+				if i := slices.IndexFunc(idleCandidateReads, read.is); i >= 0 {
+					listed[idleCandidateReads[i]]++
+					continue
+				}
+				own = append(own, read)
+			}
+			for _, key := range idleCandidateReads {
+				if listed[key] != 1 {
+					t.Errorf("the tick read its candidate list %s %d times, want once", key, listed[key])
+				}
+			}
+			requireOneIssueReads(t, tc.name, rig.issue.Key, own)
+		})
+	}
+}

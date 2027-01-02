@@ -1,0 +1,17 @@
+# proxy-watch-reads-an-interval-twice: after a reading that started late, the watch is armed for the
+# last moment that passed, which fires at once in the interval that reading was for.
+# must fail: TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -345,7 +345,8 @@
+ 	if next.After(start) {
+ 		return next
+ 	}
+-	return due.Add((start.Sub(due)/interval + 1) * interval)
++	// MUTANT: the last moment that passed.
++	return due.Add(start.Sub(due) / interval * interval)
+ }
+ 
+ // readWatched is one reading of g for the calls that depend on it: the connection read every

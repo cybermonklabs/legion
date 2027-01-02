@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Envoy's read service ends a session's list for the tool that moves the session back to the old message
+  path, on `envoy.catchup.v1.move_end.tool.<session>`. It says how many messages stay unread on the new path,
+  for whom they were and who sent them, which other session got the mail, and since when mail may be lost.
+  The move tool's login (`session-move`) gets the right to ask, and the service's `catchup-answer` the right to
+  take the request and to answer it. So roll out the NATS auth service first. Until then the hub refuses both.
+  At a layout step the hub's render refuses a static user that may publish under `envoy.catchup.v1.move_end.>`.
+  So before a hub with an `accountLayout` takes this release, deny `envoy.catchup.v1.>` in the publish rules of
+  each static user that publishes `>`.
+  `envoy_catchup_calls_total` has the call `move_end`.
+  `envoy-admin session report` changes in two points. Where a session has more than 63 replaced ones with
+  something open, the report leaves out the same ones as a page of mail: first those that only wait for a
+  question to a server, also where their place is wrong. And where the list of another session is being
+  written, `since` is the time at which that began, not the time of the report.
+  No session gets its mail from the service yet, and no released tool sends this request.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-8632

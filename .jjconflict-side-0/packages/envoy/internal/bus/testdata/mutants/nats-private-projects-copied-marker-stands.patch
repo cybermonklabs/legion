@@ -1,0 +1,14 @@
+# nats-private-projects-copied-marker-stands: a completion marker that only another copy gives counts as readable at the leader.
+# package: ./envoybus/
+# must fail: TestASyncMarksAgainWhereTheLeaderCannotReadTheMarker
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -475,7 +475,7 @@
+ 					continue
+ 				}
+ 				block, given := leaderBlock(entry)
+-				standing.marked = given && listenerwire.CheckOperatorEndKey(block) == nil
++				standing.marked = !given || listenerwire.CheckOperatorEndKey(block) == nil
+ 			case projectKeyPattern.MatchString(key):
+ 				standing.keys[key] = readProjectKey(entry)
+ 			}

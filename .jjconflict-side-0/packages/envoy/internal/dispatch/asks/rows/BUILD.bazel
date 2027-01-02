@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rows",
+    srcs = [
+        "answer.go",
+        "found.go",
+        "logins.go",
+        "rewriting.go",
+        "select.go",
+        "waiting.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/rows",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks/followrows",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+go_test(
+    name = "rows_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "moved_test.go",
+        "present_test.go",
+    ],
+    embed = [":rows"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

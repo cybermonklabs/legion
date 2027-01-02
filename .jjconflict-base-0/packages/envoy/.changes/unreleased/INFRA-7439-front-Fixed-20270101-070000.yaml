@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A hand-made write to a Dispatch document that puts the mark of a comment on the front matter no longer stops the server once the words of that comment are torn apart. The editor and the API put no mark there.
+time: 2027-01-01T07:00:00Z
+custom:
+    Issue: INFRA-7439

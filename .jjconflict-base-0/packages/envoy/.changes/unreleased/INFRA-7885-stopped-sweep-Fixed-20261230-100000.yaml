@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A webhook redelivery sweep that is stopped while its request to GitHub is open gives the delivery back, so the next sweep asks for it at once. It recorded the stop as a refusal, and the delivery waited its back-off. A refusal whose status has arrived still counts as one.
+  A stopped sweep takes no further delivery.
+  `redeliver-webhooks --continuous` checks that it still holds its lease after the last read of GitHub's limits before a request, not before that read. No other sweep checks a lease before a request.
+  NATS lists the connection of `redeliver-webhooks` as `dispatch-redeliver-webhooks`. It had no name of its own.
+time: 2026-12-30T10:00:00Z
+custom:
+  Issue: INFRA-7885

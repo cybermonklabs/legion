@@ -1,0 +1,24 @@
+# nats-calls-retry-keeps-the-old-chain: after a write that another one overtook only the record is read again, and not where the replaced session's mail goes.
+# package: ./internal/catchup/calls/
+# must fail: TestAReplacedSessionThatWakesKeepsItsCopies
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -40,6 +40,7 @@
+ 	conns   stores.Conns
+ 	caller  Caller
+ 	request native.SessionRefuseRequest
++	here    *bool
+ }
+ 
+ func (c *refuseCall) try(ctx context.Context) (string, error) {
+@@ -54,6 +55,10 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
++	if c.here == nil {
++		c.here = &reads
++	}
++	reads = *c.here
+ 	numbers, err := forms.Numbers(at.Session, at.Record)
+ 	if err != nil {
+ 		return "", err

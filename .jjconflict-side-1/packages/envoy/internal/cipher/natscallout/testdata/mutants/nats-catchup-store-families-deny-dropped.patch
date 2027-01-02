@@ -1,0 +1,15 @@
+# nats-catchup-store-families-deny-dropped: the service issues the read service's store login without the protected-family denies, so it may write the listeners' key and the hold marks of the presence store.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins
+# must fail: TestLoginLevelRecordIssued
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -304,8 +304,6 @@
+ 		return natsgrant.FamilyGrantListener
+ 	case config.NATSRoleStorage:
+ 		return natsgrant.FamilyGrantRoleStorage
+-	case config.NATSCatchupStore:
+-		return natsgrant.FamilyGrantCatchupStore
+ 	case config.NATSSessionMove:
+ 		return natsgrant.FamilyGrantSessionMove
+ 	default:

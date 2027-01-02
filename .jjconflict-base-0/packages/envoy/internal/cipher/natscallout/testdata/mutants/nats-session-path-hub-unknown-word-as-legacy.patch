@@ -1,0 +1,15 @@
+# nats-session-path-hub-unknown-word-as-legacy: a stored word that this release does not know is admitted with the rights of legacy.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionIsRefusedUnlessItsPathIsKnown/an_unknown_stored_word
+# must fail: TestASessionIsRefusedUnlessItsPathIsKnown/no_stored_word
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -111,7 +111,7 @@
+ 	}
+ 	switch {
+ 	case !admission.Path.Known():
+-		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
++		return today, nil
+ 	case admission.TwoSubscribes:
+ 		subscribes, err := natsgrant.Session(session)
+ 		if err != nil {

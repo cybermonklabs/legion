@@ -1,0 +1,20 @@
+# proxy-call-line-names-no-inspection-gap: the line of a call whose body the refusal rule needed
+# and could not read whole says nothing of it, so a 403 whose secondary message is past the
+# inspection limit reads as a refusal its headers alone classed, as though the body had been read.
+# must fail: TestTheCallLineNamesTheClassOfARateLimitRefusal
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -110,9 +110,8 @@
+ 	if rate.class != "" {
+ 		fields = append(fields, "class", rate.class)
+ 	}
+-	if rate.gap {
+-		fields = append(fields, "inspection_gap", true)
+-	}
++	// MUTANT: the call line names no inspection gap, so a body the rule could not read whole
++	// reads as one it read.
+ 	return fields
+ }
+ 

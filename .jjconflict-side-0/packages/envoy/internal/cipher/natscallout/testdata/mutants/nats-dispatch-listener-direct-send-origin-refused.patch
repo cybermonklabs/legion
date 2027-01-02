@@ -1,0 +1,16 @@
+# nats-dispatch-listener-direct-send-origin-refused: the grant of the listener beside Dispatch leaves out the origin record of a direct send, which this listener writes for each message that Dispatch sends to an agent.
+# package: ./internal/roleservice/server/
+# must fail: TestTheBuiltProgramsPassARoleSendOn/beside-dispatch
+# package: ./internal/cipher/natscallout/
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-origin-of-a-direct-send
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -745,7 +745,7 @@
+ 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
+ 	}
+ 	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
+-	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
++	grant.Publish = slices.Concat(grant.Publish, copied, []string{migrationNames}, TransferReads(), KVRead(native.PresenceBucket))
+ 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
+ 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+ 	served := dispatchEndpointsServed(machineID)

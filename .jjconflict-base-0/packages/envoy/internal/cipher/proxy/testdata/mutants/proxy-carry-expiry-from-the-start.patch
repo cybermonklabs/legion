@@ -1,0 +1,18 @@
+# proxy-carry-expiry-from-the-start: a reading holds the time it started at against the grant's
+# expiry, so a grant that expired while it ran passes, and its calls wait for the next reading.
+# must fail: TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -459,8 +459,8 @@
+ // An entry that has left takes nothing. looking, where it is set, is left alone: it is the request
+ // that the read was made for.
+ func (s *Server) publish(g *grantWatch, read reading, looking *carriedCall, take func()) {
+-	// Read before the lock is taken, so that a clock that panics leaves no lock held.
+-	now := s.clock.Now()
++	// MUTANT: the time the reading started at.
++	now := read.start
+ 	w := s.carried
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()

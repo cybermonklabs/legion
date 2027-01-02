@@ -1,0 +1,16 @@
+# nats-copies-copy-goes-out-while-unjudged: a copy goes out while nobody can tell yet whether the session may see it.
+# package: ./internal/catchup/copies/
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now_with_a_text
+# must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now_with_an_error
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -76,7 +76,7 @@
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
+ 	verdict := visible.Judge(v.Reader, v.Private, copied)
+ 	switch verdict.Answer {
+-	case visible.Whole, visible.Cut:
++	case visible.Whole, visible.Cut, visible.NotNow:
+ 		text := without(verdict.Data, "github_body")
+ 		if to := visible.Addressee(subject); to != "" && to != v.Reader.Session {
+ 			alone, err := copyrules.SenderByIDAlone(text)

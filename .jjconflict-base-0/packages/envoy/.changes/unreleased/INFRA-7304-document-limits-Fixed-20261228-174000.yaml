@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A write of a document that waits for other work now ends that wait by a limit of its own: 60 seconds
+  for the document to load and for a deleted document's room to be free to close, and 70 seconds for
+  the document's previous writer. A load or a write that passes its limit answers `503`, and the
+  document's room stays open. While such a write waits, Postgres lets its session sit idle in the
+  transaction for that limit plus 15 seconds, and then ends it, so the document's lock goes free when a
+  server freezes or loses its link there. A request that computes the edits of a document has no limit
+  on them: a second after it began, its session may sit idle for 75 seconds between two edits. A
+  request whose session was ended answers a 5xx and stores nothing, and can be sent again under its
+  `Idempotency-Key`. A document whose room has closed before its version is written no longer loads
+  again under its lock, which held up its writes for up to 60 seconds. It settles again instead. An
+  edit with thousands of footnote references is checked much faster.
+time: 2026-12-28T17:40:00Z
+custom:
+  Issue: INFRA-7304-document-limits

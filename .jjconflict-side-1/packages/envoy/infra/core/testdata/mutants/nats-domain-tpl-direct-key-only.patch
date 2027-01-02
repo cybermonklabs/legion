@@ -1,0 +1,54 @@
+# nats-domain-tpl-direct-key-only: the chart's domain rule refuses a template key ($tpl…) only as a direct key of config.merge or config.jetstream.merge, though the bundled chart runs each one-key $tplYaml or $tplYamlSpread map anywhere in its values before it reads config, so a template deeper in a merge, beside a merge, outside config or in a list sets a domain the rule does not see.
+# package: ./infra/core/
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/merged-jetstream-template
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/jetstream-merge-nested-template
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/jetstream-template-spreads-merge
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/config-merge-template-spreads-jetstream
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/top-level-template-spreads-config
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/listed-template
+--- a/packages/envoy/infra/core/chart_domain.go
++++ b/packages/envoy/infra/core/chart_domain.go
+@@ -19,9 +19,6 @@
+ // caller vouches that this text sets no value of the chart. Values with no config and no template key
+ // pass.
+ func ChartJetStreamDomainRefusal(values map[string]any, trusted ...string) error {
+-	if err := chartTemplateKey(values, "", trusted); err != nil {
+-		return err
+-	}
+ 	config, err := chartBlock(values, "config", "config")
+ 	if err != nil || config == nil {
+ 		return err
+@@ -38,11 +35,11 @@
+ 			return chartDomainErrorf(patch.path, "%s patches the nats configuration, which could set a JetStream domain the flow-control deny does not name; set no patch", patch.path)
+ 		}
+ 	}
+-	jetstreamMerge, err := chartBlock(jetstream, "merge", "config.jetstream.merge")
++	jetstreamMerge, err := chartMerge(jetstream, "config.jetstream.merge")
+ 	if err != nil {
+ 		return err
+ 	}
+-	configMerge, err := chartBlock(config, "merge", "config.merge")
++	configMerge, err := chartMerge(config, "config.merge")
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -89,6 +86,19 @@
+ 	return keys
+ }
+ 
++func chartMerge(block map[string]any, path string) (map[string]any, error) {
++	merge, err := chartBlock(block, "merge", path)
++	if err != nil {
++		return nil, err
++	}
++	for _, key := range slices.Sorted(maps.Keys(merge)) {
++		if strings.HasPrefix(key, "$tpl") {
++			return nil, chartDomainErrorf(path+"."+key, "%s.%s is a template, whose result the JetStream domain rule cannot read; merge plain values", path, key)
++		}
++	}
++	return merge, nil
++}
++
+ func chartTemplateKey(value any, path string, trusted []string) error {
+ 	switch value := value.(type) {
+ 	case map[string]any:

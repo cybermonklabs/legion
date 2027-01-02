@@ -1,0 +1,26 @@
+kind: Removed
+body: |-
+  The store `envoy_context_records` is declared no longer: its row in `natslayout`'s store table, the
+  source crossing that no stream used (`topology.ContextSourceCrossing`, `ContextSourceServices`,
+  `ContextSourceStreams`, `DisjointPair`), and its name in `listenerwire/native` and
+  `@legion/contracts` (`ContextRecordsBucket`, `ENVOY_CONTEXT_RECORDS_BUCKET`) go, with the Go name
+  `ContextSyncToken`, which nothing used. No program read or wrote the store. A hub that has
+  it keeps it: nothing deletes a store, no layout step places or moves this one,
+  `envoy-infra topology check` reports nothing about it and `topology apply` leaves it as it is,
+  since the topology table never held it. Every grant that denied the store's two flow-control forms
+  or the keys of its hold barrier still denies them, since the records of the login levels hold
+  these denies, and a static user of a hub still needs its four denies.
+  At the containment cut an account answers a stream's flow control only where it may create each
+  consumer of that stream, and the verifier's rule `flow-control-export` refuses every other export
+  of a `$JS.FC.` subject for every store, not for this one alone. So `CLIENTS` imports flow-control
+  replies for 11 streams in place of 29. A hub at that step takes the change by a restart.
+  The verifier's rules `context-source-crossing`, `disjoint-pair` and `free-name-deny`, which judged
+  the source crossing alone, go with it. That crossing alone imported a service under another name
+  or passed flow control on, so an account now imports a service only under its own name: the
+  alias of a service import and the rule `jsapi-alias` go, the render's check refuses a service
+  import with a `to`, and `service-relay` refuses a relay of a `$JS.FC.` subject too.
+  `docs/queries/native_day_flags.sql` and its request, which told a native delivery by its record in
+  this store, go too.
+time: 2026-12-30T15:00:00Z
+custom:
+  Issue: INFRA-8632

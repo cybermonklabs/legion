@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/internal/copyrules/topic.go b/packages/envoy/internal/copyrules/topic.go
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -76,5 +76,5 @@
+ 		return false
+ 	}
+ 	twin, ok := contracts.LegacyTwin(storedSubject)
+-	return ok && envelopeTopic == twin
++	return ok && envelopeTopic == twin && twin == storedSubject
+ }

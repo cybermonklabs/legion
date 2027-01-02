@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -520,7 +520,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+ 			continue
+ 		}
+ 		current := candidate{method, items, usage, after, len(c.attempts)}
+-		if at <= 0 || after <= at*4/5 {
++		if true || at <= 0 || after <= at*4/5 {
+ 			c.best, c.have = current, true
+ 			break
+ 		}

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A taken fix that passes at the unchanged head of the work it repairs is now known as the failure's fix after a release too: the architect hears once that the CI fix reported no change, and a checker's pass of the work stands.
+  A required check that fails between the release of a fix and its take is now recorded on that fix at once, and the take holds the fix of each failure; before, it came back only at the next head.
+  A checker that a release took out of a failure round is now replaced there by its task's next attempt also when that attempt checks the repaired work, so the round ends when that attempt reports instead of waiting for ever.
+  The open of a task that a plan renamed, when it starts the task's fix, now appends one task changed event, with the task's new name.
+time: 2027-01-01T07:18:03Z
+custom:
+  Issue: INFRA-4843

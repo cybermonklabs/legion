@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  In the live view of a Codex session, a turn that ends with an error now shows a notice, "Codex
+  reply failed", with Codex's own error words, once, live, after a restart and on a page of
+  earlier turns. Before, the view showed nothing for it. A turn that completes, and a turn the
+  person interrupts, show no failure.
+time: 2026-12-30T09:54:22Z
+custom:
+  Issue: LINUX-2501

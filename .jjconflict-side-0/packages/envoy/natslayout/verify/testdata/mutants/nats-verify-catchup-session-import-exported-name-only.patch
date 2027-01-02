@@ -1,0 +1,15 @@
+# nats-verify-catchup-session-import-exported-name-only: catchup-session-import reads only the subject a stream import takes from its exporter, so one that puts another subject onto catch-up's session subjects passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-stream-onto-the-local-name
+# must fail: TestTheVerifierRefuses/catchup-session-stream-onto-the-local-name-at-containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -845,7 +845,7 @@
+ 		}
+ 	}
+ 	for _, x := range j.arrivals {
+-		if x.Stream != nil && x.Account != natslayout.ClientsAccount && reached(x.Stream.Subject, x.Subject) {
++		if x.Stream != nil && x.Account != natslayout.ClientsAccount && reached(x.Stream.Subject) {
+ 			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+ 		}
+ 	}

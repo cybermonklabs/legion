@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  A clustered NATS hub with `accountLayout` takes each change of its file by a restart, one server
+  after another, and no server reloads it. Its `auth.conf` stands in an immutable ConfigMap
+  `<name>-config-<hash>`, and its `nats.conf` in the pod template. The pods mount both through the
+  volume `hub-file`, where a hub without `accountLayout` has the volume `config`. A server that took an
+  account in at a reload could lose messages between accounts. An earlier file comes back by an
+  ordinary deploy. A hub without `accountLayout` does not change.
+
+  **A hub has its accounts from its first start, or never.** The component refuses a deploy that would
+  give `accountLayout` to a hub that runs without it, or take it from one that runs with it, in the
+  preview and in the update. So make a new hub to have accounts. The refusal reads Pulumi's record and
+  asks the cluster nothing, and **each clustered hub now needs a Pulumi CLI with resource hooks**,
+  3.183.0 or later. The input `dropSharedAuthConf`, which earlier releases of the plugin have, is
+  gone: take it out of your program. A program that reads `auth.conf` in `<name>-config` by
+  name must read the ConfigMap that the StatefulSet names, on a hub with accounts.
+
+  **This release refuses each deploy of a hub with accounts whose `<name>-config` still holds
+  `auth.conf`.** That can be a hub that got its accounts while it ran, or one that had them under a
+  release from before 22.2.0. Before you take this release, deploy such a hub once with the release
+  before it and `dropSharedAuthConf: true`, which that release takes once a comparison has passed. A
+  hub from before 22.2.0 first needs a deploy with that release and without the input.
+
+  A release with that input keeps `<name>-config` in the cluster after a destroy, with or without
+  `accountLayout`, and this one does not. So deploy once with this release before you destroy a hub, or
+  delete that ConfigMap by hand before you make a new hub of the same name in that namespace.
+
+  `envoy-infra routes record` and `routes check` refuse a hub with `accountLayout`, with exit 2: each
+  stage of `routeAuthorization` restarts its servers, so no log reaches back to `env`. Give such a hub
+  the stage `authorization` in its first deploy.
+
+  The component refuses, in the preview, a file that is larger than the 1 MiB that Kubernetes takes in
+  one ConfigMap, and a file that declares the account `$G` with a `natsImage` that nothing vouches for:
+  neither a tag of our own from `2.15.4-legion.5` on, `2.15.4-legion.6.1` among them, nor a digest that
+  `natsversion` lists.
+time: 2026-12-30T14:00:00Z
+custom:
+  Issue: INFRA-9582

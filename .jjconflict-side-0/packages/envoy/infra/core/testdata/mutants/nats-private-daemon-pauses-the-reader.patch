@@ -1,0 +1,14 @@
+# nats-private-daemon-pauses-the-reader: the named login may make every other call on its earlier reader too, a pause among them.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/pause_the_earlier_reader
+--- a/packages/envoy/natsgrant/daemon.go
++++ b/packages/envoy/natsgrant/daemon.go
+@@ -84,7 +84,7 @@
+ // DeletesDaemonEarlierConsumer reports whether the publish entry is the deletion of one project's
+ // earlier consumer (DaemonEarlierConsumers) by its full name.
+ func DeletesDaemonEarlierConsumer(entry string) bool {
+-	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
++	_, name, deletes := strings.Cut(entry, "."+bus.Stream+".")
+ 	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
+ 	return deletes && daemonProjectKey.MatchString(project) && slices.Contains(DaemonEarlierConsumers(project), name)
+ }

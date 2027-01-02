@@ -1,0 +1,128 @@
+package workflow
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
+	t.Helper()
+	at := stepClock
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: at}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+	steps := make([]record.PlanStep, len(line))
+	roles := plan.BuiltinRoles()
+	for i, role := range line {
+		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: string(role), Type: roles[string(role)].Type}
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, records, key, generation, task.Task)
+		run, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
+			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+			}})
+		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
+			t.Fatalf("the seeded run of %s at %+v keeps the record id %q, want the workflow's", key, run.Ref.Place(), run.Kept.ID)
+		}
+		return err
+	})
+	standAsRows(t, pool, key)
+}
+
+func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string, position int, token claim.Token, open bool) {
+	t.Helper()
+	at := stepClock
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		id := storedTaskID(t, tx, records, key, generation, task)
+		run, err := records.StartRun(t.Context(), tx, id, stepPlace(position), record.RunStart{Claim: token,
+			StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(key, generation, ref.Place(), ref.Starts()), Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
+			}})
+		if err == nil && run.Kept.ID != StepID(key, generation, run.Ref.Place(), run.Ref.Starts()) {
+			t.Fatalf("the seeded run of task %s of %s at %+v keeps the record id %q, want the workflow's", task, key, run.Ref.Place(), run.Kept.ID)
+		}
+		if err != nil || open {
+			return err
+		}
+		_, _, err = records.EndRun(t.Context(), tx, run.Ref, "")
+		return err
+	})
+}
+
+type everyClaimRow struct {
+	role  claim.Role
+	claim claim.Token
+}
+
+func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
+	t.Parallel()
+	const keyed = claim.Token("legion-legion-legion-208-checker")
+	own := wakeToken(t, claim.RoleTester)
+	byRole := func(roles ...claim.Role) []everyClaimRow {
+		var rows []everyClaimRow
+		for _, role := range roles {
+			rows = append(rows, everyClaimRow{role: role})
+		}
+		return rows
+	}
+	butTester := byRole(claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleReviewer, claim.RoleMerger)
+	withKeyed := append([]everyClaimRow{{role: claim.RoleTester, claim: keyed}}, butTester...)
+	for _, tc := range []struct {
+		name   string
+		onStep bool
+		except []claim.Token
+		want   []everyClaimRow
+	}{
+		{"the claim the tester's open run names", true, []claim.Token{keyed}, butTester},
+		{"the tester's own claim, which works no step", true, []claim.Token{own}, withKeyed},
+		{"the tester's own claim where the tester works no open run", false, []claim.Token{own}, withKeyed},
+		{"no claim", true, nil, withKeyed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			root := stepRoot(t, pool, phase.Testing)
+			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'legion', $2, $2, 'tester', 1, '', '', 'idle', 0, 0, 0, 0)`, string(keyed), root.Key); err != nil {
+				t.Fatalf("store the claim %s: %v", keyed, err)
+			}
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed})
+			if tc.onStep {
+				seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+				seedEntry(t, pool, root.Key, claim.RoleTester, record.RunEntry{Entry: 1}, seededRaisedAt)
+			} else {
+				seedAt(t, pool, root, phase.Testing)
+				startedUncounted(t, pool, root.Key, placeOf("step", 3))
+				releaseBeforeEntry(t, pool, root.Key, claim.RoleTester, 1, seededRaisedAt)
+			}
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.everyClaim(ctx, tx, root, "end_session", false, "a test", tc.except...)
+			})
+			var got []everyClaimRow
+			for _, request := range superviseRowsOf(t, pool, root.Key, "end_session") {
+				got = append(got, everyClaimRow{role: request.Role, claim: request.Claim})
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the request left out %v and wrote %+v, want %+v", tc.except, got, tc.want)
+			}
+		})
+	}
+}

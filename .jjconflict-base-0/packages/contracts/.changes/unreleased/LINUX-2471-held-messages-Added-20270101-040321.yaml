@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `PATCH /api/v2/agents/{session_id}` (`AgentChangeInput`, `AgentSettingResponse`, the refusal code `SESSION_UNRECORDED`), and the optional `held_messages` (`HeldMessages`) of each row of `GET /agents` and `GET /agents/states`.
+time: 2027-01-01T04:03:21Z
+custom:
+  Issue: LINUX-2471

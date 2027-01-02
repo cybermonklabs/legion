@@ -1,0 +1,130 @@
+package eventidtest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// DynamicEvent describes SQL that the parser could not unfold.
+type DynamicEvent struct {
+	Reason    string
+	Query     string
+	Statement string
+}
+
+// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from SQLNode or
+// DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
+// stands around the walk of each SQL text that a routine or a statement holds, and returns that
+// walk's error unchanged. The walk visits the same nodes for the same text wherever the text
+// stands, so a visitor that keeps what it read from a text needs no second walk of it. It then
+// returns the error of the first walk, because Walk reads a text that did not parse in another way.
+type Visitor struct {
+	SQLNode    func(kind string, body json.RawMessage, statement string) error
+	DynamicSQL func(event DynamicEvent) error
+	NestedSQL  func(sql string, walk func() error) error
+}
+
+// Walk parses sql with PostgreSQL's parser and visits each statement's tree, with the routine
+// bodies, DO blocks, constant EXECUTE strings, EXECUTE statements of format() over integers
+// (formatOfIntegers) or over string literals and the session's own names (formatOfSessionNames)
+// and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
+// not evidence that an unread body is clear.
+func Walk(sql string, visitor Visitor) error {
+	return wasmParser.Walk(sql, visitor)
+}
+
+// Walk visits SQL using this parser for every statement, body, and nested expression.
+func (p *Parser) Walk(sql string, visitor Visitor) error {
+	err := p.walkSQL(sql, &visitor)
+	var callback *visitorError
+	if errors.As(err, &callback) {
+		return callback.err
+	}
+	return err
+}
+
+type visitorError struct{ err error }
+
+func (e *visitorError) Error() string { return e.err.Error() }
+func (e *visitorError) Unwrap() error { return e.err }
+
+func terminalWalkError(err error) bool {
+	var callback *visitorError
+	return isFatalParserError(err) || errors.As(err, &callback)
+}
+
+func (w *sqlWalker) unreadable(reason, query string) error {
+	event := DynamicEvent{Reason: reason, Query: query, Statement: w.statement}
+	if w.visitor.DynamicSQL == nil {
+		return &visitorError{fmt.Errorf("unresolved %s: %s", reason, query)}
+	}
+	if err := w.visitor.DynamicSQL(event); err != nil {
+		return &visitorError{err}
+	}
+	return nil
+}
+
+func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
+	if visit := w.visitor.SQLNode; visit != nil {
+		if err := visit(kind, body, w.statement); err != nil {
+			return &visitorError{err}
+		}
+	}
+	switch kind {
+	case "DoStmt":
+		return w.readRoutine(body, true)
+	case "CreateFunctionStmt":
+		return w.readRoutine(body, false)
+	case "FuncCall":
+		fields, _ := objectFields(body)
+		name := functionName(fields["funcname"])
+		switch name {
+		case "ts_stat":
+			return w.readQueryArgument(fields, 0, name)
+		case "ts_rewrite":
+			if args, _ := rawList(fields["args"]); len(args) != 3 {
+				return w.readQueryArgument(fields, 1, name)
+			}
+		case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
+			"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
+			return w.unreadable(name, "")
+		}
+	}
+	return nil
+}
+
+// PlainStringConstant returns a plain A_Const string literal's value.
+func PlainStringConstant(expr json.RawMessage) (string, bool) {
+	return plainStringConstant(expr)
+}
+
+// ObjectFields decodes a JSON parse-tree object.
+func ObjectFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	return objectFields(raw)
+}
+
+// NamedNode unwraps a parse-tree node with the given name.
+func NamedNode(raw json.RawMessage, name string) (json.RawMessage, bool) {
+	return namedNode(raw, name)
+}
+
+// RawList decodes a JSON parse-tree array.
+func RawList(raw json.RawMessage) ([]json.RawMessage, bool) {
+	return rawList(raw)
+}
+
+// RawString decodes a JSON string field.
+func RawString(raw json.RawMessage) string {
+	return rawString(raw)
+}
+
+// RawStringValue reads a PostgreSQL String node's value.
+func RawStringValue(raw json.RawMessage) string {
+	return rawStringValue(raw)
+}
+
+// RelationFields reads a relation field with or without its RangeVar wrapper.
+func RelationFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	return relationFields(raw)
+}

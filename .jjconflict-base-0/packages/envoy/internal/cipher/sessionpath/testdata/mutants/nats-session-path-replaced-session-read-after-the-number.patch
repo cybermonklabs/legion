@@ -1,0 +1,18 @@
+# nats-session-path-replaced-session-read-after-the-number: the path of the session that a new one replaces is read in a statement of its own after the number, so changes between them give a pair that never stood.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestThePathAndItsPlaceAreOfOneMoment/a-first-token-request-beside-the-session-that-it-replaces
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -231,7 +231,11 @@
+ 		return Told{}, err
+ 	}
+ 	if path == "" {
+-		if path, err = newSessionsPath(rules, r, programs, now.replaced); err != nil {
++		after, err := s.rowAndNewestChange(ctx, "", r.Holder, r.Replaces)
++		if err != nil {
++			return Told{}, err
++		}
++		if path, err = newSessionsPath(rules, r, programs, after.replaced); err != nil {
+ 			return Told{}, err
+ 		}
+ 	}

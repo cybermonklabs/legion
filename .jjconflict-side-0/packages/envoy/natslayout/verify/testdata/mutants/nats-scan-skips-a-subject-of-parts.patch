@@ -1,0 +1,14 @@
+# nats-scan-skips-a-subject-of-parts: the coverage scan reads a function only for a constant that is a whole capture prefix or longer, so a subject joined from shorter parts is not found.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/uncovered-subject-of-a-functions-own-parts
+--- a/packages/envoy/natslayout/verify/scan_test.go
++++ b/packages/envoy/natslayout/verify/scan_test.go
+@@ -325,7 +325,7 @@
+ 
+ func (m *scanModule) startsACapture(value string) bool {
+ 	return value != "" && slices.ContainsFunc(m.captures, func(c governedCapture) bool {
+-		return strings.HasPrefix(value, c.prefix) || strings.HasPrefix(c.prefix, value)
++		return strings.HasPrefix(value, c.prefix)
+ 	})
+ }
+ 
