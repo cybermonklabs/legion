@@ -103,6 +103,7 @@ type windowTestGitHub struct {
 	comparisons          []string
 	lostCommits          bool
 	failListOf           string
+	slotErr              error
 	stackRefused         bool
 	directRefused        bool
 	refuseDirectReads    int
@@ -590,7 +591,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	})
 	options := []githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {
-		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+		options = append(options, githubapp.WithLimits(windowTestFaultSlots{Store: ratelimit.New(pool), state: state}))
 	}
 	if rateClock != nil {
 		options = append(options, githubapptest.WithRateLimitClock(rateClock))
@@ -623,6 +624,21 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	}
 	r.clock = rateClock
 	return r, state
+}
+
+type windowTestFaultSlots struct {
+	*ratelimit.Store
+	state *windowTestGitHub
+}
+
+func (s windowTestFaultSlots) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
+	s.state.mu.Lock()
+	err := s.state.slotErr
+	s.state.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
 func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
