@@ -18,11 +18,28 @@ export function remarkStrictHtmlFlow(this: Processor): void {
 
 const phrasingParents: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
 
+function unindentInlineHtml(node: MdastNode, inline: boolean): void {
+  for (const child of node.children ?? []) {
+    if (child.type !== "html") {
+      unindentInlineHtml(child, inline || phrasingParents[child.type] === true);
+    } else if (inline) {
+      child.value = child.value?.replace(/\n[ \t]+/g, "\n");
+    }
+  }
+}
+
+export function remarkInlineHtmlLines() {
+  return (tree: MdastNode): void => {
+    unindentInlineHtml(tree, false);
+  };
+}
+
 function drawHtmlBlocks(nodes: MdastNode[]): void {
   for (const [index, node] of nodes.entries()) {
     if (node.type === "html") {
       const tag = { ...node, value: (node.value ?? "").replace(/^[ \t]+/, "") };
-      nodes[index] = { type: "paragraph", children: [tag], position: node.position };
+      const data = { htmlBlock: true };
+      nodes[index] = { type: "paragraph", data, children: [tag], position: node.position };
     } else if (node.children !== undefined && phrasingParents[node.type] !== true) {
       drawHtmlBlocks(node.children);
     }

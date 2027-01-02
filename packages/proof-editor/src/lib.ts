@@ -117,9 +117,7 @@ import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
-import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import type { NativeLinkPath } from "./editor/schema/linked-image";
-import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
   editorChangeDecorationsPlugin,
@@ -210,6 +208,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { readAsStored, withoutUnstoredMarks } from "./stored-reading";
 import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
@@ -471,14 +470,12 @@ function installSelfHealingParser(ctx: Ctx): void {
   const remark = ctx.get(remarkCtx);
   let parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
-    let parsed: ProseMirrorNode;
     try {
-      parsed = parse(markdown);
+      return readAsStored(parse, markdown);
     } catch (error) {
       parse = ParserState.create(schema, remark);
       throw error;
     }
-    return withoutLeafMarks(withoutRefusedMarks(parsed));
   });
 }
 
@@ -808,17 +805,14 @@ async function theConstruction(
             : { mode: "none" },
         }) as never
       );
-      // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
-      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
-      // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
+      const parsed = readAsStored(importParser, markdown);
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);
     },
     setDocumentJSON(tree: DocumentJSON): void {
       const document = withNullAlignmentsAsNone(
-        withoutLeafMarks(withoutRefusedMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree)))
+        withoutUnstoredMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree))
       );
       loadDocument(editor.ctx, view, document.content);
     },

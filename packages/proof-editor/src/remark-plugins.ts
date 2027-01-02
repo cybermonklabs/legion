@@ -2,15 +2,21 @@ import type { Schema } from "@milkdown/prose/model";
 import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
-import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkLinkedImages } from "./editor/schema/linked-image.js";
-import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
+import { remarkFootnoteDefinition } from "./footnote-definition.js";
+import {
+  remarkHtmlBlockParagraphs,
+  remarkInlineHtmlLines,
+  remarkStrictHtmlFlow,
+} from "./html-blocks.js";
+import { remarkLabelEnd } from "./label-end.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import { remarkLinkDefinitions } from "./link-definitions.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
@@ -67,18 +73,14 @@ type InlineBreakNode = {
   children?: InlineBreakNode[];
 };
 
-const LINE_ENDING = /\r?\n|\r/g;
-
-const HOLDS_LINE_ENDING = /[\n\r]/;
-
 function pushWithInlineBreaks(value: string, into: InlineBreakNode[]): void {
   let start = 0;
-  for (const ending of value.matchAll(LINE_ENDING)) {
+  for (const ending of value.matchAll(/\n/g)) {
     let end = ending.index;
     while (end > start && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
     if (end > start) into.push({ type: "text", value: value.slice(start, end) });
     into.push({ type: "break", data: { isInline: true } });
-    start = ending.index + ending[0].length;
+    start = ending.index + 1;
   }
   if (start < value.length) into.push({ type: "text", value: value.slice(start) });
 }
@@ -88,11 +90,7 @@ function splitAtLineEndings(node: InlineBreakNode): void {
   if (children === undefined) return;
   let split: InlineBreakNode[] | undefined;
   for (const [index, child] of children.entries()) {
-    if (
-      child.type === "text" &&
-      typeof child.value === "string" &&
-      HOLDS_LINE_ENDING.test(child.value)
-    ) {
+    if (child.type === "text" && typeof child.value === "string" && child.value.includes("\n")) {
       split ??= children.slice(0, index);
       pushWithInlineBreaks(child.value, split);
       continue;
@@ -163,16 +161,19 @@ interface RemarkStep {
 const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
+  { plugin: remarkFootnoteDefinition },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
+  { plugin: remarkLabelEnd },
   { plugin: remarkStrictHtmlFlow },
+  { plugin: remarkInlineHtmlLines },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
   { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },
   { plugin: remarkHtmlBlockParagraphs },
-  { plugin: remarkInlineLinks },
+  { plugin: remarkLinkDefinitions },
   { plugin: remarkLinkedImages, writesSyntax: true },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
