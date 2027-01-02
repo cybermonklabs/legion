@@ -783,6 +783,121 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 	}
 }
 
+func TestBoundTesterReceiptSettlesAfterSameHeadReopen(t *testing.T) {
+	t.Parallel()
+	t.Run("same_head", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, false)
+	})
+	t.Run("different_head", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.LifecycleNextHead, true, false)
+	})
+	t.Run("unknown_stale_reason", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, false, false)
+	})
+	t.Run("close_stored_before_the_upgrade", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, true)
+	})
+}
+
+func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes, plainSerial bool) {
+	t.Helper()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t, map[string]any{"id": "test", "role": "tester", "repository": repo, "pull_request": pull})
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-bound-tester")
+	response, binding := f.LaunchAt(t, attempt, tester, head)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the bound tester launch", response, http.StatusOK))
+	if place := confirmed.Placement; place == nil || place.Repository != repo || place.PullRequest != pull ||
+		place.RepositoryID != repositoryID || place.PullID != pullID || place.Revision != head {
+		t.Fatalf("tester placement = %+v, want the exact pull %s#%d at %s", place, repo, pull, head)
+	}
+	pending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, head, nil, pending)
+	pendingSerial := issueCheckSerial(t, f)
+	facts := report.Facts{Summary: "Ran the bound pull request's checks", Commit: head, Body: "{}"}
+	receipt := f.ReportFor(t, attempt, binding, tester, facts)
+	requireTesterDecision(t, f, receipt.ID, "waiting", pendingSerial)
+
+	writePull := func(head, state string, reopened bool) {
+		t.Helper()
+		at := time.Now()
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+			apitest.WithTestPullIDs(delivery.PullRequestHead{
+				Repo: repo, Number: pull, HeadSHA: head, HeadRef: "legion/work", BaseRef: "main",
+				State: state, IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+				FromEvent: true, Reopened: reopened, EventAt: &at, CheckedAt: &at, VerifiedHeadRepository: repo,
+			})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storedSerial := pendingSerial
+	if closes {
+		writePull(head, "closed", false)
+		publishTesterHeads(t, f)
+		storedSerial = -(pendingSerial + 1)
+		if plainSerial {
+			requireTesterDecision(t, f, receipt.ID, "stale", storedSerial)
+			apitest.SeedExec(t, f.Database, "store the close as an older Dispatch writes it, with the plain check serial",
+				`update workflow_run_reports set check_serial = $2 where id = $1`, receipt.ID, pendingSerial)
+			storedSerial = pendingSerial
+		}
+	} else {
+		apitest.SeedExec(t, f.Database, "store a legacy stale receipt with no recorded close",
+			`update workflow_run_reports set task_decision = 'stale' where id = $1`, receipt.ID)
+	}
+	requireTesterDecision(t, f, receipt.ID, "stale", storedSerial)
+	closed := f.Workflow(t)
+	if got := apitest.TaskAttemptIn(t, closed, attempt); got.CheckSerial != pendingSerial {
+		t.Fatalf("the stale receipt displayed serial %d, want its original serial %d", got.CheckSerial, pendingSerial)
+	}
+	closeSerial := issueCheckSerial(t, f)
+
+	if closes {
+		writePull(reopenedHead, "open", true)
+	}
+	reopened := f.Workflow(t)
+	if observed := reopened.Pull(repo, pull); observed == nil || observed.State != "open" || observed.Head != reopenedHead ||
+		observed.RepositoryID != repositoryID || observed.PullID != pullID {
+		t.Fatalf("open pull = %+v, want the original pull %s#%d at %s", observed, repo, pull, reopenedHead)
+	}
+	if replay := f.ReportFor(t, attempt, binding, tester, facts); !reflect.DeepEqual(replay, receipt) {
+		t.Fatalf("replaying the original launch returned %+v, want %+v", replay, receipt)
+	}
+
+	if !closes || reopenedHead != head {
+		if slot := apitest.TaskSlotIn(t, reopened, "test"); slot.Attempt != attempt || slot.Ready || !slot.ReleaseRequired {
+			t.Fatalf("the stale assignment should require release: %+v", slot)
+		}
+		if !closes {
+			f.PublishAt(t, head, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+			requireTesterDecision(t, f, receipt.ID, "stale", pendingSerial)
+		}
+		return
+	}
+
+	passed := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	f.PublishAt(t, head, nil, passed)
+	passSerial := issueCheckSerial(t, f)
+	if passSerial <= closeSerial {
+		t.Fatalf("reopened check published at serial %d, want one after the close at %d", passSerial, closeSerial)
+	}
+	requireTesterDecision(t, f, receipt.ID, "pass", passSerial)
+	for _, view := range []workflowstore.TaskWorkflow{closed, reopened} {
+		if slot := apitest.TaskSlotIn(t, view, "test"); slot.Attempt != attempt || slot.Ready || slot.ReleaseRequired {
+			t.Fatalf("before the later pass, the original assignment should be held without a release: %+v", slot)
+		}
+	}
+	after := f.Workflow(t)
+	got := apitest.TaskAttemptIn(t, after, attempt)
+	if taskAttemptCount(after, "test") != 1 || len(got.Launches) != 1 || !got.PassStands ||
+		got.TestedCommit != head || got.Report == nil || got.Report.ID != receipt.ID ||
+		!got.Report.ForLaunch(f.Issue.Key, attempt, 1, tester.Token) {
+		t.Fatalf("the later check did not settle the original tester launch's receipt: %+v", got)
+	}
+}
+
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
@@ -1435,6 +1550,41 @@ func TestTaskTesterPassWithoutACommitStandsOnTheTestedCommit(t *testing.T) {
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !a.PassStands || a.TestedCommit != apitest.TaskWorkflowHead {
 		t.Fatalf("the pass of a report without a commit does not stand on the tested commit: %+v", a)
+	}
+}
+
+func TestStaleTesterReceiptCannotPassAfterPullReassignment(t *testing.T) {
+	t.Parallel()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t)
+	task := func(number int) map[string]any {
+		return map[string]any{"id": "test", "role": "tester", "repository": repo, "pull_request": number}
+	}
+	f.SetPlan(t, task(pull))
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-reassigned-tester")
+	binding := f.ConfirmAt(t, attempt, worker, head)
+	passing := func(version int) apidelivery.CheckStateAtForTest {
+		return *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: version})
+	}
+	f.PublishAt(t, head, nil, passing(1))
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the first pull's checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	apitest.SeedExec(t, f.Database, "retain the stale tester receipt after an ordinary push",
+		`update workflow_run_reports set task_decision = 'stale' where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID)
+	f.ServeTaskPullIdentity(repo, pull+1)
+	apitest.WriteHead(t, f.Database, repo, pull+1, apitest.LifecycleNextHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull+1)
+	apitest.WantStatus(t, "assign the held task to the second pull", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{task(pull + 1)}}), http.StatusOK)
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "test"); slot.Attempt != attempt {
+		t.Fatalf("reassignment must keep the held attempt for this case: %+v", slot)
+	}
+	f.PublishAt(t, head, nil, passing(2))
+	f.RequireStoredDecision(t, receipt.ID, "stale")
+	if old := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); old.Report == nil || old.Report.ID != receipt.ID ||
+		old.Report.Commit != "" || old.TestedCommit != head || old.PassStands {
+		t.Fatalf("the old pull's pass republished after reassignment: %+v", old)
 	}
 }
 

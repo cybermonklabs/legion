@@ -13,7 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// returnUncarriedTaskHeads sends a task-form delivery back to its producer when the head of its
+func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
+	ctx = g.S.Deps.WorkflowContext(ctx)
+	checkerHeld, err := g.returnBoundPullChecks(ctx, issue)
+	if err != nil {
+		return checkerHeld, err
+	}
+	producerHeld, err := g.returnUncarriedProducerHeads(ctx, issue)
+	return checkerHeld || producerHeld, err
+}
+
+// returnUncarriedProducerHeads sends a task-form delivery back to its producer when the head of its
 // open pull request moved by an ordinary commit after the producer's pass (R27: an ordinary new
 // commit needs new passes). Without it, the producer's pass stands on its decision alone
 // (workflowstore inputStillStands), so every check that attests it still stands, no slot is
@@ -52,8 +62,7 @@ import (
 // or a stored row moved between the reads and the lock. A base move owes the issue only when it
 // has a stored task input (check_states_owe_merge_basis), so the caller leaves a retry mark for
 // a held decision.
-func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
-	ctx = g.S.Deps.WorkflowContext(ctx)
+func (g *GateReader) returnUncarriedProducerHeads(ctx context.Context, issue string) (held bool, err error) {
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int
@@ -87,6 +96,12 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
 		if producer == nil {
 			continue
+		}
+		if task := w.Plan.TaskByKey(producer.TaskKey); task != nil && w.ProducerFreePullCheck(producer) {
+			opening, _ := w.TaskOpeningPull(*task)
+			if task.PullRequest > 0 || opening != nil {
+				continue
+			}
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
 		if err != nil {

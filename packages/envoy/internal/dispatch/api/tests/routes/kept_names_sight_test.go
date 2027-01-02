@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func openChildOfAHiddenParent(t *testing.T) (rig *testserver.BrokerTokenRig, parent, child string) {
+func openChildOfAHiddenParent(t *testing.T, options testserver.TestServerOptions) (rig *testserver.BrokerTokenRig, parent, child string) {
 	t.Helper()
-	rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	options.Register = apptest.RegisterModules
+	rig = testserver.NewBrokerTokenRigOn(t, options)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	parent = testserver.SeedProject(t, rig, repeatsHidden, "Hidden").Issue
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -46,7 +47,7 @@ func requireWithheld(t *testing.T, sender repeatSender, path string, body map[st
 
 func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	rig, parent, child := openChildOfAHiddenParent(t)
+	rig, parent, child := openChildOfAHiddenParent(t, testserver.TestServerOptions{})
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	member := agentOfThePerson(t, rig, "an agent whose token lists both projects", repeatsHidden, repeatsOpen)
 	other := agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
@@ -67,9 +68,11 @@ func TestAKeptResultOfAHiddenCheckIsNotRepeated(t *testing.T) {
 
 func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	t.Parallel()
-	rig, parent, child := openChildOfAHiddenParent(t)
+	ranges := apitest.NewCarryRanges(t)
+	rig, parent, child := openChildOfAHiddenParent(t, testserver.CarryServerOptions(t, ranges, nil))
 	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	apitest.WriteHeadOf(t, rig.Database, apitest.MarksOwnRepo, 70, parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	ranges.Confirm(t, rig.Database, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	requireWritten(t, "the pass to carry", person.send(t, "/api/v2/issues/"+child+"/results", apitest.ResultBody("k1", "pass", apitest.FormerA, nil), uuid.NewString()),
 		http.StatusCreated)
@@ -127,7 +130,7 @@ func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 
 func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 	t.Parallel()
-	rig, parent, child := openChildOfAHiddenParent(t)
+	rig, parent, child := openChildOfAHiddenParent(t, testserver.TestServerOptions{})
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+child, "verification.md", apitest.TwoChecks)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
@@ -166,7 +169,7 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 
 func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 	t.Parallel()
-	rig, parent, child := openChildOfAHiddenParent(t)
+	rig, parent, child := openChildOfAHiddenParent(t, testserver.TestServerOptions{})
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	var document string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = 'verification.md'`, parent).Scan(&document); err != nil {
@@ -224,7 +227,7 @@ func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 // there does: the first answers alike, and the repeats alike.
 func TestARepeatedResultTellsItsSenderNothingThatIsHidden(t *testing.T) {
 	t.Parallel()
-	rig, parent, child := openChildOfAHiddenParent(t)
+	rig, parent, child := openChildOfAHiddenParent(t, testserver.TestServerOptions{})
 	own := apitest.CreatedIssue(t, "an open issue with checks of its own", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": repeatsOpen, "title": "An issue with checks of its own", "force": true}, apitest.BrokerTestPerson)).Key
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+own, "verification.md", apitest.TwoChecks)

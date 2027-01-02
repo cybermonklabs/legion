@@ -61,7 +61,9 @@ export function dispatch_result() {
       "Otherwise Dispatch returns 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. " +
       "If the current check revision has no standing pass at the earlier commit, Dispatch returns 409 CARRY_SOURCE_HAS_NO_PASS. " +
       "For live checks, Dispatch returns 409 CHECK_CANNOT_BE_CARRIED. " +
-      "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. Dispatch does not compare the commits. " +
+      "The conflict worker must confirm that only merges of the destination branch separate the two heads and that Git can recreate each merge from its parents without conflicts or extra edits. " +
+      "If it cannot confirm the range, Dispatch returns 409 CARRY_RANGE_NOT_CONFIRMED. " +
+      "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. " +
       "\n\nTo retract, pass only --retract and --reason. " +
       "The recorder session, the session holding the recording issue's claim, or a caller with a person credential can retract. " +
       "They can retract any check's result, even on a closed issue. If Dispatch returns RESULT_RETRACTED, the result already stopped counting. " +

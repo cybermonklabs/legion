@@ -2,9 +2,10 @@
 title: Carry a check result to a new commit
 ---
 
-Carry a pass only when the earlier check result still applies to the new commit.
-Dispatch does not compare the commits or carry a pass automatically.
-When the server runs with `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, this holds after a merge of `main` too: an applicable `before_merge` check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
+Carry a pass when the earlier result still applies and the conflict worker confirms that only clean two-parent merges of the pull request's destination branch separate the source and current heads.
+The worker merges each pair of parents again and checks that Git produces the same tree without a conflict.
+Run the check and its negative control again after an ordinary commit, a conflict resolution or an edit made in a merge.
+With `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, the merge gate waits for a fresh result or recorded carry for each applicable `before_merge` check that CI does not run.
 In a Legion issue, the merger decides when it made the merge; otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither.
 Until then, the merge gate lists the check as failing, and the merge bot does not let the pull request through, also where the check names no branch.
 While the check waits, the gate still records the carry of the producer's result to the merge commit, so the merger can launch and record its decision.
@@ -21,7 +22,7 @@ It stores no result at the merge commit.
 dispatch result --issue DSP-1 --check k1 \
   --commit 1111111111111111111111111111111111111111 \
   --carried-from 2222222222222222222222222222222222222222 \
-  --reason "Only an unrelated guide changed."
+  --reason "The destination merge left the inputs to this check unchanged."
 ```
 
 Use a nonblank reason of at most 300 characters on one line.
@@ -37,8 +38,11 @@ Use a server that offers it, or run the check and record a fresh result.
 
 ## Refusals
 
-- `CARRY_SOURCE_NOT_IN_PULL_REQUEST`: Both commits must be current or former heads of the same open or merged pull request for the issue.
-  If Dispatch has no record of an earlier head of a merged pull request, run the check and record a new result.
+- `CARRY_SOURCE_NOT_IN_PULL_REQUEST` means Dispatch did not observe both commits on the same open or merged pull request for the issue.
+
+- `CARRY_RANGE_NOT_CONFIRMED` means Dispatch could not verify a range of clean destination merges for one current pull request head.
+  This includes ambiguous pull requests, missing source ancestry, ordinary work, and merges with conflicts or extra edits.
+  Run the check again at the current head and record a fresh result.
 
 - `CARRY_SOURCE_HAS_NO_PASS`: The earlier commit must have a standing pass for the current check revision.
   A retracted pass, an older revision's pass, or a pass contradicted by a fail does not count.
@@ -51,7 +55,7 @@ Use a server that offers it, or run the check and record a fresh result.
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
   Results from tests that declare the check also do not carry to another commit.
 
-- `CARRY_BY_IMPLEMENTER`: The session that filed the accepted report delivering the earlier commit to its pull request does not carry that commit's pass.
+- `CARRY_BY_IMPLEMENTER` means the session belongs to the agent whose accepted report delivered the work at the source head, directly or through an earlier destination merge.
   An implementer does not authorize reuse for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.
 
 - `RESULT_INPUT`: Dispatch refuses a malformed carry, for example one with the same source and destination commit.

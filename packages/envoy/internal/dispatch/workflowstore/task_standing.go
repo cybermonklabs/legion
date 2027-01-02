@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -265,6 +266,11 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.TeamRun = held.TeamRun
 	slot.LaunchReady = w.LaunchAllowed(held)
 	slot.ReleaseRequired = w.RevokedByFold(held)
+	if held.Decision == report.TaskStale && w.staleBoundPullCheck(held) && w.resumableClosedPullCheck(held) == nil {
+		latest := held.LatestLaunch()
+		slot.ReleaseRequired = slot.ReleaseRequired ||
+			latest != nil && !latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil
+	}
 }
 
 // applyNextChangeHold holds the next change while a task of the current change is unfinished. It runs
@@ -500,6 +506,149 @@ func (task PlanTask) Testing() bool {
 
 func (task PlanTask) Checking() bool {
 	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
+}
+
+// ProducerFreePullCheck reports whether a saved attempt checked work with no producer in its merge inputs.
+func (w *TaskWorkflow) ProducerFreePullCheck(a *TaskAttempt) bool {
+	task := w.TaskForAttempt(a)
+	return (task.Checking() || task.ReviewsWork()) && !task.ProducesWork() && !task.Joins() &&
+		len(w.MergeContributors(a)) == 1
+}
+
+// BoundPullChecker returns the selected result only when its reporting launch holds the exact bound pull.
+func (w *TaskWorkflow) BoundPullChecker(key, boundTask string, pull *TaskPull) (*TaskAttempt, string) {
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || w.byAttempt[a.ID].decision != report.TaskPass {
+		return nil, ""
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p == nil || p.PullRequest != pull.Number || !strings.EqualFold(p.Repository, pull.Repository) ||
+		p.RepositoryID != pull.RepositoryID || p.PullID != pull.PullID {
+		return nil, ""
+	}
+	if key != boundTask {
+		task := w.Plan.TaskByKey(key)
+		implicit, err := w.TaskOpeningPull(task.withRoleTypeFrom(a))
+		if err != nil || implicit == nil || implicit.Number != pull.Number ||
+			!strings.EqualFold(implicit.Repository, pull.Repository) ||
+			!implicit.MatchesIdentity(pull.RepositoryID, pull.PullID) {
+			return nil, ""
+		}
+	}
+	identity := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		if other != a && !w.ProducerFreePullCheck(other) && w.currentResultBindsPullIdentity(other, pull.Repository, pull.Number, identity) {
+			return nil, ""
+		}
+	}
+	return a, checkedCommit(a)
+}
+
+func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement {
+	p := w.reportedPullCheckPlacement(a)
+	selected := w.Plan.TaskByKey(a.TaskKey)
+	if p == nil || selected == nil {
+		return nil
+	}
+	task := selected.withRoleTypeFrom(a)
+	if !(task.Checking() || task.ReviewsWork()) || task.ProducesWork() || task.Joins() {
+		return nil
+	}
+	if task.PullRequest > 0 {
+		if p.PullRequest != task.PullRequest || (task.Repository != "" && !strings.EqualFold(p.Repository, task.Repository)) {
+			return nil
+		}
+	} else {
+		opening, err := w.TaskOpeningPull(task)
+		if err != nil || opening == nil || p.PullRequest != opening.Number || !strings.EqualFold(p.Repository, opening.Repository) ||
+			!opening.MatchesIdentity(p.RepositoryID, p.PullID) {
+			return nil
+		}
+	}
+	return p
+}
+
+func (w *TaskWorkflow) staleBoundPullCheck(a *TaskAttempt) bool {
+	return w.stalePullCheckReason(a) != "" || w.reportedPullCheckPlacement(a) != nil
+}
+
+// ResumablePushStalePullCheck returns the result attempt of the slot whose bound pull check an
+// ordinary push made stale, once the open pull's head is again the commit that check decided.
+func (w *TaskWorkflow) ResumablePushStalePullCheck(key string, pull *TaskPull) *TaskAttempt {
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || !w.pushStaleBoundPullCheck(a) || pull == nil || pull.State != "open" {
+		return nil
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p.PullRequest != pull.Number || !strings.EqualFold(p.Repository, pull.Repository) ||
+		p.RepositoryID != pull.RepositoryID || p.PullID != pull.PullID || pull.Head != checkedCommit(a) {
+		return nil
+	}
+	return a
+}
+
+func (w *TaskWorkflow) pushStaleBoundPullCheck(a *TaskAttempt) bool {
+	return !a.Delivered && a.Report != nil && w.byAttempt[a.ID].decision == report.TaskStale &&
+		w.stalePullCheckReason(a) == PullCheckStaleOrdinaryHead && w.boundPullCheckPlacement(a) != nil
+}
+
+func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
+	reason := w.stalePullCheckReason(a)
+	if !a.Current || reason != PullCheckStaleClosed && reason != "" || !w.testingInputsMatchPlan(a) {
+		return nil
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p == nil {
+		return nil
+	}
+	pull := w.Pull(p.Repository, p.PullRequest)
+	launch := a.LatestLaunch()
+	if pull == nil || (pull.State != "open" && pull.State != "closed") || pull.Head != checkedCommit(a) ||
+		pull.RepositoryID != p.RepositoryID || pull.PullID != p.PullID ||
+		launch == nil || launch.Retired || uint64(launch.Number) != a.Report.Launch {
+		return nil
+	}
+	if closed := w.pullFacts(pull).closedAt; reason == "" &&
+		(closed == nil || a.Report.ReceivedAt == nil || !closed.After(*a.Report.ReceivedAt)) {
+		return nil
+	}
+	return pull
+}
+
+func (w *TaskWorkflow) reportedPullCheckPlacement(a *TaskAttempt) *report.Placement {
+	if a.Report == nil || !commitid.Valid(checkedCommit(a)) || !w.ProducerFreePullCheck(a) {
+		return nil
+	}
+	launch := reportingTaskLaunch(a)
+	if launch == nil || launch.Placement == nil {
+		return nil
+	}
+	p := launch.Placement
+	if p.PullRequest <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
+		return nil
+	}
+	if p.RepositoryID <= 0 || p.PullID <= 0 {
+		if p = w.importedPullIdentity(a, p); p == nil {
+			return nil
+		}
+	}
+	if result := a.Report.PullRequest; result != nil && (result.Number != p.PullRequest || !strings.EqualFold(result.Repository, p.Repository) ||
+		!result.MatchesIdentity(p.RepositoryID, p.PullID)) {
+		return nil
+	}
+	return p
+}
+
+func (w *TaskWorkflow) importedPullIdentity(a *TaskAttempt, p *report.Placement) *report.Placement {
+	pull := w.Pull(p.Repository, p.PullRequest)
+	if !w.byAttempt[a.ID].imported || pull == nil || pull.RepositoryID <= 0 || pull.PullID <= 0 ||
+		!importedPullIDsAgree(&report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}, pull.RepositoryID, pull.PullID) {
+		return nil
+	}
+	identified := *p
+	identified.RepositoryID, identified.PullID = pull.RepositoryID, pull.PullID
+	return &identified
 }
 
 func (task PlanTask) Joins() bool {

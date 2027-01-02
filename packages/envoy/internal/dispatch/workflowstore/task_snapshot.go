@@ -35,6 +35,7 @@ type taskAttemptState struct {
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
 	testedFailure         *testedTaskFailure
+	stalePullCheckReason  PullCheckStaleReason
 	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
 	// against its own observations when it accepted the report.
 	pullRepositoryID int64
@@ -621,11 +622,12 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		}
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
-			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
+			a.Report = &r
+			w.rememberTaskDecision(a, decision, serial)
 			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
 			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
-			state.decision, state.protectedTestEvidence = decision, protectedTest
+			state.protectedTestEvidence = protectedTest
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked
 			w.byAttempt[a.ID] = state
@@ -642,10 +644,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 
 //carry:part task_deliveries.go
 
-func (w *TaskWorkflow) rememberTaskDecision(id string, decision report.TaskDecision) {
-	state := w.byAttempt[id]
-	state.decision = decision
-	w.byAttempt[id] = state
+func (w *TaskWorkflow) rememberTaskDecision(a *TaskAttempt, decision report.TaskDecision, serial int64) {
+	state := w.byAttempt[a.ID]
+	state.decision, state.stalePullCheckReason = decision, ""
+	if decision == report.TaskStale {
+		serial, state.stalePullCheckReason = DecodeStalePullCheckSerial(serial)
+	}
+	a.Decision, a.CheckSerial = decision, serial
+	w.byAttempt[a.ID] = state
 }
 
 //carry:part task_published_checks.go

@@ -31,6 +31,8 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	r := newApprovalCommitRig(t)
 	f := r.f
 	r.readHead(t, r.forward, "main")
+	r.useRangeWorkerForResultWrites()
+	r.setRangeBase(t, r.base)
 	r.Settle(t)
 
 	carry := map[string]any{
@@ -54,6 +56,41 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != "session-approval-tester" {
 		t.Fatalf("the tester's carry is %+v (%s); want a pass at %s by session-approval-tester", recorded, carried.Body, r.forward)
 	}
+
+	t.Run("later_source_keeps_its_implementer", func(t *testing.T) {
+		if count, _ := r.sourceCarries(t, r.forward); count != 0 {
+			t.Fatal("the fixture already recorded the delivered work at the earlier merge")
+		}
+		base := r.h.Origin.Commit(t, r.worktree, r.base, "Move main again", map[string]string{"main-again.txt": "main moved again\n"})
+		tree := r.git(t, "merge-tree", "--write-tree", r.forward, base)
+		head := r.git(t, "commit-tree", tree, "-p", r.forward, "-p", base, "-m", "Merge main again")
+		r.h.Origin.Push(t, r.worktree, base, head)
+		r.readHead(t, head, "main")
+		r.setRangeBase(t, base)
+		carry["commit"], carry["carried_from"] = head, r.forward
+		for _, route := range []string{"/result-carries/dry-run", "/result-carries"} {
+			apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
+		}
+		r.requireRangeResultCount(t, head, 0)
+		t.Run("after_the_join_slot_takes_a_retry", func(t *testing.T) {
+			ordinary := r.h.Origin.Commit(t, r.worktree, head, "Return the join for ordinary work", map[string]string{"ordinary.txt": "ordinary work\n"})
+			r.readHead(t, ordinary, "main")
+			r.Settle(t)
+			r.requireReturned(t, ordinary)
+			if retry := f.Take(t, "join", f.Team); retry == r.join || apitest.TaskAttemptIn(t, f.Workflow(t), retry).Report != nil {
+				t.Fatalf("expected an unreported replacement for %s, got %s", r.join, retry)
+			}
+			r.readHead(t, head, "main")
+			r.setRangeBase(t, base)
+			for _, route := range []string{"/result-carries/dry-run", "/result-carries"} {
+				apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
+			}
+			r.requireRangeResultCount(t, head, 0)
+		})
+		apitest.WantStatus(t, "the tester carries the earlier merge's pass",
+			f.Call(t, http.MethodPost, "/result-carries", tester, carry), http.StatusCreated)
+		r.requireRangeResultCount(t, head, 1)
+	})
 }
 
 func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
@@ -61,6 +98,8 @@ func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
 	r := newApprovalCommitRig(t)
 	f := r.f
 	r.readHead(t, r.forward, "main")
+	r.useRangeWorkerForResultWrites()
+	r.setRangeBase(t, r.base)
 	r.Settle(t)
 	apitest.SeedExec(t, f.Database, "retain the converted definition and the older launch type", `
 		update workflow_task_attempts
@@ -96,6 +135,49 @@ func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
 	independent := sessionToken(t, f, "session-approval-tester")
 	apitest.WantStatus(t, "the independent tester carries the pass",
 		f.Call(t, http.MethodPost, "/result-carries", independent, carry), http.StatusCreated)
+}
+
+func TestUnrelatedHistoricalAuthorCanCarryAResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		sameHistory bool
+	}{
+		{name: "force_push_removed_the_contribution"},
+		{name: "known_pull_ids_disagree", sameHistory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRig(t)
+			f := r.f
+			r.useRangeWorkerForResultWrites()
+			parent := r.base
+			if tc.sameHistory {
+				parent = r.reported
+				apitest.SeedExec(t, f.Database, "a historical report names a different pull ID without a repository ID", `
+					update workflow_run_reports set pull_repository_id = 0, pull_request_id = pull_request_id + 1
+					where issue_key = $1 and id = $2`, f.Issue.Key, r.receipt)
+			}
+			source := r.h.Origin.Commit(t, r.worktree, parent, "Replace the contribution", map[string]string{"replacement.txt": "independent work\n"})
+			if contains := r.git(t, "merge-base", r.reported, source) == r.reported; contains != tc.sameHistory {
+				t.Fatalf("the replacement has original work in its ancestry=%t, want %t", contains, tc.sameHistory)
+			}
+			r.readHead(t, source, "main")
+			r.prove(t, source)
+			base := r.h.Origin.Commit(t, r.worktree, r.base, "Advance main", map[string]string{"destination.txt": "destination work\n"})
+			tree := r.git(t, "merge-tree", "--write-tree", source, base)
+			head := r.git(t, "commit-tree", tree, "-p", source, "-p", base, "-m", "Merge main into the replacement")
+			r.h.Origin.Push(t, r.worktree, base, head)
+			r.readHead(t, head, "main")
+			r.setRangeBase(t, base)
+			caller := sessionToken(t, f, "session-approval-joiner")
+			carry := map[string]any{"check": "proof", "commit": head, "carried_from": source, "reason": "The destination merge leaves the check's inputs unchanged."}
+			apitest.WantStatus(t, "preview a carry by the independent historical author", f.Call(t, http.MethodPost, "/result-carries/dry-run", caller, carry), http.StatusOK)
+			r.requireRangeResultCount(t, head, 0)
+			apitest.WantStatus(t, "record a carry by the independent historical author", f.Call(t, http.MethodPost, "/result-carries", caller, carry), http.StatusCreated)
+			r.requireRangeResultCount(t, head, 1)
+		})
+	}
 }
 
 // sessionToken is a second broker token of the rig's agent session: the rig keeps none of the

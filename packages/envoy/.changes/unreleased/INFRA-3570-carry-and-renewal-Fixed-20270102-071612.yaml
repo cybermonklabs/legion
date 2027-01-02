@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An ordinary new head on a bot's opening pull request or an imported pull request makes the original check stale. After release, Dispatch offers the same plan assignment at the new head.
+  If the head returns to the commit that check decided before the assignment is taken again, its pass stands again and Dispatch offers no second run.
+  A tester's report that became stale when its pull request closed can settle if the same pull request reopens at the tested commit and its checks pass.
+  Carrying a manual result requires the conflict worker to confirm a range of destination merges that Git can recreate from their parents without conflicts or extra edits.
+time: 2027-01-02T07:16:12Z
+custom:
+  Issue: INFRA-3570

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -219,7 +221,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
+		if _, err := s.confirmResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input, false); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -396,7 +398,9 @@ type recordedCheckResult struct {
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
 	message := "check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry"
-	if request.check.Pin != 0 {
+	if request.input.CarriedFrom != nil {
+		message = "check %s or its pull request evidence changed at each of %d attempts, so the carry was not recorded. Read the check and the current pull request head before retrying"
+	} else if request.check.Pin != 0 {
 		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
 	}
 	refusal := core.Errorf(apicode.CheckContended, message, request.check.BlockID, core.ResolutionAttempts)
@@ -443,9 +447,24 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			var carry resultCarryProof
+			input := request.input
+			if input.CarriedFrom != nil {
+				check := request.check
+				check.checkResolution = resolution
+				pool := s.Deps.Store.Pool
+				if err := RefuseHiddenResultCheck(ctx, pool, request.callerProject, check.IssueKey, input.Check); err != nil {
+					return recordedCheckResult{}, err
+				}
+				var err error
+				carry, err = s.confirmResultCarry(ctx, pool, request.issueKey, request.actor, check, &input, true)
+				if err != nil {
+					return recordedCheckResult{}, err
+				}
+			}
 			return s.recordResultUnderOwnerLocks(
 				ctx, request.issueKey, request.callerProject, request.check.CheckBlockRef, resolution,
-				request.input, request.actor)
+				input, request.actor, carry)
 		},
 		refusal)
 	if err == refusal && request.check.Pin != 0 {
@@ -505,9 +524,14 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 
 func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
-	input checkkit.ResultWrite, actor model.Actor,
+	input checkkit.ResultWrite, actor model.Actor, carry resultCarryProof,
 ) (recordedCheckResult, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if carry.pull.Number > 0 {
+			if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{carry.pull}); err != nil {
+				return err
+			}
+		}
 		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
 		return err
 	})
@@ -550,7 +574,17 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		currentRange, err := s.readResultCarryRange(ctx, tx, check.IssueKey, *input.CarriedFrom, input.Commit)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
+		if currentRange != carry.resultCarryRange {
+			return recordedCheckResult{}, core.ErrStaleResolution
+		}
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry.resultCarryRange, &input, carry.containsHistoricalCommit)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
 		resolved.commitRepositoryID = 0
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)

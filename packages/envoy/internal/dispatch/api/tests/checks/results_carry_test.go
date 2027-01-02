@@ -52,6 +52,7 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 			}))
 			r.CarrySourceResult(t, apitest.FormerA, "pass")
 			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+			r.ConfirmCarry(t, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
 			dry := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+"/dry-run", carryBody(apitest.FormerA, apitest.FormerB))
 			if dry.Code != http.StatusOK {
 				t.Fatalf("carry dry run = HTTP %d %s, want 200", dry.Code, dry.Body)
@@ -80,6 +81,21 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 	}
 }
 
+func TestACleanCarryIsTakenFromAConflictWorkerBuiltBeforeBaseMergesOnly(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewCarryRig(t, apitest.TwoChecks)
+	r.OmitBaseMergesOnly()
+	r.CarrySourceResult(t, apitest.FormerA, "pass")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	r.ConfirmCarry(t, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
+	dry := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath+"/dry-run", carryBody(apitest.FormerA, apitest.FormerB))
+	apitest.RequireTaken(t, "preview the clean carry", dry, http.StatusOK)
+	r.RequireNoCarryWrite(t)
+	res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
+	apitest.RequireTaken(t, "record the clean carry", res, http.StatusCreated)
+	requireCarryAt(t, r.Handler, apitest.FormerB, apitest.DecodeBody[apitest.RecordedResult](t, res).Result.ID)
+}
+
 func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	for _, control := range []string{"", " \t\n"} {
@@ -101,26 +117,32 @@ func TestACarryRefusesASourceWithNoNegativeControl(t *testing.T) {
 	}
 }
 
-func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T) {
+func TestACarryTargetsTheCurrentHeadOfALinkedOrParentPullRequest(t *testing.T) {
 	t.Parallel()
 	const parentRepo = "acme-upstream/widgets"
 	for _, row := range []struct {
 		name, repo, issue, readVia, commitRepo string
-		ownHeldBoth                            bool
+		ownHeldBoth, sharedHeldSource          bool
+		sharedTargetBase                       string
 	}{
 		{name: "a linked pull request", repo: marksLinkedRepo, commitRepo: marksLinkedRepo},
-		{name: "a linked pull request whose repository sorts before the issue's own, which learned both later",
-			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, ownHeldBoth: true},
+		{name: "ambiguous between the linked pull and the issue's own pull",
+			repo: marksLinkedRepo, ownHeldBoth: true},
+		{name: "another pull request of the same destination shares only the target",
+			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "main"},
+		{name: "another pull request of the same destination also held the source",
+			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, sharedTargetBase: "main", sharedHeldSource: true},
+		{name: "another destination shares only the target", repo: marksLinkedRepo, sharedTargetBase: "release"},
 		{name: "a parent's pull request read through the issue's repository", repo: parentRepo, issue: apitest.CarryIssue, readVia: apitest.MarksOwnRepo},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := testserver.NewCarryRig(t, apitest.TwoChecks)
-			r.Head(t, row.repo, 80, apitest.FormerC, "open", row.issue)
+			apitest.StoreHead(t, r.Database, row.repo, 80, apitest.FormerC, "open", row.issue, apitest.FormerSecond(0))
 			if row.readVia == "" {
 				r.Link(t, apitest.CarryIssue, "https://github.com/"+row.repo+"/pull/80")
 			} else {
-				r.Exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 80`, row.readVia, row.repo)
+				r.Exec(t, `update pull_request_heads set read_via = $1, base_ref = 'release' where repo = $2 and number = 80`, row.readVia, row.repo)
 			}
 			r.FormerHead(t, row.repo, 80, apitest.FormerA)
 			r.FormerHead(t, row.repo, 80, apitest.FormerB)
@@ -128,16 +150,38 @@ func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerB, apitest.FormerC, 20))
 			}
+			if row.sharedTargetBase != "" {
+				apitest.StoreHead(t, r.Database, row.repo, 71, apitest.FormerC, "open", row.issue, apitest.FormerSecond(30))
+				r.Link(t, apitest.CarryIssue, "https://github.com/"+row.repo+"/pull/71")
+				r.Exec(t, `update pull_request_heads set base_ref = $2 where repo = $1 and number = 71`, row.repo, row.sharedTargetBase)
+				if row.sharedHeldSource {
+					r.FormerHead(t, row.repo, 71, apitest.FormerA)
+				}
+			}
 			r.CarrySourceResult(t, apitest.FormerA, "pass")
-			for _, to := range []struct{ name, commit string }{{"the current head", apitest.FormerC}, {"another former head", apitest.FormerB}} {
-				res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, to.commit))
-				if res.Code != http.StatusCreated {
-					t.Fatalf("carry from a former head to %s = HTTP %d %s, want 201", to.name, res.Code, res.Body)
+			r.ConfirmCarry(t, row.repo, 80, apitest.FormerA, apitest.FormerC)
+			if row.sharedHeldSource {
+				r.ConfirmCarry(t, row.repo, 71, apitest.FormerA, apitest.FormerC)
+			}
+			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerC))
+			if row.ownHeldBoth || row.sharedTargetBase == "release" {
+				apitest.RequireRefused(t, res, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED", "multiple pull requests")
+				preview := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath+"/dry-run", carryBody(apitest.FormerA, apitest.FormerC))
+				apitest.RequireRefused(t, preview, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED", "multiple pull requests")
+				if n := apitest.CountRows(t, r.Database, `select count(*) from check_results where commit_sha = $1`, apitest.FormerC); n != 0 {
+					t.Fatalf("ambiguous carry wrote %d results at the target, want none", n)
 				}
-				repo := apitest.StoredCommitRepo(t, r.Database, apitest.DecodeBody[apitest.RecordedResult](t, res).Result)
-				if core.DerefForTest(repo) != row.commitRepo {
-					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, core.DerefForTest(repo), row.commitRepo)
-				}
+				return
+			}
+			apitest.RequireTaken(t, "carry to the current head", res, http.StatusCreated)
+			repo := apitest.StoredCommitRepo(t, r.Database, apitest.DecodeBody[apitest.RecordedResult](t, res).Result)
+			if core.DerefForTest(repo) != row.commitRepo {
+				t.Errorf("carry to the current head stored commit_repo %q, want %q", core.DerefForTest(repo), row.commitRepo)
+			}
+			for _, suffix := range []string{"", "/dry-run"} {
+				res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath+suffix, carryBody(apitest.FormerA, apitest.FormerB))
+				apitest.RequireRefused(t, res, http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED", apitest.FormerB)
+				r.RequireNoCarryWrite(t)
 			}
 		})
 	}
@@ -274,6 +318,7 @@ func TestACarryAfterTheMergeIsTaken(t *testing.T) {
 	r.CarrySourceResult(t, apitest.FormerA, "pass")
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("merged", apitest.FormerB, 20))
+	r.ConfirmCarry(t, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
 	res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
 	if res.Code != http.StatusCreated {
 		t.Fatalf("carry to merged head = HTTP %d %s, want 201", res.Code, res.Body)

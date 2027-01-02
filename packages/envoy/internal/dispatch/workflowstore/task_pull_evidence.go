@@ -114,7 +114,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.provedReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &latestIdentity,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.mergedAt, &facts.latest, &facts.namedObservationOnly); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.mergedAt, &facts.latest, &facts.namedObservationOnly,
+			&facts.closedAt); err != nil {
 			return err
 		}
 		if facts.namedObservationOnly {
@@ -388,7 +389,7 @@ var taskPullEvidenceQuery = `
 	       case when h.state = 'merged' then h.merged_at end,
 	       h.repo = (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
 	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
-	       observation.named_only
+	       observation.named_only, h.closed_at
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p
 		where p.number = s.number and p.pull_repository_id = s.repository_id and p.pull_request_id = s.pull_id

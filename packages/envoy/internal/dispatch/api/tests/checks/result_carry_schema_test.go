@@ -19,6 +19,7 @@ func TestACarriedResultTwoInstallsOvertakeCopiesItsEvidenceOnce(t *testing.T) {
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
 	rig.CarrySourceResult(t, apitest.FormerA, "pass")
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	rig.ConfirmCarry(t, apitest.MarksOwnRepo, 70, apitest.FormerA, apitest.FormerB)
 	stored := func() (rows, carried, events int) {
 		t.Helper()
 		if err := rig.Database.Pool.QueryRow(context.Background(), `select

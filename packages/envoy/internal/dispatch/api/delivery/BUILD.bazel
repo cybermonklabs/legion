@@ -24,6 +24,7 @@ go_library(
         "deps_delivery.go",
         "deps_deploys.go",
         "forward_merges.go",
+        "gate_bound_pull_check.go",
         "gate_joined_landed.go",
         "gate_joined_verification.go",
         "gate_results.go",

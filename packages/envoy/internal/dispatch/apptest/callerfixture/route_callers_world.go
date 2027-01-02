@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -196,14 +197,15 @@ type CallerWorld struct {
 }
 
 type CallerFakes struct {
-	GitHub        string `json:"github"`
-	GitHubOAuth   string `json:"github_oauth,omitempty"`
-	Envoy         string `json:"envoy"`
-	AgentSecrets  string `json:"agent_secrets"`
-	Broker        string `json:"broker"`
-	ServiceIssuer string `json:"service_issuer"`
-	IAPKeys       string `json:"iap_keys"`
-	Model         string `json:"model,omitempty"`
+	GitHub         string `json:"github"`
+	ConflictWorker string `json:"conflict_worker,omitempty"`
+	GitHubOAuth    string `json:"github_oauth,omitempty"`
+	Envoy          string `json:"envoy"`
+	AgentSecrets   string `json:"agent_secrets"`
+	Broker         string `json:"broker"`
+	ServiceIssuer  string `json:"service_issuer"`
+	IAPKeys        string `json:"iap_keys"`
+	Model          string `json:"model,omitempty"`
 }
 
 func callerSignIn(database *store.Store, iapKeys, login string, principal auth.Principal) *CallerIdentity {
@@ -255,6 +257,10 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 	t.Helper()
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	var delivery apitest.DeliveryTestOptions
+	if fakes.ConflictWorker != "" {
+		delivery.ConflictWorker = conflicts.NewClient(fakes.ConflictWorker, nil)
+	}
 	return testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    database,
@@ -262,6 +268,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		IssueCreateScope:         server.IssueCreateScope,
 		NoCompactionQueue:        true,
 		DocumentRoomIdle:         apitest.RepairRoomsNeverIdleOut,
+		DeliveryTestOptions:      delivery,
 		EnvoyURL:                 fakes.Envoy,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		GithubAPIBase:            fakes.GitHub,
@@ -410,6 +417,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
+	ranges := apitest.NewCarryRanges(t)
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	stand := modeltest.New(t,
@@ -417,13 +425,14 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	fakes := CallerFakes{
-		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
-		AgentSecrets:  secrets.Server.URL,
-		Broker:        brokerTokens.Server.URL,
-		ServiceIssuer: service.URL(),
-		IAPKeys:       iap.keysURL,
-		Model:         stand.URL,
+		GitHub:         callerWritesGitHub(t, github, ranges),
+		ConflictWorker: ranges.WorkerURL,
+		Envoy:          testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
+		AgentSecrets:   secrets.Server.URL,
+		Broker:         brokerTokens.Server.URL,
+		ServiceIssuer:  service.URL(),
+		IAPKeys:        iap.keysURL,
+		Model:          stand.URL,
 	}
 	appKey := apitest.FixtureAppPEM(t)
 	options := CallerWritesOptions(t, server, fakes, database, appKey)
@@ -444,6 +453,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		CarryRanges:    ranges,
 		ServiceTokens:  service,
 		AgentStream:    options.AgentStream.(*agentstream.Memory),
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
@@ -542,7 +552,7 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
+func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub, ranges *apitest.CarryRanges) string {
 	t.Helper()
 	results := &apitest.SpecGitHub{
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
@@ -559,7 +569,7 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	mux.Handle("/repos/"+callerArchRepo, arch)
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.Serve)
-	return githubtest.Server(t, githubtest.Spec{Handle: tour.Counted(mux.ServeHTTP)})
+	return githubtest.Server(t, githubtest.Spec{Handle: tour.Counted(ranges.GitHub(mux.ServeHTTP))})
 }
 
 func (w *CallerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
