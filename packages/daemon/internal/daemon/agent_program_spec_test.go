@@ -39,9 +39,12 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 			want: shimwire.AgentProgramClaudeCode},
 		{name: "the merger the setting names", role: claim.RoleMerger, backend: runtime.BackendClaude, named: true,
 			want: shimwire.AgentProgramClaudeCode},
+		{name: "the implementer the setting names, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true,
+			want: shimwire.AgentProgramOhMyPi},
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
-		{name: "control: a named role whose backend is not claude", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true},
+		{name: "control: the setting is empty, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp},
+		{name: "control: a named role on Codex, which the launcher does not run", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -79,20 +82,45 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 	}
 }
 
-func TestTheControllerNeverTakesTheProgramOfTheNewWay(t *testing.T) {
+func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
+	today, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		agentRole:  func(claim.Role) bool { return true },
-		backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude }}
-	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
+	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
-		t.Fatalf("the controller's spawn spec: %v", err)
+		t.Fatal(err)
 	}
-	if spec.AgentProgram != "" {
-		t.Errorf("the controller's spec names the agent program %q, want none: it reads no task of its own", spec.AgentProgram)
+	for _, tc := range []struct {
+		name    string
+		set     bool
+		backend runtime.Backend
+		want    string
+	}{
+		{"in acp_roles on Claude Code", true, runtime.BackendClaude, shimwire.AgentProgramClaudeCode},
+		{"in acp_roles on Oh My Pi", true, runtime.BackendOmp, shimwire.AgentProgramOhMyPi},
+		{"not in acp_roles", false, runtime.BackendOmp, ""},
+	} {
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, commandPrompts: commanded, appOwners: noAppOwners,
+			agentRole:  func(claim.Role) bool { return tc.set },
+			backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
+		if err != nil {
+			t.Fatalf("the spawn spec of a controller %s: %v", tc.name, err)
+		}
+		if spec.AgentProgram != tc.want {
+			t.Errorf("the spec of a controller %s names the program %q, want %q", tc.name, spec.AgentProgram, tc.want)
+		}
+		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if names := strings.Contains(text, "`legion controller state`"); names != tc.set {
+			t.Errorf("the text of a controller %s names `legion controller state`: %t, want %t", tc.name, names, tc.set)
+		}
+		if strings.Contains(text, "`read_state`") == tc.set {
+			t.Errorf("the text of a controller %s names the plugin's read_state: %t, want %t", tc.name, tc.set, !tc.set)
+		}
 	}
 }

@@ -290,7 +290,7 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 
 func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
 	t.Parallel()
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 	id := strings.Repeat("a", 64)
 	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
 	personal := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson, model.ScopeApprove)
@@ -342,7 +342,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
 	t.Parallel()
 	const guest, project = "guest@outside.example", "OPEN"
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 	id := strings.Repeat("a", 64)
 	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
 	apitest.RequireTaken(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)

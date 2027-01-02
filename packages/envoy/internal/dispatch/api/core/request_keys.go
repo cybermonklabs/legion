@@ -33,6 +33,7 @@ type KeyedRoute struct {
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
+	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
@@ -377,7 +378,7 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(withKeyRecord(ctx))
+	tx, err := s.Begin(store.WithSystemWork(withKeyRecord(ctx)))
 	if err != nil {
 		return err
 	}

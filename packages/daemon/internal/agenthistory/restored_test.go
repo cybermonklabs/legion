@@ -156,6 +156,25 @@ func TestAnUnreadIssueBackendDoesNotFallbackWhenRecordingHistory(t *testing.T) {
 	}
 }
 
+func TestAnEarlierConversationOfAPlansRoleHasTheHarnessOfTheRoleItRunsAs(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-29"
+	c := supervise.Claim{Token: token(t, issue, "checker"), Project: legionProject, Tree: issue, Issue: issue, Role: "checker",
+		Session: "ses-checker", SessionRun: supervise.SessionRun{ServesAs: claim.RoleReviewer}}
+	r := Recorder{Store: st, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
+		Harness: func(role claim.Role) runtime.Backend {
+			if role == claim.RoleReviewer {
+				return runtime.BackendClaude
+			}
+			return runtime.BackendOmp
+		}}
+	r.Registered(ctx, c)
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || !found || row.Harness != runtime.BackendClaude {
+		t.Fatalf("history of a plan's role that runs as the reviewer = %+v, found %t, error %v; want Claude Code", row, found, err)
+	}
+}
+
 func TestARestoredCurrentSessionOfARegisteredTokenIsRecordedRegistered(t *testing.T) {
 	st, _ := migratedStore(t)
 	ctx := context.Background()

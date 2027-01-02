@@ -137,7 +137,7 @@ func TestLauncherWorkerWarningsWaitForTheExecutingTeamsArchitect(t *testing.T) {
 		}
 	}
 	unsaved := shimwire.LauncherUnsaved{Since: clock.Add(-time.Minute), Error: "PostgreSQL did not answer"}
-	if _, err := runtime.unsavedConversations(st).keep(ctx, team, worker, unsaved); err != nil {
+	if _, err := runtime.unsavedConversations(st).keep(ctx, team, worker, unsavedRun, unsaved); err != nil {
 		t.Fatal(err)
 	}
 	runs := newTaskwayRuns()
