@@ -349,7 +349,7 @@ func (r *deliveryUpgradeRig) records(issue string) string {
 	r.t.Helper()
 	var result string
 	if err := r.pg.QueryRow(r.t.Context(), `select jsonb_build_object(
-		'heads', (select jsonb_agg(to_jsonb(h) - 'signed_launch_observation' order by h.repo, h.number)
+		'heads', (select jsonb_agg(to_jsonb(h) - 'signed_launch_observation' - 'signed_launch_facts_order' order by h.repo, h.number)
 			from pull_request_heads h where h.issue_key = $1),
 		'deliveries', (select jsonb_agg(to_jsonb(d) order by d.repo, d.number)
 			from delivery_pull_requests d where d.issue_key = $1),
