@@ -230,6 +230,9 @@ func (s *Server) JudgeStatusChangePlan(
 	steps []core.StatusChangeStep, writes issuekit.IssueWritePlan, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
 	for _, step := range steps {
+		if step.Option == core.OptionUnlinkChildren {
+			continue
+		}
 		if _, err := issuekit.Of(s.Server).AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
 			return StatusChangePlan{}, err
 		}

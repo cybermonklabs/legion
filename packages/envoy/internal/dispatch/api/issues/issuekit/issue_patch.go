@@ -59,7 +59,7 @@ func (s *Server) PatchStatusRights(
 	var authority statusAuthorization
 	if call.Close.NeedsManagingParent() {
 		authority.marked = true
-	} else {
+	} else if call.Step == nil || call.Step.Moved == nil || call.Fields.Status != nil {
 		var err error
 		if authority, err = s.AuthorizeManagementWrite(ctx, q, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true); err != nil {
 			return statusAuthorization{}, false, err
