@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -206,7 +207,8 @@ type NotificationPull struct {
 
 // CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
 //
-// An error that wraps ErrUnsent ended the call before it sent the create, so no consumer was made.
+// An error that wraps ErrUnsent ended the call before it handed the create to NATS, so no consumer
+// was made. So does each request of the pull: an error that wraps ErrUnsent sent nothing.
 func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
 	changed := c.ConnectionChanged()
 	conn := c.ConnectedConn()
@@ -330,19 +332,23 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
+	var publishing atomic.Bool
 	reply, answered, err := Bounded(bounded, nil, func() (*nats.Msg, error) {
 		if watch.lost() {
-			return nil, ErrRequestLostWithConnection
+			return nil, unsentBy(ErrRequestLostWithConnection)
 		}
-		return p.requestOnConnection(bounded, op, data, heartbeat)
+		return p.requestOnConnection(bounded, op, data, heartbeat, &publishing)
 	})
 	if !answered {
+		if !publishing.Load() {
+			return nil, unsentBy(context.Cause(bounded))
+		}
 		return nil, context.Cause(bounded)
 	}
 	return reply, err
 }
 
-func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op string, data []byte, heartbeat time.Duration) (*nats.Msg, error) {
+func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op string, data []byte, heartbeat time.Duration, publishing *atomic.Bool) (*nats.Msg, error) {
 	conn, client := p.watch.conn, p.watch.client
 	inbox := conn.NewInbox()
 	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
@@ -360,16 +366,17 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	defer endReplies(sub, false)
 	subject := consumerAPI(op, p.name)
 	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
+		publishing.Store(true)
 		if sendCtx.Err() != nil {
-			return nil, context.Cause(sendCtx)
+			return nil, unsentBy(context.Cause(sendCtx))
 		}
 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
-			return nil, err
+			return nil, unsentBy(err)
 		}
 		return nextNotificationReply(sendCtx, replies, heartbeat)
 	})
