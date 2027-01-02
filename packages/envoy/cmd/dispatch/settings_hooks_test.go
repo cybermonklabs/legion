@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -351,42 +348,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"dispatch_doc_query", "dispatch_doc_answer", "dispatch_issue_open_changed",
 		} {
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
-		}
-	},
-	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 19, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": want.String()})
-			if got := boot.EnvoyCallDeadline; got.String() != want.String() {
-				t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: EnvoyCallDeadline = %q, want %q", want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-19"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": invalid},
-				fmt.Sprintf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
-		}
-
-		var reads atomic.Int32
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			reads.Add(1)
-			nobodyHoldsTheRole(w)
-		}))
-		defer listener.Close()
-		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
-		err := askForARole(t, map[string]string{"ENVOY_URL": listener.URL, "DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()})
-		if !errors.Is(err, dispatchenvoy.ErrUnavailable) || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the read of a role gave %v after %d listener reads, want the listener unavailable and no read", past, err, reads.Load())
-		}
-		if logged, want := fmt.Sprint(apirefusal.LogFields(err)), "call_window the end "+past.String(); !strings.Contains(logged, want) {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal logs %s, want it to hold %q", past, logged, want)
-		}
-		if err := askForARole(t, map[string]string{"ENVOY_URL": listener.URL}); !errors.Is(err, dispatchenvoy.ErrNoRoleHolder) || reads.Load() != 1 {
-			t.Errorf("unset: the read of a role gave %v after %d listener reads, want the listener's answer after one", err, reads.Load())
 		}
 	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {

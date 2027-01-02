@@ -161,8 +161,6 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to report each standby decision of a test process's delivery intake without changing its lease or timers."},
 	{Name: "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", Default: "5 seconds after each try's start", Required: "no",
 		Description: "When each try of a test process's delivery and Legion state intakes to take their durables' holds ends, instead of 5 seconds after the try's start. Accepts an RFC 3339 moment or `none` for no end. A test whose processes must log no failed try sets its own give-up moment, so a try a loaded machine makes slow is answered rather than logged as failed. For an end-to-end test only and never a real deployment."},
-	{Name: "DISPATCH_TEST_ENVOY_CALL_DEADLINE", Default: "each call's window: `5s` after the call starts", Required: "no",
-		Description: "When each call a test process makes to the Envoy listener ends, instead of 5 seconds after it starts. Accepts an RFC 3339 moment or `none` for no end. A test that holds a call at its stand-in listener until a fact it waits on sets its own give-up moment, so a slow machine does not end the call first. A call whose own context ends sooner still ends then. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_REDELIVERY_INTERVAL", Default: "`2m`", Required: "no",
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",

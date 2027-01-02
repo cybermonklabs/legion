@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -65,7 +66,7 @@ func startCostArms(t *testing.T) (*costArm, *costArm) {
 		EarlierBuild: true,
 		NATSURL:      baseNATS,
 		SigningKey:   costSigningKey,
-		Env:          map[string]string{"ENVOY_URL": olderListener(t)},
+		Env:          apitest.EachBuildsSettings(olderListener(t)),
 	})
 	t.Logf("arm %q is this working copy's build, serving %s", head.name, costDatabaseName(head.databaseURL))
 	t.Logf("arm %q is %s, serving %s", base.name, older, costDatabaseName(base.databaseURL))
@@ -134,7 +135,9 @@ func costDatabaseName(databaseURL string) string {
 
 func olderListener(t *testing.T) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stand := envoytest.New(t)
+	stand.Anyone(func(id string) envoytest.Session { return envoytest.Live(id, "agent") })
+	server := httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
@@ -145,7 +148,7 @@ func olderListener(t *testing.T) string {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 	return server.URL
 }

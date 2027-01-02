@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +59,18 @@ type heldSend struct {
 func startIntentListener(t *testing.T) *intentListener {
 	t.Helper()
 	l := &intentListener{arrived: make(chan heldSend, 64)}
-	server := httptest.NewServer(http.HandlerFunc(l.serve))
+	stand := envoytest.New(t, envoytest.Live(intentSessionOne, intentSessionOne), envoytest.Live(intentSessionTwo, intentSessionTwo))
+	stand.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Sends() && !l.take(ctx, call.Send.Key) {
+			return ctx.Err()
+		}
+		return nil
+	})
+	stand.Landed(func(_ context.Context, send envoytest.Send) error {
+		l.answer(send.Key, send.Session)
+		return nil
+	})
+	server := httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(l.serve)))
 	t.Cleanup(func() {
 		l.letSendsAnswer()
 		server.Close()
@@ -67,7 +80,7 @@ func startIntentListener(t *testing.T) *intentListener {
 }
 
 func (l *intentListener) env() map[string]string {
-	return map[string]string{"ENVOY_URL": l.url}
+	return apitest.EachBuildsSettings(l.url)
 }
 
 func (l *intentListener) quickSweepEnv() map[string]string {
@@ -193,22 +206,10 @@ func (l *intentListener) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		select {
-		case l.arrived <- heldSend{key: send.IdempotencyKey, gone: r.Context().Done()}:
-		default:
-		}
-		if !l.await(r) {
+		if !l.take(r.Context(), send.IdempotencyKey) {
 			return
 		}
-		l.mu.Lock()
-		duplicate := false
-		for _, prior := range l.answered {
-			duplicate = duplicate || (prior.key == send.IdempotencyKey && prior.recipient == send.TargetSession)
-		}
-		l.answered = append(l.answered,
-			intentSend{key: send.IdempotencyKey, recipient: send.TargetSession, duplicate: duplicate})
-		envelope := fmt.Sprintf("envelope-%d", len(l.answered))
-		l.mu.Unlock()
+		envelope, duplicate := l.answer(send.IdempotencyKey, send.TargetSession)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event_id": envelope, "recipient": send.TargetSession, "state": "connected", "duplicate": duplicate,
 		})
@@ -217,7 +218,11 @@ func (l *intentListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (l *intentListener) await(r *http.Request) bool {
+func (l *intentListener) take(ctx context.Context, key string) bool {
+	select {
+	case l.arrived <- heldSend{key: key, gone: ctx.Done()}:
+	default:
+	}
 	l.mu.Lock()
 	hold := l.hold
 	l.mu.Unlock()
@@ -226,10 +231,18 @@ func (l *intentListener) await(r *http.Request) bool {
 	}
 	select {
 	case <-hold:
-		return r.Context().Err() == nil
-	case <-r.Context().Done():
+		return ctx.Err() == nil
+	case <-ctx.Done():
 		return false
 	}
+}
+
+func (l *intentListener) answer(key, recipient string) (envelope string, duplicate bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	duplicate = slices.ContainsFunc(l.answered, func(prior intentSend) bool { return prior.key == key && prior.recipient == recipient })
+	l.answered = append(l.answered, intentSend{key: key, recipient: recipient, duplicate: duplicate})
+	return fmt.Sprintf("envelope-%d", len(l.answered)), duplicate
 }
 
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {

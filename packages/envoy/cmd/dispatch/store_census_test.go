@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,7 +66,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: older, EarlierBuild: true, NATSURL: natsURL, SigningKey: censusSigningKey,
-		Env: map[string]string{"ENVOY_URL": censusListener(t)},
+		Env: apitest.EachBuildsSettings(censusListener(t)),
 	})
 	before.waitHealthy(t)
 	seedThroughTheOlderBuild(t, before)
@@ -299,7 +301,9 @@ func waitForTheCensusOutbox(t *testing.T, server *dispatchProcess, databaseURL s
 
 func censusListener(t *testing.T) string {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stand := envoytest.New(t)
+	stand.Anyone(func(id string) envoytest.Session { return envoytest.Live(id, "agent") })
+	listener := httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); {
 		case r.Method == http.MethodGet && lookup:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
@@ -308,7 +312,7 @@ func censusListener(t *testing.T) string {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
+	})))
 	t.Cleanup(listener.Close)
 	return listener.URL
 }

@@ -195,8 +195,8 @@ func (s *standInSessions) Unfollow(ctx context.Context, sessionID string, topics
 	return askStandIn[[]string](ctx, s, "unfollow", map[string]any{"session_id": sessionID, "topics": topics})
 }
 
-func (s *standInSessions) PublishStoredAck(ctx context.Context, _ string, _ listenerwire.Envelope, publicationID string) (envoybus.StoredAck, error) {
-	duplicate, err := askStandIn[bool](ctx, s, "store", map[string]string{"publication_id": publicationID})
+func (s *standInSessions) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, publicationID string) (envoybus.StoredAck, error) {
+	duplicate, err := askStandIn[bool](ctx, s, "store", map[string]any{"publication_id": publicationID, "subject": subject, "envelope": item})
 	return envoybus.StoredAck{Sequence: 1, Duplicate: duplicate}, err
 }
 

@@ -59,11 +59,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `TestSlackLoginInFlightElsewhereAnswersWithoutACall` gives the wait for another broker's refresh a context that has already ended, and requires the mint to have read it.
   `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` runs the refresh's bound on a `clocktest.Fake` it moves, with `Retry.Now` on the fake, and every other span on the fixture's arm.
 
-- Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
-  The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
-  `TestASendsWindowRunsOnTheClientsClock` keeps the window itself, with no deadline.
-  A send held past the window can be held past the claim lease too.
-  A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop and the delivery sweep's loop, which both take that interval, then make no pass before the test gives up.
+- Give a Dispatch process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to the test's give-up, or the longest duration under `-timeout 0`, when the test's premise is that only the send which it holds delivers its attempt, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does (`sweepPastGiveUp`).
+  The maintenance loop and the delivery sweep's loop, which both take that interval, then make no pass before the test gives up.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.

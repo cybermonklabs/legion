@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +67,17 @@ type handoffListener struct {
 func startHandoffListener(t *testing.T) *handoffListener {
 	t.Helper()
 	listener := &handoffListener{}
-	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	stand := envoytest.New(t)
+	stand.Anyone(func(id string) envoytest.Session {
+		stopped := envoytest.Stopped(id, id, time.Now().Add(-time.Hour))
+		stopped.HandsOff = true
+		return stopped
+	})
+	stand.Landed(func(_ context.Context, send envoytest.Send) error {
+		listener.took(send.Session)
+		return nil
+	})
+	listener.Server = httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(`[]`))
@@ -80,18 +94,22 @@ func startHandoffListener(t *testing.T) *handoffListener {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			listener.mu.Lock()
-			listener.sends = append(listener.sends, input.TargetSession)
-			count := len(listener.sends)
-			listener.mu.Unlock()
+			count := listener.took(input.TargetSession)
 			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "handed-off-" + strconv.Itoa(count), "recipient": input.TargetSession})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
-	}))
+	})))
 	t.Cleanup(listener.Close)
 	return listener
+}
+
+func (l *handoffListener) took(session string) (count int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sends = append(l.sends, session)
+	return len(l.sends)
 }
 
 func (l *handoffListener) sent() []string {
@@ -171,7 +189,7 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
-	env := map[string]string{"ENVOY_URL": listener.URL}
+	env := apitest.EachBuildsSettings(listener.URL)
 	previous := builds.startPrevious(t, env)
 	current := builds.startCurrent(t, env)
 

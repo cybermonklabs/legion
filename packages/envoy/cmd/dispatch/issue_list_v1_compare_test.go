@@ -190,7 +190,7 @@ func (r *v1Roster) reached(build dispatchOptions) dispatchOptions {
 	build.NATSURL = r.natsURL
 	build.Env = r.env()
 	if build.EarlierBuild {
-		build.Env = map[string]string{"ENVOY_URL": r.older.URL}
+		build.Env["ENVOY_URL"] = r.older.URL
 	}
 	return build
 }

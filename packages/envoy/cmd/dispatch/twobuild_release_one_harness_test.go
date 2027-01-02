@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -101,6 +103,7 @@ type releaseOneArrival struct {
 }
 
 type releaseOneListener struct {
+	stand  *envoytest.Envoy
 	js     natsgo.JetStreamContext
 	core   *natsgo.Conn
 	fronts map[string]string
@@ -138,8 +141,12 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 		}
 		l.js = js
 	}
+	l.stand = l.envoy(t)
 	for _, sender := range senders {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(sender, w, r) }))
+		each := apitest.EachBuildsEnvoy(l.stand, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serve(sender, w, r) }))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			each.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), releaseOneSenderKey{}, sender)))
+		}))
 		t.Cleanup(server.Close)
 		l.fronts[sender] = server.URL
 	}
@@ -153,18 +160,64 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 	return l
 }
 
+type releaseOneSenderKey struct{}
+
+func releaseOneSender(ctx context.Context) string {
+	sender, _ := ctx.Value(releaseOneSenderKey{}).(string)
+	return sender
+}
+
+func (l *releaseOneListener) envoy(t *testing.T) *envoytest.Envoy {
+	t.Helper()
+	stand := envoytest.New(t)
+	stand.Anyone(func(id string) envoytest.Session {
+		switch {
+		case l.handsOff(id):
+			stopped := envoytest.Stopped(id, id, time.Now().Add(-time.Hour))
+			stopped.HandsOff = true
+			return stopped
+		case l.isGone(id):
+			return envoytest.Session{}
+		}
+		return envoytest.Live(id, id, "btw", "aside", "steer")
+	})
+	stand.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.Sends() {
+			return nil
+		}
+		sender := releaseOneSender(ctx)
+		if !l.await(ctx, sender, call.Send.Key) {
+			return ctx.Err()
+		}
+		if l.isFailing(sender, call.Send.Key) {
+			return envoytest.Unavailable("service starting")
+		}
+		return nil
+	})
+	stand.Landed(func(ctx context.Context, send envoytest.Send) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.answered = append(l.answered, releaseOneSend{
+			sender: releaseOneSender(ctx), key: send.Key, target: send.Session, role: send.Role, duplicate: send.Duplicate,
+			kept: send.Role != "" && send.Session == "", frame: json.RawMessage(send.Payload), at: time.Now(),
+		})
+		return nil
+	})
+	return stand
+}
+
 func (l *releaseOneListener) env(sender string) map[string]string {
-	return map[string]string{
-		"ENVOY_URL":           l.fronts[sender],
-		"DISPATCH_TEST_HOOKS": "1",
-		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": releaseOneSweep.String(),
-	}
+	env := apitest.EachBuildsSettings(l.fronts[sender])
+	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = releaseOneSweep.String()
+	return env
 }
 
 func (l *releaseOneListener) setRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roles[role] = holder
+	l.stand.Hold(role, holder)
 }
 
 func (l *releaseOneListener) setGone(session string, gone bool) {
@@ -308,7 +361,7 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !l.await(sender, send.IdempotencyKey, r) {
+		if !l.await(r.Context(), sender, send.IdempotencyKey) {
 			return
 		}
 		if l.isFailing(sender, send.IdempotencyKey) {
@@ -331,7 +384,7 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !l.await(sender, publish.IdempotencyKey, r) {
+		if !l.await(r.Context(), sender, publish.IdempotencyKey) {
 			return
 		}
 		envelope, err := l.publishOnTopic(publish)
@@ -403,9 +456,9 @@ func (l *releaseOneListener) noLiveSession(w http.ResponseWriter, session string
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": contracts.NoLiveSession + " " + session, "state": "gone"})
 }
 
-func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
+func (l *releaseOneListener) await(ctx context.Context, sender, key string) bool {
 	l.mu.Lock()
-	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, gone: r.Context().Done()})
+	l.arrivals = append(l.arrivals, releaseOneArrival{sender: sender, key: key, gone: ctx.Done()})
 	close(l.arrival)
 	l.arrival = make(chan struct{})
 	var holding []*releaseOneHold
@@ -418,11 +471,11 @@ func (l *releaseOneListener) await(sender, key string, r *http.Request) bool {
 	for _, hold := range holding {
 		select {
 		case <-hold.release:
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return false
 		}
 	}
-	return r.Context().Err() == nil
+	return ctx.Err() == nil
 }
 
 func (l *releaseOneListener) answerSend(w http.ResponseWriter, sender string, body listenerwire.MessageBody, session, role string) {

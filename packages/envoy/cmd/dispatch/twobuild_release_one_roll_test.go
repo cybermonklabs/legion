@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,7 +69,7 @@ func bootAndSeedReleaseOneBase(t *testing.T, url string, build previousBuild) {
 		seedReleaseOnePosts(t, base)
 		t.Logf("phase=base seed elapsed=%s", time.Since(seedStarted))
 		phaseStarted = time.Now()
-	}, map[string]string{"ENVOY_URL": seedListener.fronts[releaseOneSeedSender]}, []laneStep{{build.executable(), "boot"}})
+	}, apitest.EachBuildsSettings(seedListener.fronts[releaseOneSeedSender]), []laneStep{{build.executable(), "boot"}})
 	t.Logf("phase=base shutdown elapsed=%s", time.Since(phaseStarted))
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -30,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -281,47 +279,6 @@ func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
 		t.Fatal("dashboard shell did not hold an inert RUM configuration")
 	}
 	return config
-}
-
-func nobodyHoldsTheRole(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(`{"error":"nobody holds the role","reason":"unclaimed"}`))
-}
-
-func askForARole(t *testing.T, overrides map[string]string) error {
-	t.Helper()
-	var client *dispatchenvoy.Client
-	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t), EnvoyDirectory: func(built *dispatchenvoy.Client) dispatchenvoy.Directory {
-		client = built
-		return built
-	}})
-	_, err := client.Role(t.Context(), "controller")
-	return err
-}
-
-func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
-	t.Helper()
-	authorizations := make(chan string, 8)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorizations <- r.Header.Get("Authorization")
-		if r.Header.Get("Authorization") != taken {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
-			return
-		}
-		nobodyHoldsTheRole(w)
-	}))
-	defer listener.Close()
-	overrides["ENVOY_URL"] = listener.URL
-	if err := askForARole(t, overrides); !errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-		t.Fatalf("the read of a role at the listener: %v, want its answer that nobody holds the role", err)
-	}
-	close(authorizations)
-	var got []string
-	for authorization := range authorizations {
-		got = append(got, authorization)
-	}
-	return got
 }
 
 func resolveWith(t *testing.T, overrides map[string]string) bootConfig {

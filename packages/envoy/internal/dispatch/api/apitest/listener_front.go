@@ -2,16 +2,8 @@ package apitest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"iter"
-	"maps"
-	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -20,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/presence"
 )
 
 // StartListener runs the real listener on the NATS server at natsURL until t ends, with its endpoints for
@@ -50,70 +41,10 @@ type SessionsFront struct {
 func NewSessionsFront(t testing.TB, sessions envoy.SessionsClient) *SessionsFront {
 	t.Helper()
 	front := &SessionsFront{SessionsClient: sessions, refused: map[string]bool{}, held: map[string]chan struct{}{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		answer, err := front.answer(r)
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "reason": listenerwire.DispatchUnavailableFailed})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
+	server := httptest.NewServer(EnvoyQuestions{Sessions: front})
 	testcleanup.Add(t, server.Close)
 	front.URL = server.URL
 	return front
-}
-
-func (f *SessionsFront) answer(r *http.Request) (any, error) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
-	}
-	var asked struct {
-		SessionID  string   `json:"session_id"`
-		SessionIDs []string `json:"session_ids"`
-		Subject    string   `json:"subject"`
-		Topics     []string `json:"topics"`
-	}
-	if err := json.Unmarshal(body, &asked); err != nil {
-		return nil, err
-	}
-	switch question := strings.TrimPrefix(r.URL.Path, "/__envoy/"); question {
-	case "unfollow":
-		return f.Unfollow(r.Context(), asked.SessionID, asked.Topics, listenerwire.UnfollowAsker{Kind: listenerwire.UnfollowAskerPerson})
-	case "follows":
-		return f.Follows(r.Context(), asked.Subject)
-	case "roles":
-		return f.Roles(r.Context())
-	case "read":
-		var request listenerwire.SendsResolveReadRequest
-		if err := json.Unmarshal(body, &request); err != nil {
-			return nil, err
-		}
-		return f.Read(r.Context(), request)
-	case "present":
-		held, err := f.Present(r.Context(), asked.SessionIDs)
-		return presenceRows(maps.Values(held)), err
-	case "every-session":
-		held, err := f.EverySession(r.Context())
-		return presenceRows(slices.Values(held)), err
-	default:
-		return nil, fmt.Errorf("the front answers no question %q", question)
-	}
-}
-
-func presenceRows(held iter.Seq[presence.SessionPresence]) []map[string]any {
-	rows := []map[string]any{}
-	for session := range held {
-		for _, entry := range session.Entries {
-			if entry.Record != nil {
-				rows = append(rows, map[string]any{
-					"session_id": session.SessionID, "stored_at": entry.StoredAt.UnixMilli(), "record": entry.Record,
-				})
-			}
-		}
-	}
-	return rows
 }
 
 // Refuse answers each change of session's record with an error, and the listener gets none.
