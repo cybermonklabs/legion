@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -18,7 +19,8 @@ func init() {
 }
 
 // excerptsOfLinks times the write of all excerpts of a document, none of which stands, in a transaction with no limit that
-// it rolls back. Then it times the server's own step.
+// it rolls back: in one write, and then in the parts that the server takes. Then it times the server's own steps, the mark
+// of the document's excerpts as stale, and last the block-index pass of a document as large, each link to an issue of its own.
 func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
 	ctx := context.Background()
 	ofItsOwn := func(links int) string {
@@ -55,7 +57,11 @@ func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
 			h.replica(t, `update refs set excerpt_version = null, excerpt_block_id = null, excerpt_text = null where from_kind = 'artifact' and from_id = $1::text`, document)
 			h.replica(t, `delete from reference_excerpt_freshness where artifact_id = $1::uuid`, document)
 		}
-		for again := 1; again <= 3; again++ {
+		for again := 0; again < 6; again++ {
+			parts, how := math.MaxInt32, "in one write"
+			if again%2 == 1 {
+				parts, how = h.service.excerptBatchSize, "in parts"
+			}
 			owe()
 			tx, err := h.database.Pool.Begin(ctx)
 			if err != nil {
@@ -64,9 +70,14 @@ func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
 			if err := store.LockOwner(ctx, tx, store.IssueOwner(lockHoldsIssue)); err != nil {
 				t.Fatal(err)
 			}
-			began := time.Now()
-			_, err = refs.RecordExcerpts(ctx, tx, document, version, excerpts)
-			took := time.Since(began)
+			var took, longest time.Duration
+			var calls int
+			for more := true; more && err == nil; calls++ {
+				began := time.Now()
+				_, more, err = refs.RecordExcerpts(ctx, tx, document, version, excerpts, parts)
+				took += time.Since(began)
+				longest = max(longest, time.Since(began))
+			}
 			var written, all int
 			if err == nil {
 				err = tx.QueryRow(ctx, `select count(*) filter (where excerpt_version = $2), count(*) from refs where from_kind = 'artifact' and from_id = $1::text`, document, version).Scan(&written, &all)
@@ -77,7 +88,8 @@ func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			say("EXCERPTS %s run %d.%d: RecordExcerpts took %s, %d excerpts, %d of %d references written", made.slug, run, again, rounded(took), len(excerpts), written, all)
+			say("EXCERPTS %s run %d.%d %s: %d calls took %s, the longest %s, %d excerpts, %d of %d references written",
+				made.slug, run, again/2+1, how, calls, rounded(took), rounded(longest), len(excerpts), written, all)
 		}
 		owe()
 		cut := &markdown
@@ -86,6 +98,20 @@ func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
 		}
 		began := time.Now()
 		outcome, err := h.service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: version}, excerpts, cut, schema)
-		say("EXCERPTS %s run %d, the server's step: %s, outcome %d, error %v", made.slug, run, rounded(time.Since(began)), outcome, err)
+		say("EXCERPTS %s run %d, the server's steps: %s, outcome %d, error %v", made.slug, run, rounded(time.Since(began)), outcome, err)
+		if _, err := refs.MarkStaleExcerpts(ctx, h.database.Pool); err != nil {
+			t.Fatal(err)
+		}
+		h.replica(t, `update refs set excerpt_version = 0 where from_kind = 'artifact' and from_id = $1::text`, document)
+		h.replica(t, `delete from reference_excerpt_freshness where artifact_id = $1::uuid`, document)
+		for _, what := range []string{"with the document to mark", "with nothing to mark"} {
+			began := time.Now()
+			marked, err := refs.MarkStaleExcerpts(ctx, h.database.Pool)
+			say("EXCERPTS %s run %d, MarkStaleExcerpts %s: %s, %d marked, error %v", made.slug, run, what, rounded(time.Since(began)), marked, err)
+		}
+	}
+	for again := 1; again <= 3; again++ {
+		document := h.written(t, h.service, fmt.Sprintf("pass-own-%d-%d", run, again), ofItsOwn(most))
+		h.passAlone(t, h.service, lockMeasurement{row: "X", run: again, what: fmt.Sprintf("every block new, %d links to issues of their own", most*paragraphsOfSmallDocument), limit: lockHoldStop}, document)
 	}
 }
