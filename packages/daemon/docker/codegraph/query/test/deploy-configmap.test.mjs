@@ -1,10 +1,11 @@
 // deploy/deploy.sh, run whole against a fake kubectl: the ConfigMap codegraph-query-code is applied whenever it holds
 // another archive than the chosen one, whether or not the server's container needs a restart (an interrupted deploy can
 // leave the server on the new code and the ConfigMap on another, and each new build Job and the server's next start
-// read the ConfigMap); and the deploy reports success only once the server pod both mounts and runs the chosen archive.
-// The fake kubectl keeps its objects in files and logs each change; a `sleep` (a wait that did not end at once) ends
-// the shell that called it (deploy.sh, or the subshell of its wait_ready, where `set -e` does not hold), so a deploy that
-// would wait for a mount that never changes fails fast.
+// read the ConfigMap); the server restarts when the build token source it reports running with differs from env,
+// whatever the mount holds; and the deploy reports success only once the server pod both mounts and runs the chosen
+// archive and build token source. The fake kubectl keeps its objects in files and logs each change; a `sleep` (a wait
+// that did not end at once) ends the shell that called it (deploy.sh, or the subshell of its wait_ready, where `set -e`
+// does not hold), so a deploy that would wait for a mount or a source that never changes fails fast.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -98,8 +99,15 @@ async function fixture() {
 
 // Runs deploy.sh for commit against a fake cluster whose Job is this deploy's, with one Running server pod whose
 // container runs the code `running`, and a live ConfigMap `live` ({commit, tree, sha, and source: its
-// build.token.source, none when not given}). Resolves the run, the events and the ConfigMap's data afterwards.
-async function deploy(f, commit, { running, live, frozenMount }) {
+// build.token.source, none when not given}). The server reports the build token source `effective` (default: the one it
+// loaded from the live ConfigMap as it started; null: it reports none), and `sourceEnv` is the Job's
+// CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE (none when not given). Resolves the run, the events, the ConfigMap's data and the
+// server's reported build token source afterwards.
+async function deploy(
+  f,
+  commit,
+  { running, live, frozenMount, effective = live.source ?? "secret", sourceEnv }
+) {
   const state = tmpdir("cgq-deploy-cm-kube.");
   const bin = tmpdir("cgq-deploy-cm-bin.");
   fs.copyFileSync(FAKE_KUBECTL, path.join(bin, "kubectl"));
@@ -117,6 +125,8 @@ async function deploy(f, commit, { running, live, frozenMount }) {
     "cm/code.sha256": live.sha,
     ...(live.source === undefined ? {} : { "cm/build.token.source": live.source }),
     ...(frozenMount ? { mount_frozen: frozenMount } : {}),
+    ...(effective === null ? {} : { effective }),
+    ...(sourceEnv === undefined ? {} : { source_env: sourceEnv }),
   };
   fs.mkdirSync(path.join(state, "cm"));
   for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(state, name), body);
@@ -140,6 +150,9 @@ async function deploy(f, commit, { running, live, frozenMount }) {
     sleeps: log.filter((l) => l.startsWith("SLEEP ")).length,
     cm,
     running: fs.readFileSync(path.join(state, "running"), "utf8"),
+    effective: fs.existsSync(path.join(state, "effective"))
+      ? fs.readFileSync(path.join(state, "effective"), "utf8")
+      : null,
   };
 }
 
@@ -237,5 +250,62 @@ describe("deploy.sh, whole, against a fake kubectl", { concurrency: true }, () =
       "deploy.sh made a call the fake kubectl has no fake for"
     );
     assert.ok(r.sleeps >= 1, "the deploy ended without waiting for the mount");
+  });
+
+  // F06: the server reads build.token.source only as it starts, so a deploy interrupted after its ConfigMap apply leaves
+  // env mounted while the server still runs with secret (or, on code from before the report, reports none).
+  test("the ConfigMap and the server on the chosen archive with env mounted, but the server runs with secret: the server is restarted, and the deploy succeeds once it reports env", async () => {
+    const f = await fx;
+    const cases = [
+      ["reports secret", "secret"],
+      ["reports no build token source", null],
+    ];
+    const runs = await Promise.all(
+      cases.map(([, effective]) =>
+        deploy(f, f.c2.commit, { running: f.c2.sha, live: { ...f.c2, source: "env" }, effective })
+      )
+    );
+    for (const [i, r] of runs.entries()) {
+      const name = `a server that ${cases[i][0]}`;
+      assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+      assert.deepEqual(
+        r.restarts,
+        [f.c2.sha],
+        `${name}, with env mounted and the chosen archive, was not restarted`
+      );
+      assert.deepEqual(r.applied, [], `${name}: the ConfigMap, already as chosen, was applied`);
+      assert.equal(
+        r.effective,
+        "env",
+        `${name}: the server does not run with env after the deploy`
+      );
+      assert.match(r.stderr, new RegExp(`is Ready.*${f.c2.sha}`));
+    }
+  });
+
+  test("a server that still runs with secret after its restart (the Job's variable wins over the ConfigMap): the deploy does not report success", async () => {
+    const { c2 } = await fx;
+    const r = await deploy(await fx, c2.commit, {
+      running: c2.sha,
+      live: { ...c2, source: "env" },
+      effective: "secret",
+      sourceEnv: "secret",
+    });
+    assert.doesNotMatch(
+      r.stderr,
+      /is Ready/,
+      "the deploy reported success while the server runs with the build token source secret"
+    );
+    assert.notEqual(r.status, 0, "the deploy exited 0 while the server runs with secret");
+    assert.doesNotMatch(
+      r.stderr,
+      /fake kubectl:/,
+      "deploy.sh made a call the fake kubectl has no fake for"
+    );
+    assert.deepEqual(r.restarts, [c2.sha], "the server running with secret was not restarted");
+    assert.ok(
+      r.sleeps >= 1,
+      "the deploy ended without waiting for the server's build token source"
+    );
   });
 });

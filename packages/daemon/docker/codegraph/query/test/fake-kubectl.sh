@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # A fake kubectl for deploy/deploy.sh's calls alone (test/deploy-configmap.test.mjs copies it to PATH as kubectl).
 # Its objects are files under $FAKE_KUBE: job, job_spec, job_failed, pod, running (the server container's
-# .code.sha256), cm/<key> (the live ConfigMap's data), mount_frozen (a code.sha256 the mount keeps: the kubelet never
-# swaps it; else the pod mounts the live ConfigMap at once). $FAKE_KUBE/log gets every call (CALL <args>) and each change
-# (APPLY-CONFIGMAP <its code.sha256>, RESTART <the code the container then runs>). Any other call exits 97.
+# .code.sha256), effective (the build token source the running server loaded, as it reports it in
+# /opt/codegraph-query/.build.token.source; absent: a server that reports none), source_env (the Job's
+# CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE, which wins over the mounted build.token.source at each start), cm/<key> (the live
+# ConfigMap's data), mount_frozen (a code.sha256 the mount keeps: the kubelet never swaps it; else the pod mounts the
+# live ConfigMap at once). $FAKE_KUBE/log gets every call (CALL <args>) and each change (APPLY-CONFIGMAP <its
+# code.sha256>, RESTART <the code the container then runs>). Any other call exits 97.
 set -euo pipefail
 s=$FAKE_KUBE
 printf 'CALL %s\n' "$*" >> "$s/log"
@@ -69,10 +72,17 @@ case "$1 ${2:-}" in
     shift
     case "$*" in
       "cat /opt/codegraph-query/.code.sha256") val running ;;
+      "cat /opt/codegraph-query/.build.token.source")
+        [ -f "$s/effective" ] || { echo "cat: /opt/codegraph-query/.build.token.source: No such file or directory" >&2; exit 1; }
+        val effective
+        ;;
       "cat /code-archive/code.sha256") mounted ;;
       "cat /code-archive/"*) val "cm/${2#/code-archive/}" ;;
       "kill -TERM 1")
         mounted > "$s/running"
+        # The new server process loads its build token source as src/config.mjs does: the Job's variable, else the
+        # mounted build.token.source, else secret.
+        if [ -f "$s/source_env" ]; then val source_env; elif [ -f "$s/cm/build.token.source" ]; then val cm/build.token.source; else printf secret; fi > "$s/effective"
         printf 'RESTART %s\n' "$(val running)" >> "$s/log"
         ;;
       *) echo "fake kubectl: exec $*" >&2; exit 97 ;;
