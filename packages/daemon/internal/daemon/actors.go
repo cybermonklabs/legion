@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const actorWorkloadsKey = "runtime.actors.workloads"
+
 // actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
 const actorReplayBound = time.Minute
 
@@ -38,6 +42,7 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	workloads kubernetes.Interface
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -58,7 +63,17 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	reads := actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}
+	if block.Workloads != nil {
+		rc, _, err := restConfigOf(block.Workloads.Kubeconfig, block.Workloads.Context, actorWorkloadsKey)
+		if err != nil {
+			return actorReads{}, err
+		}
+		if reads.workloads, err = kubernetes.NewForConfig(rc); err != nil {
+			return actorReads{}, fmt.Errorf("%s: the client of its cluster: %w", actorWorkloadsKey, err)
+		}
+	}
+	return reads, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -218,6 +233,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if err != nil {
 		return nil, err
 	}
+	go func() {
+		if err := rt.RunWorkloads(ctx); err != nil && ctx.Err() == nil {
+			f.log.Error("actor runtime: the watch of the workloads cluster stopped", "error", err)
+		}
+	}()
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
 	// transition left is logged, and the actor's next step finishes it.
@@ -267,7 +287,8 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
 			return storedProcess(st.ReadClaim(ctx, token))
 		},
-		RoleApps: f.roleApps,
+		RoleApps:  f.roleApps,
+		Workloads: f.reads.workloads,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

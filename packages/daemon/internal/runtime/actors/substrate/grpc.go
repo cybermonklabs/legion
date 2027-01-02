@@ -314,19 +314,27 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 	if err != nil {
 		return fmt.Errorf("the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
 	}
-	_, err = c.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
+	write := ctx
+	if holdsTCP(rules) {
+		write = metadata.AppendToOutgoingContext(ctx, previewHeader, "true")
+	}
+	_, err = c.control.CreateActorEgressPolicy(write, &ateapi.CreateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
 	if status.Code(err) == codes.AlreadyExists {
 		var held *ateapi.EgressPolicy
 		held, err = c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: objectRef(ref), Name: policyName})
 		if err == nil {
 			policy.Metadata.Uid, policy.Metadata.Version = held.GetMetadata().GetUid(), held.GetMetadata().GetVersion()
-			_, err = c.control.UpdateActorEgressPolicy(ctx, &ateapi.UpdateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
+			_, err = c.control.UpdateActorEgressPolicy(write, &ateapi.UpdateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, answer(err))
 	}
 	return nil
+}
+
+func holdsTCP(rules []Rule) bool {
+	return slices.ContainsFunc(rules, func(r Rule) bool { return r.Kind == RuleTCP })
 }
 
 func named(ref Ref, a *ateapi.Actor) (Actor, error) {
@@ -390,6 +398,11 @@ func toPolicy(atespace string, rules []Rule) (*ateapi.EgressPolicy, error) {
 				return nil, fmt.Errorf("rule %d passes TLS through on no port, and that protocol has no default port", i)
 			}
 			rule.TlsPassthrough = &ateapi.TlsPassthroughRule{Hostnames: hosts, Ports: &ateapi.Ports{Numbers: slices.Clone(r.Ports)}}
+		case RuleTCP:
+			if len(r.Ports) == 0 {
+				return nil, fmt.Errorf("rule %d allows TCP on no port, and that protocol has no default port", i)
+			}
+			rule.Tcp = &ateapi.TcpRule{Hostnames: hosts, Ports: &ateapi.Ports{Numbers: slices.Clone(r.Ports)}}
 		default:
 			return nil, fmt.Errorf("rule %d has kind %d, which is no protocol", i, r.Kind)
 		}
@@ -411,16 +424,18 @@ func fromPolicy(p *ateapi.EgressPolicy) ([]Rule, error) {
 		var rule Rule
 		var ports *ateapi.Ports
 		var effects *ateapi.HttpRuleEffects
-		switch http, https, pass := r.GetHttp(), r.GetHttps(), r.GetTlsPassthrough(); {
-		case http != nil && https == nil && pass == nil:
+		switch http, https, pass, tcp := r.GetHttp(), r.GetHttps(), r.GetTlsPassthrough(), r.GetTcp(); {
+		case http != nil && https == nil && pass == nil && tcp == nil:
 			rule.Kind, rule.Hostnames, ports, effects = RuleHTTP, http.GetHostnames(), http.GetPorts(), http.GetEffects()
-		case https != nil && http == nil && pass == nil:
+		case https != nil && http == nil && pass == nil && tcp == nil:
 			if https.GetTlsEffects() != nil {
 				return nil, fmt.Errorf("rule %d sets upstream TLS effects", i)
 			}
 			rule.Kind, rule.Hostnames, ports, effects = RuleHTTPS, https.GetHostnames(), https.GetPorts(), https.GetEffects()
-		case pass != nil && http == nil && https == nil:
+		case pass != nil && http == nil && https == nil && tcp == nil:
 			rule.Kind, rule.Hostnames, ports = RuleTLSPassthrough, pass.GetHostnames(), pass.GetPorts()
+		case tcp != nil && http == nil && https == nil && pass == nil:
+			rule.Kind, rule.Hostnames, ports = RuleTCP, tcp.GetHostnames(), tcp.GetPorts()
 		default:
 			return nil, fmt.Errorf("rule %d does not set exactly one protocol", i)
 		}

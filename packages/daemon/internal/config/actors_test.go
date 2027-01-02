@@ -429,3 +429,95 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		})
 	}
 }
+
+const actorsWorkloads = `    workloads:
+      kubeconfig: /etc/legion/workloads/kubeconfig
+      context: theorem-us-central1
+      api_endpoint: gke-0123456789abcdef.us-central1.gke.goog
+      namespace: builds
+      role: submit
+      identity_pool: projects/805240912354/locations/global/workloadIdentityPools/ate-actors
+      identity_provider: oidc
+      ca_file: /etc/legion/egress-ca.pem
+`
+
+// The optional workloads block names the cluster that runs the actors; a block without it gives an
+// actor no access to that cluster.
+func TestTheActorsBlockReadsTheWorkloadsCluster(t *testing.T) {
+	t.Parallel()
+	withWorkloads := func(old, new string) string {
+		t.Helper()
+		block := actorsWorkloads
+		if old != "" {
+			if !strings.Contains(block, old) {
+				t.Fatalf("the workloads block holds no %q to replace", old)
+			}
+			block = strings.Replace(block, old, new, 1)
+		}
+		return actorsFile(t, "    env:\n", block+"    env:\n")
+	}
+	plain, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil || plain.Runtime.Actors.Workloads != nil {
+		t.Fatalf("a block with no workloads: Workloads = %+v, %v, want nil", plain.Runtime.Actors.Workloads, err)
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, withWorkloads("", "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := &ActorWorkloads{
+		Kubeconfig: "/etc/legion/workloads/kubeconfig", Context: "theorem-us-central1",
+		APIEndpoint: ActorEndpoint{"gke-0123456789abcdef.us-central1.gke.goog", 443},
+		Namespace:   "builds", Role: "submit",
+		IdentityPool:     "projects/805240912354/locations/global/workloadIdentityPools/ate-actors",
+		IdentityProvider: "oidc", CAFile: "/etc/legion/egress-ca.pem", ClusterDomain: "cluster.local",
+	}
+	w := cfg.Runtime.Actors.Workloads
+	if !reflect.DeepEqual(w, want) {
+		t.Fatalf("Workloads = %+v, want %+v", w, want)
+	}
+	for _, derived := range []struct{ name, got, want string }{
+		{"ActorUser", w.ActorUser("legion-infra", "infra-12-abcdefgh"),
+			"principal://iam.googleapis.com/projects/805240912354/locations/global/workloadIdentityPools/ate-actors/subject/legion-infra/infra-12-abcdefgh"},
+		{"ActorJWTAudience", w.ActorJWTAudience(), "https://iam.googleapis.com/projects/805240912354/locations/global/workloadIdentityPools/ate-actors/providers/oidc"},
+		{"STSAudience", w.STSAudience(), "//iam.googleapis.com/projects/805240912354/locations/global/workloadIdentityPools/ate-actors/providers/oidc"},
+		{"ServiceHost", w.ServiceHost("infra-12-db-x7k2p"), "infra-12-db-x7k2p.builds.svc.cluster.local"},
+	} {
+		if derived.got != derived.want {
+			t.Errorf("%s = %q, want %q", derived.name, derived.got, derived.want)
+		}
+	}
+	other, err := LoadForValidation(writeConfigFile(t, withWorkloads("      ca_file: /etc/legion/egress-ca.pem\n",
+		"      ca_file: /etc/legion/egress-ca.pem\n      cluster_domain: cluster.example\n")), noEnv)
+	if err != nil || other.Runtime.Actors.Workloads.ServiceDomain() != "builds.svc.cluster.example" {
+		t.Fatalf("a block naming cluster_domain: %+v, %v, want the Services under builds.svc.cluster.example", other.Runtime.Actors.Workloads, err)
+	}
+	inCluster, err := LoadForValidation(writeConfigFile(t, withWorkloads("      kubeconfig: /etc/legion/workloads/kubeconfig\n      context: theorem-us-central1\n", "")), noEnv)
+	if err != nil || inCluster.Runtime.Actors.Workloads.Kubeconfig != "" {
+		t.Fatalf("a block naming no kubeconfig: %+v, %v, want the daemon's in-cluster credentials", inCluster.Runtime.Actors.Workloads, err)
+	}
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"an unknown key", "      role: submit\n", "      role: submit\n      cluster: theorem-us-central1\n", "unknown key runtime.actors.workloads.cluster"},
+		{"a context with no kubeconfig", "      kubeconfig: /etc/legion/workloads/kubeconfig\n", "", "workloads.context names a context, and the block names no kubeconfig"},
+		{"no api endpoint", "      api_endpoint: gke-0123456789abcdef.us-central1.gke.goog\n", "", "runtime.actors.workloads.api_endpoint is required"},
+		{"an api endpoint with a scheme", "api_endpoint: gke-", "api_endpoint: https://gke-", "runtime.actors.workloads.api_endpoint is \"https://gke-0123456789abcdef.us-central1.gke.goog\""},
+		{"an api endpoint by address", "gke-0123456789abcdef.us-central1.gke.goog", "34.1.2.3", "whose host is not a DNS name"},
+		{"an api endpoint the gateway passes through", "gke-0123456789abcdef.us-central1.gke.goog", "dispatch.internal", "runtime.actors.workloads.api_endpoint names dispatch.internal, which the egress gateway also passes through"},
+		{"no namespace", "      namespace: builds\n", "", "runtime.actors.workloads.namespace is required"},
+		{"no role", "      role: submit\n", "", "runtime.actors.workloads.role is required"},
+		{"no identity pool", "      identity_pool: projects/805240912354/locations/global/workloadIdentityPools/ate-actors\n", "", "runtime.actors.workloads.identity_pool is required"},
+		{"an api endpoint a token route names", "gke-0123456789abcdef.us-central1.gke.goog", "model-token.internal", "runtime.actors.workloads.api_endpoint names model-token.internal, which runtime.actors.token_routes.model_gateway names too"},
+		{"an api endpoint an inspected endpoint names", "gke-0123456789abcdef.us-central1.gke.goog", "build.cluster.internal", "runtime.actors.egress names build.cluster.internal:443, which runtime.actors.workloads.api_endpoint names too"},
+		{"a pool named by project ID", "projects/805240912354/", "projects/theorem-agent-infra/", "which is not projects/<project number>/locations/global/workloadIdentityPools/<pool>"},
+		{"no identity provider", "      identity_provider: oidc\n", "", "runtime.actors.workloads.identity_provider is required"},
+		{"no ca file", "      ca_file: /etc/legion/egress-ca.pem\n", "", "runtime.actors.workloads.ca_file is required"},
+		{"a relative ca file", "/etc/legion/egress-ca.pem", "egress-ca.pem", "runtime.actors.workloads.ca_file is \"egress-ca.pem\", which is not a clean absolute path"},
+		{"a workloads block that is no mapping", actorsWorkloads, "    workloads: [builds]\n", "runtime.actors.workloads must be a mapping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, withWorkloads(tc.old, tc.new)), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}

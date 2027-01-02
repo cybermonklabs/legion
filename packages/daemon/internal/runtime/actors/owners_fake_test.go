@@ -22,6 +22,7 @@ type fakeOwners struct {
 	writes   []Sleep          // each RecordSleep, in order
 	answers  []Owner          // the record after each RecordActor, in order
 	revision int64
+	lists    int
 
 	// closeAtBind closes each unbound record, as another writer would, when Bind comes for it.
 	closeAtBind bool
@@ -167,6 +168,7 @@ func (f *fakeOwners) Live(ctx context.Context, kind OwnerKind, key string) (Owne
 func (f *fakeOwners) List(ctx context.Context) ([]Owner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	var live []Owner
 	for _, row := range f.rows {
 		if !row.closed {
@@ -174,6 +176,12 @@ func (f *fakeOwners) List(ctx context.Context) ([]Owner, error) {
 		}
 	}
 	return live, nil
+}
+
+func (f *fakeOwners) listed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lists
 }
 
 func (f *fakeOwners) Tree(ctx context.Context, tree string) ([]Owner, error) {

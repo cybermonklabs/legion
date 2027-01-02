@@ -121,6 +121,9 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		return fmt.Errorf("delete actor %s (uid %s): %w", owner.Name, owner.UID, err)
 	}
 	r.dropLinks(owner.UID)
+	if err := r.unbindActor(ctx, owner); err != nil {
+		return err
+	}
 	if _, err := r.owners.MarkDeleted(ctx, owner.UID, owner.DeleteReason); err != nil {
 		return fmt.Errorf("record actor %s deleted: %w", owner.Name, err)
 	}

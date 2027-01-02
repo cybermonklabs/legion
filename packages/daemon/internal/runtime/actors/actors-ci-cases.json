@@ -48,7 +48,22 @@
     "TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart",
     "TestAnActorsRoleStartCarriesTheDaemonsCurrentSessionLogin",
     "TestAnActorsRoleStartWithNoSessionLoginIsRefused",
-    "TestTheSessionLoginIsInNoLogOfTheRuntime"
+    "TestTheSessionLoginIsInNoLogOfTheRuntime",
+    "TestTheWorkloadsClustersControlPlaneGetsAnExchangedTokenOfTheActor",
+    "TestAnIssueActorsStartWritesOneRoleBindingOfTheRoleToTheActorAlone",
+    "TestAnActorsDeleteDeletesItsRoleBindingAndTheSweepDeletesOnlyOrphans",
+    "TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs",
+    "TestAnActorsStartWritesItsTCPRuleToAgentSubstrateWithThePreviewHeader",
+    "TestTheRoleDocsKubeconfigSendsThePlaceholderTokenToTheClusterItNames",
+    "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",
+    "TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant",
+    "TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRule",
+    "TestAJobReplacedUnderItsNameInOneUpdateRevokesTheRuleOfItsService",
+    "TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound",
+    "TestAPolicyWriteWhoseAnswerIsLostIsWrittenAgainWhenTheRulesComeBack",
+    "TestAPolicyWriteThatWaitsForAnotherOfItsActorDelaysOtherActorsNoLongerThanItsBound",
+    "TestAReplayedResumeWritesTheActorsRoleBinding",
+    "TestTheRoleDocsWorkloadBlockStartsAJobAndAServiceThatGetATCPRule"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

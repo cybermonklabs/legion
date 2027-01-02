@@ -1108,6 +1108,61 @@ func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
 	}
 }
 
+func TestATcpEgressRuleNeedsThePreviewHeader(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	const host, refusal = "infra-12-db-x7k2p.builds.svc.cluster.local", "egress_policy.rules[0].tcp: Forbidden"
+	withTCP := func(meta *ateapi.ResourceMetadata) *ateapi.EgressPolicy {
+		return &ateapi.EgressPolicy{Metadata: meta, Rules: []*ateapi.EgressRule{{Tcp: &ateapi.TcpRule{Hostnames: []string{host}, Ports: &ateapi.Ports{Numbers: []int32{5432}}}}}}
+	}
+	holdsTCP := func(p *ateapi.EgressPolicy) bool {
+		rules := p.GetRules()
+		return len(rules) == 1 && slices.Equal(rules[0].GetTcp().GetHostnames(), []string{host}) && slices.Equal(rules[0].GetTcp().GetPorts().GetNumbers(), []int32{5432})
+	}
+	read := func() (*ateapi.EgressPolicy, error) {
+		return c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	}
+	withoutHeader := []context.Context{t.Context(), metadata.AppendToOutgoingContext(t.Context(), "Ate-Preview-Allowed", "false")}
+
+	for _, ctx := range withoutHeader {
+		_, err := c.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: withTCP(&ateapi.ResourceMetadata{Atespace: "test", Name: "default"})})
+		statusMessage(t, err, codes.InvalidArgument, refusal)
+	}
+	_, err := read()
+	code(t, err, codes.NotFound)
+	created, err := c.CreateActorEgressPolicy(optIn(t.Context()), &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: withTCP(&ateapi.ResourceMetadata{Atespace: "test", Name: "default"})})
+	must(t, err)
+	got, err := read()
+	must(t, err)
+	if !holdsTCP(created) || !proto.Equal(created, got) {
+		t.Fatalf("a create with the header returned %s and reads back %s, want the tcp rule in both", created, got)
+	}
+
+	_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	must(t, err)
+	held, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: "test", Name: "default"}}})
+	must(t, err)
+	update := func() *ateapi.UpdateActorEgressPolicyRequest {
+		return &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: withTCP(proto.CloneOf(held.GetMetadata()))}
+	}
+	for _, ctx := range withoutHeader {
+		_, err := c.UpdateActorEgressPolicy(ctx, update())
+		statusMessage(t, err, codes.InvalidArgument, refusal)
+	}
+	got, err = read()
+	must(t, err)
+	if !proto.Equal(held, got) {
+		t.Fatalf("refused updates changed the policy:\nwant %s\ngot  %s", held, got)
+	}
+	updated, err := c.UpdateActorEgressPolicy(optIn(t.Context()), update())
+	must(t, err)
+	got, err = read()
+	must(t, err)
+	if !holdsTCP(updated) || !proto.Equal(updated, got) || got.GetMetadata().GetVersion() == held.GetMetadata().GetVersion() {
+		t.Fatalf("an update with the header returned %s and reads back %s, want the tcp rule in both at a new version", updated, got)
+	}
+}
+
 func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {
 	s, c := fixture(t, Config{Templates: map[string]Template{
 		"test": {Command: []string{"sh", "-c", `echo old >> "$ATEFAKE_VOLUME/starts"; exec sleep 60`}},

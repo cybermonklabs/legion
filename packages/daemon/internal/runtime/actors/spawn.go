@@ -148,7 +148,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("write its slot's gh files", err)
 	}
 	in := r.start
-	in.Spec, in.Project, in.StopGrace, in.ActorUID, in.GitHubOwner = spec, r.projectToken, r.stopGrace, owner.UID, gh.owner
+	in.Spec, in.Project, in.StopGrace, in.ActorUID, in.GitHubOwner, in.Operator = spec, r.projectToken, r.stopGrace, owner.UID, gh.owner, r.roleEnv(kind)
 	in.Workspace, err = r.workspaceOf(kind, spec)
 	if err != nil {
 		return fail("name its workspace", err)
@@ -403,6 +403,9 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 // nothing more once its connection serves the link. Any other is resumed: the record takes the
 // resume before the call, and says the actor runs only once its launcher serves the link.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
+	if err := r.bindActor(ctx, owner); err != nil {
+		return nil, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)
+	}
 	records, err := r.sleepRecords()
 	if err != nil {
 		return nil, err

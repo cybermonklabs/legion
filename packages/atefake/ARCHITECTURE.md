@@ -41,7 +41,7 @@ The fake matches the pinned fork in three areas:
    the metadata scrub of `cmd/ateapi/internal/controlapi/validate.go`,
    the defaults of `cmd/ateapi/internal/defaults`
    and the request validator of `cmd/ateapi/internal/apivalidation` that the fork's handler calls,
-   with every preview gate off but ExternalVolumes, as an `ate-api-server` started with `--preview=ExternalVolumes` does.
+   with every preview gate off but ExternalVolumes and EgressTCPHostnameRules, as an `ate-api-server` started with `--preview=ExternalVolumes,EgressTCPHostnameRules` does.
    A request without the `Ate-Preview-Allowed` header sees every gate off, as the fork's preview interceptor (`internal/preview/request.go`) makes it.
    The fake refuses a request that the fork refuses as invalid with the same code and field path.
    The request checks run before the fake changes any state or uses an injected fault;

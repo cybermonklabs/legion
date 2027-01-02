@@ -1,0 +1,18 @@
+kind: Added
+body: >-
+  With `runtime.actors.workloads` set, each issue actor's roles can run the issue's test workloads in
+  the cluster that runs the actors. The daemon writes one RoleBinding of the block's Role for each
+  issue actor, whose only subject is the actor's Kubernetes user, and deletes it with the actor; it
+  leaves a same-name RoleBinding that it did not write. It watches the Jobs and Services of the
+  block's namespace and writes `tcp` egress rules, of at most 16 ports each, for each ClusterIP
+  Service of the issue whose selector names the UID (`batch.kubernetes.io/controller-uid`) and the
+  name (`batch.kubernetes.io/job-name`) of a Job of the issue, with `Ate-Preview-Allowed: true` on
+  that policy write. The actor's policy routes
+  the cluster's control plane through the egress gateway, which puts a Google access token of the
+  actor, exchanged from its actor token, into each request. Each role is told `LEGION_WORKLOAD_SERVER`,
+  `LEGION_WORKLOAD_CA_FILE`, `LEGION_WORKLOAD_NAMESPACE` and `LEGION_WORKLOAD_SERVICE_DOMAIN`, and
+  docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md gives the procedure. The Agent
+  Substrate server needs its EgressTCPHostnameRules preview gate on.
+time: 2027-01-02T07:35:57Z
+custom:
+    Issue: INFRA-9380

@@ -2,10 +2,10 @@
 //
 // The fake matches the pinned fork in three areas only: request validation, where every Control
 // RPC that it serves first refuses unknown fields and runs the fork's own validators with every
-// preview gate off but ExternalVolumes, and that one on only for a request with the
-// Ate-Preview-Allowed header; store outcomes, where it follows the fork's store checks for the
-// resources it models; and the calls and states that Legion's actor runtime, session owners and
-// recovery tests use. ARCHITECTURE.md lists all three.
+// preview gate off but ExternalVolumes and EgressTCPHostnameRules, and those two on only for a
+// request with the Ate-Preview-Allowed header; store outcomes, where it follows the fork's store
+// checks for the resources it models; and the calls and states that Legion's actor runtime,
+// session owners and recovery tests use. ARCHITECTURE.md lists all three.
 package atefake
 
 import (
@@ -137,7 +137,7 @@ func New(cfg Config) (*Server, error) {
 	if workers == nil {
 		workers = map[string]map[string]string{"local": nil}
 	}
-	gates, err := preview.New(string(preview.GateExternalVolumes))
+	gates, err := preview.New(string(preview.GateExternalVolumes), string(preview.GateEgressTCPHostnameRules))
 	if err != nil {
 		return nil, err
 	}

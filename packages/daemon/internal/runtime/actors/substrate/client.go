@@ -67,15 +67,19 @@ const (
 	RuleHTTPS
 	// RuleTLSPassthrough allows TLS that the gateway forwards without decryption.
 	RuleTLSPassthrough
+	// RuleTCP allows TCP that the gateway relays without inspection, to exact DNS names only. A
+	// policy that holds one needs the server's EgressTCPHostnameRules preview gate.
+	RuleTCP
 )
 
 // Rule is one allow rule of an actor's egress policy.
 //
 // Ports are the destination ports. The client writes an empty list as the protocol's default
 // port, 80 for HTTP and 443 for HTTPS, so the rule reads back with that port named: a rule that
-// names its ports is the form EgressPolicy returns. A TLS passthrough rule has no default port and
-// needs at least one. Headers are the credentials the gateway puts in place of placeholder
-// request headers, and only an HTTPS rule takes them.
+// names its ports is the form EgressPolicy returns. A TLS passthrough rule and a TCP rule have no
+// default port and need at least one. A TCP rule's hostnames are exact DNS names, with no
+// wildcard. Headers are the credentials the gateway puts in place of placeholder request headers,
+// and only an HTTPS rule takes them.
 type Rule struct {
 	Kind      RuleKind
 	Hostnames []string
@@ -136,9 +140,12 @@ type FormEntry struct{ Key, Value string }
 // and internal/preview/request.go:67-96), and each Legion actor keeps its files on such a volume.
 // The header is the fork's guard against a client that uses a preview feature by accident, not an
 // access control (request.go:31-34), and the server's own ExternalVolumes gate still decides. So
-// the client sends it on each create, and callers do not choose it. The calls on an actor that
-// exists need no header (docs/reference/preview-gates.md:27), and the client sends it on no other
-// call.
+// the client sends it on each create, and callers do not choose it. PutEgressPolicy sends it on
+// its CreateActorEgressPolicy and UpdateActorEgressPolicy calls exactly when the rules hold a
+// RuleTCP: at the pinned fork the tcp member of an egress rule is forbidden unless the server's
+// EgressTCPHostnameRules gate is on and the request opts in (api/ateapi/v1/ateapi.proto:805). The
+// calls on an actor that exists need no header (docs/reference/preview-gates.md:27), and the
+// client sends it on no other call.
 //
 // DeleteActor, SuspendActor, ResumeActor, RevertActor, UpdateActor and PutEgressPolicy need ref's
 // atespace, name and UID, and are ErrNoUID without them. The lifecycle calls send the UID, so

@@ -15,6 +15,7 @@ go_library(
     srcs = [
         "acproles.go",
         "actors.go",
+        "actorworkloads.go",
         "answers.go",
         "backends.go",
         "caller_records.go",

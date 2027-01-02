@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -45,7 +47,9 @@ type AlertSender interface {
 	Deliver(ctx context.Context, alert alertline.Alert) error
 }
 
-// Options configure a Runtime.
+// Options configure a Runtime. Workloads is the client of the cluster that runtime.actors.workloads
+// names, required when Actors sets that block. WorkloadBound overrides the bound of each write that
+// the watch of that cluster makes, for tests.
 type Options struct {
 	// Project is the project key, in uppercase; its actors live in Atespace(Project).
 	Project string
@@ -94,6 +98,8 @@ type Options struct {
 	RoleApps          appauth.RoleApps
 	Log               *slog.Logger
 	Now               func() time.Time
+	Workloads         kubernetes.Interface
+	WorkloadBound     time.Duration
 }
 
 // StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
@@ -123,6 +129,7 @@ type Runtime struct {
 	verifier  Verifier
 	actors    *config.Actors
 	rules     []substrate.Rule
+	workloads *workloads
 	start     actorstart.Input
 	stopGrace time.Duration
 
@@ -153,6 +160,7 @@ type Runtime struct {
 	// activations holds, by actor UID, a chan struct{} of one slot: one resume at a time sent again for the
 	// activation of an actor whose record holds none (activationFor).
 	activations sync.Map
+	policies    sync.Map
 
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator
@@ -192,6 +200,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("actor runtime: no runtime.actors block")
 	case opts.StopGrace <= 0:
 		return nil, fmt.Errorf("actor runtime: stop grace %s is not positive: it is config worker_stop_timeout_seconds", opts.StopGrace)
+	case (opts.Actors.Workloads == nil) != (opts.Workloads == nil):
+		return nil, errors.New("actor runtime: runtime.actors.workloads and the client of its cluster come together")
 	}
 	rules, err := egressRules(opts.Actors)
 	if err != nil {
@@ -209,6 +219,11 @@ func New(opts Options) (*Runtime, error) {
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
+	}
+	if opts.Workloads != nil {
+		if r.workloads, err = newWorkloads(opts.Actors.Workloads, opts.Workloads, opts.Project, opts.WorkloadBound); err != nil {
+			return nil, err
+		}
 	}
 	if len(r.issueRoles) == 0 {
 		r.issueRoles = slices.Clone(claim.Roles)

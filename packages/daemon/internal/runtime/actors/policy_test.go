@@ -2,6 +2,7 @@ package actors
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +78,41 @@ func TestTheEgressPolicyNamesEachRuleOnce(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("storage.googleapis.com has %d rules, want one", count)
+	}
+}
+
+func TestTheWorkloadsClustersControlPlaneGetsAnExchangedTokenOfTheActor(t *testing.T) {
+	t.Parallel()
+	cfg := testActorsConfig()
+	cfg.Workloads = testWorkloads()
+	cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "build.cluster.internal", Port: 443}}
+	rules, err := egressRules(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{"gke-0123456789abcdef.us-central1.gke.goog"}, Ports: []int32{443},
+		Headers: []substrate.CredentialHeader{{Header: "Authorization", Prefix: "Bearer ",
+			ActorJWTAudiences: []string{"https://iam.googleapis.com/projects/805240912354/locations/global/workloadIdentityPools/ate-actors/providers/oidc"},
+			ActorJWTSeconds:   600,
+			TokenExchange: &substrate.TokenExchange{URL: "https://sts.googleapis.com/v1/token",
+				Audiences:          []string{"//iam.googleapis.com/projects/805240912354/locations/global/workloadIdentityPools/ate-actors/providers/oidc"},
+				Scopes:             []string{"https://www.googleapis.com/auth/cloud-platform"},
+				RequestedTokenType: "urn:ietf:params:oauth:token-type:access_token"}}}}
+	var named []substrate.Rule
+	for _, rule := range rules {
+		if slices.Equal(rule.Hostnames, want.Hostnames) {
+			named = append(named, rule)
+		}
+	}
+	if len(named) != 1 || !reflect.DeepEqual(named[0], want) {
+		t.Fatalf("the rules for the workloads cluster's control plane are %+v, want only %+v", named, want)
+	}
+	if !slices.ContainsFunc(rules, func(r substrate.Rule) bool { return slices.Equal(r.Hostnames, []string{"build.cluster.internal"}) }) {
+		t.Fatal("the build endpoint has no rule")
+	}
+	cfg.Egress.BuildEndpoints = append(cfg.Egress.BuildEndpoints, cfg.Workloads.APIEndpoint)
+	if rules, err := egressRules(cfg); err == nil || !strings.Contains(err.Error(), "put different credentials") {
+		t.Fatalf("with the control plane also a build endpoint: %d rules, %v; want a refusal naming the different credentials", len(rules), err)
 	}
 }
 
