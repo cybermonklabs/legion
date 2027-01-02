@@ -319,11 +319,11 @@ prepare_bridge() {
     note "the head starts from a baseline; $commit takes the rows on towards it"
     git -C "$here" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$here" fetch --quiet --depth 1 https://github.com/cybermonklabs/legion.git "$commit"
     [ -d "$src" ] || git -C "$here" worktree add --quiet --detach "$src" "$commit" >&2
-    build_server bridge "$src"
     stop_servers
+    build_server bridge "$src"
     migrate bridge
     start_servers bridge
-    wait_copied
+    [ "$commit" != "${BRIDGE##* }" ] || wait_copied
     wait_quiet "the first start of ${commit:0:12} on the copied rows"
     stop_servers
     # A base that is this same build then runs on its own schema, as it did when it was main.
@@ -335,7 +335,8 @@ prepare_bridge() {
   done
 }
 
-# A later build refuses rows whose delivery state the builds before it have not copied from the events.
+# A later build refuses rows whose delivery state the builds before it have not copied from the events. The
+# last bridge copies them; the table can stand there before, from a step of the head that ended early.
 wait_copied() {
   local began=$SECONDS
   [ -n "$(pg dispatch -At -c "select to_regclass('public.event_delivery_rollout')")" ] || return 0
