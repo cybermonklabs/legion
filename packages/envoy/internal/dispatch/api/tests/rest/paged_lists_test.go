@@ -163,7 +163,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		if route.Query == nil || !route.Decoded() {
 			return
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", name, err)
 		}

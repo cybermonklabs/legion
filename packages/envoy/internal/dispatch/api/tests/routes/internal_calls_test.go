@@ -207,7 +207,7 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
 		}
 	}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.NoteModules("internal_calls", api.ServerRoutesForTest(served)) {
 		if call := route.Method + " " + route.Pattern; route.AtInternal() && fmt.Sprint(programs[call]) != fmt.Sprint(route.Internal.Programs) {
 			t.Errorf("GET %s names the programs %q for %s, want those of its row: %q", document, programs[call], call, route.Internal.Programs)
 		}

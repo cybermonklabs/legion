@@ -50,7 +50,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	t.Parallel()
 	served := map[string]bool{}
 	var sessionReads []core.ApiRouteForTest
-	for _, route := range apptest.Table(true) {
+	for _, route := range testserver.NoteModules("direct_post_routes", apptest.Table(true)) {
 		if route.IDs != nil && (route.IDs.Kind == "comment" || route.IDs.Kind == "message") {
 			name := route.Method + " " + route.Pattern
 			served[name] = true

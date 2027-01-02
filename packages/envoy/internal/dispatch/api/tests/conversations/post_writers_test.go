@@ -18,7 +18,7 @@ var postRouteSegments = []string{"comments", "notice-comments", "messages", "bro
 
 func postRoutes(reads bool) []string {
 	var selected []string
-	for _, route := range apptest.Table(false) {
+	for _, route := range testserver.NoteModules("post_writers", apptest.Table(false)) {
 		if (route.Method == http.MethodGet) != reads {
 			continue
 		}
@@ -41,7 +41,7 @@ func namesAPost(route core.ApiRouteForTest) bool {
 
 func servedRoutes() map[string]bool {
 	served := map[string]bool{}
-	for _, route := range apptest.Table(false) {
+	for _, route := range testserver.NoteModules("post_writers", apptest.Table(false)) {
 		served[route.Method+" "+route.Pattern] = true
 	}
 	return served

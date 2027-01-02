@@ -449,7 +449,7 @@ func TestEachMessageRouteAnswersInItsShapeFromComments(t *testing.T) {
 		files[row.method+" "+row.pattern] = true
 	}
 	var served []string
-	for _, route := range apptest.Table(true) {
+	for _, route := range testserver.NoteModules("message_routes_from_comments", apptest.Table(true)) {
 		if strings.Contains(route.Pattern, "/messages") && !strings.HasPrefix(route.Pattern, "/api/v2/_test") {
 			served = append(served, route.Method+" "+route.Pattern)
 		}

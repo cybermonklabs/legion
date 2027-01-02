@@ -90,5 +90,5 @@ func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	registries := testserver.WithRouteRegistry(hooks)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: app.ComposedDepsForTest(app.ModulesForTest(registries), core.Deps{TestHooks: core.TestHooks{Enabled: true}})})
 	served.RouteRegistries = registries
-	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(api.ServerRoutesForTest(served)))
+	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(testserver.NoteModules("limited_token_grants", api.ServerRoutesForTest(served))))
 }

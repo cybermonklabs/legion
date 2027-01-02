@@ -36,6 +36,9 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
 		}
+		if route.Ref.NamesOperation() {
+			route.Hooks = w.servedRoute(t, mount).Hooks
+		}
 		if mount.At != nil {
 			route = w.servedRoute(t, mount)
 			route.Entries = slices.Clone(route.Entries)
