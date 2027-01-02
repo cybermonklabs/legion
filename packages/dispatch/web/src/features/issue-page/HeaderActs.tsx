@@ -1,7 +1,7 @@
 import { Button, IconButton, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";

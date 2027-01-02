@@ -123,7 +123,7 @@ func TestTopologyRetryFileAcquisitionWaitsForAWriter(t *testing.T) {
 			result := testwait.Receive(t, "the acquisition to apply the late writer's valid credential", returned)
 			checkAcquisitionResult(t, result)
 			assert.Zero(t, result.code, result.stderr)
-			assert.Equal(t, madeLines(), lines(result.stdout))
+			assert.Equal(t, appliedLines(), lines(result.stdout))
 			control, err := os.OpenFile(pipe, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			require.NoError(t, err)
 			require.NoError(t, control.Close())
