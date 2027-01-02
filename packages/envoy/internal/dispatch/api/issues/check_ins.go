@@ -23,8 +23,8 @@ type CheckInView struct {
 	ID            string            `json:"id"`
 	ThreadID      string            `json:"thread_id" description:"The first comment of the thread the check-in is in."`
 	Owner         string            `json:"owner" description:"The login of the person who turned the check-in on."`
-	SessionID     string            `json:"session_id"`
-	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
+	SessionID     string            `json:"session_id" description:"Empty only for the Legion daemon of a project the reader cannot see. An ordinary session keeps its ID."`
+	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped. Empty if the session stamped no title or the reader cannot see the session."`
 	State         string            `json:"state" enum:"active,paused"`
 	IntervalHours int               `json:"interval_hours" enum:"1,2,4,12,24"`
 	Prompt        string            `json:"prompt"`
@@ -38,23 +38,25 @@ type CheckInView struct {
 type CheckInReminderView struct {
 	ID           string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	ThreadID     string    `json:"thread_id" description:"The first comment of the thread the reminder is in: its check-in's thread, which a move does not change."`
-	SessionID    string    `json:"session_id"`
-	SessionTitle string    `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
+	SessionID    string    `json:"session_id" description:"Empty only for the Legion daemon of a project the reader cannot see. An ordinary session keeps its ID."`
+	SessionTitle string    `json:"session_title" description:"The newest title the session stamped. Empty if the session stamped no title or the reader cannot see the session."`
 	DueAt        time.Time `json:"due_at"`
 	RecordedAt   time.Time `json:"recorded_at"`
 	Text         string    `json:"text" description:"The check-in's prompt when Dispatch recorded the reminder."`
 }
 
+const checkInSessionText = "session_id (kept for ordinary sessions and empty only for the Legion daemon of a project the reader cannot see), " +
+	"session_title (empty if the session stamped no title or the reader cannot see the session)"
+
 // CheckInMemberText says what the member check_in holds, in the read of one issue, the issue lists
 // and the answer of a check-in write.
 const CheckInMemberText = "check_in, the issue's check-in that is not removed, null where it has none: its id, thread_id, owner, " +
-	"session_id and session_title (empty where the reader may not see the session), state (active or paused), " +
-	"interval_hours, prompt, next_due_at (null while it is paused or the issue is closed), mark, and now, " +
-	"Dispatch's check-in clock at the read"
+	checkInSessionText + ", state (active or paused), interval_hours, prompt, next_due_at (null while it is paused or the issue is closed), " +
+	"mark, and now, Dispatch's check-in clock at the read"
 
 // CheckInRemindersText says what the member check_in_reminders holds.
 const CheckInRemindersText = "check_in_reminders, the newest 200 reminders Dispatch recorded for the issue, oldest first, of " +
-	"removed check-ins and former threads too, [] when none: each its id, thread_id, session_id, session_title, " +
+	"removed check-ins and former threads too, [] when none: each its id, thread_id, " + checkInSessionText + ", " +
 	"due_at, recorded_at and text, the prompt of that time. The list is cut at 200: an older reminder is not read " +
 	"here, and the event log keeps it as a check_in.reminded event"
 
@@ -81,6 +83,13 @@ func readLiveCheckIns(ctx context.Context, q core.Queryer, where string, args ..
 	return found, nil
 }
 
+func visibleCheckInSessionID(viewer model.Viewer, id string) string {
+	if kind, _ := core.ActorToldTo(viewer, "session", id); kind != "session" {
+		return ""
+	}
+	return id
+}
+
 // IssueCheckIns reads, in one statement, the check-in that is not removed of each issue of keys,
 // each judged at Dispatch's check-in clock, with the titles of their sessions that the reader may
 // see in q's snapshot. An issue with none has no entry.
@@ -88,7 +97,7 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 	if len(keys) == 0 {
 		return map[string]CheckInView{}, nil
 	}
-	ctx, _, err := core.SnapshotViewerOf(ctx, q)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -117,8 +126,9 @@ func (s *Server) IssueCheckIns(ctx context.Context, q core.Queryer, keys []strin
 			return nil, fmt.Errorf("%s holds more than one check-in that is not removed, and check_ins_one_per_issue allows one", row.IssueKey)
 		}
 		mark, next := checkins.Judge(row, one.silent, now)
+		sessionID := visibleCheckInSessionID(viewer, row.SessionID)
 		views[row.IssueKey] = CheckInView{
-			ID: row.ID, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: row.SessionID, SessionTitle: titles[row.SessionID],
+			ID: row.ID, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: sessionID, SessionTitle: titles[sessionID],
 			State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next, Now: now, Mark: mark,
 		}
 	}
@@ -175,7 +185,7 @@ func (s *Server) IssueCheckInMember(ctx context.Context, q core.Queryer, key str
 // IssueCheckInReminders reads the newest MaxCheckInReminders reminders of the issue key, oldest
 // first, with the titles of their sessions that the reader may see in q's snapshot.
 func (s *Server) IssueCheckInReminders(ctx context.Context, q core.Queryer, key string) ([]CheckInReminderView, error) {
-	ctx, _, err := core.SnapshotViewerOf(ctx, q)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +208,7 @@ func (s *Server) IssueCheckInReminders(ctx context.Context, q core.Queryer, key 
 	reminders, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CheckInReminderView, error) {
 		var one CheckInReminderView
 		err := row.Scan(&one.ID, &one.ThreadID, &one.SessionID, &one.DueAt, &one.RecordedAt, &one.Text)
+		one.SessionID = visibleCheckInSessionID(viewer, one.SessionID)
 		return one, err
 	})
 	if err != nil {
