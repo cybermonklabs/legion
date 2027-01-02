@@ -39,6 +39,9 @@ func withoutTheEightAskAttributes(markdown string) string {
 // If this test fails because it is brittle, delete it.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
 	t.Parallel()
+	if len(pmdoc.ServerAttributes("ask")) == 0 {
+		t.Fatal("pmdoc declares no server-owned attribute of the ask block, so the served text has none to leave out")
+	}
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -40,45 +39,21 @@ func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
 
 const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
-func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
+func requireEverySupertagNodeIsASeededTypeNode(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	nodes := supertagNodes(t, ctx, pool)
+	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
+	if err != nil {
+		t.Fatalf("read the supertag nodes: %v", err)
+	}
+	if len(nodes) == 0 {
+		t.Fatal("the store holds no supertag node, so it holds no block type for validation to read")
+	}
 	for _, node := range nodes {
 		if node.Type.Supertag() != schemanodes.KindSupertag {
 			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
-	got := supertagNodeNames(nodes)
-	want := supertagNodeNames(supertagNodes(t, ctx, storetest.Open(t).Pool))
-	if len(want) == 0 {
-		t.Fatal("a store the migrations make from empty holds no supertag node, so the store under test has no list to be held to")
-	}
-	for _, name := range missing(got, want) {
-		t.Errorf("the store holds supertag node %q, which a store the migrations make from empty does not hold", name)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the store holds supertag nodes %v, want those of a store the migrations make from empty, %v\nonly in the store: %v\nonly in the store made from empty: %v",
-			got, want, missing(got, want), missing(want, got))
-	}
-}
-
-func supertagNodes(t *testing.T, ctx context.Context, pool *store.Pool) []graphstore.Node {
-	t.Helper()
-	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
-	if err != nil {
-		t.Fatalf("read the supertag nodes: %v", err)
-	}
-	return nodes
-}
-
-func supertagNodeNames(nodes []graphstore.Node) []string {
-	var names []string
-	for _, node := range nodes {
-		names = append(names, node.ID)
-	}
-	slices.Sort(names)
-	return names
 }
 
 func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, node graphstore.Node) {

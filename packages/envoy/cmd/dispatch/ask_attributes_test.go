@@ -128,6 +128,10 @@ type keptBlock struct {
 
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
 	t.Helper()
+	serverOwned := pmdoc.ServerAttributes("ask")
+	if len(serverOwned) == 0 {
+		t.Fatalf("%s: pmdoc declares no server-owned attribute of the ask block, so no form of the block %s can be checked", what, kept.block)
+	}
 	var state, answeredBy, answeredAt string
 	var onNode bool
 	if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), coalesce(answer->>'at', ''), node_kind is not null from asks where id = $1::uuid`,
@@ -156,7 +160,7 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	}
 	block := storedAskBlock(t, markdown, kept.block)
 	differs := false
-	for _, name := range pmdoc.ServerAttributes("ask") {
+	for _, name := range serverOwned {
 		wanted, isWanted := want[name]
 		got, isHeld := block.Attrs.Block[name]
 		value, _ := got.(string)

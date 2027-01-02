@@ -143,6 +143,9 @@ func requireReadFromTheKeptForm(t *testing.T, serverOwned []string, printed stri
 
 func requireReadFromTheAsksMember(t *testing.T, reader string, serverOwned []string, printed string, want []decidedAsk, answered map[string][2]string) {
 	t.Helper()
+	if len(serverOwned) == 0 {
+		t.Fatalf("%s block manifest declares no server-owned attribute of an ask, so no read of the ask blocks can be checked against it", reader)
+	}
 	openers := docReadAskOpeners(printed)
 	for _, ask := range want {
 		attrs, held := openers[ask.block]
