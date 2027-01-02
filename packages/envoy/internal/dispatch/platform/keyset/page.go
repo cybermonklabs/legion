@@ -59,6 +59,9 @@ func Open(order Order, path string, query url.Values, limit int) (Page, error) {
 // Order is the order that the page was opened in.
 func (p Page) Order() Order { return p.order }
 
+// NamesLimit reports whether the request says how many rows the page holds.
+func (p Page) NamesLimit() bool { return p.query.Has(limitKey) }
+
 // Fetch is how many rows the list's query reads for the page: one more than it answers, which shows that
 // another page follows.
 func (p Page) Fetch() int {

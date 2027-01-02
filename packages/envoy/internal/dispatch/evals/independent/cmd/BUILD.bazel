@@ -16,5 +16,8 @@ go_library(
 go_binary(
     name = "cmd",
     embed = [":cmd_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )

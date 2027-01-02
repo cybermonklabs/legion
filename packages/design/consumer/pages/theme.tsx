@@ -36,6 +36,7 @@ const ROLES = [
   ["badge-danger-raised", "bg-badge-danger-raised"],
   ["ink-muted", "bg-ink-muted"],
   ["ink-muted-strong", "bg-ink-muted-strong"],
+  ["status-pill-ink", "bg-status-pill-ink"],
   ["surface-muted-strong", "bg-surface-muted-strong"],
   ["filter-active-ink", "bg-filter-active-ink"],
 ] as const;

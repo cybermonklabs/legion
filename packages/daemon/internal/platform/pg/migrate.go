@@ -77,6 +77,7 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 				return err
 			}
 		}
+		// arch: sends id=daemon-pg-schema in="Legion daemon" to="Postgres" via="Postgres wire protocol" crosses="Daemon state schema and migration versions" direction="two-way"
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}

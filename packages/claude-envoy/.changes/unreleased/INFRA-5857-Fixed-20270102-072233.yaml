@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `scripts/smoke-codex-shared.sh` keeps each login of Codex, its copy of `CODEX_SMOKE_CONFIG` and Codex's record of
+  the terminal's environment variables in a private folder in `/dev/shm`. Before, all lay below `$TMPDIR` while it ran,
+  and stayed there after a `KILL`.
+  It deletes that folder when it ends, and deletes the folder of an earlier smoke that was killed.
+  Without a writable `/dev/shm`, it stops before any login.
+time: 2027-01-02T07:22:33Z
+custom:
+    Issue: INFRA-5857

@@ -27,7 +27,10 @@ go_library(
         "main-c38ec898-loaders/issue.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

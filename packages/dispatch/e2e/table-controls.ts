@@ -1133,7 +1133,7 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
         element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       )
       .map((element) => {
-        const drawn = element.matches(".bar-search-input")
+        const drawn = element.matches("[data-search-frame] > input")
           ? (element.parentElement ?? element)
           : element;
         const style = getComputedStyle(drawn);

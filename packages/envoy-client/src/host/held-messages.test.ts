@@ -261,8 +261,6 @@ test("a Dispatch without the route keeps the session quiet until its next start,
   await pass(60_000, 1_000);
   expect(counts()).toEqual([0]);
   expect(logs).toEqual([]);
-  await report.end();
-  expect(counts()).toEqual([0]);
 
   const next = session();
   await turn();
@@ -300,36 +298,28 @@ test("a 403 keeps the session quiet until its next start, with one line in the l
   await pass(60_000, 1_000);
   expect(counts()).toEqual([0, 1, 2]);
   expect(logs).toEqual(["envoy: Dispatch refused this session's report of the messages it holds"]);
-  await report.end();
-  expect(counts()).toEqual([0, 1, 2]);
 });
 
-test("a clean end reports 0 where the session reported more, after the report in flight", async () => {
-  const answer = Promise.withResolvers<void>();
-  const { counts, report } = session(async (count) => {
-    if (count === 1) await answer.promise;
-  });
+test("a session that stops while two messages are held leaves Dispatch's 2, and the next process's first report replaces it", async () => {
+  let stored: number | undefined;
+  const store = async (count: number): Promise<void> => {
+    stored = count;
+  };
+  const stopped = session(store);
   await turn();
-  report.holds({});
+  const releases = [stopped.report.holds({}), stopped.report.holds({})];
   await pass(10_000);
-  const ended = report.end();
-  await turn();
-  expect(counts()).toEqual([0, 1]);
-  answer.resolve();
-  await ended;
-  expect(counts()).toEqual([0, 1, 0]);
-  expect(report.end()).toBe(ended);
-});
-
-test("a clean end sends nothing where the session reported no more than 0", async () => {
-  const { counts, report } = session();
-  await turn();
-  const released = report.holds({});
-  await pass(5_000);
-  released();
-  await report.end();
+  expect(stored).toBe(2);
+  stopped.report.end();
+  for (const release of releases) release();
   await pass(60_000, 1_000);
-  expect(counts()).toEqual([0]);
+  expect(stopped.counts()).toEqual([0, 2]);
+  expect(stored).toBe(2);
+
+  const next = session(store);
+  await turn();
+  expect(next.counts()).toEqual([0]);
+  expect(stored).toBe(0);
 });
 
 test("a late answer of an ended session changes nothing", async () => {
@@ -337,174 +327,37 @@ test("a late answer of an ended session changes nothing", async () => {
   const { counts, logs, report } = session(async () => {
     await answer.promise;
   });
-  const ended = report.end();
+  report.end();
   report.holds({});
   answer.reject(new DispatchServiceError("SESSION_SCOPE", 403, "not this session"));
-  await ended;
   await pass(60_000, 1_000);
   expect(counts()).toEqual([0]);
   expect(logs).toEqual([]);
 });
 
-test("an end that owes no 0 does not wait for the start's report", async () => {
-  const { counts, report } = session(() => new Promise(() => undefined));
-  await turn();
-  let isEnded = false;
-  void report.end().then(() => {
-    isEnded = true;
-  });
-  await turn();
-  expect(isEnded).toBe(true);
-  expect(counts()).toEqual([0]);
-});
-
-test("the last 0 that fails does not hold the end, and goes again until Dispatch has it", async () => {
-  let failures = 2;
-  let stored = 0;
-  const { counts, report, times } = session(async (count) => {
-    if (count === 0 && stored > 0 && failures > 0) {
-      failures -= 1;
-      throw new DispatchServiceError("UNAVAILABLE", 503, "starting");
-    }
-    stored = count;
-  });
-  await turn();
-  report.holds({});
-  await pass(10_000);
-  await report.end();
-  expect(stored).toBe(1);
-  await pass(60_000, 1_000);
-  expect(stored).toBe(0);
-  expect(counts()).toEqual([0, 1, 0, 0, 0]);
-  expect(times()).toEqual([0, 10_000, 10_000, 13_000, 19_000]);
-});
-
-test("a Dispatch that answers the report in flight at the end with no route gets no further request", async () => {
-  const answer = Promise.withResolvers<void>();
-  const { counts, report } = session(async (count) => {
-    if (count === 1) await answer.promise;
-  });
-  await turn();
-  report.holds({});
-  await pass(10_000);
-  const ended = report.end();
-  answer.reject(new DispatchNoRouteError());
-  await ended;
-  await pass(60_000, 1_000);
-  expect(counts()).toEqual([0, 1]);
-});
-
-test("a session that opens again reports a number only after the 0 of its earlier end, so Dispatch keeps the newer one", async () => {
+test("a session that opens again sends its first report only once the request in flight of its earlier run is answered, so Dispatch keeps the newer value", async () => {
   const open = heldMessagesOfSessions();
-  const lastZero = Promise.withResolvers<void>();
-  let stored = 0;
+  const inFlight = Promise.withResolvers<void>();
+  let stored: number | undefined;
   const first = session(async (count) => {
-    if (stored > 0) await lastZero.promise;
+    if (count === 1) await inFlight.promise;
     stored = count;
   }, open);
   await turn();
   first.report.holds({});
   await pass(10_000);
-  void first.report.end();
-  await turn();
-  expect(first.counts()).toEqual([0, 1, 0]);
+  first.report.end();
+  expect(first.counts()).toEqual([0, 1]);
 
   const second = session(async (count) => {
     stored = count;
   }, open);
-  second.report.holds({});
   await pass(12_000);
-  expect(second.counts()).toEqual([0]);
-  lastZero.resolve();
-  await pass(3_000);
-  expect(second.counts()).toEqual([0, 1]);
-  expect(stored).toBe(1);
-});
-
-test("a session that opens again takes over a last 0 that failed, and a quick end still sends it", async () => {
-  const open = heldMessagesOfSessions();
-  let isDown = false;
-  const first = session(async () => {
-    if (isDown) throw new DispatchServiceError("UNAVAILABLE", 503, "starting");
-  }, open);
-  await turn();
-  first.report.holds({});
-  await pass(10_000);
-  isDown = true;
-  await first.report.end();
-  expect(first.counts()).toEqual([0, 1, 0]);
-
-  const second = session(async () => undefined, open);
-  await second.report.end();
-  await pass(60_000, 1_000);
-  expect(second.counts()).toEqual([0]);
-  expect(first.counts()).toEqual([0, 1, 0]);
-});
-
-test("a session that opens again while its last 0 is not answered clears the old number at once", async () => {
-  const open = heldMessagesOfSessions();
-  let stored = 0;
-  const first = session(async (count) => {
-    if (stored > 0) await new Promise(() => undefined);
-    stored = count;
-  }, open);
-  await turn();
-  first.report.holds({});
-  await pass(10_000);
-  void first.report.end();
-  await turn();
-  expect(stored).toBe(1);
-
-  const second = session(async (count) => {
-    stored = count;
-  }, open);
-  await turn();
-  expect(stored).toBe(0);
-  await pass(60_000, 1_000);
-  expect(second.counts()).toEqual([0]);
-  await second.report.end();
-  expect(second.counts()).toEqual([0]);
-});
-
-test("a session that opens again while its last 0 is on its way ends only once Dispatch has a 0", async () => {
-  const open = heldMessagesOfSessions();
-  const lastZero = Promise.withResolvers<void>();
-  const secondZero = Promise.withResolvers<void>();
-  let stored = 0;
-  const first = session(async (count) => {
-    if (stored > 0) await lastZero.promise;
-    stored = count;
-  }, open);
-  await turn();
-  first.report.holds({});
-  await pass(10_000);
-  void first.report.end();
-  await turn();
-
-  const second = session(async (count) => {
-    await secondZero.promise;
-    stored = count;
-  }, open);
-  let isEnded = false;
-  const ended = second.report.end().then(() => {
-    isEnded = true;
-  });
-  await turn();
-  lastZero.reject(new DispatchServiceError("UNAVAILABLE", 503, "starting"));
-  await turn();
-  expect(isEnded).toBe(false);
-  secondZero.resolve();
-  await ended;
-  expect(stored).toBe(0);
-  expect(second.counts()).toEqual([0]);
-});
-
-test("a session that opens again and ends does not wait for the first report of its earlier opening", async () => {
-  const open = heldMessagesOfSessions();
-  session(() => new Promise(() => undefined), open);
-  const second = session(async () => undefined, open);
-  await second.report.end();
   expect(second.counts()).toEqual([]);
+  inFlight.resolve();
+  await pass(1_000);
+  expect(second.counts()).toEqual([0]);
+  expect(stored).toBe(0);
 });
 
 test("another session's reports do not wait for this one's", async () => {
@@ -538,7 +391,7 @@ test("a session whose Dispatch is not set up asks nothing, and its holds still e
   const released = report.holds({});
   await pass(60_000, 1_000);
   released();
-  await report.end();
+  report.end();
   expect(clients).toBe(1);
 });
 

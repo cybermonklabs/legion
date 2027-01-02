@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -26,6 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:    priorityActsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
 		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: core.ListRefusals(priorityMissingRefusal),
+		Refusals: core.ListRefusals(priorities.Missing),
 	}
 })

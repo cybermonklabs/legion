@@ -10,5 +10,3 @@ var IsReportAcceptanceKeyForTest = IsReportAcceptanceKey
 var IsReportRefusalKeyForTest = IsReportRefusalKey
 
 type IssueDesignGateInputForTest = issueDesignGateInput
-
-type ParentApprovalResponseForTest = parentApprovalResponse
