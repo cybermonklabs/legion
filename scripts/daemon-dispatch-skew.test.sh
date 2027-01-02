@@ -17,6 +17,9 @@ repo=$work/repo
 bin=$work/bin
 mkdir -p "$repo/scripts/e2e" "$repo/packages/daemon/internal/daemon" "$repo/packages/envoy" "$bin"
 cp "$repository/scripts/e2e/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
+mkdir -p "$repo/bazel/images" "$repo/scripts/e2e/lib"
+cp "$repository/bazel/images/images.MODULE.bazel" "$repo/bazel/images/"
+cp "$repository/scripts/e2e/lib/postgres-image.sh" "$repo/scripts/e2e/lib/"
 git init -q --template= --object-format=sha1 -b main "$repo"
 groups=packages/daemon/internal/daemon/test_groups.bzl
 cat >"$repo/$groups" <<'BZL'
@@ -332,7 +335,12 @@ server_args_kept() {
   is "$(cat "$case_dir/server.args" 2>/dev/null || true)" "$(printf '%s\n' postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
     -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off)"
 }
-pin=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+pin=$(
+  root=$repository
+  # shellcheck source-path=SCRIPTDIR source=e2e/lib/postgres-image.sh
+  . "$root/scripts/e2e/lib/postgres-image.sh"
+  printf '%s\n' "$postgres_image"
+)
 case_password() { cat "$case_dir/password" 2>/dev/null || true; }
 holds() { grep -rlF -e "$1" -- "${@:2}" 2>/dev/null | wc -l; }
 recorded() { if [[ -s $case_dir/argv/$1.args ]] && has_args "$case_dir/argv/$1.args" "${@:2}" | grep -qx true; then echo true; else echo false; fi; }

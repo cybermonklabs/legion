@@ -23,7 +23,7 @@ import (
 const (
 	fixtureID      = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	fixtureImageID = "sha256:1ac8204f475c5a2bbb22a0a96e7081bff3ddd0c850d94100cf2ec0d9229a71fb"
-	fixturePin     = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+	fixturePin     = "ghcr.io/cybermonklabs/legion/ci@sha256:5fdc1141dfb12f51370968bac78576cf0af38fbc10435bef65e4454328452e81"
 	fixtureImage   = "fixture/postgres:pinned"
 	fixtureAddress = "192.0.2.7"
 	fixtureSession = "fixture-session"

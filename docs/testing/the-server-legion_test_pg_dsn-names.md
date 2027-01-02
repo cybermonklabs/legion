@@ -35,3 +35,55 @@ Where the variable is unset, as on a development box, the rows read each end fro
 The retained `pg16-opening-status.txt` and `pg18-opening-status.txt` files in `internal/ompsessions/testdata` record real startup `ParameterStatus("server_version")` values that agreed with `SHOW server_version` on PostgreSQL 16.16 and 18.6.
 Their `# Producer:` headers name `captureOpeningFixtures`, whose source, commands and raw captures are retained in the immutable historical proof packets, not in the current repository.
 The live matrix requires the server log's recognized opening count, recorded per backend, to equal the client's sent count exactly; other windows' statements cannot cover a missing opening.
+
+## The settings of CI's PostgreSQL servers
+
+`//bazel/postgres:server`, the `postgres` service of Bazel's tests, starts through `bazel/postgres/pg_server_in_memory.sh`, which runs `bazel/postgres/pg_server.sh` with the data in memory or on disk.
+The other servers of `//bazel/postgres` run the same scripts with arguments, a snapshot or SQL of their own.
+legion-remote-test starts its PostgreSQL sidecars from the image of the `ci_pgvector_textsearch` row of `bazel/images/images.MODULE.bazel`, with the `settings=(...)` line of `.github/scripts/postgres-service-settings.sh` on their command line.
+That image is `//bazel/images/postgres:index`, which packages the PostgreSQL of `//bazel/postgres`.
+The daemon's Go Job (`scripts/e2e/daemon-go-job.sh`), the load-test Jobs of `packages/envoy/loadtest/job` and the GitHub-verified end-to-end run take the same settings from `.github/scripts/postgres-service-settings.sh --command`.
+The skew end-to-end run, its Docker test and the daemon rollback check start the same image with settings of their own, such as `max_connections=1039`.
+
+Each other file that starts PostgreSQL from an image for a test, an end-to-end run or development names that row's image.
+A script that can read the checkout sources `scripts/e2e/lib/postgres-image.sh`, which reads the row; a compose file, a Dockerfile, a help text and a script that runs outside the checkout hold the digest itself.
+`//bazel/images:postgres_image_pins_test` scans every file of the repository for PostgreSQL image references, by digest, by tag, in Dockerfile `FROM` lines and in `oci.pull` rows, without a list of files.
+A digest counts when the line, list item or block that declares it names PostgreSQL, or when `bazel/images/postgres_image_pin_scan.py` knows the digest as an image that holds PostgreSQL.
+It fails on each reference that is not the row's image and is not in `bazel/images/postgres_image_pin_exceptions.tsv` with its reason, and on an exception that matches no reference.
+The exceptions are production database clients, recorded fixtures and test inputs, the image that `docker-entrypoint.sh` is taken from, and the development worker image of `packages/envoy/scripts/dev-stack-pod.sh` and Dispatch's preview Jobs, which packages a PostgreSQL of its own.
+
+`//bazel/postgres:pg_server_service_settings_test` reads what the `postgres_server` declaration of `//bazel/postgres:server` gives its launch, its arguments and its `postgres`, and fails if that declaration names `init_sql` or a snapshot.
+It runs `pg_server_in_memory.sh` and `pg_server.sh` with those arguments as the server's target runs them, once with the data in memory and once on disk, with stand-ins for `initdb` and `postgres`, and checks that `postgres` gets the data directory each way names.
+The stand-in `initdb` writes PostgreSQL's own sample configuration files, so a script that edits one of their lines is seen.
+For each published platform of the sidecars' image, it runs the image's entrypoint on an empty data directory with legion-remote-test's command line and environment, with stand-ins for `initdb`, `pg_ctl`, `psql` and `postgres`.
+It runs each script of that chain with Bash, and first requires BusyBox `sh -n` to accept a script whose interpreter is `sh`.
+That check reads syntax alone: BusyBox accepts a few forms that dash refuses, such as `function f { :; }`, and neither sees a Bash command such as `shopt` or `[[`, which parses as any other command.
+It requires a `postgresql.conf.sample` in the image and compares every `postgresql.conf.sample`, `pg_hba.conf.sample` and `pg_ident.conf.sample` with the corresponding server archive file byte for byte after applying the image's layers and resolving links.
+It also requires the `initdb` that the entrypoint runs, found with the `PATH` in effect at that point and followed through any link as PostgreSQL follows it, in the directory of the `postgres` it runs, and all three samples in that build's `share` directory, where `initdb` reads them.
+It compares the settings that reach `postgres` on each side, from its command line and its configuration files; the time zone, locale, encoding, superuser and authentication that `initdb` gets; the rules each side adds to `pg_hba.conf`; and the `PGDATESTYLE` and `PGCLIENTENCODING` that `postgres` inherits.
+It fails on an argument, a configuration line or a locale variable that it does not read, on a `settings=(...)` line from which legion-remote-test reads no `max_connections`, and on a `--command` whose output is not that line byte for byte.
+It does not compare `listen_addresses` and `unix_socket_directories`, where a test connects; `dynamic_shared_memory_type` and `max_wal_size`, which follow where the data is; `backtrace_functions`, `log_error_verbosity` and legion-remote-test's `log_checkpoints=off`, which change only the server's log; or what `initdb` picks from the machine it runs on, such as `shared_buffers`.
+The sidecars stand in for `//bazel/postgres:server` alone, so the servers with arguments, a snapshot or SQL of their own are not compared.
+
+`//bazel/postgres:service_image_version_test` follows the entrypoint of each published platform of the image, on an empty data directory and with legion-remote-test's command line, through `pg-fixture.sh`, `docker-entrypoint.sh` and `gosu` to the `postgres` it runs, found with the `PATH` in effect at that point.
+It fails while that binary and the one `//bazel/postgres:server` declares are different PostgreSQL versions.
+It also fails while the entrypoint gives `postgres` settings other than those of legion-remote-test's command line, apart from those the settings test leaves out, of which it still compares `log_checkpoints`.
+
+- `fsync`, `full_page_writes` and `synchronous_commit` are off.
+  A test server's data does not outlive its run, so a crash, the one thing these settings guard against, loses nothing that a later step reads.
+  PostgreSQL's guide lists all three for such a server (<https://www.postgresql.org/docs/current/non-durability.html>).
+  With them on, the tests wait on the disk: the daemon's tests clone each database from a template with `strategy file_copy` (`packages/daemon/internal/testpg/testdb/template.go`), which forces a checkpoint before and after the copy and another at the drop.
+
+- `max_connections` is 1255, above `testlimits.FullSizeServerConnections` plus the superuser reserve of 3 ([The test connection budget](the-test-connection-budget.md)).
+  The rest is room for a job whose `go test -p` runs several package binaries against one server at once, each with pools of its own.
+
+- `max_prepared_transactions` is 10.
+  `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction, and it skips on a server that allows none, which is PostgreSQL's default.
+  One test prepares one transaction at a time, so 10 is room enough.
+
+- `shared_preload_libraries` is `pg_textsearch`, which must load when the server starts.
+  Both lists name it, so no server depends on whether its image's own configuration preloads it.
+
+- `pg_textsearch.compress_segments` is off; production sets no such flag.
+  pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the segment's end for a block near it.
+  An index that holds such a block then refuses every read and vacuum of it with XX000 "Invalid logical page" until a `REINDEX` (timescale/pg_textsearch#584).

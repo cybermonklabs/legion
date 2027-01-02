@@ -153,7 +153,7 @@ sh_test(
 
 _PARITY_LAYOUTS = [
     "@ci_pgvector_textsearch_linux_amd64",
-    "@ci_pgvector_textsearch_linux_arm64",
+    "@ci_pgvector_textsearch_linux_arm64_v8",
 ]
 
 _PARITY_INPUTS = [

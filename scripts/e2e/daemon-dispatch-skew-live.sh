@@ -362,8 +362,10 @@ check_build_record dispatch "$runfiles/${SKEW_DISPATCH_BINARY:?}" "$runfiles/${S
 step records-checked
 mkdir -p "$work/envoy"
 ln -s "$runfiles/$SKEW_DISPATCH_BINARY" "$work/envoy/dispatch"
-mkdir -p "$repo/scripts/e2e"
+mkdir -p "$repo/scripts/e2e/lib" "$repo/bazel/images"
 cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
+cp -- "$here/lib/postgres-image.sh" "$repo/scripts/e2e/lib/"
+cp -- "$here/../../bazel/images/images.MODULE.bazel" "$repo/bazel/images/"
 
 sample_database() {
   local pid=$1 rows

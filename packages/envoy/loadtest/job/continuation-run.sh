@@ -27,7 +27,7 @@
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch, with
 #                     its parts 2 and 3,
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
-#                     with the settings of CI's Postgres services), with ISSUE_CONTINUATION_CAPTURE_DIR,
+#                     with the settings of CI's PostgreSQL servers), with ISSUE_CONTINUATION_CAPTURE_DIR,
 #                     so the fixtures it captures reach the bucket too (continuation-fixtures.tgz): the
 #                     place the tester runs section 10's test where the issue pod cannot compile it.
 #                     Then stack.sh reset,

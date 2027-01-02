@@ -75,7 +75,7 @@ packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	postg
 packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	postgres	:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b	1	Recorded production infrastructure registrations used as test fixtures.
 packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	public.ecr.aws/aws-cli/aws-cli	@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4	2	Recorded AWS CLI image in the production infrastructure fixture.
 packages/envoy/internal/skewpostgres/fakes_test.go	fixture/postgres	:pinned	1	Local image tag for the fake Docker backend.
-packages/envoy/internal/skewpostgres/skewpostgres_test.go	ghcr.io/cybermonklabs/legion/ci	:pgvector-textsearch-9521c4ab	1	The CLI argument test deliberately passes a tag where a digest is required.
+packages/envoy/internal/skewpostgres/skewpostgres_test.go	ghcr.io/cybermonklabs/legion/ci	:pgvector-textsearch-5fdc1141	1	The CLI argument test deliberately passes a tag where a digest is required.
 packages/envoy/scripts/dev-stack-pod.sh	ghcr.io/cybermonklabs/legion/ci	@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de	1	General-purpose development worker with the checkout build toolchain and a packaged PostgreSQL.
 scripts/daemon-dispatch-skew.test.sh	fixture/postgres	:pinned	1	Local image tag for the fake PostgreSQL launcher.
 scripts/e2e/lib/postgres-fixture.sh	legion-built/bazel/images/postgres	:postgres	1	Local Bazel tag for an image built directly from the same PostgreSQL server.

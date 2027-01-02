@@ -40,7 +40,8 @@
 #   ${ISSUE_LIST_V1_PART}      v1-tenfold alone: 1, 2 or 3, its one part to run; else empty
 #   ${ISSUE_LIST_PROFILE}      v1-tenfold alone: tenth seeds a tenth of production's issues; else empty
 #   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
-#                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
+#                              gcloud, and PostgreSQL 18 with pgvector and pg_textsearch in
+#                              /usr/lib/postgresql/18/bin
 #   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
 #                              gs://<build bucket>/out/infra-7548, which ISSUE_LIST_RUN is appended to
 #   ${OMP_SESSION_ID}          the submitting session's 36-character id, so a failed or OOM-killed pod

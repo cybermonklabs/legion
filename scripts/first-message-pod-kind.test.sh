@@ -206,6 +206,9 @@ setup() {
   fx=$work/$1
   mkdir -p "$fx/containers" "$fx/clusters" "$fx/base" "$fx/tmp" "$fx/repo/scripts/e2e/lib" "$fx/repo/node_modules"
   cp "$script" "$fx/repo/scripts/e2e/first-message-pod-kind.sh"
+  mkdir -p "$fx/repo/bazel/images"
+  cp "$repository/bazel/images/images.MODULE.bazel" "$fx/repo/bazel/images/"
+  cp "$repository/scripts/e2e/lib/postgres-image.sh" "$fx/repo/scripts/e2e/lib/"
   {
     cat "$sandbox_lib"
     printf '%s\n' 'kind_sandbox_install_kind() { kind_bin=$(command -v kind); }'

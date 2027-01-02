@@ -26,7 +26,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/nats-server.sh"
 
 old_image=ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+# shellcheck source-path=SCRIPTDIR source=lib/postgres-image.sh
+. "$root/scripts/e2e/lib/postgres-image.sh"
 nats_version=v2.15.4
 test_name=TestClaudePluginLayoutOnAnOlderWorkerLive
 cluster=legion-claude-layout-$$
@@ -186,7 +187,7 @@ kind_broker_start "$root" "$work" "$image"
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$postgres_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1

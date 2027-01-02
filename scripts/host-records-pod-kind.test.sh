@@ -221,6 +221,9 @@ setup() {
   fx=$work/$1
   mkdir -p "$fx/containers" "$fx/clusters" "$fx/reads" "$fx/tmp" "$fx/repo/scripts/e2e/lib"
   cp "$script" "$fx/repo/scripts/e2e/host-records-pod-kind.sh"
+  mkdir -p "$fx/repo/bazel/images"
+  cp "$repository/bazel/images/images.MODULE.bazel" "$fx/repo/bazel/images/"
+  cp "$repository/scripts/e2e/lib/postgres-image.sh" "$fx/repo/scripts/e2e/lib/"
   {
     cat "$lib"
     printf '%s\n' \

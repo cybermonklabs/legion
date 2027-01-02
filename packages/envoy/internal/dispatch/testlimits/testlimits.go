@@ -21,7 +21,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 //
 // A server needs 8 x 143 test process connections + 20 suite connections + 3 reserved
 // superuser connections = 1167 to run all eight processes without shrinking their pools.
-// Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
+// CI's PostgreSQL servers allow 1255 (bazel/postgres/pg_server.sh and
+// .github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
