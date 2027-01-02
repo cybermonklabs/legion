@@ -1351,47 +1351,32 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-const appended: SessionAppendHook = async (_, e, next) =>
-  ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
-
 const trialSeen = new Map<string, number>()
 
-const trial =
-  (hook?: SessionAppendHook): SessionAppendHook =>
-  async ($, e, next) => {
-    const text = JSON.stringify(e.message)
-    const words = [...new Set(text.match(/HOST-RECORDS-[A-Za-z]+-[0-9a-f-]{36}/g) ?? [])]
-    const counts = words.map((word) => {
-      const count = (trialSeen.get(word) ?? 0) + 1
-      trialSeen.set(word, count)
-      return count
-    })
-    const note = async (more: Record<string, unknown>): Promise<void> => {
-      const url = await $.env.get("HOST_RECORDS_TRIAL_URL").catch(() => undefined)
-      if (url === undefined) return
-      const row = {
-        at: Date.now(),
-        door: e.door,
-        uuid: e.uuid,
-        type: e.message.type,
-        name: e.message.name,
-        origin: e.origin,
-        words,
-        counts,
-        starts: text.slice(0, 200),
-        ...more,
-      }
-      await $.http.fetch(url, { method: "POST", body: JSON.stringify(row) }).catch(() => undefined)
-    }
-    await note({ phase: "before" })
-    if (words.some((word, place) => word.startsWith("HOST-RECORDS-DENIED") && (counts[place] ?? 0) > 1)) {
-      await note({ phase: "denied" })
-      return { deny: "HOST-RECORDS-TRIAL" }
-    }
-    const answer = hook === undefined ? await next(e) : await hook($, e, next)
-    await note({ phase: "after", deny: answer.deny, stored: answer.uuid })
-    return answer
+const tried: SessionAppendHook = async ($, e, next) => {
+  const text = JSON.stringify(e.message)
+  const words = [...new Set(text.match(/HOST-RECORDS-[A-Za-z]+-[0-9a-f-]{36}/g) ?? [])]
+  const counts = words.map((word) => {
+    const count = (trialSeen.get(word) ?? 0) + 1
+    trialSeen.set(word, count)
+    return count
+  })
+  const note = async (more: Record<string, unknown>): Promise<void> => {
+    const url = await $.env.get("HOST_RECORDS_TRIAL_URL").catch(() => undefined)
+    if (url === undefined) return
+    const row = { at: Date.now(), door: e.door, uuid: e.uuid, type: e.message.type, name: e.message.name, origin: e.origin, words, counts, starts: text.slice(0, 200), ...more }
+    await $.http.fetch(url, { method: "POST", body: JSON.stringify(row) }).catch(() => undefined)
   }
+  await note({ phase: "before" })
+  if (words.some((word, place) => word.startsWith("HOST-RECORDS-DENIED") && (counts[place] ?? 0) > 1)) {
+    await note({ phase: "denied" })
+    return { deny: "HOST-RECORDS-TRIAL" }
+  }
+  const answer =
+    ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
+  await note({ phase: "after", deny: answer.deny, stored: answer.uuid })
+  return answer
+}
 
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
@@ -1524,16 +1509,16 @@ export function register(on: On): void {
     return result
   })
 
-  on("session.append", { door: "prompt" }, trial(appended))
-  on("session.append", { door: "command" }, trial(appended))
-  on("session.append", { door: "response" }, trial(appended))
-  on("session.append", { door: "tool-result" }, trial(appended))
-  on("session.append", { door: "tool-message" }, trial(appended))
-  on("session.append", { door: "delivery" }, trial(appended))
-  on("session.append", { door: "note" }, trial(appended))
-  on("session.append", { door: "notice" }, trial(appended))
-  on("session.append", { door: "attachment" }, trial())
-  on("session.append", { door: "hook-context" }, trial())
-  on("session.append", { door: "compaction" }, trial())
-  on("session.append", { door: "queue" }, trial())
+  on("session.append", { door: "prompt" }, tried)
+  on("session.append", { door: "command" }, tried)
+  on("session.append", { door: "response" }, tried)
+  on("session.append", { door: "tool-result" }, tried)
+  on("session.append", { door: "tool-message" }, tried)
+  on("session.append", { door: "delivery" }, tried)
+  on("session.append", { door: "note" }, tried)
+  on("session.append", { door: "notice" }, tried)
+  on("session.append", { door: "attachment" }, tried)
+  on("session.append", { door: "hook-context" }, tried)
+  on("session.append", { door: "compaction" }, tried)
+  on("session.append", { door: "queue" }, tried)
 }
