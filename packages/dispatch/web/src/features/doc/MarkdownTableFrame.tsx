@@ -135,7 +135,9 @@ function MarkdownTableFrame({
     const rows = projection === null ? null : frame.table.ownerDocument.createDocumentFragment();
     if (projection !== null) rows?.append(...projection.rows);
     frame.showRows(rows);
-    if (projection !== null) return registerBodyReferences(frame.projected, projection.references);
+    return projection === null
+      ? undefined
+      : registerBodyReferences(frame.projected, projection.references);
   }, [frame, projection]);
   useLayoutEffect(() => {
     recordCopyOrder(frame, active ? ordered : undefined);
