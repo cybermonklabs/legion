@@ -90,8 +90,7 @@
     "$KV.envoy_presence._listeners",
     "envoy.private.direct_send.handled.*.*.*.*.*.*",
     "$JS.API.STREAM.INFO.KV_envoy_transfers",
-    "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-    "envoy.roles.v1.successors.listener.m"
+    "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",

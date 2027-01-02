@@ -848,11 +848,11 @@ test("on a 360 px screen with a 32 px font, the links that open a reply stay ins
           : route.fallback()
     );
     await untilRoutesSeeRequests(page);
-    const followed = await page.request.put(`/api/v1/asks/${ask.id}/followers/e2e-large-letters`, {
+    const followed = await page.request.put(`/api/v2/asks/${ask.id}/followers/e2e-large-letters`, {
       data: {},
       headers: { Origin: dashboardOrigin },
     });
-    expect(followed.status()).toBe(204);
+    expect(followed.status()).toBe(200);
     const retry = turn.getByRole("button", { exact: true, name: "Replies unavailable — retry" });
     await expect(retry).toBeVisible({ timeout: 20_000 });
     expect(await pastTheThread(retry)).toBe(0);

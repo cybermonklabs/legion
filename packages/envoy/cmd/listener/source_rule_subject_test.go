@@ -190,7 +190,7 @@ func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	keeper := newTestReportKeeper(t, clock.Real())
-	startListenerReadyReports(t.Context(), newWakeReporter(keeper, client), logger, time.Hour)
+	startListenerReadyReports(t.Context(), newWakeReporter(keeper, client, wakeStore{}), logger, time.Hour)
 	testwait.Until(t, "the listener's ready report to be stored", func() (uint64, bool) {
 		held := storedForwards(t, client, bus.LegionWakeTopic)
 		return held, held == 1

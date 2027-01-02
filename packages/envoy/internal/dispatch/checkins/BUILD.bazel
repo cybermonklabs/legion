@@ -10,8 +10,12 @@ go_library(
         "clock_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/checkins",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//packages/envoy/internal/dispatch/checkinreport",
         "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

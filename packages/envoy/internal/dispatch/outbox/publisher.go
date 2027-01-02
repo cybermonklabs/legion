@@ -156,6 +156,8 @@ type Deps struct {
 	// second message. cmd/dispatch passes the API server's own writer of an issue message
 	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -1093,8 +1095,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	}
 	release := event.resolveLost
 	awaitService, awaitWindow := 0, 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller, or for the read of what its own subject is told (sendState waiting): it blocks
+	// the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
 	answerLost := false
@@ -1139,8 +1142,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case errors.Is(send.err, errOwnSubjectLater):
+				waitsOn = "the read of what its own subject is told"
 			}
 		default:
 			release = true
@@ -1656,6 +1662,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.intents = found.intentsOfEvent(event.event.ID)
 	}
 	leaveOutUnseenCopies(ctx, deps, resolvable)
+	if deps.snapshot == nil {
+		tellOwnSubjects(ctx, deps, resolvable)
+	}
 	return nil
 }
 
@@ -2300,12 +2309,6 @@ func mentionOutcomesOf(event model.Event, look lookup) (mentionOutcomes, error) 
 	return look.mentionOutcomes(comment.ID)
 }
 
-// eventThread names the comment thread a comment event belongs to, for the read of who left it
-// (readThreadLeave): a reply's reply_to, which the read climbs to the thread's root; and the
-// event's own comment where that comment is no reply - an edit, a delete, a resolution or a
-// reopening of the comment that heads a thread. A comment in an ask's thread names none, since an
-// ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
-// thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
 	comment, _ := commentOf(event)
 	return recipients.EventThread(event.Type, recipients.Payload{
@@ -2685,6 +2688,10 @@ func topicPayload(payload any) (any, error) {
 }
 
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	return envelopeSaying(events.Quiet(event), event, slug, record)
+}
+
+func envelopeSaying(quiet bool, event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
@@ -2698,7 +2705,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	payload, err := json.Marshal(struct {
 		model.Event
 		Quiet bool `json:"quiet"`
-	}{Event: carried, Quiet: events.Quiet(event)})
+	}{Event: carried, Quiet: quiet})
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}

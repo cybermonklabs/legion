@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A Legion state message counts for the project of its lane alone. Dispatch acknowledges one that names another project, logs it once an hour for each project, and neither applies it nor reads that project's daemon.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-8524

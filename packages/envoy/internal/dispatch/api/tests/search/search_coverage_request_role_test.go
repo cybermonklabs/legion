@@ -85,7 +85,7 @@ func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
 	})
 	owner := served.Deps
 	owner.Requests = owner.Store
-	byRule := testserver.RoutesUnderViewer(t, served, testserver.DirectServer(owner), http.MethodGet+" "+coverageRoute)
+	byRule := testserver.RoutesUnderViewer(t, served, testserver.ComposedServer(owner), http.MethodGet+" "+coverageRoute)
 	for _, email := range []string{apitest.AccessOwner, apitest.AccessFull} {
 		testserver.SeedMember(t, database, deps, email, "full", "")
 	}

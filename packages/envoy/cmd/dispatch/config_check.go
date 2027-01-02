@@ -193,9 +193,6 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		_, err := routes.DevSignInOrigin(serverURL)
 		problems.invalid("DISPATCH_SERVER_URL", err)
 	}
-	if boot.DevSignIn && !problems.has("DISPATCH_GITHUB_API_BASE", "DISPATCH_CANCEL_APP_PEM_B64") {
-		problems.add("DISPATCH_CANCEL_APP_PEM_B64", "conflict", devSignInCancelAppFence(boot))
-	}
 	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
 		class := "invalid"
 		if serverURL == "" {

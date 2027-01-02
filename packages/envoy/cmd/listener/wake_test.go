@@ -278,7 +278,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	}
 	client.Close()
 	keeper := newTestReportKeeper(t, clocktest.New(time.Unix(0, 0)))
-	reporter := newWakeReporter(keeper, client)
+	reporter := newWakeReporter(keeper, client, wakeStore{})
 	logs := &lockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	decide := make(chan struct{})
@@ -485,7 +485,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("wake.go startListenerReadyReports: the report at the start and each at its interval on the shared subject alone", func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.New("test"), 10*time.Millisecond)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{}), logging.New("test"), 10*time.Millisecond)
 		testwait.Until(t, "the report at the start and one at the interval to be stored", func() (int, bool) {
 			stored := len(storedWakeCopies(t, client, wakeKindReady, "")[bus.LegionWakeTopic])
 			return stored, stored >= 2
@@ -502,7 +502,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		role := rig.role(wakeRowProject)
 		held, withheld := rig.projectCopyHeld(t, role)
 		reportClock := clocktest.New(time.Unix(0, 0))
-		reporter := newWakeReporter(newTestReportKeeper(t, reportClock), held)
+		reporter := newWakeReporter(newTestReportKeeper(t, reportClock), held, wakeStore{})
 		routeWakes := rig.deps.wakes
 		rig.deps.wakes = reporter
 		t.Cleanup(func() { rig.deps.wakes = routeWakes })

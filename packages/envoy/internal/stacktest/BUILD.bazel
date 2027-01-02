@@ -4,5 +4,8 @@ go_library(
     name = "stacktest",
     srcs = ["stacktest.go"],
     importpath = "github.com/sjawhar/envoy/internal/stacktest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )

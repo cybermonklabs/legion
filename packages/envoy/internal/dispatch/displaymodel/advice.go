@@ -36,6 +36,7 @@ type WriteAdvice struct {
 	MovedApprovalRequest *MovedApprovalRequest `json:"moved_approval_request,omitempty"`
 	DeclinedAsks         []AdviceDeclinedAsk   `json:"declined_asks,omitempty"`
 	Suggestions          *Suggestions          `json:"suggestions,omitempty"`
+	CheckInReport        []string              `json:"check_in_report,omitempty" description:"What the check-in report could say better, one sentence for each point. The report stands as it was sent."`
 }
 
 type SuggestionsOnlyAdvice struct {

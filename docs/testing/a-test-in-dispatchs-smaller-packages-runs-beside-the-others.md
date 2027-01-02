@@ -58,18 +58,14 @@ The signalled-stop test observes the end of `runDispatch`'s deferred cleanup, al
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
-`TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
-`TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
+`TestMain` decides which builds to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
 This check does not apply Go's subtest matching rules.
-Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no early build or App-key generation.
-The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, where `DISPATCH_CHECKOUT_BUILDS` names no declared one, then the stamped build of the NATS-down and native-receipt tests, then the merge-group-cancel stamped build, then the reader.
+Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no early build.
+The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, where `DISPATCH_CHECKOUT_BUILDS` names no declared one, then the stamped build of the NATS-down and native-receipt tests, then the reader.
 The reader's build starts only when the receipt smoke is selected, so a run without that smoke builds and waits for no reader.
 The early reader build is `nativeReceiptReaderCommand` with the environment `TestMain` read before any test: the same `cmdtest` build that the smoke asks for after it has shut Dispatch down, once the serial tests have restored that environment.
 `cmdtest.StartBuild` logs each early build's start and end.
 Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
-
-`TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
-Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
 the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval`, contracts' `githubEventKinds`).

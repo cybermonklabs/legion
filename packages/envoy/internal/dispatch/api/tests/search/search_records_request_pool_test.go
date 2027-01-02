@@ -56,7 +56,7 @@ func searchRecordsInEachStateOfRowSecurity(t *testing.T, hiddenPrivate bool) {
 	})
 	owner := served.Deps
 	owner.Requests = owner.Store
-	byRule := testserver.RoutesUnderViewer(t, served, testserver.DirectServer(owner), "GET /api/v2/search-records")
+	byRule := testserver.RoutesUnderViewer(t, served, testserver.ComposedServer(owner), "GET /api/v2/search-records")
 	ctx := context.Background()
 	const dave, rita, tess = "dave@example.com", "rita@example.com", "tess@example.com"
 	const alicesAgent, davesAgent, ritasAgent, roaming = "alices-agent", "daves-agent", "ritas-agent", "roaming-agent"
