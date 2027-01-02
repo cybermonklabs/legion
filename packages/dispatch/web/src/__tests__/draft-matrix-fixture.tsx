@@ -1,13 +1,4 @@
 import { expect, spyOn } from "bun:test";
-import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
-import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
   Agent,
@@ -19,7 +10,17 @@ import type {
   MessageRead,
   MyReplyRow,
   UserState,
-} from "../api/types";
+} from "@legion/contracts";
+import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { ApiError, api } from "../api/client";
+import { userStateQuery } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
+import { KeymapProvider } from "../components/KeymapProvider";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -34,7 +35,6 @@ import {
 } from "../features/margin/margin-fixture";
 import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/useWrites";
@@ -285,6 +285,7 @@ export function tab(
   issueArtifacts: ReadonlyMap<string, Artifact> = new Map(),
   focusItemId?: string
 ): ReactNode {
+  queryClient.setQueryData(userStateQuery().queryKey, state);
   return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <KeymapProvider>

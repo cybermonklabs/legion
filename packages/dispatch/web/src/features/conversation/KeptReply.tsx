@@ -1,6 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Actor } from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
 import type { ReplyTarget } from "./composer-model";
