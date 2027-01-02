@@ -361,7 +361,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
 		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_privacy_answer", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
 		"envoy.controller-feed.intake-answers", "envoy.controller-feed.intake.*", "envoy.controller-feed.receipt", "envoy.dispatch.controller-delivery",
-		"envoy.dispatch.controller-delivery-reply", "envoy.dispatch.edge-controller-claim-reply", "envoy.dispatch.edge-controller-claim.*", "envoy.dispatch.marked-expiry.v1",
+		"envoy.dispatch.controller-delivery-reply", "envoy.dispatch.controller-projection", "envoy.dispatch.edge-controller-claim-reply", "envoy.dispatch.edge-controller-claim.*", "envoy.dispatch.marked-expiry.v1",
 		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier",
@@ -375,6 +375,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"DispatchListener": IdentityDispatchListener,
 		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
 		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": "operator", "Operator(released)": "operator", "Topology": IdentityTopology,
+		"ControllerCutoverOperator": "cutover-operator",
 	}
 	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }

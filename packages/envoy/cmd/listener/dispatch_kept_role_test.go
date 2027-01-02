@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -78,6 +79,29 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 		t.Fatalf("commit the event: %v", err)
 	}
 	return appended
+}
+
+func addControllerFeedForTakeover(t *testing.T, database *dispatchstore.Store, broker *events.Broker, title string) model.Event {
+	t.Helper()
+	return outboxEvent(t, database, broker, model.Event{
+		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{
+			Project: "TT",
+			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
+			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: title}},
+			Text:    "Created TT-1: " + title,
+		},
+	})
+}
+
+func controllerTakeoverFrame(t *testing.T, recipient *sessionStandIn, event model.Event) relayedFrame {
+	t.Helper()
+	frame := recipient.collect(t, 1, 15*time.Second)[0]
+	if item := frame.item; item.EventID != fmt.Sprintf("dispatch-%d", event.ID) ||
+		item.SourceEventID != fmt.Sprint(event.ID) || item.Topic != subjectnamestest.RoleTopic(custodyFeedRole) {
+		t.Fatalf("relayed frame at %d = %+v, want feed dispatch-%d for %s", frame.seq, item, event.ID, custodyFeedRole)
+	}
+	return frame
 }
 
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {

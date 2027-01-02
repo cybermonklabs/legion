@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestTheReplayRunnerNamesTheCopyAndTheSessionThatTookIt(t *testing.T) {
 	take := func(session string) bool {
 		t.Helper()
 		data, err := json.Marshal(bus.ControllerArchitectReturnRequest{
-			SessionID: session, StreamID: rig.request.StreamID, Sequence: result.Sequence, MessageID: header.Get("Nats-Batch-Id"),
+			SessionID: session, StreamID: rig.request.StreamID, Sequence: result.Sequence, MessageID: strings.TrimPrefix(header.Get("Nats-Expected-Last-Subject-Sequence-Subject"), bus.ControllerDeliveryPermits),
 		})
 		require.NoError(t, err)
 		answer := handleControllerDelivery(ctx, rig.client, rig.gate, "historical-mail-taken", data)
@@ -151,7 +152,7 @@ func TestTheReplayRunnerDeliversAKeptRoleCopyToTheRolesHolderWithTheHoldersTake(
 	require.NoError(t, err)
 	require.Empty(t, header.Get(bus.KeptSinceHeader), "the holder's copy carries no role keep")
 	data, err := json.Marshal(bus.ControllerArchitectReturnRequest{
-		SessionID: historicalTestSession, StreamID: req.StreamID, Sequence: delivered, MessageID: header.Get("Nats-Batch-Id"),
+		SessionID: historicalTestSession, StreamID: req.StreamID, Sequence: delivered, MessageID: strings.TrimPrefix(header.Get("Nats-Expected-Last-Subject-Sequence-Subject"), bus.ControllerDeliveryPermits),
 	})
 	require.NoError(t, err)
 	answer := handleControllerDelivery(ctx, rig.client, rig.gate, "historical-mail-taken", data)
