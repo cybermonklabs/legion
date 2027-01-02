@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -27,8 +28,12 @@ const IssueCloseChecksText = " A close of an issue with a merged pull request is
 	"does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
 	"could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
 	"Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
-	"and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
-	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+	"and give the command that shows them all; a refusal judged at the merges of its tasks' pull requests names those merges instead. " +
+	"Close the issue once every check passes, or remove checks that no " +
+	"longer apply from its Verification document. An issue with no merged pull request attributed to it is held to " +
+	"the same checks when a pull request of a task of its workflow merged: each check of its Verification document runs, and " +
+	"an after_merge or default_branch check passes only on a build proved to contain each merge of the tasks' pull requests. " +
+	"An issue with no merged pull request of its own or of its tasks, or with no Verification document, " +
 	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
 	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
@@ -161,12 +166,27 @@ func (s *Server) readCloseCheckInputs(ctx context.Context, q core.Queryer, key s
 func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key string, verified bool) (core.CloseCheckInputs, model.Artifact, error) {
 	basis, err := s.readCloseCheckBasis(ctx, q, key, verified)
 	inputs := core.CloseCheckInputs{Basis: basis}
-	if err != nil || (!verified && !basis.Merged) {
+	if err != nil {
 		return inputs, model.Artifact{}, err
+	}
+	// With no merged pull request attributed to the issue, an ordinary close still owes the checks of each
+	// merge that a task of the issue's workflow delivered (INFRA-10393). Most such issues have no task
+	// workflow, which one exists query settles before the Verification document and the workflow are read.
+	atDeliveries := !verified && !basis.Merged
+	if atDeliveries {
+		if tasks, err := workflowstore.HasTaskSlots(ctx, q, key); err != nil || !tasks {
+			return inputs, model.Artifact{}, err
+		}
 	}
 	artifact, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, key, "")
 	if err != nil || !held {
 		return inputs, model.Artifact{}, err
+	}
+	if atDeliveries {
+		inputs.Deliveries, err = readCloseCheckDeliveries(ctx, q, key)
+		if err != nil || len(inputs.Deliveries) == 0 {
+			return inputs, model.Artifact{}, err
+		}
 	}
 	inputs.Artifact = artifact.ID
 	inputs.ApprovedVersion, inputs.ApprovalRequired, err = checkkit.ReadVerificationApproval(ctx, q, artifact.ID)
@@ -191,6 +211,80 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 	`, artifact.ID, !verified || inputs.ApprovedVersion == 0).Scan(&inputs.Version, &inputs.Update, &inputs.Results, &inputs.Retractions, &inputs.Supersessions)
 	})
 	return inputs, artifact, err
+}
+
+// readCloseCheckDeliveries reads the merges that the tasks of the issue's workflow delivered, as the
+// verified close selects them for its coverage reads (readCloseCheckMerges): ExpectedTaskCloseMerge also
+// names a merge whose inclusion of the task's report is not recorded yet, since only a verified close
+// records it, so the ordinary close skips no delivered merge.
+func readCloseCheckDeliveries(ctx context.Context, q core.Queryer, key string) ([]core.CloseCheckDelivery, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the delivered merges of %s: %w", key, err)
+	}
+	var deliveries []core.CloseCheckDelivery
+	for _, merge := range selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseMerge) {
+		deliveries = append(deliveries, core.CloseCheckDelivery{Repository: merge.repository, Branch: merge.branch, Merge: merge.commit, Pull: merge.pull})
+	}
+	return deliveries, nil
+}
+
+// judgeChecksAtDeliveries judges each after_merge and default_branch check at the merges that the issue's
+// tasks delivered, as a verified close does (closeCheckVerdicts): such a check passes only with a standing
+// pass on a build proved to contain each of those merges. An ordinary close calls it when no merged pull
+// request is attributed to the issue, so the checks' own answers have no merge to compare with. The
+// coverage reads can ask GitHub, so they hold a check-read slot under the results caller, as the
+// verified close's reads do (compareChecksAsClose). A definite answer other than a pass at one merge
+// decides the check; only when no merge decides it and a coverage read failed does it answer read_failed.
+func (s *Server) judgeChecksAtDeliveries(ctx context.Context, reader *checkkit.ComparisonReader, checks []displaymodel.CheckBlock, deliveries []core.CloseCheckDelivery) error {
+	merges := make([]closeCheckMerge, len(deliveries))
+	for i, delivered := range deliveries {
+		merges[i] = closeCheckMerge{repository: delivered.Repository, branch: delivered.Branch, commit: delivered.Merge, pull: delivered.Pull}
+	}
+	var holds map[[3]string]core.HoldRead
+	if reader != nil && slices.ContainsFunc(checks, judgedAtDelivery) {
+		if githubrate.CallerOf(ctx) == core.GitHubCaller {
+			ctx = githubrate.WithCaller(ctx, checkkit.ResultsCaller)
+		}
+		if s.Deps.ResultsGitHubForAPI() != nil {
+			release, err := s.CheckReads.Take(ctx)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+		for _, check := range checks {
+			for _, merge := range mergesJudging(check, merges) {
+				reader.ReadCloseDeliveryCoverage(ctx, check, merge.repository, merge.commit)
+			}
+		}
+		holds = reader.HoldAnswers
+	}
+	for i := range checks {
+		check := checks[i]
+		judging := mergesJudging(check, merges)
+		if len(judging) == 0 {
+			continue
+		}
+		var stands displaymodel.CheckPassStands
+		decided, unread := false, false
+		for _, merge := range judging {
+			if checkkit.CloseDeliveryCoverageError(check, merge.repository, merge.commit, holds) != nil {
+				unread = true
+				continue
+			}
+			stands = checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, holds)
+			if stands.Answer != model.PassStandsYes {
+				decided = true
+				break
+			}
+		}
+		if unread && !decided {
+			stands = displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+		}
+		checks[i].PassStands = stands
+	}
+	return nil
 }
 
 func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *core.CloseBasisEdit, readOnly bool) (*core.CloseCheckRead, error) {
@@ -239,6 +333,9 @@ func (s *Server) readCloseChecksUnderSchema(
 		}
 	}
 	results, reader, err := checkkit.Of(s.Server).DiscoverIssueChecks(ctx, key, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{EveryResult: true}, projection)
+	if err == nil && len(read.Inputs.Deliveries) != 0 {
+		err = s.judgeChecksAtDeliveries(ctx, reader, results.Checks, read.Inputs.Deliveries)
+	}
 	if reader != nil && len(reader.WholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)
@@ -261,7 +358,7 @@ func (s *Server) readCloseChecksUnderSchema(
 		return read, nil
 	}
 	read.Comparisons = closeCheckComparisonsOf(reader, results.Checks)
-	read.Refusal = closeChecksRefusal(key, results)
+	read.Refusal = closeChecksRefusal(key, results, read.Inputs.Deliveries)
 	return read, nil
 }
 
@@ -368,7 +465,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q core.Querye
 	return nil
 }
 
-func closeChecksRefusal(key string, results checkkit.IssueCheckResults) error {
+func closeChecksRefusal(key string, results checkkit.IssueCheckResults, deliveries []core.CloseCheckDelivery) error {
 
 	const maxNamed = 10
 	var names [maxNamed]string
@@ -404,9 +501,21 @@ func closeChecksRefusal(key string, results checkkit.IssueCheckResults) error {
 		code = apicode.IssueChecksUnreadable
 		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
 	}
+	subject, shows := "it has a merged pull request", "dispatch results --issue "+key+" shows each one"
+	if len(deliveries) != 0 {
+		named := make([]string, len(deliveries))
+		for i, delivered := range deliveries {
+			named[i] = delivered.Repository + "@" + delivered.Merge
+		}
+		subject = "no merged pull request is attributed to it, but its tasks merged " + strings.Join(named, ", ")
+		shows = "each after_merge and default_branch check must pass on a build that contains those merges"
+		if retry == "" {
+			shows = "Each" + strings.TrimPrefix(shows, "each")
+		}
+	}
 	return core.Errorf(code,
-		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
-		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
+		"%s cannot be done%s: %s, and %d of the %d checks of its Verification document %s: %s. %s%s; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
+		key, pending, subject, unpassed, len(results.Checks), diagnosis, listed, retry, shows)
 }
 
 func closeCheckReason(check displaymodel.CheckBlock) string {

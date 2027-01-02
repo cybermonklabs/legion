@@ -29,14 +29,26 @@ func (a CloseCheckBasis) Equal(b CloseCheckBasis) bool {
 	return a.Merged == b.Merged && a.Repo == b.Repo && slices.Equal(a.Heads, b.Heads)
 }
 
+// CloseCheckDelivery is the merge of the pull request of a task of the issue's workflow, with the pull
+// request and base branch it merged through. It is selected as workflowstore.ExpectedTaskCloseMerge selects
+// it, so the task's delivery need not be proved yet: only a verified close records that a report is in the merge.
+type CloseCheckDelivery struct {
+	Repository, Branch, Merge string `json:"-" dispatch:"private"`
+	Pull                      int    `json:"-" dispatch:"private"`
+}
+
 type CloseCheckInputs struct {
-	Basis                CloseCheckBasis `json:"-" dispatch:"private"`
-	Artifact, Version    string          `json:"-" dispatch:"private"`
-	Update               string          `json:"-" dispatch:"private"`
-	Results, Retractions []string        `json:"-" dispatch:"private"`
-	Supersessions        []string        `json:"-" dispatch:"private"`
-	ApprovedVersion      int             `json:"-" dispatch:"private"`
-	ApprovalRequired     bool            `json:"-" dispatch:"private"`
+	Basis CloseCheckBasis `json:"-" dispatch:"private"`
+	// Deliveries are the merges of the pull requests of the issue's workflow tasks. An ordinary close reads
+	// them only when no merged pull request is attributed to the issue, and then judges the issue's
+	// after_merge and default_branch checks at them.
+	Deliveries           []CloseCheckDelivery `json:"-" dispatch:"private"`
+	Artifact, Version    string               `json:"-" dispatch:"private"`
+	Update               string               `json:"-" dispatch:"private"`
+	Results, Retractions []string             `json:"-" dispatch:"private"`
+	Supersessions        []string             `json:"-" dispatch:"private"`
+	ApprovedVersion      int                  `json:"-" dispatch:"private"`
+	ApprovalRequired     bool                 `json:"-" dispatch:"private"`
 }
 
 func (a CloseCheckInputs) Equal(b CloseCheckInputs) bool {
@@ -44,7 +56,8 @@ func (a CloseCheckInputs) Equal(b CloseCheckInputs) bool {
 }
 
 func (a CloseCheckInputs) EqualBesideApproval(b CloseCheckInputs) bool {
-	return a.Basis.Equal(b.Basis) && a.Artifact == b.Artifact && a.Version == b.Version && a.Update == b.Update &&
+	return a.Basis.Equal(b.Basis) && slices.Equal(a.Deliveries, b.Deliveries) && a.Artifact == b.Artifact &&
+		a.Version == b.Version && a.Update == b.Update &&
 		slices.Equal(a.Results, b.Results) && slices.Equal(a.Retractions, b.Retractions) &&
 		slices.Equal(a.Supersessions, b.Supersessions)
 }

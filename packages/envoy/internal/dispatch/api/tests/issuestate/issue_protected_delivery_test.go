@@ -259,8 +259,8 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	testserver.RequireListedEligibility(t, rig.Handler, "with the delegated child done", dependent, true, []string{})
 }
 
-// Dispatch runs no Verification check for the close of an issue with no merged pull request, and it
-// records that close ordinary.
+// Dispatch runs no Verification check for the close of an issue with no merged pull request and no
+// merge of a task, and it records that close ordinary.
 func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

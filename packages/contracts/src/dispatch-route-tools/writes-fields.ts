@@ -168,8 +168,12 @@ export const issueFieldWrites = ({
         "does not pass at the head where dispatch results --issue <KEY> compares it. If every check that does not pass " +
         "could not be read (read_failed), Dispatch returns 503 ISSUE_CHECKS_UNREADABLE and asks the caller to retry. " +
         "Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
-        "and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
-        "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
+        "and give the command that shows them all; a refusal judged at the merges of its tasks' pull requests names those merges instead. " +
+        "Close the issue once every check passes, or remove checks that no " +
+        "longer apply from its Verification document. An issue with no merged pull request attributed to it is held to " +
+        "the same checks when a pull request of a task of its workflow merged: each check of its Verification document runs, and " +
+        "an after_merge or default_branch check passes only on a build proved to contain each merge of the tasks' pull requests. " +
+        "An issue with no merged pull request of its own or of its tasks, or with no Verification document, " +
         "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
         "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
         "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
