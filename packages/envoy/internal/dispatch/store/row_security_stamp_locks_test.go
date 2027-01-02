@@ -225,11 +225,12 @@ func TestTwoParentsOfOneLinkCanMoveAtOnce(t *testing.T) {
 			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, graphRowSecurityTables...)
 			seedRacedChildren(t, database)
-			changeRow(t, database, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'artifact', $2)`, racedFile, racedOtherFile)
+			changeRow(t, database, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+				values ('artifact', $1, '', 'mentions', 'artifact', $2, now())`, racedFile, racedOtherFile)
 			want := func(keys string) {
 				t.Helper()
-				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from refs t`), keys)
-				requireStampComparison(t, database, classes, "refs", "true", 1, 0)
+				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from text_links t`), keys)
+				requireStampComparison(t, database, classes, "text_links", "true", 1, 0)
 			}
 			want(`{"project_key":"ALPHA", "target_project_keys":["ALPHA"]}`)
 			first, firstPID := beginCredentialTransaction(t, ctx, database, "carol", order.first.project)
