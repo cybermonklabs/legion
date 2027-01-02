@@ -31,7 +31,7 @@ const (
 	NudgeListener
 )
 
-// Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
+// Nudge is one word that mail waits, to the one that its kind names. The fields that its kind does not use are empty, so none of them can slip
 // into a message that may not hold it.
 type Nudge struct {
 	Kind    NudgeKind

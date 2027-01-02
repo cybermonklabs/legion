@@ -3648,13 +3648,15 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if owed := bus.KeepOf(msg.Subject, msg.Header).Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
+	keep := bus.KeepOf(msg.Subject, msg.Header)
+	if owed := keep.Receipt; strings.HasPrefix(owed.ID, receiptKeyPrefix) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
 		}
 	}
-	if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
-		if copied, ours := roleCopyOf(msg, checked); ours {
+	if keep.RoleCopy != "" {
+		if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
+			copied, _ := roleCopyOf(msg, checked)
 			frame.receipt = &relayRoleReceipt{copied: copied}
 		}
 	}

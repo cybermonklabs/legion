@@ -135,7 +135,7 @@ func chainCall() call {
 			}
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)
 			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil &&
-				kind != native.RoleChainCallerListener && strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
+				strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
 		},
 		answer: func(ctx context.Context, engine *roleservice.Engine, _ Caller, request []byte) ([]byte, error) {
 			ask, err := native.DecodeRoleChainRequest(request)

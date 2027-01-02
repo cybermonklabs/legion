@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/holdermail"
 	"github.com/sjawhar/envoy/internal/holdermail/holdermailtest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -188,6 +190,20 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 			rig.awaitReceipts(t, "copy-a")
 		})
 	}
+}
+
+func TestACopyThatWaitsIsLeftToTheNextRelayOnceThisPodsTermIsOver(t *testing.T) {
+	t.Parallel()
+	relays := &sessionRelays{logger: logging.NewWithWriter("test", io.Discard), clock: clocktest.New(time.Unix(0, 0)), nakDelay: time.Second}
+	acker := &countingAcker{}
+	judge := func() roleFrameResult {
+		return relays.judgeRoleCopy(t.Context(), mailHolder, "stream-1", bus.SessionMessage{SessionAcker: acker, StreamSeq: 1, Delivered: 1}, roleCopy{id: "copy-a"}, nil)
+	}
+	require.Equal(t, roleFrameResult{handled: true, left: true}, judge())
+	require.Zero(t, acker.naks.Load(), "the server holds the copy back though the next relay is ready for it")
+	relays.term = endlessTerm()
+	require.False(t, judge().left, "control: in its term the relay gives the copy back itself")
+	require.EqualValues(t, 1, acker.naks.Load())
 }
 
 func TestAListenerThatKnowsNoCopyGivesOutWhatAnEarlierOneStored(t *testing.T) {
@@ -623,7 +639,10 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	rolestoretest.Private(t, rig.admin, "PRIV")
 	sender := rig.register(t, sidesOther, "epoch-1", "PRIV")
 	requireStatus(t, rig.publish(t, sender, sidesOther, sidesSecret, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
-	rig.heartbeat(t, rig.signedInOn(t, sidesHolder, "INFRA"), sidesHolder, "epoch-1")
+	signs := func(projects ...string) string {
+		return signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, projects...)
+	}
+	rig.heartbeat(t, signs("INFRA"), sidesHolder, "epoch-1")
 	arrived := func() (string, bool) {
 		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 		if err != nil {
@@ -631,7 +650,7 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 		}
 		return string(stored.Data), stored.Header.Get(bus.RoleCopyHeader) != ""
 	}
-	token := rig.signedInOn(t, sidesHolder, "INFRA", "PRIV")
+	token := signs("INFRA", "PRIV")
 
 	var writes bus.KeyValue
 	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {

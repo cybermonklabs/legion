@@ -88,8 +88,8 @@ func (h roleMailHost) Caller(sessionID string) (native.VerifiedDelegatedCaller, 
 func roleCallerOf(sessionID string, entry session.SessionEntry, within []string, listener string) native.VerifiedDelegatedCaller {
 	scope := native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{}, OnBehalfOf: native.RoleUnverified}
 	if entry.BrokerToken {
-		for _, project := range entry.Projects {
-			if !slices.Contains(entry.RefusedProjects, project) && (len(within) == 0 || slices.Contains(within, project)) {
+		for _, project := range entry.TokenProjects().Received() {
+			if len(within) == 0 || slices.Contains(within, project) {
 				scope.Projects = append(scope.Projects, project)
 			}
 		}
@@ -257,6 +257,10 @@ func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID s
 	}
 	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("role", copied.held.Role), slog.String("copy", copied.id), slog.Uint64("stream_seq", msg.StreamSeq)}
 	if verdict == holdermail.Wait {
+		if _, left := m.currentTerm(); left <= 0 {
+			m.logger.LogEvent(slog.LevelInfo, roleFrameLeftLine, attrs...)
+			return roleFrameResult{handled: true, left: true}
+		}
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
 		if err := msg.NakWithDelay(delay); err != nil {
 			attrs = append(attrs, slog.String("error", err.Error()))

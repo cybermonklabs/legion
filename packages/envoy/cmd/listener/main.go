@@ -1110,7 +1110,7 @@ func main() {
 		mergeStateObserver = mergeStateReady
 	}
 	var sides *roleSides
-	if readsRoleKeys(os.LookupEnv) {
+	if presentsServiceCredential(os.LookupEnv) {
 		refused := func(err error) {
 			logger.Error("listener may not read who serves a role: its auth service does not grant it, so the listener ends", slog.String("error", err.Error()))
 			exitListener(1)
