@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -227,6 +228,35 @@ func TestNatsServiceRejectsAnExternalClientGroupThatOpensTheRoutePort(t *testing
 		return err
 	})
 	require.ErrorContains(t, err, "admits TCP port 6222")
+}
+
+func TestTheHubNamesItsServersAsTheyNameThemselves(t *testing.T) {
+	named := regexp.MustCompile(`(?m)^server_name: "([^"]+)"$`)
+	for what, row := range map[string]struct {
+		args   func() *envoyaws.NatsServiceArgs
+		change func(*envoyaws.NatsServiceArgs)
+		want   int
+	}{
+		"one server":              {exampleArgs, func(*envoyaws.NatsServiceArgs) {}, 1},
+		"three servers":           {clusterNatsArgs, func(*envoyaws.NatsServiceArgs) {}, 3},
+		"a name for the first":    {clusterNatsArgs, func(a *envoyaws.NatsServiceArgs) { a.PrimaryServerName = "old-hub" }, 3},
+		"a name in the arguments": {clusterNatsArgs, func(a *envoyaws.NatsServiceArgs) { a.ServerArgs = append(a.ServerArgs, "--server_name=older-hub") }, 3},
+	} {
+		t.Run(what, func(t *testing.T) {
+			args := row.args()
+			row.change(args)
+			m, resp, err := construct(t, natsServiceType, "example-nats", inputs(t, args, fromUpstream), false)
+			require.NoError(t, err)
+			children := childrenOf(t, m)
+			var servers []string
+			for _, task := range []string{"example-nats-task", "example-nats-1-task", "example-nats-2-task"}[:row.want] {
+				name := named.FindStringSubmatch(containerDefinitions(t, children, task)[0]["command"].([]any)[0].(string))
+				require.NotNil(t, name, task)
+				servers = append(servers, name[1])
+			}
+			require.Equal(t, servers, outputValue(resp.State.Get("serverNames")))
+		})
+	}
 }
 
 func TestNatsServiceRefusesAnUnsafeClusterBeforeRegisteringResources(t *testing.T) {

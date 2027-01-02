@@ -84,6 +84,7 @@ When the same update creates the secrets, pass each `SecretVersion` resource's `
 Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
 Pass `internalUrls` as `natsUrls`.
+The output `serverNames` holds the names of the hub's NATS servers; joined by commas they are the auth service's `BROKER_NATS_SERVER_NAMES`.
 Leave the hub's `natsImage` unset to run the server that a release names; an upgrade that moves it restarts the servers one at a time.
 The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
 The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
