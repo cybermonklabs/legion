@@ -1000,9 +1000,20 @@ The six share one module, which pins their dependency versions, and one image; t
   Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
-- `internal/dispatch/marks` alone writes the tables `user_threads`, `user_issue_state` and `user_document_reads`, which hold what each person read, dismissed, put aside and pinned.
+- `internal/dispatch/marks` alone writes the tables `user_threads`, `user_agents`, `user_issue_state` and `user_document_reads`, which hold what each person read, dismissed, cleared, put aside and pinned.
   Beside it, the database's own triggers write the rows of a thread when somebody posts there.
-  `checks/marks` refuses a statement elsewhere that writes one of the three, and a read of `user_threads` that asks for no part in the thread and gives no reason in the list there.
+  `checks/marks` refuses a statement elsewhere that writes one of the four, and a read of `user_threads` that asks for no part in the thread and gives no reason in the list there.
+
+- The table `user_agents` holds what a person marked on an agent: up to when they read the conversation with it, up to when they cleared it, and when they pinned it.
+  A person has one row for an agent, under their canonical login, and only while they have a mark on it.
+  The time of a read moves only forward, and a new clear takes the place of the one before, also at an earlier time.
+  The caller holds the lock of the person's marks (`core.LockPersonMarks`) and appends the event `user_agent_state.updated`.
+  Each other package reads the table itself.
+
+- For a build that does not know `user_agents`, the database keeps the tables `user_agent_read`, `user_agent_state` and `user_agent_pin`.
+  The trigger `user_agents_to_old_tables` carries each mark to them, and `user_agents_from_old_table` carries what such a build writes there back, both in the transaction of the write.
+  Both name the columns they carry, so a write of the row-security keys alone fires neither.
+  No program of this release reads or writes the three tables, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
 - For a build that does not know `user_threads.snoozed_until` and `user_issue_state.pinned_items`, the database keeps what such a build reads and writes: the table `user_ask_snooze` and the column `user_issue_state.dismissed`.
   Triggers carry each snooze and each list of pinned items over with the statement that writes it, in both directions.
