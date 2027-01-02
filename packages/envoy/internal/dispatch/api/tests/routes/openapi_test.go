@@ -1045,6 +1045,7 @@ func TestAnObjectThatOnlyAnOperationAnswersIsAnAnswers(t *testing.T) {
 
 type openAPIPointerMembers struct {
 	Carried int `json:"carried"`
+	Tagged  int `json:"tagged" required:"true"`
 }
 
 type openAPIPointerHolder struct {
@@ -1070,8 +1071,8 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
 		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
 		properties, _ := holder["properties"].(map[string]any)
-		if properties["own"] == nil || properties["carried"] == nil {
-			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		if properties["own"] == nil || properties["carried"] == nil || properties["tagged"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own, carried and tagged", name, holder)
 		}
 		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
 			t.Errorf("%s requires %v, want own alone", name, required)

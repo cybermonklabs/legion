@@ -20,11 +20,14 @@ import (
 //
 // Requests holds each type that a request body reaches, and no answer: its object stays open in
 // /api/v2, and it requires only the members tagged required:"true". LeftOutAtACut holds each member
-// that an answer at a past time leaves out, which its object does not require. WriteRecipients is the
-// type of the member of a write's answer that names who the write reaches.
+// that an answer at a past time leaves out, which its object does not require. Closed holds each type
+// that writes its own JSON and only members that its Go fields state, so its object is closed in
+// /api/v2 as any other. WriteRecipients is the type of the member of a write's answer that names who
+// the write reaches.
 type SchemaSets struct {
 	Requests        []reflect.Type
 	LeftOutAtACut   map[SchemaMember]bool
+	Closed          map[reflect.Type]bool
 	WriteRecipients reflect.Type
 }
 
@@ -136,8 +139,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 // FinishSchemas is the pass after the build. It gives each request body's object the members tagged
 // required:"true" as its required ones, closes each other object in /api/v2 and none in /api/v1, and
 // states each struct that has no name where another component holds it (InPlace). An object that
-// writes its own JSON stays open, since its Go fields need not say what it writes. The rest is what
-// Huma does not read as the document states it:
+// writes its own JSON stays open, since its Go fields need not say what it writes, unless
+// SchemaSets.Closed holds it. The rest is what Huma does not read as the document states it:
 //
 //   - A pointer, a map and a list can be null where encoding/json writes them when they are nil.
 //     Huma lets a pointer to a scalar be null, and loses it for an object and for a type that is
@@ -179,15 +182,14 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
-		if !requests[of] {
+		if requests[of] {
+			schema.Required = taggedRequired(built)
+		} else {
 			optional := membersOfPointers(built)
 			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return optional[member] })
-		}
-		switch {
-		case requests[of]:
-			schema.Required = taggedRequired(built)
-		case version == 2 && !marshalsItself(of):
-			schema.AdditionalProperties = false
+			if version == 2 && (!MarshalsItself(of) || sets.Closed[of]) {
+				schema.AdditionalProperties = false
+			}
 		}
 		schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
 			return sets.LeftOutAtACut[SchemaMember{Owner: of, Name: member}]
@@ -201,7 +203,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	}
 }
 
-func marshalsItself(t reflect.Type) bool {
+func MarshalsItself(t reflect.Type) bool {
 	marshaler := reflect.TypeFor[json.Marshaler]()
 	return t.Implements(marshaler) || reflect.PointerTo(t).Implements(marshaler)
 }

@@ -390,6 +390,12 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
+	parent := openAPIStructOf(p.ParentSchema.ReflectType)
+	answered := !e.requestBodies[parent]
+	optional := answered && (openAPIThroughPointer(parent, p.Field) || e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}])
+	if optional {
+		p.ParentSchema.Required = slices.DeleteFunc(p.ParentSchema.Required, func(name string) bool { return name == p.Name })
+	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
 		if p.Field.Type != reflect.TypeOf(json.RawMessage{}) {
@@ -416,10 +422,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return err
 	}
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
-		parent := openAPIStructOf(p.ParentSchema.ReflectType)
-		throughPointer := openAPIThroughPointer(parent, p.Field)
-		leftOut := e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}]
-		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
+		if answered && !optional && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
@@ -490,7 +493,7 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
 		return false, nil
 	}
-	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
+	if routing.MarshalsItself(goType) && !closedObjects[goType] {
 		return false, nil
 	}
 	closed := false
@@ -498,10 +501,7 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	return false, nil
 }
 
-func openAPIMarshalsItself(goType reflect.Type) bool {
-	marshaler := reflect.TypeFor[json.Marshaler]()
-	return goType.Implements(marshaler) || reflect.PointerTo(goType).Implements(marshaler)
-}
+var closedObjects = map[reflect.Type]bool{reflect.TypeFor[legion.Admission](): true}
 
 func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.StructField) error {
 	tag, tagged := field.Tag.Lookup("closedset")

@@ -110,7 +110,7 @@ func SchemaSets(file OpenAPIFile, composed []core.Route, operations []humaserve.
 		return strings.Compare(routing.GoTypeName(a), routing.GoTypeName(b))
 	})
 	return routing.SchemaSets{
-		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
+		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), Closed: closedObjects, WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
 	}, nil
 }
 

@@ -340,6 +340,12 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			requireJSON(t, "a map's value", property(t, registry, "ClosedHolder", "by_name")["additionalProperties"],
 				`{"$ref": "#/components/schemas/AnswerPart"}`)
 		}
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[closedHolder](), true, "")
+		FinishSchemas(registry, 2, SchemaSets{Closed: map[reflect.Type]bool{reflect.TypeFor[selfWritten](): true}})
+		if closed := component(t, registry, "SelfWritten")["additionalProperties"]; closed != false {
+			t.Errorf("SelfWritten, which the sets close, has additionalProperties %v, want false", closed)
+		}
 	})
 
 	t.Run("Self-describing types", func(t *testing.T) {
