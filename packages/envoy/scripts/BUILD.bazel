@@ -947,6 +947,7 @@ exports_files(
     ["dispatch-build-pins.txt"],
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
@@ -1046,7 +1047,10 @@ dispatch_release_listener_build(
     commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
     source = "@dispatch_release_one_listener_source//:release",
     tags = ["manual"],
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 # A release that holds the migrations the newest baseline covers.

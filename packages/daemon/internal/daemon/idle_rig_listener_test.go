@@ -42,6 +42,11 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
+	return startIdleRigListenerFrom(t, testbuild.EnvoyBinary(t, "./cmd/listener"), natsURL, machine, socket, port, env...)
+}
+
+func startIdleRigListenerFrom(t *testing.T, binary, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+	t.Helper()
 	var seedFile string
 	for _, entry := range env {
 		if file, ok := strings.CutPrefix(entry, "NATS_NKEY_SEED_FILE="); ok {
@@ -49,12 +54,16 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		}
 	}
 	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
-	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
+	return startProvisionedListenerFrom(t, binary, natsURL, machine, socket, port, env...)
 }
 
 func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	return startProvisionedListenerFrom(t, testbuild.EnvoyBinary(t, "./cmd/listener"), natsURL, machine, socket, port, env...)
+}
+
+func startProvisionedListenerFrom(t *testing.T, binary, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+	t.Helper()
 	home := testtmp.Dir(t, "listener.log")
 	logs := filepath.Join(home, "listener.log")
 	file, err := os.Create(logs)

@@ -3,24 +3,30 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 const (
-	readbackPinsPath            = "packages/envoy/scripts/dispatch-build-pins.txt"
+	readbackPinsPath            = "../../../envoy/scripts/dispatch-build-pins.txt"
 	readbackReleaseOneListener  = "RELEASE_ONE_LISTENER_COMMIT"
 	readbackReleaseOneBase      = "RELEASE_ONE_BASE_COMMIT"
-	readbackReleaseOneBuildEnv  = "DISPATCH_RELEASE_ONE_LISTENER_BUILD"
+	readbackListenerBuildEnv    = "DISPATCH_RELEASE_ONE_LISTENER_BUILD"
+	readbackBaseClientEnv       = "READBACK_RELEASE_ONE_BASE_CLIENT"
+	readbackTreeClientEnv       = "READBACK_TREE_CLIENT"
 	readbackListenerPackagePath = "github.com/sjawhar/envoy/cmd/listener"
-	readbackClientPackagePath   = "github.com/sjawhar/envoy/cmd/readbackpublish"
+	readbackLabels              = "//packages/envoy/scripts:dispatch_release_one_listener_release, //packages/envoy-client:readback_publish_release_one_base and //packages/envoy-client:readback_publish_tree"
 )
 
 var readbackFullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -30,222 +36,148 @@ type readbackExecutable struct {
 	path     string
 	dir      string
 	revision string
+	earlier  *readbackExecutable
 }
 
-type readbackBuilds struct {
-	mu   sync.Mutex
-	made map[string]readbackExecutable
-	root string
-	work string
+type readbackPairing struct {
+	name     string
+	client   readbackExecutable
+	listener readbackExecutable
 }
 
-func newReadbackBuilds(t *testing.T) *readbackBuilds {
+func readbackPin(t *testing.T, key string) string {
 	t.Helper()
-	work, err := os.MkdirTemp("", "readback-release-builds")
+	file, err := os.Open(readbackPinsPath)
 	if err != nil {
-		t.Fatalf("make the directory the release builds go in: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(work) })
-	return &readbackBuilds{made: map[string]readbackExecutable{}, root: readbackRepoRoot(t), work: work}
-}
-
-func readbackRepoRoot(t *testing.T) string {
-	t.Helper()
-	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		t.Fatalf("read the checkout this test runs in: %v", err)
-	}
-	root := strings.TrimSpace(string(out))
-	if _, err := os.Stat(filepath.Join(root, readbackPinsPath)); err != nil {
-		t.Fatalf("the checkout %s holds no %s, so no pinned release can be built: %v", root, readbackPinsPath, err)
-	}
-	return root
-}
-
-func (b *readbackBuilds) headCommit(t *testing.T) string {
-	t.Helper()
-	out, err := exec.Command("git", "-C", b.root, "rev-parse", "--verify", "HEAD").Output()
-	if err != nil {
-		t.Fatalf("read the checkout's own revision: %v", err)
-	}
-	head := strings.TrimSpace(string(out))
-	if !readbackFullCommit.MatchString(head) {
-		t.Fatalf("the checkout's revision %q is not a full commit", head)
-	}
-	return head
-}
-
-func (b *readbackBuilds) pin(t *testing.T, key string) string {
-	t.Helper()
-	path := filepath.Join(b.root, readbackPinsPath)
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read the pins %s: %v", readbackPinsPath, err)
 	}
 	defer file.Close()
+	var values []string
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
-		value, found := strings.CutPrefix(strings.TrimSpace(lines.Text()), key+"=")
-		if !found {
-			continue
+		if value, found := strings.CutPrefix(strings.TrimSpace(lines.Text()), key+"="); found {
+			values = append(values, value)
 		}
-		if !readbackFullCommit.MatchString(value) {
-			t.Fatalf("%s sets %s to %q, which is not a full commit", path, key, value)
-		}
-		return value
 	}
 	if err := lines.Err(); err != nil {
-		t.Fatalf("read %s: %v", path, err)
+		t.Fatalf("read the pins %s: %v", readbackPinsPath, err)
 	}
-	t.Fatalf("%s names no %s, so the pinned release cannot be built", path, key)
-	return ""
+	if len(values) != 1 || !readbackFullCommit.MatchString(values[0]) {
+		t.Fatalf("%s gives %s %q, want one full commit", readbackPinsPath, key, values)
+	}
+	return values[0]
 }
 
-func (b *readbackBuilds) tree(t *testing.T, sha string) string {
+func readbackRunfile(t *testing.T, variable string) string {
 	t.Helper()
-	dir := filepath.Join(b.work, "src-"+sha)
-	if _, err := os.Stat(filepath.Join(dir, "packages", "envoy", "go.mod")); err == nil {
-		return dir
+	root, relative := os.Getenv("TEST_SRCDIR"), os.Getenv(variable)
+	if root == "" || relative == "" {
+		t.Fatalf("%s names no build in TEST_SRCDIR (%q, %q): run the readback role-wake parts in Bazel, which declare %s", variable, root, relative, readbackLabels)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("make the directory the tree of %s goes in: %v", sha, err)
+	path := filepath.Join(root, filepath.FromSlash(relative))
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("%s names %s, which is no build directory: %v", variable, path, err)
 	}
-	archive := exec.Command("git", "-C", b.root, "archive", sha, "packages/envoy")
-	extract := exec.Command("tar", "-x", "-C", dir)
-	pipe, err := archive.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	extract.Stdin = pipe
-	var trouble bytes.Buffer
-	archive.Stderr, extract.Stderr = &trouble, &trouble
-	if err := extract.Start(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", sha, err)
-	}
-	if err := archive.Run(); err != nil {
-		t.Fatalf("git archive %s packages/envoy: %v: %s", sha, err, trouble.String())
-	}
-	_ = pipe.Close()
-	if err := extract.Wait(); err != nil {
-		t.Fatalf("extract the tree of %s: %v: %s", sha, err, trouble.String())
-	}
-	if err := os.WriteFile(filepath.Join(dir, "COMMIT"), []byte(sha+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return path
 }
 
-func (b *readbackBuilds) goBuild(t *testing.T, tree, sha, command, binary string, flags ...string) {
+func readbackEarlierListener(t *testing.T) readbackExecutable {
 	t.Helper()
-	args := append([]string{"build"}, flags...)
-	args = append(args, "-o", binary, command)
-	build := exec.Command("go", args...)
-	build.Dir = filepath.Join(tree, "packages", "envoy")
-	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build %s of %s: %v\n%s", command, sha, err, out)
-	}
+	dir := readbackRunfile(t, readbackListenerBuildEnv)
+	return readbackExecutable{kind: "earlier listener", dir: dir, path: filepath.Join(dir, "listener"), revision: readbackPin(t, readbackReleaseOneListener)}
 }
 
-func (b *readbackBuilds) listener(t *testing.T, sha, name string) readbackExecutable {
+func readbackCurrentListener(t *testing.T, earlier readbackExecutable) readbackExecutable {
 	t.Helper()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if made, held := b.made["listener-"+sha]; held {
-		return made
-	}
-	made := readbackExecutable{kind: name + " listener", revision: sha}
-	if supplied := os.Getenv(readbackReleaseOneBuildEnv); supplied != "" && sha == b.pin(t, readbackReleaseOneListener) {
-		made.dir, made.path = supplied, filepath.Join(supplied, "listener")
-		b.requireCommitFile(t, made, sha)
-	} else {
-		out := filepath.Join(b.work, "listener-"+sha)
-		if err := os.MkdirAll(out, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		tree := b.tree(t, sha)
-		made.dir, made.path = out, filepath.Join(out, "listener")
-		b.goBuild(t, tree, sha, "./cmd/listener", made.path,
-			"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit="+sha)
-		if err := os.WriteFile(filepath.Join(out, "COMMIT"), []byte(sha+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	b.requirePackage(t, made, readbackListenerPackagePath)
-	b.made["listener-"+sha] = made
-	return made
+	path := testbuild.EnvoyBinary(t, "./cmd/listener")
+	return readbackExecutable{kind: "current listener", dir: filepath.Dir(path), path: path, revision: "the checkout's own //packages/envoy/cmd/listener", earlier: &earlier}
 }
 
-func (b *readbackBuilds) client(t *testing.T, sha, name string) readbackExecutable {
+func readbackEarlierClient(t *testing.T) readbackExecutable {
 	t.Helper()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if made, held := b.made["client-"+sha]; held {
-		return made
-	}
-	tree := b.tree(t, sha)
-	source := filepath.Join(tree, "packages", "envoy", "cmd", "readbackpublish")
-	if err := os.MkdirAll(source, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte(readbackPublishSource), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(b.work, "client-"+sha)
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	made := readbackExecutable{kind: name + " client", revision: sha, dir: out, path: filepath.Join(out, "readbackpublish")}
-	b.goBuild(t, tree, sha, "./cmd/readbackpublish", made.path, "-ldflags", "-X main.builtFrom="+sha)
-	if err := os.WriteFile(filepath.Join(out, "COMMIT"), []byte(sha+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	b.requirePackage(t, made, readbackClientPackagePath)
-	b.made["client-"+sha] = made
-	return made
+	dir := readbackRunfile(t, readbackBaseClientEnv)
+	return readbackExecutable{kind: "earlier client", dir: dir, path: filepath.Join(dir, "readbackpublish"), revision: readbackPin(t, readbackReleaseOneBase)}
 }
 
-func (b *readbackBuilds) requireCommitFile(t *testing.T, made readbackExecutable, sha string) {
+func readbackCurrentClient(t *testing.T) readbackExecutable {
 	t.Helper()
-	held, err := os.ReadFile(filepath.Join(made.dir, "COMMIT"))
-	if err != nil {
-		t.Fatalf("%s names %s, which is no build of %s: %v", readbackReleaseOneBuildEnv, made.dir, sha, err)
+	dir := readbackRunfile(t, readbackTreeClientEnv)
+	inputs, err := os.ReadFile(filepath.Join(dir, "INPUTS"))
+	if err != nil || len(inputs) == 0 {
+		t.Fatalf("the current client %s lists no inputs: %v", dir, err)
 	}
-	if strings.TrimSpace(string(held)) != sha {
-		t.Fatalf("%s names %s, a build of %q, not of %s", readbackReleaseOneBuildEnv, made.dir, strings.TrimSpace(string(held)), sha)
-	}
-	info, err := os.Stat(made.path)
-	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		t.Fatalf("%s names %s, which holds no executable listener", readbackReleaseOneBuildEnv, made.dir)
-	}
+	sum := sha256.Sum256(inputs)
+	return readbackExecutable{kind: "current client", dir: dir, path: filepath.Join(dir, "readbackpublish"), revision: "tree-" + hex.EncodeToString(sum[:])}
 }
 
-func (b *readbackBuilds) requirePackage(t *testing.T, made readbackExecutable, want string) {
+func readbackPairings(t *testing.T, name string) readbackPairing {
 	t.Helper()
-	info, err := buildinfo.ReadFile(made.path)
-	if err != nil {
-		t.Fatalf("read the build information of the %s %s: %v", made.kind, made.path, err)
+	switch name {
+	case "earlier client x earlier listener":
+		return readbackPairing{name: name, client: readbackEarlierClient(t), listener: readbackEarlierListener(t)}
+	case "earlier client x current listener":
+		return readbackPairing{name: name, client: readbackEarlierClient(t), listener: readbackCurrentListener(t, readbackEarlierListener(t))}
+	case "current client x current listener":
+		return readbackPairing{name: name, client: readbackCurrentClient(t), listener: readbackCurrentListener(t, readbackEarlierListener(t))}
 	}
-	if info.Path != want {
-		t.Fatalf("the %s %s is %s, not %s", made.kind, made.path, info.Path, want)
-	}
+	t.Fatalf("%q is no supported pairing: the current client against the earlier listener is not one, since v-two-releases runs the candidate cases on its own server and listener", name)
+	return readbackPairing{}
 }
 
 func readbackRevisionChecked(t *testing.T, made readbackExecutable, offer string) {
 	t.Helper()
+	info, err := os.Stat(made.path)
+	if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		t.Fatalf("before %s: the %s %s is no executable: %v", offer, made.kind, made.path, err)
+	}
+	switch made.kind {
+	case "earlier listener":
+		readbackCommitFile(t, made, offer)
+		readbackListenerPackage(t, made, offer)
+	case "current listener":
+		if held := testbuild.EnvoyBinary(t, "./cmd/listener"); held != made.path {
+			t.Fatalf("before %s: the current listener %s is not the checkout's own build %s", offer, made.path, held)
+		}
+		readbackListenerPackage(t, made, offer)
+		if made.earlier == nil || readbackDigest(t, made.path) == readbackDigest(t, made.earlier.path) {
+			t.Fatalf("before %s: the current listener %s is the earlier listener's build", offer, made.path)
+		}
+	case "earlier client":
+		readbackCommitFile(t, made, offer)
+		readbackAnswersRevision(t, made, offer)
+	case "current client":
+		readbackCommitFile(t, made, offer)
+		readbackAnswersRevision(t, made, offer)
+		readbackTreeInputs(t, made, offer)
+	default:
+		t.Fatalf("before %s: %q is no kind of executable", offer, made.kind)
+	}
+}
+
+func readbackCommitFile(t *testing.T, made readbackExecutable, offer string) {
+	t.Helper()
 	held, err := os.ReadFile(filepath.Join(made.dir, "COMMIT"))
 	if err != nil {
-		t.Fatalf("before %s: read the revision of the %s %s: %v", offer, made.kind, made.path, err)
+		t.Fatalf("before %s: read the revision of the %s %s: %v", offer, made.kind, made.dir, err)
 	}
 	if got := strings.TrimSpace(string(held)); got != made.revision {
-		t.Fatalf("before %s: the %s %s is a build of %s, not of its pin %s", offer, made.kind, made.path, got, made.revision)
+		t.Fatalf("before %s: the %s %s is a build of %s, not of its pin %s", offer, made.kind, made.dir, got, made.revision)
 	}
-	if info, err := os.Stat(made.path); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		t.Fatalf("before %s: the %s %s is no executable", offer, made.kind, made.path)
+}
+
+func readbackListenerPackage(t *testing.T, made readbackExecutable, offer string) {
+	t.Helper()
+	info, err := buildinfo.ReadFile(made.path)
+	if err != nil {
+		t.Fatalf("before %s: read the build information of the %s %s: %v", offer, made.kind, made.path, err)
 	}
-	if !strings.Contains(made.kind, "client") {
-		return
+	if info.Path != readbackListenerPackagePath {
+		t.Fatalf("before %s: the %s %s is %s, not %s", offer, made.kind, made.path, info.Path, readbackListenerPackagePath)
 	}
+}
+
+func readbackAnswersRevision(t *testing.T, made readbackExecutable, offer string) {
+	t.Helper()
 	out, err := exec.Command(made.path, "--revision").Output()
 	if err != nil {
 		t.Fatalf("before %s: ask the %s %s its revision: %v", offer, made.kind, made.path, err)
@@ -255,86 +187,59 @@ func readbackRevisionChecked(t *testing.T, made readbackExecutable, offer string
 	}
 }
 
-func readbackPublishArgs(listener, token, topic, message, key, session string, keep *bool) []string {
-	args := []string{"--listener", listener, "--token", token, "--topic", topic, "--message", message,
-		"--idempotency-key", key, "--source-session", session}
-	if keep != nil {
-		args = append(args, "--keep", fmt.Sprint(*keep))
+func readbackTreeInputs(t *testing.T, made readbackExecutable, offer string) {
+	t.Helper()
+	inputs, err := os.ReadFile(filepath.Join(made.dir, "INPUTS"))
+	if err != nil {
+		t.Fatalf("before %s: read the inputs of the %s: %v", offer, made.kind, err)
 	}
-	return args
+	checkout := filepath.Join(os.Getenv("TEST_SRCDIR"), "_main")
+	for line := range strings.Lines(string(inputs)) {
+		path, want, found := strings.Cut(strings.TrimSpace(line), "\t")
+		if !found {
+			t.Fatalf("before %s: the %s lists the input %q, not a path and its digest", offer, made.kind, line)
+		}
+		if got := readbackDigest(t, filepath.Join(checkout, filepath.FromSlash(path))); got != want {
+			t.Fatalf("before %s: the %s bundled %s with digest %s, but the checkout holds digest %s", offer, made.kind, path, want, got)
+		}
+	}
 }
 
-const readbackPublishSource = `package main
-
-import (
-	"bytes"
-	"encoding/json"
-	"flag"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"time"
-
-	"github.com/sjawhar/envoy/listenerwire"
-)
-
-var builtFrom string
-
-func main() {
-	revision := flag.Bool("revision", false, "print the commit this client was built from and exit")
-	listener := flag.String("listener", "", "the listener's base address")
-	token := flag.String("token", "", "the bearer token of the publish")
-	topic := flag.String("topic", "", "the topic to publish on")
-	message := flag.String("message", "", "the message to publish")
-	key := flag.String("idempotency-key", "", "the publish's idempotency key")
-	session := flag.String("source-session", "", "the session the publish comes from")
-	keep := flag.String("keep", "", "true or false: whether the listener keeps the message for a role without a live holder")
-	flag.Parse()
-	if *revision {
-		fmt.Println(builtFrom)
-		return
-	}
-	request := listenerwire.PublishRequest{Topic: *topic}
-	request.MessageBody = listenerwire.MessageBody{Source: "agent", SourceSession: *session, Message: *message, IdempotencyKey: *key}
-	switch *keep {
-	case "true":
-		kept := true
-		request.Keep = &kept
-	case "false":
-		kept := false
-		request.Keep = &kept
-	case "":
-	default:
-		fmt.Fprintln(os.Stderr, "--keep takes true or false")
-		os.Exit(2)
-	}
-	body, err := json.Marshal(request)
+func readbackDigest(t *testing.T, path string) string {
+	t.Helper()
+	body, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		t.Fatalf("read %s: %v", path, err)
 	}
-	call, err := http.NewRequest(http.MethodPost, *listener+"/v1/messages/publish", bytes.NewReader(body))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	call.Header.Set("Content-Type", "application/json")
-	if *token != "" {
-		call.Header.Set("Authorization", "Bearer "+*token)
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	answer, err := client.Do(call)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	defer answer.Body.Close()
-	read, err := io.ReadAll(answer.Body)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	fmt.Printf("%d\n%s\n", answer.StatusCode, read)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
-`
+
+type readbackPublished struct {
+	Revision string `json:"revision"`
+	Status   int    `json:"status"`
+	Body     string `json:"body"`
+	raw      string
+}
+
+func readbackPublish(t *testing.T, made readbackExecutable, listener, topic, message, key, session string, keep bool) readbackPublished {
+	t.Helper()
+	args := []string{"--listener", listener, "--topic", topic, "--message", message, "--idempotency-key", key,
+		"--source-session", session, "--keep", fmt.Sprint(keep)}
+	command := exec.Command(made.path, args...)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	out, err := command.Output()
+	if err != nil {
+		t.Fatalf("the %s publish of %q to %s: %v: %s", made.kind, message, topic, err, stderr.String())
+	}
+	var published readbackPublished
+	if err := json.Unmarshal(bytes.TrimSpace(out), &published); err != nil {
+		t.Fatalf("the %s printed %q for the publish of %q, not its answer: %v", made.kind, out, message, err)
+	}
+	published.raw = strings.TrimSpace(string(out))
+	if published.Revision != made.revision {
+		t.Fatalf("the %s answered the publish as revision %s, not %s", made.kind, published.Revision, made.revision)
+	}
+	return published
+}
