@@ -43,7 +43,7 @@ function scopedRead(
   if (owner === undefined) return undefined;
   if (owner.kind === "document") {
     return {
-      queryFn: () => api.listArtifactAsks(owner.artifactId, "all"),
+      queryFn: () => api.listArtifactAsks(owner.artifactId),
       queryKey: ["artifact", owner.artifactId, "asks"],
     };
   }

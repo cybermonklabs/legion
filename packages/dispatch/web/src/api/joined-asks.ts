@@ -2,11 +2,6 @@ import type { IssueAskRow } from "@legion/contracts";
 
 import { compareTimestamps } from "../lib/timestamps";
 
-interface JoinedAsks {
-  readonly asks: readonly IssueAskRow[];
-  readonly final: boolean;
-}
-
 function changedAt(ask: IssueAskRow): string {
   return [
     ask.edited_at,
@@ -25,18 +20,15 @@ function oldestFirst(left: IssueAskRow, right: IssueAskRow): number {
 }
 
 export function joinedAsks(
-  ofDocument: readonly IssueAskRow[] | undefined,
-  openOnIssue: readonly IssueAskRow[] | undefined
-): JoinedAsks {
+  ofDocument: readonly IssueAskRow[],
+  openOnIssue: readonly IssueAskRow[]
+): IssueAskRow[] {
   const asks = new Map<string, IssueAskRow>();
-  for (const ask of [...(openOnIssue ?? []), ...(ofDocument ?? [])]) {
+  for (const ask of [...openOnIssue, ...ofDocument]) {
     const held = asks.get(ask.id);
     if (held === undefined || compareTimestamps(changedAt(ask), changedAt(held)) > 0) {
       asks.set(ask.id, ask);
     }
   }
-  return {
-    asks: [...asks.values()].sort(oldestFirst),
-    final: ofDocument !== undefined && openOnIssue !== undefined,
-  };
+  return [...asks.values()].sort(oldestFirst);
 }

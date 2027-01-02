@@ -291,15 +291,28 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       queries: ["artifact", "limit", "order"],
     },
     {
-      answer: (_world, ask) => {
-        if (!matchesQuery(ask, { document, include_issue_open: "1", state: "all" })) {
-          throw new UnmodelledQuery("expected the spec's asks with open issue asks");
+      answer: (world, ask) => {
+        const page = { limit: "200", offset: "0" };
+        if (
+          !matchesQuery(ask, { ...page, artifact: document }) &&
+          !matchesQuery(ask, { ...page, issue: issueKey, state: "open" })
+        ) {
+          throw new UnmodelledQuery("expected the spec's asks or the issue's open ones");
         }
-        return answers([] satisfies Result<"/api/v1/issues/{key}/asks", "get">);
+        return answers({
+          as_of: world.at,
+          count: 0,
+          items: [],
+          limit: 200,
+          offset: 0,
+          total: 0,
+          waiting_on_agent: 0,
+          waiting_on_human: 0,
+        } satisfies Result<"/api/v2/asks", "get">);
       },
       method: "GET",
-      path: `${issuePath}/asks`,
-      queries: ["document", "include_issue_open", "state"],
+      path: "/api/v2/asks",
+      queries: ["artifact", "issue", "limit", "offset", "state"],
     },
     {
       answer: () =>

@@ -583,7 +583,7 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   );
 
   try {
-    await waitFor(() => expect(listArtifactAsks).toHaveBeenCalledWith("artifact-1", "all"));
+    await waitFor(() => expect(listArtifactAsks).toHaveBeenCalledWith("artifact-1"));
     await waitFor(() => expect(listArtifactComments).toHaveBeenCalledWith("artifact-1"));
     await waitFor(() =>
       expect(screen.getByLabelText("Document margin state").textContent).toContain("comment-1")

@@ -13,7 +13,7 @@ import {
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const original = "the quick brown fox";
@@ -149,13 +149,14 @@ Should we ship now?
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        ["/asks", "/decisions"].some((suffix) => url.pathname === `/api/v1/issues/${key}${suffix}`)
+        ["/api/v2/asks", `/api/v1/issues/${key}/decisions`].includes(url.pathname)
       )
         requests.push(url.pathname + url.search);
     });
-    const asks = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/asks`
-    );
+    const reads = issueAskReads(key);
+    const isSpec = reads.document(issue.primary_artifact_id);
+    const specAsks = page.waitForResponse((response) => isSpec(new URL(response.url())));
+    const openAsks = page.waitForResponse((response) => reads.open(new URL(response.url())));
     const decisions = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/decisions`
     );
@@ -168,21 +169,20 @@ Should we ship now?
         "Should we ship now?"
       );
     });
-    const [askAnswer, decisionAnswer] = await Promise.all([asks, decisions]);
-    const askIDs = (await askAnswer.json()).map((row: { id: string }) => row.id);
+    const [specAnswer, openAnswer, decisionAnswer] = await Promise.all([
+      specAsks,
+      openAsks,
+      decisions,
+    ]);
+    const askIDs = [...(await specAnswer.json()).items, ...(await openAnswer.json()).items].map(
+      (row: { id: string }) => row.id
+    );
     const choicesRead = await decisionAnswer.json();
     expect(askIDs).toContain(open.id);
     expect(askIDs).not.toContain(outside.id);
     expect(choicesRead.entries).toHaveLength(1);
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
     expect(requests.some((request) => request.includes("view=spec-marks"))).toBe(true);
-    expect(
-      requests.some(
-        (request) =>
-          request.includes(`document=${issue.primary_artifact_id}`) &&
-          request.includes("include_issue_open=1")
-      )
-    ).toBe(true);
   } finally {
     await alice.close();
   }

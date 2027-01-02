@@ -94,6 +94,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { joinedAsks } from "./joined-asks";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -2118,15 +2119,24 @@ export class DispatchApiClient {
     withOpen = false
   ): Promise<IssueAskRow[]> {
     if (document !== undefined) {
-      const answer = await this.read(
-        "/api/v1/issues/{key}/asks",
-        { key },
-        { state, document, include_issue_open: withOpen ? "1" : undefined }
-      );
-      return Array.isArray(answer) ? answer : (answer.threads ?? []);
+      const [ofDocument, open] = await Promise.all([
+        this.#everyAsk({ artifact: document }),
+        withOpen ? this.#everyAsk({ issue: key, state: "open" }) : [],
+      ]);
+      return joinedAsks(ofDocument, open);
     }
     const asks = await everyListRow(
       (page) => this.read("/api/v2/issues/{key}/asks", { key }, { ...page, state }),
+      ({ id }: AskV2) => id
+    );
+    return asks.map((ask) => askRow(ask as PresentAsk));
+  }
+
+  async #everyAsk(
+    filter: Pick<Query<"/api/v2/asks", "get">, "artifact" | "issue" | "state">
+  ): Promise<IssueAskRow[]> {
+    const asks = await everyListRow(
+      (page) => this.read("/api/v2/asks", {}, { ...filter, ...page }),
       ({ id }: AskV2) => id
     );
     return asks.map((ask) => askRow(ask as PresentAsk));
@@ -2612,8 +2622,8 @@ export class DispatchApiClient {
     return this.send(createArtifactReviewRequest(id, input), bounds);
   }
 
-  listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
-    return this.read("/api/v1/artifacts/{id}/asks", { id }, { state });
+  listArtifactAsks(id: string): Promise<IssueAskRow[]> {
+    return this.#everyAsk({ artifact: id });
   }
 
   createArtifactAsk(

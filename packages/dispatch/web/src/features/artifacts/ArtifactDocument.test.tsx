@@ -38,7 +38,6 @@ answerTextReadsWithTheSeededText();
 beforeEach(() => {
   answerRequests(
     ...askListHandlers(":key"),
-    http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
     http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
     ...decisionsAndReadMarkHandlers()
   );

@@ -2298,8 +2298,8 @@ test("a related-item check ends on its caller's abort, and at a read's deadline 
 });
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
-    request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
-      ? Response.json([])
+    request.path.startsWith("/api/v2/asks?")
+      ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
       : Response.json(request.path.endsWith("?include=blocks") ? { blocks: [] } : {})
   );
   const api = createApiClient(stub.fetch);
@@ -2320,7 +2320,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getProjectArtifact("CORE", "design-notes");
   await api.getProjectDocumentSummary("CORE", "design notes.md");
   await api.getIssueSummary("CORE-1");
-  await api.listArtifactAsks("artifact-1", "open");
+  await api.listArtifactAsks("artifact-1");
   await api.createArtifactAsk("artifact-1", { question: "Ship?" }, keyed("write-1"));
   await api.listArtifactComments("artifact-1");
   await api.createArtifactComment("artifact-1", { body: "Looks good" }, keyed("write-2"));
@@ -2335,7 +2335,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
-    ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
+    ["GET", "/api/v2/asks?artifact=artifact-1&limit=200&offset=0"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],

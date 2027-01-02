@@ -23,19 +23,16 @@ export function isLiveSocket(url: URL): boolean {
 }
 
 export function issueAskReads(key: string) {
-  const path = `/issues/${encodeURIComponent(key)}/asks`;
-  const ofDocument = (url: URL) => url.pathname === `/api/v1${path}`;
-  const ofIssue = (url: URL) => url.pathname === `/api/v2${path}`;
-  const everyState = (url: URL) => (url.searchParams.get("state") ?? "all") === "all";
+  const ofIssue = (url: URL) => url.pathname === `/api/v2/issues/${encodeURIComponent(key)}/asks`;
+  const listed = (url: URL, query: Record<string, string>) =>
+    url.pathname === "/api/v2/asks" &&
+    Object.entries(query).every(([name, value]) => url.searchParams.get(name) === value);
   return {
-    any: (url: URL) => ofDocument(url) || ofIssue(url),
+    any: (url: URL) => ofIssue(url) || listed(url, {}),
     document: (id: string | null | undefined) => (url: URL) =>
-      id != null &&
-      ofDocument(url) &&
-      everyState(url) &&
-      url.searchParams.get("document") === id &&
-      url.searchParams.get("include_issue_open") === "1",
-    whole: (url: URL) => ofIssue(url) && everyState(url),
+      id != null && listed(url, { artifact: id }),
+    open: (url: URL) => listed(url, { issue: key, state: "open" }),
+    whole: (url: URL) => ofIssue(url) && (url.searchParams.get("state") ?? "all") === "all",
   };
 }
 

@@ -81,6 +81,51 @@ test("an issue's asks are all read, each once and in the server's order, past on
   expect(statesOf(urls)).toEqual(["open"]);
 });
 
+test("a document's questions are its own list and the issue's open one, asked for at once and joined", async () => {
+  const at = (minute: number) => `2026-12-30T10:0${minute}:00Z`;
+  const row = (id: string, minute: number) => ({ ...wireAsk(id), created_at: at(minute) });
+  const answeredMeanwhile = {
+    ...row("ask-1", 1),
+    answer: { at: at(9), selected: [], text: "Yes.", user: "alice" },
+    state: "answered",
+  } as unknown as AskV2;
+  const lists: Record<string, readonly AskV2[]> = {
+    "artifact=spec-1": [answeredMeanwhile, row("ask-3", 3)],
+    "issue=CORE-1&state=open": [row("ask-1", 1), row("ask-2", 2)],
+  };
+  const asked: string[] = [];
+  const both = Promise.withResolvers<void>();
+  const client = createApiClient(async (input) => {
+    const url = new URL(input.toString(), "https://dispatch.example.test");
+    expect(url.pathname).toBe("/api/v2/asks");
+    const list = new URLSearchParams(url.search);
+    list.delete("limit");
+    list.delete("offset");
+    asked.push(list.toString());
+    if (asked.length === 2) both.resolve();
+    await both.promise;
+    return askPage(new Request(url), lists[list.toString()] ?? []);
+  });
+
+  const rows = await client.listIssueAsks("CORE-1", "all", "spec-1", true);
+
+  expect(asked.toSorted()).toEqual(Object.keys(lists));
+  expect(rows.map(({ id, state }) => `${id} ${state}`)).toEqual([
+    "ask-1 answered",
+    "ask-2 open",
+    "ask-3 open",
+  ]);
+});
+
+test("a project document's questions are its own list alone", async () => {
+  const { client, urls } = askServer(() => asksNamed(2));
+
+  expect(idsOf(await client.listArtifactAsks("notes-1"))).toEqual(["ask-0", "ask-1"]);
+  expect(urls.map(({ pathname, search }) => pathname + search)).toEqual([
+    "/api/v2/asks?artifact=notes-1&limit=200&offset=0",
+  ]);
+});
+
 test("an ask that leaves the list while its pages are read hides no other ask", async () => {
   const asks = asksNamed(450);
   let reads = 0;

@@ -537,18 +537,17 @@ test("Back keeps a pending question visible while the previous document's ask re
   const notesPath = `/issues/${issue.key}/artifacts/${notes.slug}`;
   const reads = issueAskReads(issue.key);
   const isNotes = reads.document(notes.id);
-  const isSpec = reads.document(issue.primary_artifact_id);
   const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
   const pendingCard = needsYouCards(page).getByTestId(`ask-${pending.id}`);
   const pendingRow = expect.objectContaining({ id: pending.id, state: "open" });
   const notesReadStarted = Promise.withResolvers<void>();
   const releaseNotesRead = Promise.withResolvers<void>();
   try {
-    const initialNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
+    const initialOpen = page.waitForResponse((response) => reads.open(new URL(response.url())));
     await page.goto(notesPath);
-    const cached = await initialNotes;
+    const cached = await initialOpen;
     expect(cached.status()).toBe(200);
-    expect(await cached.json()).toEqual(
+    expect((await cached.json()).items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: answer.id, state: "open" }),
         pendingRow,
@@ -568,14 +567,14 @@ test("Back keeps a pending question visible while the previous document's ask re
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
     );
-    const freshSpecRead = page.waitForResponse(
-      (response) => response.ok() && isSpec(new URL(response.url()))
+    const freshOpenRead = page.waitForResponse(
+      (response) => response.ok() && reads.open(new URL(response.url()))
     );
     await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
     expect((await written).ok()).toBe(true);
-    const specRows: AskListRow[] = await (await freshSpecRead).json();
-    expect(specRows).toEqual(expect.arrayContaining([pendingRow]));
-    expect(specRows.some((row) => row.id === answer.id)).toBe(false);
+    const openRows: AskListRow[] = (await (await freshOpenRead).json()).items;
+    expect(openRows).toEqual(expect.arrayContaining([pendingRow]));
+    expect(openRows.some((row) => row.id === answer.id)).toBe(false);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toHaveCount(0));
     await expect(pendingCard).toBeVisible();
 
@@ -606,13 +605,14 @@ test("Back keeps a pending question visible while the previous document's ask re
 
     await page.unroute(isNotes);
     const retriedNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
+    const retriedOpen = page.waitForResponse((response) => reads.open(new URL(response.url())));
     await expect(failure.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     await page.evaluate(() =>
       document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
     );
     const retried = await retriedNotes;
     expect(retried.status()).toBe(200);
-    const notesRows: AskListRow[] = await retried.json();
+    const notesRows: AskListRow[] = (await (await retriedOpen).json()).items;
     expect(notesRows).toEqual(expect.arrayContaining([pendingRow]));
     expect(notesRows.some((row) => row.id === answer.id)).toBe(false);
     await expect(failure).toHaveCount(0);
@@ -649,7 +649,7 @@ test("a later-started document read keeps the pending question that an earlier r
   const comments = margin.getByRole("tab", { name: "Comments" });
   const twoOpen = margin.getByRole("button", { name: "Close review panel (2 open asks)" });
   const reads = issueAskReads(issue.key);
-  const isSpec = reads.document(issue.primary_artifact_id);
+  const isSpec = reads.open;
   const inRace = (url: URL) => isSpec(url) || reads.whole(url);
   const wholeStarted = Promise.withResolvers<void>();
   const readWhole = Promise.withResolvers<void>();
@@ -683,7 +683,7 @@ test("a later-started document read keeps the pending question that an earlier r
       } else if (isSpec(url) && !tookSpec) {
         tookSpec = true;
         const response = await route.fetch();
-        specSample.resolve(await response.json());
+        specSample.resolve((await response.json()).items);
         await sendSpec.promise;
         await route.fulfill({ response });
       } else {
@@ -728,7 +728,7 @@ test("a later-started document read keeps the pending question that an earlier r
     sendSpec.resolve();
     const spec = await specResponse;
     expect(spec.status()).toBe(200);
-    expect(await spec.json()).toEqual(earlierRows);
+    expect((await spec.json()).items).toEqual(earlierRows);
     await refusedRefresh;
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
@@ -749,7 +749,7 @@ test("a later-started document read keeps the pending question that an earlier r
     );
     const refreshed = await refreshedSpec;
     expect(refreshed.status()).toBe(200);
-    expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));
+    expect((await refreshed.json()).items).toEqual(expect.arrayContaining([driverRow, pendingRow]));
     await expect(failure).toHaveCount(0);
     await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
     await expect(needsYouCards(page).getByTestId(`ask-${driver.id}`)).toBeVisible();
@@ -832,7 +832,7 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   const comments = margin.getByRole("tab", { name: "Comments" });
   const oneOpen = margin.getByRole("button", { name: "Close review panel (1 open ask)" });
   const reads = issueAskReads(issue.key);
-  const isSpec = reads.document(issue.primary_artifact_id);
+  const specLists = [reads.document(issue.primary_artifact_id), reads.open];
   const isWhole = reads.whole;
   const specStarted = Promise.withResolvers<void>();
   const readSpec = Promise.withResolvers<void>();
@@ -855,14 +855,15 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
       await expect(pendingCard).toBeVisible();
     });
 
-    let tookSpec = false;
+    const tookSpec = new Set<(url: URL) => boolean>();
     let tookWhole = false;
     await page.route(
-      (url) => isSpec(url) || isWhole(url),
+      (url) => specLists.some((matches) => matches(url)) || isWhole(url),
       async (route) => {
         const url = new URL(route.request().url());
-        if (isSpec(url) && !tookSpec) {
-          tookSpec = true;
+        const specList = specLists.find((matches) => matches(url));
+        if (specList !== undefined && !tookSpec.has(specList)) {
+          tookSpec.add(specList);
           specStarted.resolve();
           await readSpec.promise;
         } else if (isWhole(url) && !tookWhole) {
@@ -904,13 +905,14 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     );
     expect(answer.state).toBe("answered");
 
-    const freshResponse = page.waitForResponse(
-      (response) => response.ok() && isSpec(new URL(response.url()))
+    const freshResponses = specLists.map((matches) =>
+      page.waitForResponse((response) => response.ok() && matches(new URL(response.url())))
     );
     readSpec.resolve();
-    const fresh = await freshResponse;
-    expect(fresh.status()).toBe(200);
-    const freshRows: AskListRow[] = await fresh.json();
+    const freshRows: AskListRow[] = [];
+    for (const fresh of await Promise.all(freshResponses)) {
+      freshRows.push(...(await fresh.json()).items);
+    }
     expect(freshRows).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
     );

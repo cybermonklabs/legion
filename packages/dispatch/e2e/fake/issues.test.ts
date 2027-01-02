@@ -770,60 +770,48 @@ function twoQuestions(): Fake {
 async function askRows(running: Fake, path: string): Promise<IssueAskRow[]> {
   const read = await call(running, "GET", path);
   expect(read.status).toBe(200);
-  return read.body as IssueAskRow[];
+  return (read.body as { items: IssueAskRow[] }).items;
 }
 
 async function askStates(running: Fake, path: string): Promise<string[]> {
   return (await askRows(running, path)).map((row) => `${row.id} ${row.state}`);
 }
 
-test("the asks read lists an issue's questions oldest first, each last reply as Dispatch shows it, and a document's questions only for a document of the issue", async () => {
+test("the asks read lists an issue's questions oldest first, in pages, each last reply as Dispatch shows it", async () => {
   const running = twoQuestions();
-  const other = "019a2c01-0000-7000-8000-00000000c099";
+  const path = "/api/v2/issues/CORE-21/asks";
 
-  expect(await askStates(running, "/api/v1/issues/CORE-20/asks")).toEqual([]);
-  for (const query of ["", "?state=", "?state=all"]) {
-    expect(await askStates(running, `/api/v1/issues/CORE-21/asks${query}`)).toEqual([
-      "q-open open",
-      "q-answered answered",
-    ]);
+  expect(await askStates(running, "/api/v2/issues/CORE-20/asks")).toEqual([]);
+  for (const query of ["", "?state=all"]) {
+    expect(await askStates(running, path + query)).toEqual(["q-open open", "q-answered answered"]);
   }
-  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([
-    "q-open open",
-  ]);
-  const [answered] = await askRows(running, "/api/v1/issues/CORE-21/asks?state=answered");
+  expect(await askStates(running, `${path}?state=open`)).toEqual(["q-open open"]);
+  const [answered] = await askRows(running, `${path}?state=answered`);
   expect(answered?.last_reply).toEqual({
     author: QUESTION_AUTHOR,
     created_at: "2026-01-01T00:00:03.000Z",
   });
-  const page = `/api/v1/issues/CORE-21/asks?document=`;
-  expect(await askStates(running, `${page}${TWO_QUESTIONS_SPEC}`)).toEqual([]);
-  expect(await askStates(running, `${page}${TWO_QUESTIONS_SPEC}&include_issue_open=1`)).toEqual([
-    "q-open open",
-  ]);
-  expect(await askStates(running, `${page}${other}&include_issue_open=1`)).toEqual([]);
-  expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
-});
-
-test("the v2 asks read lists the questions that the old one lists, in pages", async () => {
-  const running = twoQuestions();
-  for (const state of ["all", "open", "answered"]) {
-    const { body: listed } = await call(
-      running,
-      "GET",
-      `/api/v2/issues/CORE-21/asks?state=${state}`
-    );
-    const ids = (listed as { items: IssueAskRow[] }).items.map(({ id, state }) => `${id} ${state}`);
-    expect(ids).toEqual(await askStates(running, `/api/v1/issues/CORE-21/asks?state=${state}`));
-  }
-  const page = await call(running, "GET", "/api/v2/issues/CORE-21/asks?limit=1&offset=1");
+  const page = await call(running, "GET", `${path}?limit=1&offset=1`);
   expect(page.body).toMatchObject({
     items: [{ id: "q-answered" }],
     limit: 1,
     offset: 1,
     total: 2,
   });
+  expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
+});
+
+test("the list of asks holds a document's own questions, or an issue's, and names one of the two", async () => {
+  const running = twoQuestions();
+
+  expect(await askStates(running, `/api/v2/asks?artifact=${TWO_QUESTIONS_SPEC}`)).toEqual([]);
+  expect(await askStates(running, "/api/v2/asks?issue=CORE-21&state=open")).toEqual([
+    "q-open open",
+  ]);
   expect((await report(running)).offContract).toEqual([]);
+  for (const query of ["", `?issue=CORE-21&artifact=${TWO_QUESTIONS_SPEC}`]) {
+    expect((await call(running, "GET", `/api/v2/asks${query}`)).status).toBe(501);
+  }
 });
 
 test.each([
@@ -938,50 +926,16 @@ test("the installed reply gives each reader the saved author and time in last_re
   const saved = await postLeaseReply(running, "alice", "The newest reply.");
   for (const login of ["alice", "bob"]) {
     for (const suffix of ["", "?state=answered"]) {
-      const response = await call(running, "GET", `/api/v1/issues/CORE-12/asks${suffix}`, {
+      const response = await call(running, "GET", `/api/v2/issues/CORE-12/asks${suffix}`, {
         login,
       });
       expect(response.status).toBe(200);
-      const rows = response.body as IssueAskRow[];
+      const rows = (response.body as { items: IssueAskRow[] }).items;
       expect(rows.find((ask) => ask.id === LEASE_ASK)?.last_reply).toEqual({
         author: saved.author,
         created_at: saved.created_at,
       });
     }
-  }
-  expect((await report(running)).offContract).toEqual([]);
-});
-
-test("the asks read refuses a state, a document and include_issue_open as Dispatch refuses them, in its order", async () => {
-  const running = twoQuestions();
-  const path = "/api/v1/issues/CORE-21/asks?";
-  const refused = (error: string, code = "INVALID_QUERY") => ({
-    body: { code, error },
-    status: 400,
-  });
-  const document = "document must be one full document ID without thread pagination";
-  const issueOpen = "include_issue_open=1 requires document and state=all";
-
-  for (const query of ["state=closed", "state=closed&document=x"]) {
-    expect(await call(running, "GET", `${path}${query}`)).toEqual(
-      refused("state must be all, open, or answered", "INVALID_ASK_STATE")
-    );
-  }
-  for (const query of [
-    "document=x",
-    `document=${TWO_QUESTIONS_SPEC.toUpperCase()}`,
-    `document=${TWO_QUESTIONS_SPEC}&document=${TWO_QUESTIONS_SPEC}`,
-    "document=x&include_issue_open=2",
-  ]) {
-    expect(await call(running, "GET", `${path}${query}`)).toEqual(refused(document));
-  }
-  for (const query of [
-    "include_issue_open=1",
-    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=true`,
-    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=1&state=open`,
-    `document=${TWO_QUESTIONS_SPEC}&include_issue_open=1&include_issue_open=1`,
-  ]) {
-    expect(await call(running, "GET", `${path}${query}`)).toEqual(refused(issueOpen));
   }
   expect((await report(running)).offContract).toEqual([]);
 });
@@ -998,12 +952,12 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   expect(await pinnedAsks()).toEqual(["CORE-21 1"]);
   expect((await patchIssue(running, "CORE-21", { status: "done" })).status).toBe(200);
 
-  expect(await askStates(running, "/api/v1/issues/CORE-21/asks")).toEqual([
+  expect(await askStates(running, "/api/v2/issues/CORE-21/asks")).toEqual([
     "q-open resolved",
     "q-answered answered",
   ]);
-  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([]);
-  const [withdrawn] = await askRows(running, "/api/v1/issues/CORE-21/asks");
+  expect(await askStates(running, "/api/v2/issues/CORE-21/asks?state=open")).toEqual([]);
+  const [withdrawn] = await askRows(running, "/api/v2/issues/CORE-21/asks");
   const closed = await readIssue(running, "CORE-21");
   expect(withdrawn?.resolution).toEqual({
     actor: { id: "alice", kind: "user", proven: true },
@@ -1016,7 +970,7 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   const detail = await call(running, "GET", "/api/v1/asks/q-open");
   expect((detail.body as { ask: IssueAskRow }).ask).toMatchObject({ state: "resolved" });
   expect((await patchIssue(running, "CORE-21", { status: "backlog" })).status).toBe(200);
-  expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([
+  expect(await askStates(running, "/api/v2/issues/CORE-21/asks?state=open")).toEqual([
     "q-open open",
   ]);
   expect((await readIssue(running, "CORE-21")).open_asks?.map(({ id }) => id)).toEqual(["q-open"]);

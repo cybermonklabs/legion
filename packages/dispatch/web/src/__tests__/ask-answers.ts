@@ -1,4 +1,4 @@
-import type { IssueAskThreadRow } from "@legion/contracts";
+import type { IssueAskRow, IssueAskThreadRow } from "@legion/contracts";
 import { http, type RequestHandler } from "msw";
 
 import type { AskThreadPage } from "../api/read-shapes";
@@ -20,10 +20,16 @@ export function askPage(request: Request, rows: readonly unknown[]): Response {
 
 export function askListHandlers(
   issueKey: string,
-  rows: () => readonly unknown[] = () => []
+  rows: () => readonly IssueAskRow[] = () => []
 ): RequestHandler[] {
   return [
-    http.get(`/api/v1/issues/${issueKey}/asks`, () => Response.json(rows())),
+    http.get("/api/v2/asks", ({ request }) => {
+      const openOnly = new URL(request.url).searchParams.get("state") === "open";
+      return askPage(
+        request,
+        rows().filter((row) => !openOnly || row.state === "open")
+      );
+    }),
     http.get(`/api/v2/issues/${issueKey}/asks`, ({ request }) => askPage(request, rows())),
   ];
 }
