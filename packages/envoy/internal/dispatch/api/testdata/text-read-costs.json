@@ -1969,6 +1969,16 @@
       "round_trips": 8
     }
   },
+  "GET /api/v2/nodes [the decisions of an issue] trees": {
+    "cold": {
+      "statements": 12,
+      "round_trips": 22
+    },
+    "warm": {
+      "statements": 12,
+      "round_trips": 12
+    }
+  },
   "GET /api/v2/reference-targets trees": {
     "cold": {
       "statements": 5,
