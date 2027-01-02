@@ -30,9 +30,10 @@ func conversationResponders(kind, id string) string {
 }
 
 func conversationMadeAt(kind, id string) string {
-	return `coalesce((select c.created_at from comments c where c.id = ` + conversationPost(kind, id, "comment") + `),
-		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = ` + conversationPost(kind, id, "ask") + `),
-		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `))`
+	return `(select coalesce((select c.created_at from comments c where c.id = post.comment_id),
+		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = post.ask_id),
+		(select n.made_at from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `)) as at
+		from ` + postIDs(kind, id) + ` offset 0)`
 }
 
 // conversationSupersessions reads every mark of the issue that is not gone. A mark on an answer
@@ -80,7 +81,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 	union
 	select run.id, below.kind, below.id from runs run
 	cross join lateral (` + conversationChildren(`'ask'`, "run.head_id") + `) below
-	cross join lateral (select ` + conversationMadeAt("below.kind", "below.id") + ` as at) made
+	cross join lateral ` + conversationMadeAt("below.kind", "below.id") + ` made
 	where made.at >= run.first_at and (run.replaced_at is null or made.at < run.replaced_at)
 	union
 	select b.mark, next.kind, next.id from branch b

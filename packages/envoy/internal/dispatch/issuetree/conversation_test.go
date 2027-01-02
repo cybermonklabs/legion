@@ -72,8 +72,8 @@ func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 	controls := map[string]string{
 		"its issue read by an expression": strings.ReplaceAll(conversationWalk, `t.to_kind = 'issue' and t.to_id = $1`, `t.to_kind || '' = 'issue' and t.to_id = $1`),
 		"its place read by an expression": strings.ReplaceAll(conversationWalk, `v.kind = 'place'`, `v.kind || '' = 'place'`),
-		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `from comments r where r.reply_to = `,
-			`from comments r where coalesce(r.reply_to, r.answers) = `),
+		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `join comments r on r.reply_to = `,
+			`join comments r on coalesce(r.reply_to, r.answers) = `),
 	}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
