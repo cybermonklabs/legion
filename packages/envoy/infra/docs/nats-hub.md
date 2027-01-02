@@ -1434,6 +1434,76 @@ The `path` label is made from the path's `link`. So after a new link a connectio
 old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
 session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
 
+### Moving the log to the new servers
+
+`envoy-infra log-move` moves Envoy's message log, and the stores beside it, from the old servers of a
+deployment with two sets to the new ones. Programs go on writing and reading. For some seconds the stores
+take nothing, and each sender sends again. Use it once every session is on the path `native`.
+
+**What it needs:**
+
+- **The link:** the new servers reach the old ones' JetStream API as `$JS.OLD.API`, in each account that
+  gets a store, and the old servers deliver there on `MIRROR.<stream>`.
+- **A Service of the type `ExternalName`** whose name every program uses for the log. The command turns it.
+- **One token** that the auth service accepts for these logins: `service` and `connection-cut` on the old
+  servers, and the operator of each account on the new ones. `natsgrant.LogMoveSource` and
+  `natsgrant.LogMoveTarget` are what the command calls on each side, and a test runs it with no more.
+- **In Kubernetes,** `get` and `patch` on the Deployment of the webhook listener and on that Service.
+- **Room on the new servers:** they count each store's byte limit as taken. `--max-bytes` gives a store
+  another limit there.
+
+**The steps:**
+
+1. `copy` makes a mirror of each store. It can run days before the switch, and again at any time. A mirror
+   starts with one copy, and gets the others once it has messages: one that starts with three can stay
+   behind for good. Make `KV_envoy_dpop_proofs` last. Its messages live for 3 minutes, so its mirror can
+   stop for good when the link is away for longer. `copy --again KV_envoy_dpop_proofs` makes it anew.
+2. `compare` reads both sides and compares every message, on each of the new servers.
+3. Tell whoever watches the alerts. Two are expected at the switch:
+   - **An alert on a gap in Dispatch's CI events** fires once. Dispatch takes the moved `ENVOY_CI_COPIES` for a
+     new stream, so it writes "messages left the stream before Dispatch read them" with the reason
+     `stream_recreated`. Its reader goes on where it stood. A line with another reason, or a second one, is a
+     real gap.
+   - **An alert on a full store** can open, since a store that is held refuses what programs send. Do not raise
+     its limit, and do not run the topology. Keep this alert from waking anybody until the switch is over, and
+     turn it on again right after.
+4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
+   changed. It stops the webhook listener, and waits until ClickHouse has read `ENVOY_CI_EVENTS` to its end,
+   since that stream does not go over. Then it holds the old stores: with the limits of one message and
+   one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
+   mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
+   turns the name, starts the listener and ends the connections to the old servers for a minute. It waits for
+   no reader of a store that goes over. Each goes on at the first message that it has not acknowledged, so a
+   program can get a message again that it acknowledged after that one.
+5. Restart the new servers one by one. Until then they do not know the ids of the messages from before the
+   switch, so a message that is sent again is stored twice.
+
+**When it does not go through:** before the first new store opens, each failure takes the switch back by
+itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
+the command says to start it again. `back` goes back by hand, until a new store has taken a message. From
+then on the way back would lose that message, so `back` ends the switch instead: the log is on the new
+servers, and the command says so and fails with code 1. Where a new store takes its first message while the
+old stores open again, `back` ends all the same. It keeps that store, names the message and fails. Send the
+message to the old servers, unless its sender has done so, then run `copy --again <store>`.
+
+**When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
+switch waits after the hold. The old servers then store it after the last look, and no program reads it
+there. No program waits longer than ten seconds for an answer, so its sender has given up by then and sends
+it again, to the new servers. Three do not send again: the MCP bridge, a listener that hands on a role's
+message (it publishes `delivery_failed`), and a command that a person runs. They lose a message in the same
+way while the stores take nothing. For all others there is nothing to do.
+
+**When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
+`back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the
+command starts the same one again at once. Code 3 is the command's own word for that, and 2 is a crash. With
+code 1 every store takes messages on one side: the command refused, went back, or ended the switch where it
+was to go back, or `back` has kept a store.
+A `switch` that died on its own way back ends that first, and then needs a new copy. What it needs to know
+stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
+annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
+that entry as it is, and says so. Run two of these commands never at once, and change the listener's
+Deployment never during a switch.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the

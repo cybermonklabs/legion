@@ -87,6 +87,9 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			}
 			continue
 		}
+		if held.moving() {
+			continue
+		}
 		stream, err := compareStream(store, held)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)

@@ -32,6 +32,9 @@ func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []stri
 	if len(missing) == 0 {
 		return nil, true, nil
 	}
+	if held.moving() {
+		return []Change{{Stream: stream, Moving: true}}, true, nil
+	}
 	if !held.fromSettledLeader() {
 		return nil, true, fmt.Errorf("update %s: %w", named(stream, ""), errUnsettledLeader)
 	}
@@ -55,8 +58,8 @@ func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []stri
 // CheckLanes names each of lanes that no subject of stream covers, and compares nothing else of it.
 // A stream that the hub lacks covers none.
 func CheckLanes(ctx context.Context, conn Requester, stream string, lanes []string) ([]Difference, error) {
-	_, declared, _, err := readStream(ctx, conn, stream)
-	if err != nil {
+	held, declared, _, err := readStream(ctx, conn, stream)
+	if err != nil || held.moving() {
 		return nil, err
 	}
 	var differences []Difference

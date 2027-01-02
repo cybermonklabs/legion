@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `envoy-infra log-move` moves Envoy's message log, and the stores beside it, from one set of NATS
+  servers to another while programs write to them and read from them. `copy` makes a live copy on
+  the new servers, `compare` compares it message by message, `switch` leads the programs to it, and
+  `back` goes back until the new log has taken its first message. A switch that fails, or that takes
+  longer than a minute, goes back by itself. A command that died is started again.
+  `envoy-infra topology apply` leaves a store that the move has in hand as it is, and says so.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-7055

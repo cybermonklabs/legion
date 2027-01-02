@@ -27,6 +27,9 @@ func ApplyDenials(ctx context.Context, conn Requester, stream string) (changes [
 	if len(changes) == 0 {
 		return nil, true, nil
 	}
+	if held.moving() {
+		return []Change{{Stream: stream, Moving: true}}, true, nil
+	}
 	if !held.fromSettledLeader() {
 		return nil, true, fmt.Errorf("update %s: %w", named(stream, ""), errUnsettledLeader)
 	}
@@ -46,8 +49,8 @@ func ApplyDenials(ctx context.Context, conn Requester, stream string) (changes [
 // CheckDenials names each of deny_delete and deny_purge that is off on stream, and compares nothing else of
 // it. Of a stream that the hub lacks it names neither.
 func CheckDenials(ctx context.Context, conn Requester, stream string) ([]Difference, error) {
-	_, config, found, err := readStream(ctx, conn, stream)
-	if err != nil || !found {
+	held, config, found, err := readStream(ctx, conn, stream)
+	if err != nil || !found || held.moving() {
 		return nil, err
 	}
 	return denialsOff(stream, config), nil
