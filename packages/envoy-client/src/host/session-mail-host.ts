@@ -274,6 +274,7 @@ export interface OpenSessionMail {
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
   unsettled(): number;
+  showOwed(): void;
   leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   handBack(): Promise<Unfinished | undefined>;
@@ -459,7 +460,7 @@ function mailOf(given: MessageGiven): Mail {
 const isRefusal = (outcome: CompletionPayload["outcome"]): boolean =>
   outcome.kind === "refused" && outcome.refusal !== undefined;
 
-function effectOf(outcome: ConfirmedOutcome | ImportedOutcome): DurableEffect {
+export function effectOf(outcome: ConfirmedOutcome | ImportedOutcome): DurableEffect {
   if (outcome.kind !== "conversation") throw new Error("the host's line has no saved row");
   return outcome.effect;
 }
@@ -2380,6 +2381,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,
     unsettled: () => [...inHand].filter(({ held }) => held !== "now").length,
+    showOwed,
     async leave() {
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));

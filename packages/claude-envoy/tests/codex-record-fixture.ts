@@ -413,6 +413,7 @@ export function codexConversations() {
       readonly podSession?: string
       readonly signsIn?: boolean
       readonly brokerSays?: "legacy" | "native"
+      readonly brokerPlace?: number
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -477,7 +478,9 @@ export function codexConversations() {
           const paths = form.get("envoy_paths")
           tokenRequests.push({ session: form.get("session"), paths, token })
           if (paths !== null && options.brokerSays !== undefined) {
-            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+            const { brokerSays, brokerPlace = null } = options
+            const said = { envoy_path: brokerSays, envoy_path_place: brokerPlace }
+            return Response.json(pathGrant(token, said))
           }
           return Response.json({
             access_token: token,
@@ -1278,9 +1281,13 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       return served?.session_id
     }
 
+    const recordRows = () =>
+      completeLines(readFileSync(codexHostRecordsFile(state, session()), "utf8")).map((line) =>
+        JSON.parse(line),
+      )
+
     const completions = () =>
-      completeLines(readFileSync(codexHostRecordsFile(state, session()), "utf8"))
-        .map((line) => JSON.parse(line))
+      recordRows()
         .filter(({ kind }) => kind === "completion")
         .map(({ payload }) => payload)
 
@@ -1376,6 +1383,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       logs,
       timesLogged,
       takesNoMail,
+      recordRows,
       recordOutage: (of: string = session()) => codexRecordOutage(codexHostRecordsFile(state, of)),
       cannotRead: (left: string): boolean => logs(`Codex session ${left} cannot be read`),
       waitsForRecords,

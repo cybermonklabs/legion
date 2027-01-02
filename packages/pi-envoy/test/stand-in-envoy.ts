@@ -12,6 +12,7 @@ export class StandInEnvoy {
   readonly #answers = new Map<string, string[]>();
   roleAnswer: RoleAnswer | undefined = { kind: "held" };
   session = "";
+  place: number | null = null;
   #path: "native" | "legacy";
   #held: NatsToken | undefined;
   #tokens = 0;
@@ -58,7 +59,7 @@ export class StandInEnvoy {
   }
 
   #newToken(session: string): NatsToken {
-    const { token, ...made } = pathToken(this.#nextToken(), this.#path);
+    const { token, ...made } = pathToken(this.#nextToken(), this.#path, "", this.place);
     const authority = token.authority && { ...token.authority, scope: this.#scope };
     return { ...made, token: { ...token, authority }, session };
   }

@@ -631,6 +631,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.
   The library's own copy of the list follows the same rule (`afterSave` in `src/native/session-news.ts`).
 
+- The record keeps the last answer of the sign-in that carried a number, with the path that it named (`pathAnswer`).
+  The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
+  Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`), also for each replaced session whose mail Envoy has not answered for.
+  The notice is saved in one write with the answer and shows on either path: a restart does not repeat it, and a second loss after a new stay on the native path is told again.
+  An answer without a number tells nothing. An answer without one that opens the native path begins a new stay there.
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
   The write that saves that first time also saves that it is unsure (`connectedAtUnsure`), and nothing takes the mark away: a message handled later, a confirmed list or a restart says nothing about the time before, and a loss from then can still be open.

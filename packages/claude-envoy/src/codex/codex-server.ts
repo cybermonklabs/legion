@@ -37,6 +37,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import { tellsPathLoss } from "@legion/envoy-client/host/path-loss"
 import { wasNative } from "@legion/envoy-client/host/records-native"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { relayAlone } from "@legion/envoy-client/host/transport-path"
@@ -1644,6 +1645,21 @@ function startCodexThreadRuntime(
               const read = await own?.records.read(own.binding)
               return read?.kind === "found" && wasNative(read.value)
             },
+            onPath: tellsPathLoss({
+              async record() {
+                await recordsOpen.promise
+                const binding = { sessionId: id.id, journalId: id.id }
+                const records = recordStores.get(id.id)
+                return records && { binding, records }
+              },
+              async show(text) {
+                const item = { content: envoyNoticeText({ notice: text }), status: true } as const
+                const thread = podSession === undefined ? id.id : undefined
+                await codexDelivery.deliver(item, undefined, thread)
+                return true
+              },
+              failed: (error) => warn(`a loss of messages was not told — ${messageFor(error)}`),
+            }),
             waits: true,
           })
         : undefined,
