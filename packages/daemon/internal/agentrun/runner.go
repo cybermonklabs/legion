@@ -142,6 +142,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
+		warned:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
 		poked:    make(chan struct{}, 1),
@@ -250,6 +251,7 @@ type runner struct {
 	writers      map[part]written
 	saved        map[string]bool
 	played       part
+	warned       map[string]bool
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool

@@ -67,6 +67,25 @@ func withoutPlanMode(modes []acp.SessionMode) []acp.SessionMode {
 	return slices.DeleteFunc(slices.Clone(modes), func(mode acp.SessionMode) bool { return mode.Id == planMode })
 }
 
+// repeated says whether the update is a warning that the agent program gave before in the same session, since the
+// launcher started. Codex gives the same warning at each turn, and a person reads it once.
+func (r *runner) repeated(update acpclient.Update) bool {
+	if update.Typed == nil || update.Typed.Update.Notice == nil || update.Typed.Update.Notice.Severity != acp.NoticeSeverityWarning {
+		return false
+	}
+	warning := string(update.SessionID) + "\n" + update.Typed.Update.Notice.Title
+	if text := update.Typed.Update.Notice.Description; text != nil {
+		warning += "\n" + *text
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.warned[warning] {
+		return true
+	}
+	r.warned[warning] = true
+	return false
+}
+
 func (r *runner) offered(update acpclient.Update) json.RawMessage {
 	switch {
 	case update.Typed == nil:

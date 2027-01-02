@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The live view shows a warning that an agent program repeats, such as Codex's warning at each turn, once after each
+  start of the agent. It still shows an error each time.
+time: 2027-01-02T11:59:00Z
+custom:
+  Issue: INFRA-8609
