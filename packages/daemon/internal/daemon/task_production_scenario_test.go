@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -263,8 +264,9 @@ func (s *productionStory) pull(branch, head, base string) int {
 	r := s.r
 	r.t.Helper()
 	var pull struct {
-		Number int   `json:"number"`
-		ID     int64 `json:"id"`
+		Number    int       `json:"number"`
+		ID        int64     `json:"id"`
+		UpdatedAt time.Time `json:"updated_at"`
 	}
 	title := r.key + " change"
 	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": title}, http.StatusCreated, &pull)
@@ -272,7 +274,7 @@ func (s *productionStory) pull(branch, head, base string) int {
 		r.t.Fatalf("the pull of %s has no provider identity: %+v", branch, pull)
 	}
 	attestationProvider(r)
-	recordAttestationPull(r, s.provider, pull.Number, pull.ID, title, branch, head, base)
+	recordAttestationPull(r, s.provider, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return pull.Number
 }
 
