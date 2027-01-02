@@ -186,7 +186,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 	}{
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
-		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
+		"about answered messages": {"select c.id::text from comments c where c.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
 		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},
 	} {
@@ -259,30 +259,31 @@ func TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain(t *testing.T) {
 }
 
 // TestAnAnswerInADirectConversationHidesTheTextThatItRepeats cuts an event of each form that a direct conversation's answer takes for
-// a reader who may read one message. The text of any other post goes, also where the answered post is no message. Controls: the answer to
-// that message keeps it, and so does a comment of a document.
+// a reader who may read one post. The text of any other post goes. A comment answers the post that its field answers names, and the first
+// post of its thread where that field names none. Controls: the answer to the post that the reader may read keeps its text, and so does a
+// comment of a document.
 func TestAnAnswerInADirectConversationHidesTheTextThatItRepeats(t *testing.T) {
 	t.Parallel()
 	const readable, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	const comment = "00000000-0000-4000-8000-000000000003"
-	document := "00000000-0000-4000-8000-000000000004"
+	document := "00000000-0000-4000-8000-000000000003"
 	names := core.EventNames{Answered: map[string]bool{readable: true}}
 	for name, tc := range map[string]struct {
-		kind, answers string
-		artifact      *string
-		keeps         bool
+		kind, names string
+		artifact    *string
+		keeps       bool
 	}{
-		"a message that answers a readable one":        {"message.answered", readable, nil, true},
-		"a message that answers another":               {"message.answered", other, nil, false},
-		"a direct comment that answers a readable one": {"comment.created", readable, nil, true},
-		"a direct comment that answers another":        {"comment.created", other, nil, false},
-		"a direct comment that answers a comment":      {"comment.edited", comment, nil, false},
-		"a comment of a document":                      {"comment.created", other, &document, true},
+		"a message that answers a readable one":                          {"message.answered", `"in_reply_to":"` + readable + `"`, nil, true},
+		"a message that answers another":                                 {"message.answered", `"in_reply_to":"` + other + `"`, nil, false},
+		"a direct comment that answers a readable one":                   {"comment.created", `"reply_to":"` + other + `","answers":"` + readable + `"`, nil, true},
+		"a direct comment that answers another under a readable one":     {"comment.created", `"reply_to":"` + readable + `","answers":"` + other + `"`, nil, false},
+		"a direct comment that names a readable first post alone":        {"comment.created", `"reply_to":"` + readable + `","answers":null`, nil, true},
+		"a direct comment that names a first post it may not read alone": {"comment.edited", `"reply_to":"` + other + `"`, nil, false},
+		"a comment of a document":                                        {"comment.created", `"reply_to":"` + other + `"`, &document, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			event := model.Event{Type: tc.kind, ArtifactID: tc.artifact, Payload: json.RawMessage(
-				`{"body":"An answer","in_reply_to":"` + tc.answers + `","reply_body":"The words","reply_block":{"text":"The words"}}`)}
+				`{"body":"An answer",` + tc.names + `,"reply_body":"The words","reply_block":{"text":"The words"}}`)}
 			if _, err := (&core.Server{}).ProjectEventRelationships(t.Context(), &event, model.Viewer{Open: true, AnyPrivate: true}, func() bool { return false }, names); err != nil {
 				t.Fatal(err)
 			}

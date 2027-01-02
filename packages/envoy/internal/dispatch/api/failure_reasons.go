@@ -13,11 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -41,8 +38,8 @@ func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 }
 
 func answersDeliveries(route core.ApiRoute) bool {
-	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[model.MessageDelivery](),
-		reflect.TypeFor[conversations.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
+	return answersAny(route, reflect.TypeFor[model.CommentDelivery](), reflect.TypeFor[core.AcceptedCommentDelivery](),
+		reflect.TypeFor[model.MessageDelivery](), reflect.TypeFor[core.AcceptedDelivery](), reflect.TypeFor[model.Mention]())
 }
 
 func (s *server) hidesRows(ctx context.Context) bool {
@@ -84,6 +81,10 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 	ctx = asof.WithoutCut(ctx)
 	untargeted := readMessageTargets(ctx, s.Database(), readers, attempts)
 	agents, unaddressed := s.addressedAgents(ctx, readers, attempts)
+	owns := func(agent string) bool {
+		return !slices.ContainsFunc(agents, func(of access.AddressedAgents) bool { return !of.Own(agent) })
+	}
+	unsorted := readAttemptsAtMessages(ctx, s.Database(), owns, attempts)
 	waits := func(attempt answeredAttempt) bool {
 		if attempt.untargeted() {
 			return true
@@ -96,15 +97,12 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 		}
 		return false
 	}
-	owns := func(agent string) bool {
-		return !slices.ContainsFunc(agents, func(of access.AddressedAgents) bool { return !of.Own(agent) })
-	}
 	failedForAnother := func(attempt answeredAttempt) bool {
 		agent, direct := strings.CutPrefix(attempt.target, "session:")
 		return attempt.state == model.DeliveryStateFailed && direct && !owns(agent)
 	}
 	hidesReasons, unasked := s.hiddenReasons(ctx, readers, owns, slices.DeleteFunc(slices.Clone(attempts), waits))
-	if err := errors.Join(unread, untargeted, unaddressed, unasked); err != nil {
+	if err := errors.Join(unread, untargeted, unaddressed, unsorted, unasked); err != nil {
 		s.Log().WarnContext(ctx, "dispatch: an answer leaves without what became of its deliveries, since it could not be read which agents or which roles its caller sees",
 			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		header.Del("ETag")
@@ -200,12 +198,12 @@ func (s *server) hiddenReasons(
 const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 // answeredAttempt is one delivery that an answer holds, or one mention of a role that names the session which held it. message is the id
-// of its message as long as its target is not read.
+// of its message as long as its target is not read, and comment the id of its comment.
 type answeredAttempt struct {
-	session, target, message, state string
-	ofMessage                       bool
-	span                            jsonSpan
-	reasons                         []jsonSpan
+	session, target, message, comment, state string
+	ofMessage                                bool
+	span                                     jsonSpan
+	reasons                                  []jsonSpan
 }
 
 type jsonSpan struct{ start, end int }
@@ -242,16 +240,8 @@ func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Vie
 	if len(messages) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, `select id::text, coalesce(target, '') from messages where id = any($1::text[]::uuid[])`, messages)
+	targets, err := core.MessageMentions(ctx, q, messages)
 	if err != nil {
-		return fmt.Errorf("read the targets of messages: %w", err)
-	}
-	targets := map[string]string{}
-	var message, target string
-	if _, err := pgx.ForEachRow(rows, []any{&message, &target}, func() error {
-		targets[message] = target
-		return nil
-	}); err != nil {
 		return fmt.Errorf("read the targets of messages: %w", err)
 	}
 	for index := range attempts {
@@ -261,6 +251,26 @@ func readMessageTargets(ctx context.Context, q core.Queryer, readers []model.Vie
 		}
 	}
 	return nil
+}
+
+func readAttemptsAtMessages(ctx context.Context, q core.Queryer, owns func(agent string) bool, attempts []answeredAttempt) error {
+	unsorted := func(attempt answeredAttempt) bool {
+		agent, direct := strings.CutPrefix(attempt.target, "session:")
+		return !attempt.ofMessage && attempt.comment != "" && direct && !owns(agent)
+	}
+	var comments []string
+	for _, attempt := range attempts {
+		if unsorted(attempt) {
+			comments = append(comments, attempt.comment)
+		}
+	}
+	messages, err := access.ReadSentAsMessage(ctx, q, comments)
+	for index := range attempts {
+		if attempt := &attempts[index]; unsorted(*attempt) {
+			attempt.ofMessage = err != nil || messages[access.PostRecipient{Post: attempt.comment, Target: attempt.target}]
+		}
+	}
+	return err
 }
 
 func attemptsOf(answer []byte) ([]answeredAttempt, error) {
@@ -321,6 +331,8 @@ func (r *attemptReader) object() error {
 		case "message_id":
 			own.message, err = r.text()
 			own.ofMessage = true
+		case "comment_id":
+			own.comment, err = r.text()
 		case "session_id":
 			own.session, err = r.text()
 		case "target":

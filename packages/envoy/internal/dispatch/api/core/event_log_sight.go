@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -20,7 +21,7 @@ const ConversationPostSQL = `coalesce(e.payload->>'message_id', e.payload->>'com
 // EventLogSightSQL is true of an event e of the log that the viewer of viewerParam may read. An event follows its project, else the
 // project of its issue or its document, and a document of a session that session. A person's mark on an agent follows the agent. An
 // event that names a second issue follows that one too. conversation is the condition of an event of a direct conversation, which its
-// parties read, by access.DirectEventClause; nobody reads one of a post without a node. One that tells what became of a delivery also
+// parties read, by access.DirectEventClause; nobody reads one of a post that no row holds. One that tells what became of a delivery also
 // needs a reader of that (access.ReceiptClause). Who sees every project reads an event that nothing places, one that reached no
 // holder of a role, and one that names two results by their ids alone: the event does not tell which projects are in it.
 func EventLogSightSQL(viewerParam, conversation string) string {
@@ -47,5 +48,7 @@ func EventLogSightSQL(viewerParam, conversation string) string {
 }
 
 func receiptSightSQL(viewerParam string) string {
-	return access.ReceiptClause("e.type", `(e.payload->>'target')`, `(e.payload->>'session_id')`, `(e.payload->>'state')`, viewerParam)
+	target := `(e.payload->>'target')`
+	message := `(starts_with(e.type, 'message.') or ` + access.SentAsMessageSQL(`(select `+store.CastableUUID(`e.payload->>'comment_id'`)+`)`, target) + `)`
+	return access.ReceiptClause(message, target, `(e.payload->>'session_id')`, `(e.payload->>'state')`, viewerParam)
 }

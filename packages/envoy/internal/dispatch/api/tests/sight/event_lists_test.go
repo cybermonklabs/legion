@@ -85,43 +85,44 @@ func plantDocumentQuestion(t *testing.T, f *routedrives.SightFixture, document s
 	return id
 }
 
-func plantMessage(t *testing.T, f *routedrives.SightFixture, author, target string) string {
-	t.Helper()
-	return plantMessageBy(t, f, "", author, target)
-}
-
-func plantMessageBy(t *testing.T, f *routedrives.SightFixture, session, author, target string) string {
-	t.Helper()
+func plantedAuthor(author, writer string) model.Actor {
 	kind, id, _ := strings.Cut(author, ":")
 	if kind == "person" {
 		kind = "user"
 	}
 	actor := model.Actor{Kind: kind, ID: id}
-	if session != "" {
-		actor.Act = &model.ActorAct{Session: session}
+	if writer != "" {
+		actor.Act = &model.ActorAct{Session: writer}
 	}
-	message := apitest.SeedConversationMessage(t, f.Rig.Database, actor, "A note", target)
-	apitest.SeedMessageParties(t, f.Rig.Database, message, author, target)
-	return message
+	return actor
 }
 
-func plantDirectComment(t *testing.T, f *routedrives.SightFixture, parties ...string) string {
+func plantMessage(t *testing.T, f *routedrives.SightFixture, author, target string) string {
 	t.Helper()
-	return plantDirectCommentBy(t, f, "", nil, "", parties...)
+	return plantMessageBy(t, f, "", nil, author, target)
 }
 
-func plantDirectCommentBy(t *testing.T, f *routedrives.SightFixture, session string, answers *string, addressed string, parties ...string) string {
+func plantMessageBy(t *testing.T, f *routedrives.SightFixture, writer string, answers *string, author, target string) string {
+	t.Helper()
+	id := uuid.NewString()
+	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a message", `
+		insert into messages (id, in_reply_to, target, author, body) values ($1, $2, $3, $4, 'A note')
+	`, id, answers, target, plantedAuthor(author, writer))
+	return id
+}
+
+func plantDirectComment(t *testing.T, f *routedrives.SightFixture, author, session string) string {
+	t.Helper()
+	return plantDirectCommentBy(t, f, "", nil, author, session)
+}
+
+func plantDirectCommentBy(t *testing.T, f *routedrives.SightFixture, writer string, answers *string, author, session string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a comment", `
-		with post as (
-			select jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', 'alice', 'act', case when $3 <> '' then jsonb_build_object('session', $3::text) end)) as author
-		), kept as (
-			insert into comments (id, direct_session_id, reply_to, author, body) select $1::uuid, $5::text, $4::uuid, author, 'A note' from post where $5 <> ''
-		)
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		select 'comment', $1::text, 'comment', 'project', 'live', now(), author, 0, $2::text[] from post
-	`, id, parties, session, answers, addressed)
+		insert into comments (id, direct_session_id, reply_to, answers, author, body)
+		values ($1, $2, coalesce((select answered.reply_to from comments answered where answered.id = $3), $3), $4, $5, 'A note')
+	`, id, session, answers, answers, plantedAuthor(author, writer))
 	return id
 }
 
@@ -259,7 +260,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		{name: "a conversation with a hidden agent", kind: "message.created", payload: map[string]any{"id": plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)}},
 		{name: "an event that reached no holder of a role", issue: f.Seen.Issue, kind: model.RoleUndeliveredEventType, payload: map[string]any{contracts.UndeliveredProjectsField: []string{f.Hidden.Key}}},
 		{name: "a conversation with a hidden agent that is kept as a comment", kind: "comment.created",
-			payload: map[string]any{"id": plantDirectComment(t, f, "person:alice", "session:"+f.HiddenSession)}},
+			payload: map[string]any{"id": plantDirectComment(t, f, "person:alice", f.HiddenSession)}},
 		{name: "another person's mark on a hidden agent", kind: "user_agent_state.updated", payload: map[string]any{"session_id": f.HiddenSession, "login": "alice"}},
 		{name: "the outsider's own mark on a hidden agent", kind: "user_agent_state.updated", maker: apitest.SightOutsider,
 			payload: map[string]any{"session_id": f.HiddenSession, "login": apitest.SightOutsider}},
@@ -528,12 +529,19 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 	seedStepRun(t, f.Rig.Database, uuid.NewString(), f.Seen.Issue, alice, 2)
 	seedStepRun(t, f.Rig.Database, seenRun, f.Seen.Issue, alice, 3)
 	const words = "The words of the message that is answered"
-	hiddenMessage := plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)
+	hiddenMessage, readMessage := plantMessage(t, f, "person:alice", "session:"+f.HiddenSession), plantMessage(t, f, "person:alice", "session:"+seen)
 	answer := func(name, kind, message string, hidden, kept []string, instead string) namingEvent {
 		return namingEvent{plantedEvent{name: name, kind: kind, direct: true, payload: map[string]any{
-			"id": plantMessage(t, f, "session:"+seen, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + seen,
+			"id": plantMessageBy(t, f, "", &readMessage, "session:"+seen, "session:"+seen), "body": "An answer", "target": "person:alice", "thread_target": "session:" + seen,
 			"in_reply_to": message, "reply_body": words, "reply_block": map[string]any{"node": "message/" + message, "block_id": "b1", "text": words, "removed": false},
 		}}, hidden, append(kept, "An answer", message), instead}
+	}
+	commentAnswer := func(name, post string, hidden, kept []string, instead string) namingEvent {
+		return namingEvent{plantedEvent{name: name, kind: "comment.created", direct: true, payload: map[string]any{
+			"id": plantDirectCommentBy(t, f, "", &readMessage, "session:"+seen, seen), "direct_session_id": seen, "body": "An answer",
+			"reply_to": readMessage, "answers": post, "reply_block": map[string]any{"node": "comment/" + post, "block_id": "b1", "text": words, "removed": false},
+			"reply_block_projects": []string{},
+		}}, hidden, append(kept, "An answer", post), instead}
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
@@ -579,6 +587,14 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		{plantedEvent{name: "a direct message that a hidden agent tried again in another mode", kind: "message.delivery", direct: true, actor: agent,
 			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": core.PossiblySentReplacedText}},
 			nil, []string{seen, core.PossiblySentReplacedText}, ""},
+		{plantedEvent{name: "a direct post that a hidden agent failed in a visible one's place", kind: "comment.delivery", direct: true, actor: agent,
+			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+				"state": "failed", "error": "the hidden agent's reason"}},
+			[]string{"the hidden agent's reason"}, []string{seen}, failed},
+		{plantedEvent{name: "a direct post that a hidden agent tried again", kind: "comment.delivery", direct: true, actor: agent,
+			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+				"state": "failed", "error": core.SupersededText("post", false)}},
+			nil, []string{seen, core.SupersededText("post", false)}, ""},
 		{plantedEvent{name: "a mention that a hidden agent refused", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, f.HiddenSession, refused),
 			toLimited: []string{`"session_id":null`, `"envelope_id":null`, failed}},
 			[]string{title}, []string{`"session_id":"` + f.HiddenSession + `"`, `"envelope_id":"` + envelope + `"`}, failed},
@@ -605,10 +621,12 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		answer("an answer to a message to a hidden agent", "message.answered", hiddenMessage, []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a message to a hidden agent, edited", "message.edited", hiddenMessage, []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a hidden agent, which wrote to a visible one for a person", "message.answered",
-			plantMessageBy(t, f, f.HiddenSession, "person:alice", "session:"+seen), []string{words}, nil, `"reply_block":null`),
+			plantMessageBy(t, f, f.HiddenSession, nil, "person:alice", "session:"+seen), []string{words}, nil, `"reply_block":null`),
 		answer("an answer to a hidden agent, which wrote to a visible one in its own name", "message.answered",
 			plantMessage(t, f, "session:"+f.HiddenSession, "session:"+seen), []string{words}, nil, `"reply_block":null`),
-		answer("an answer to a message to a visible agent", "message.answered", plantMessage(t, f, "person:alice", "session:"+seen), nil, []string{words}, ""),
+		answer("an answer to a message to a visible agent", "message.answered", readMessage, nil, []string{words}, ""),
+		commentAnswer("a comment that answers a post to a hidden agent", hiddenMessage, []string{words}, nil, `"reply_block":null`),
+		commentAnswer("a comment that answers a post to a visible agent", readMessage, nil, []string{words}, ""),
 		{plantedEvent{name: "an actor whose event names no project", kind: "comment.edited", actor: agent}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "the agent that acted for a person", kind: "comment.resolved", actor: map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": f.HiddenSession}}},
@@ -808,19 +826,14 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 // TestTheLogShowsADirectConversationToWhoMayReadItsMessage plants direct posts between persons and agents of a hidden and a visible
 // project, posts that such an agent writes for a person, and an answer to each of those, all of them kept as a message and as a comment,
 // and for each the event of its creation and that of a delivery. Every reader gets from the log the events of the posts whose message its
-// own route gives them, and no other. Nobody gets the event of a post that has no node, or whose node names nobody. One answer stands
-// behind a hidden agent's post that answers a visible agent's conversation, and another behind a visible post that answers a hidden
-// agent's: an outsider reads the first and not the second. Controls: an outsider, an agent on the visible project and the agent that most
-// posts are addressed to may read some of the messages and not all, and a member on the hidden project's list and an agent of theirs on it
-// may read all of them.
+// own route gives them, and no other. Nobody gets the event of a post that no row holds. One answer stands behind a hidden agent's post
+// that answers a visible agent's conversation, and another behind a visible post that answers a hidden agent's: an outsider reads the
+// first and not the second. Controls: an outsider, an agent on the visible project and the agent that most posts are addressed to may read
+// some of the messages and not all, and a member on the hidden project's list and an agent of theirs on it may read all of them.
 //
-// An open socket, which asks in the database role of requests, gives each reader the same events of each message, with one exception: row
+// An open socket, which asks in the database role of requests, gives each reader the same events of each post, with one exception: row
 // security hides what a hidden agent wrote from the agent that it is addressed to, and the answers in a conversation that it began, so
-// that agent's socket gives none of those. The events
-// of a post that is kept as a comment are not compared there. No release writes such a post yet, and the row rules do not know it: an
-// event with no project, issue and document goes only to who sees every project, unless its type stands in store.ownerlessEventTypes. The
-// change that first writes such a post adds the comment types there, and takes the exception out here. Until then no socket gives one that
-// the log refuses.
+// that agent's socket gives none of those.
 func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	t.Parallel()
 	const seen, other = "session-in-seen-0001", "session-in-seen-0002"
@@ -851,14 +864,14 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 	var planted []plantedEvent
 	for index := range conversations {
 		talk := &conversations[index]
-		talk.id = plantMessageBy(t, f, talk.by, talk.author, talk.target)
 		session := strings.TrimPrefix(talk.target, "session:")
-		var first *string
+		var answeredMessage, answeredComment *string
 		if talk.answers > 0 {
-			apitest.SeedExec(t, f.Rig.Database, "answer a message", `update messages set in_reply_to = $2::uuid where id = $1::uuid`, talk.id, conversations[talk.answers].id)
-			first = &conversations[talk.answers].comment
+			first := &conversations[talk.answers]
+			answeredMessage, answeredComment = &first.id, &first.comment
 		}
-		talk.comment = plantDirectCommentBy(t, f, talk.by, first, session, talk.author, talk.target)
+		talk.id = plantMessageBy(t, f, talk.by, answeredMessage, talk.author, talk.target)
+		talk.comment = plantDirectCommentBy(t, f, talk.by, answeredComment, talk.author, session)
 		planted = append(planted,
 			plantedEvent{kind: "message.created", payload: map[string]any{"id": talk.id, "target": talk.target, "body": "A note"}},
 			plantedEvent{kind: "message.delivery", payload: map[string]any{"message_id": talk.id, "target": talk.target}},
@@ -866,15 +879,13 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 			plantedEvent{kind: "comment.delivery", payload: map[string]any{"comment_id": talk.comment, "target": talk.target}})
 	}
 	nobodys := len(planted)
-	for _, comment := range []string{uuid.NewString(), plantDirectComment(t, f)} {
-		planted = append(planted, plantedEvent{kind: "comment.created", payload: map[string]any{"id": comment, "direct_session_id": seen, "body": "A note"}})
-	}
+	planted = append(planted, plantedEvent{kind: "comment.created", payload: map[string]any{"id": uuid.NewString(), "direct_session_id": seen, "body": "A note"}})
 	plantEvents(t, f, planted)
 	last := []plantedEvent{{name: "an event of the visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: map[string]any{}}}
 	plantEvents(t, f, last)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
-	const addressed = 2
+	const addressed, seeEveryProject = 2, 3
 	standsOnHidden := func(talk conversation) bool {
 		first := talk
 		for first.answers > 0 {
@@ -907,10 +918,10 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 		}
 		for _, event := range planted[nobodys:] {
 			if _, held := rows[event.id]; held {
-				t.Errorf("the log gives %s a post that names nobody: %s", reader.name, rows[event.id])
+				t.Errorf("the log gives %s a post that no row holds: %s", reader.name, rows[event.id])
 			}
 		}
-		if all := index >= 3; readable == 0 || (readable == len(conversations)) != all {
+		if all := index >= seeEveryProject; readable == 0 || (readable == len(conversations)) != all {
 			t.Errorf("%s reads %d of %d messages, so the comparison proves nothing", reader.name, readable, len(conversations))
 		}
 		socket := openEventSocket(t, f, server, reader)
@@ -918,7 +929,7 @@ func TestTheLogShowsADirectConversationToWhoMayReadItsMessage(t *testing.T) {
 		given := socket.through(t, last[0])
 		for at, event := range planted {
 			_, held := rows[event.id]
-			excused := strings.HasPrefix(event.kind, "comment.") || index == addressed && at < nobodys && standsOnHidden(conversations[at/4])
+			excused := index == addressed && at < nobodys && standsOnHidden(conversations[at/4])
 			if given[event.id] != held && (given[event.id] || !excused) {
 				t.Errorf("%s gives event %d, a %s of post %d: %t, and the log gives it: %t", socket.reader, event.id, event.kind, at/4, given[event.id], held)
 			}
@@ -946,7 +957,7 @@ func TestAnAgentWithoutThePersonScopeReadsNoConversationWithAnotherPersonsHidden
 	after := apitest.EventHead(t, f.Rig.Database)
 	var planted []plantedEvent
 	for _, target := range []string{own, f.HiddenSession} {
-		message := plantMessageBy(t, f, writer, "person:"+apitest.SightOutsider, "session:"+target)
+		message := plantMessageBy(t, f, writer, nil, "person:"+apitest.SightOutsider, "session:"+target)
 		planted = append(planted, plantedEvent{name: "a message to " + target, kind: "message.created",
 			payload: map[string]any{"id": message, "target": "session:" + target, "body": "A note"}})
 	}

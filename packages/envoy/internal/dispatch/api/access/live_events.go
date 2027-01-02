@@ -149,10 +149,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				page := []events.RelayedEvent{event}
-				if !access.SeesEveryRow(delivery.viewer) {
-					page = withWaitingEvents(page, subscription.Events)
-				}
+				page := withWaitingEvents([]events.RelayedEvent{event}, subscription.Events)
 				if !delivery.sendPage(ctx, after, page, nil) {
 					return
 				}
@@ -276,7 +273,7 @@ func (d *socketEventDelivery) readAgain(page []events.RelayedEvent, readFor *mod
 
 func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []events.RelayedEvent) error {
 	caller, _ := model.SocketReader(ctx)
-	agents, err := messagedAgents(ctx, s.Database(), page, viewer)
+	rules, err := receiptRules(ctx, s.Database(), page, viewer)
 	if err != nil {
 		return err
 	}
@@ -287,7 +284,7 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 		switch {
 		case access.SeesEveryRow(viewer), !held && givenPastTheRowRules(caller, viewer, event):
 			asOwner = append(asOwner, event.ID)
-		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event, agents) == eventHidden):
+		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event, rules) == eventHidden):
 			continue
 		default:
 			asReader = append(asReader, event.ID)
@@ -402,13 +399,11 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
-	agents, unaddressed := access.ReadAddressedAgents(d.ctx, d.server.Database(), sessions, viewer)
-	if err := errors.Join(unread, unasked, unaddressed); err != nil {
+	if err := errors.Join(unread, unasked); err != nil {
 		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
-	names.Agents = agents
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
@@ -422,6 +417,12 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil
+	}
+	if access.SeesEveryRow(d.viewer) {
+		// A shared read that failed falls back to this page's own, so one failure does not end every open page at once.
+		if restrictions, err := Of(d.server).restrictionsFromNow(d.ctx); err == nil && !restrictions.HideFrom(d.viewer) {
+			return d.viewer, nil
+		}
 	}
 	return d.server.ViewerOf(d.ctx, caller)
 }
@@ -473,7 +474,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	seesAll := access.SeesEveryRow(d.viewer)
 	var hidden, asked []int64
 	var written []time.Time
-	agents, err := messagedAgents(d.ctx, d.server.Database(), page, d.viewer)
+	rules, err := receiptRules(d.ctx, d.server.Database(), page, d.viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +485,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		case relayed.Encoded == nil, event.Type == model.ControllerFeedEventType:
 			sight = eventHidden
 		case !seesAll:
-			sight = seesEvent(caller, d.viewer, event, agents)
+			sight = seesEvent(caller, d.viewer, event, rules)
 		}
 		switch {
 		case sight == eventHidden:
@@ -554,21 +555,19 @@ const (
 
 var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
 
-func messagedAgents(ctx context.Context, q core.Queryer, page []events.RelayedEvent, viewer model.Viewer) (access.AddressedAgents, error) {
-	var messaged []string
-	for _, relayed := range page {
-		if agent := core.MessagedAgent(relayed.Event); agent != "" {
-			messaged = append(messaged, agent)
-		}
+func receiptRules(ctx context.Context, q core.Queryer, page []events.RelayedEvent, viewer model.Viewer) (core.AttemptRules, error) {
+	relayed := make([]model.Event, len(page))
+	for index, event := range page {
+		relayed[index] = event.Event
 	}
-	return access.ReadAddressedAgents(ctx, q, messaged, viewer)
+	return core.ReadReceiptRules(ctx, q, relayed, viewer)
 }
 
-func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event, agents access.AddressedAgents) eventSight {
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event, rules core.AttemptRules) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
 	}
-	if !core.ReadsReceipt(viewer, event, agents) {
+	if !rules.ReadsReceipt(viewer, event) {
 		return eventHidden
 	}
 	switch event.Type {

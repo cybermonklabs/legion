@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -211,27 +210,36 @@ func (w *reasonWorld) plantOnComment(t *testing.T, comment string) {
 func (w *reasonWorld) plantOnMessage(t *testing.T, message string) {
 	t.Helper()
 	apitest.SeedExec(t, w.Rig.Database, "fail a message's deliveries", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values
-			($1::uuid, 100, 'steer', $2::text, 'failed', $4::text),
-			($1::uuid, 101, 'steer', $3::text, 'failed', $5::text)`,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, queues_unknown_session)
+		select mention.comment_id, mention.target, planted.attempt, 'steer', planted.session, 'failed', planted.error, true
+		from comment_mentions mention, (values (100, $2::text, $4::text), (101, $3::text, $5::text)) as planted (attempt, session, error)
+		where mention.comment_id = $1::uuid`,
 		message, apitest.SightHiddenSession, reasonOpenAgent, reasonText, reasonOpenText)
 }
 
 func (w *reasonWorld) plantOnRoleMessage(t *testing.T, message string) {
 	t.Helper()
+	w.addressToRole(t, message)
 	w.plantOnMessage(t, message)
-	apitest.SeedExec(t, w.Rig.Database, "address a message to a role", `update messages set target = $2 where id = $1::uuid`, message, reasonRole)
 	apitest.SeedExec(t, w.Rig.Database, "fail a message's delivery to no session", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1::uuid, 102, 'steer', '', 'failed', $2)`,
-		message, reasonText)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, error, queues_unknown_session)
+		values ($1::uuid, $3, 102, 'steer', 'failed', $2, true)`,
+		message, reasonText, reasonRole)
+}
+
+func (w *reasonWorld) addressToRole(t *testing.T, message string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "take away the message's own recipient", `delete from comment_mentions where comment_id = $1::uuid`, message)
+	apitest.SeedExec(t, w.Rig.Database, "address the message to a role", `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, $2, 'steer')`, message, reasonRole)
+	apitest.SeedExec(t, w.Rig.Database, "address its attempts to the role", `update comment_deliveries set target = $2 where comment_id = $1::uuid`, message, reasonRole)
 }
 
 func (w *reasonWorld) plantOnBroadcast(t *testing.T, broadcast string) {
 	t.Helper()
 	apitest.SeedExec(t, w.Rig.Database, "fail a broadcast's deliveries", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-		select id, planted.attempt, 'steer', planted.session, 'failed', planted.error
-		from messages, (values (100, $2::text, $4::text), (101, $3::text, $5::text)) as planted (attempt, session, error)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, queues_unknown_session)
+		select id, 'session:' || direct_session_id, planted.attempt, 'steer', planted.session, 'failed', planted.error, true
+		from comments, (values (100, $2::text, $4::text), (101, $3::text, $5::text)) as planted (attempt, session, error)
 		where broadcast_id = $1::uuid`,
 		broadcast, apitest.SightHiddenSession, reasonOpenAgent, reasonText, reasonOpenText)
 }
@@ -252,11 +260,17 @@ func (w *reasonWorld) addressed(t *testing.T, session string) string {
 
 type reasonsOf func(told bool) []string
 
+// answered is an agent's answer to a message. It mentions nobody, so that only the attempt that it answers names its recipient.
+func (w *reasonWorld) answered(t *testing.T) string {
+	t.Helper()
+	return w.posted(t, w.own, "/api/v2/messages/"+w.addressed(t, w.own.session)+"/replies", map[string]any{"attempt": 1, "body": "It can."}, "")
+}
+
 func (w *reasonWorld) failedRoleMessage(t *testing.T) string {
 	t.Helper()
 	id := w.addressed(t, apitest.SightHiddenSession)
-	apitest.SeedExec(t, w.Rig.Database, "address the message to a role", `update messages set target = $2 where id = $1::uuid`, id, reasonRole)
-	apitest.SeedExec(t, w.Rig.Database, "fail the message to the role", `update message_deliveries set state = 'failed', session_id = '' where message_id = $1::uuid`, id)
+	w.addressToRole(t, id)
+	apitest.SeedExec(t, w.Rig.Database, "fail the message to the role", `update comment_deliveries set state = 'failed', session_id = null where comment_id = $1::uuid`, id)
 	return id
 }
 
@@ -290,6 +304,23 @@ func reasonsOnComment(told bool) []string {
 	return append(reasonsOnFailedMentions(false), reasonLine(reasonRole, nil, "queued", nil, nil))
 }
 
+func reasonsOnIssueComments(told bool) []string {
+	if !told {
+		return reasonsOnComment(false)
+	}
+	return append(reasonsOnComment(true),
+		reasonLine(reasonRole, apitest.SightHiddenSession, "failed", reasonText, nil),
+		reasonLine(reasonRole, reasonOpenAgent, "failed", reasonOpenText, nil),
+		reasonLine(reasonRole, nil, "failed", reasonText, nil))
+}
+
+func reasonsOnDirectPost(told bool) []string {
+	return []string{
+		reasonLine("session:"+reasonOpenAgent, apitest.SightHiddenSession, "failed", reasonShown(told), nil),
+		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
+	}
+}
+
 func reasonsOnRetriedMessage(told bool) []string {
 	return []string{reasonLine(nil, apitest.SightHiddenSession, "failed", reasonShown(told), nil)}
 }
@@ -312,8 +343,13 @@ func reasonsOnRoleMessage(told bool) []string {
 	return reasonsOnRetriedRoleMessage(false)
 }
 
+// reasonsOnMessagesOfAnAgent is what an agent's list shows: a message that came to the agent through a role is in the list of who
+// reads what became of the role's deliveries.
 func reasonsOnMessagesOfAnAgent(told bool) []string {
-	return append(reasonsOnRoleMessage(told), reasonsOnMessage(told)...)
+	if !told {
+		return reasonsOnMessage(false)
+	}
+	return append(reasonsOnRoleMessage(true), reasonsOnMessage(true)...)
 }
 
 func reasonsOnRetriedComment(told bool) []string {
@@ -406,11 +442,9 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, reader reasonReader) *httptest.ResponseRecorder {
 		committed := api.ServerAfterDeliveryCommitForTest(r.Rig.Served)
 		*committed = func(_ context.Context, write core.DeliveryWriteForTest) {
-			statement := `update message_deliveries set state = 'failed', session_id = $2, error = $3 where message_id = $1::uuid and state = 'pending'`
-			if write.PostKind == model.IntentPostComment {
-				statement = `update comment_deliveries set state = 'failed', session_id = $2, error = $3 where comment_id = $1::uuid and state = 'pending'`
-			}
-			apitest.SeedExec(t, r.Rig.Database, "fail the retry", statement, write.PostID, session, reasonText)
+			apitest.SeedExec(t, r.Rig.Database, "fail the retry", `
+				update comment_deliveries set state = 'failed', session_id = nullif($2, ''), error = $3 where comment_id = $1::uuid and state = 'pending'`,
+				write.PostID, session, reasonText)
 		}
 		r.Rig.Served.SettleNotices = &core.SettleNotices{Waiting: map[string]map[uint64]chan struct{}{}}
 		defer func() { *committed, r.Rig.Served.SettleNotices = nil, nil }()
@@ -437,7 +471,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRows, []reasonReader, []reasonReader)) {
 	t.Helper()
 	at := "/api/" + version
-	var retriedComment, retriedMessage, retriedRole string
+	var retriedComment, retriedMessage, retriedRole, retriedAnswer, retriedRoleAnswer string
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
 		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v1/artifacts/"+w.Seen.Document
 		w.plantOnComment(t, w.Seen.Comment)
@@ -457,8 +491,10 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			"body": "Where do you go next?", "delivery": "btw",
 		}))
 		retriedComment, retriedMessage, retriedRole = w.mentioned(t, apitest.SightHiddenSession), w.addressed(t, apitest.SightHiddenSession), w.failedRoleMessage(t)
+		retriedAnswer, retriedRoleAnswer = w.answered(t), w.answered(t)
+		apitest.SeedExec(t, w.Rig.Database, "let an answer come from the holder of a role", `update comments set answer_target = $2 where id = $1::uuid`, retriedRoleAnswer, reasonRole)
 		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedComment)
-		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update message_deliveries set state = 'failed' where message_id = $1::uuid`, retriedMessage)
+		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedMessage)
 	})
 	r := &reasonRows{reasonWorld: w}
 	people, everyone := []reasonReader{w.member, w.outsider}, []reasonReader{w.member, w.outsider, w.agent}
@@ -473,7 +509,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
-	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
+	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnIssueComments)
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
 	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
@@ -491,6 +527,8 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedAnswer, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRoleAnswer, "", reasonsOnRetriedRoleMessage, everyone...)
 
 	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
 	itself := func(target any) reasonsOf {
@@ -505,6 +543,9 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	}{
 		{at + "/comments/{id}" + replies, w.mentioned, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
 		{at + "/messages/{id}" + replies, w.addressed, w.plantOnRoleMessage, itself(nil), reasonsOnRoleMessage},
+		{at + "/comments/{id}/direct-replies", func(t *testing.T, session string) string {
+			return w.posted(t, w.member, "/api/v2/agents/"+session+"/comments", map[string]any{"body": "Can this ship?", "delivery": "btw"}, "")
+		}, w.plantOnComment, itself("session:" + w.own.session), reasonsOnComment},
 	} {
 		r.write("POST "+reply.pattern, own, func(t *testing.T, _ reasonReader) string { return reply.post(t, w.own.session) },
 			map[string]any{"attempt": 1, "error": reasonText}, reply.itself)
@@ -512,15 +553,27 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			return strings.Replace(reply.pattern, "{id}", reply.post(t, w.own.session), 1)
 		}, map[string]any{"attempt": 1, "body": "It can."}, reply.plant, reply.reasons)
 	}
-	accept, accepted := "POST /api/v1/messages/{id}/deliveries/{attempt}/accept", map[string]any{}
-	if version == "v2" {
-		accept, accepted = "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", map[string]any{"state": "accepted"}
+	type acceptRoute struct {
+		route  string
+		target any
 	}
-	r.write(accept, own, func(t *testing.T, _ reasonReader) string {
-		id := w.posted(t, w.member, "/api/v1/agents/"+w.own.session+"/messages", map[string]any{"body": "Take this.", "delivery": "steer"}, "")
-		apitest.SeedExec(t, w.Rig.Database, "note a reason on a pending delivery", `update message_deliveries set error = $2 where message_id = $1::uuid`, id, reasonText)
-		return id
-	}, accepted, func(bool) []string { return []string{reasonLine(nil, w.own.session, "pending", reasonText, nil)} })
+	accepts, accepted := []acceptRoute{{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", nil}}, map[string]any{}
+	if version == "v2" {
+		accepts = []acceptRoute{
+			{"PUT /api/v2/messages/{id}/deliveries/{attempt}/state", nil},
+			{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", "session:" + w.own.session},
+		}
+		accepted["state"] = "accepted"
+	}
+	for _, accept := range accepts {
+		r.write(accept.route, own, func(t *testing.T, _ reasonReader) string {
+			id := w.posted(t, w.member, "/api/v1/agents/"+w.own.session+"/messages", map[string]any{"body": "Take this.", "delivery": "steer"}, "")
+			apitest.SeedExec(t, w.Rig.Database, "note a reason on a pending delivery", `update comment_deliveries set error = $2 where comment_id = $1::uuid`, id, reasonText)
+			return id
+		}, accepted, func(bool) []string {
+			return []string{reasonLine(accept.target, w.own.session, "pending", reasonText, nil)}
+		})
+	}
 
 	more(t, r, people, everyone)
 	r.check(t, version == "v2")
@@ -580,7 +633,7 @@ func TestAV1AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v1/inbox", people, "/api/v1/inbox", reasonsOnComment)
 		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1", reasonsOnComment)
 		r.read("/api/v1/issues/{key}/asks", everyone, issue+"/asks?thread=1&order=activity&limit=20", reasonsOnComment)
-		r.read("/api/v1/issues/{key}/comments", everyone, issue+"/comments?order=activity&limit=20", reasonsOnComment)
+		r.read("/api/v1/issues/{key}/comments", everyone, issue+"/comments?order=activity&limit=20", reasonsOnIssueComments)
 		r.read("/api/v1/issues/{key}/messages", everyone, issue+"/messages?order=activity&limit=20", reasonsOnRoleMessage)
 		r.read("/api/v1/issues/{key}/messages/{id}", everyone, issue+"/messages/"+r.Seen.Message, reasonsOnRoleMessage)
 		r.write("POST /api/v1/comments/{id}/resolve", everyone, r.failedComment, map[string]any{}, reasonsOnComment)
@@ -604,12 +657,20 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 	t.Parallel()
 	reasonAnswers(t, "v2", func(t *testing.T, r *reasonRows, people, everyone []reasonReader) {
 		issue := "/api/v2/issues/" + r.Seen.Issue
+		r.plantOnComment(t, testserver.SeededID(t, r.Rig, "comment", "/api/v1/issues/"+r.Seen.Issue+"/comments", map[string]any{
+			"body": "In the issue's conversation.", "under": "dispatch://" + r.Seen.Issue,
+		}))
 		r.read("/api/v2/artifacts/{id}/asks", everyone, "/api/v2/artifacts/"+r.Seen.Document+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/asks", everyone, "/api/v2/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/asks/{id}", everyone, "/api/v2/asks/"+r.Seen.Ask+"?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
 		r.read("/api/v2/issues/{key}/ask-threads", everyone, issue+"/ask-threads?include=thread", reasonsOnComment)
-		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnIssueComments)
+		r.read("/api/v2/agents/{session_id}/comments", people, "/api/v2/agents/"+reasonOpenAgent+"/comments", func(told bool) []string {
+			return append(reasonsOnIssueComments(told), reasonsOnDirectPost(told)...)
+		})
+		r.create("POST /api/v2/agents/{session_id}/comments", people, func(*testing.T) string { return "/api/v2/agents/" + reasonOpenAgent + "/comments" },
+			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
@@ -666,7 +727,7 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 			update comment_deliveries set error = null, resolve_error = case when target in ('session:' || $2::text, $3::text) then nullif($4::text, '') end
 			where comment_id = $1::uuid`, w.Seen.Comment, apitest.SightHiddenSession, reasonRole, reason)
 		apitest.SeedExec(t, w.Rig.Database, "give a message's failures a reason", `
-			update message_deliveries set error = case when session_id <> $2 then nullif($3::text, '') end where message_id = $1::uuid`,
+			update comment_deliveries set error = case when session_id is distinct from $2 then nullif($3::text, '') end where comment_id = $1::uuid`,
 			w.Seen.Message, reasonOpenAgent, reason)
 	}
 	added := func(path string) []string {
@@ -829,7 +890,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 	t.Parallel()
 	for _, unread := range []struct{ name, statement, instead string }{
 		{"the agents that the reader sees", access.RosterSessionsSQL, reasonHidden},
-		{"the target of a message", "select id::text, coalesce(target, '') from messages where id = any(", `"state":"queued"`},
+		{"the target of a message", "from unnest($1::text[]::uuid[]) as post(id)", `"state":"queued"`},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()

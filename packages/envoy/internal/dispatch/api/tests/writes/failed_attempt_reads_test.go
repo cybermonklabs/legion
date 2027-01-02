@@ -41,7 +41,10 @@ func (rig *movedAgentRig) posts(t *testing.T, login, delivery string, agents ...
 		}
 		posted[at] = agentPosts{agent: agent, message: write("messages", map[string]any{"target": target}),
 			comment: write("comments", map[string]any{"mentions": []map[string]any{{"target": target}}})}
-		posted[at].reads = map[string]string{"/messages": issue + "/messages", "/comments": issue + "/comments", "/events": issue + "/events", "/messages/{id}": "/messages/" + posted[at].message}
+		posted[at].reads = map[string]string{
+			"/messages": issue + "/messages", "/messages/{id}": "/messages/" + posted[at].message, "/comments": issue + "/comments",
+			"/comments/{message}": "/comments/" + posted[at].message, "/comments/{mention}": "/comments/" + posted[at].comment, "/events": issue + "/events",
+		}
 	}
 	return posted
 }
@@ -49,25 +52,28 @@ func (rig *movedAgentRig) posts(t *testing.T, login, delivery string, agents ...
 func (rig *movedAgentRig) settle(t *testing.T, posted []agentPosts) {
 	t.Helper()
 	for _, post := range posted {
-		rig.awaitTry(t, "the message to "+post.agent, messageTryAt(1), settled, post.message)
-		rig.awaitTry(t, "the mention of "+post.agent, mentionTry, settled, post.comment, "session:"+post.agent)
+		rig.awaitTry(t, "the message to "+post.agent, settled, post.message, "session:"+post.agent)
+		rig.awaitTry(t, "the mention of "+post.agent, settled, post.comment, "session:"+post.agent)
 	}
 }
 
 func (rig *movedAgentRig) readPosts(t *testing.T, reader string, posted agentPosts) map[string]string {
 	t.Helper()
 	reads, id := map[string]string{}, posted.agent
-	for list, path := range posted.reads {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			read := rig.Request(t, http.MethodGet, version+path, nil, identity.UserHeader, reader)
-			apitest.RequireTaken(t, "read what was written to "+id, read, http.StatusOK)
-			body := read.Body.String()
-			if list == "/events" {
-				body = withoutWithheld(t, body)
-			}
-			reads[version+list] = strings.ReplaceAll(variesByPost.ReplaceAllString(body, "-"), id, "the-agent")
+	read := func(route, path string) {
+		answer := rig.Request(t, http.MethodGet, path, nil, identity.UserHeader, reader)
+		apitest.RequireTaken(t, "read what was written to "+id, answer, http.StatusOK)
+		body := answer.Body.String()
+		if strings.HasSuffix(route, "/events") {
+			body = withoutWithheld(t, body)
 		}
+		reads[route] = strings.ReplaceAll(variesByPost.ReplaceAllString(body, "-"), id, "the-agent")
 	}
+	for route, path := range posted.reads {
+		read("/api/v1"+route, "/api/v1"+path)
+		read("/api/v2"+route, "/api/v2"+path)
+	}
+	read(treeOfFailures, "/api/v2"+strings.TrimSuffix(posted.reads["/comments"], "/comments")+"/tree?view=conversation")
 	return reads
 }
 
@@ -92,7 +98,10 @@ func withoutWithheld(t *testing.T, page string) string {
 	return string(shown)
 }
 
-const attemptsNobody, attemptsOwn, attemptsTitle = "ses_nobody", "ses_own", "The title of the-agent"
+const (
+	attemptsNobody, attemptsOwn, attemptsTitle = "ses_nobody", "ses_own", "The title of the-agent"
+	arrivalEvent, treeOfFailures               = `"type":"comment.delivery"`, "/api/v2/tree"
+)
 
 var attemptFailures = map[string]string{"btw": listenerwire.NoLoginForPost, "steer": "does not advertise steer"}
 
@@ -143,7 +152,7 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 		for _, post := range posted[1:5] {
 			for route, shown := range rig.readPosts(t, limited, post) {
 				state := `"state":"failed"`
-				if strings.Contains(route, "/messages") {
+				if strings.Contains(route, "message") {
 					state = `"state":"queued"`
 				}
 				if want := asNobody[route]; shown != want || !strings.Contains(shown, state) {
@@ -179,8 +188,11 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 	requireArrived := func(when string, post agentPosts) {
 		t.Helper()
 		for route, shown := range rig.readPosts(t, limited, post) {
+			if route == treeOfFailures {
+				continue
+			}
 			if !strings.Contains(shown, `"state":"sent"`) || strings.Contains(shown, attemptsTitle) ||
-				strings.HasSuffix(route, "/events") && !strings.Contains(shown, `"type":"message.delivery"`) {
+				strings.HasSuffix(route, "/events") && strings.Count(shown, arrivalEvent) != 2 {
 				t.Errorf("%s, %s: the limited member reads of the agent that works in their project\n%s\nwant what was sent, without the agent's title", route, when, shown)
 			}
 		}
@@ -207,7 +219,8 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 	})
 	want = rig.readPosts(t, limited, asNobody)
 	for route, shown := range rig.readPosts(t, limited, arrived) {
-		if strings.Contains(route, "/messages") && shown != want[route] || strings.Contains(shown, `"type":"message.delivery"`) {
+		if strings.Contains(route, "message") && shown != want[route] || strings.HasSuffix(route, "/comments") && strings.Count(shown, `"state":"queued"`) != 1 ||
+			strings.HasSuffix(route, "/events") && strings.Count(shown, arrivalEvent) != 1 {
 			t.Errorf("%s: the limited member reads of the agent that now has a login for a hidden project\n%s\nand of an id that nobody has\n%s", route, shown, want[route])
 		}
 	}

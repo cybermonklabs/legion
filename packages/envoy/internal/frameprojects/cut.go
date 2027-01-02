@@ -93,6 +93,7 @@ func recoverCut(event *map[string]json.RawMessage, err *error) {
 }
 
 const (
+	commentAccepted             = "comment.accepted"
 	messageAccepted             = "message.accepted"
 	stepRecorded                = "step.recorded"
 	subscriptionRemoveRequested = "subscription.remove_requested"
@@ -163,7 +164,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if recipientsHidden && kind == messageAccepted {
+	if recipientsHidden && (kind == commentAccepted || kind == messageAccepted) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
@@ -451,7 +452,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	switch {
 	case contracts.IsDispatchReceiptEvent(kind):
 		none := `""`
-		if strings.HasPrefix(kind, "comment.") {
+		if kind == "comment.delivery" {
 			none = `null`
 		}
 		failed := r.failedToNobody(payload, kind, target)
@@ -553,13 +554,17 @@ func (r Reader) readsDelivery(target, session, state string) bool {
 var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt", "delivery", "created_at", "requested_by", "body"}
 
 // KeptForRole gives a delivery to a role, or a mention of one, the form of one that Dispatch keeps for whoever holds the role next,
-// whatever became of it, so that it doesn't tell whether anybody holds the role. A message to an agent that isn't the reader's own takes
-// the same form, so that it doesn't tell whether there is such an agent. none is the session_id of one that reached nobody. A member
-// that it doesn't know is left out. It reports whether that changed delivery.
+// whatever became of it, so that it doesn't tell whether anybody holds the role. A message to an agent that isn't the reader's own takes the
+// same form, so that it doesn't tell whether there is such an agent. none is the session_id of one that reached nobody:
+// `""` for a delivery of a message, and `null` for one of a comment, which has no accepted_at and no accepted_as until a session takes
+// it. A member that it doesn't know is left out. It reports whether that changed delivery.
 func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
 	waiting := map[string]string{
 		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
-		"reply_id": `null`, "accepted_at": `null`, "accepted_as": `null`,
+		"reply_id": `null`,
+	}
+	if none != `null` {
+		waiting["accepted_at"], waiting["accepted_as"] = `null`, `null`
 	}
 	changed := false
 	for member, raw := range delivery {

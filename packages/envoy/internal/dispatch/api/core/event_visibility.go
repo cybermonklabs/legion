@@ -27,13 +27,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
-	var addressed []string
-	for i := range events {
-		if agent := MessagedAgent(events[i]); agent != "" {
-			addressed = append(addressed, agent)
-		}
-	}
-	agents, err := access.ReadAddressedAgents(asof.WithoutCut(ctx), s.Database(), addressed, viewer)
+	rules, err := ReadReceiptRules(ctx, s.Database(), events, viewer)
 	if err != nil {
 		return err
 	}
@@ -51,7 +45,7 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
 		hideWorkflowEventActor(event, reader)
 		switch {
-		case !ReadsReceipt(reader, *event, agents):
+		case !rules.ReadsReceipt(reader, *event):
 			withhold(event)
 		case isPlan:
 			plan, err := decodeRecordedPlan(event)
@@ -425,9 +419,46 @@ func withhold(event *model.Event) {
 	}
 }
 
-// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), by what the agent that
-// its message was for is to viewer (access.ReadsMessageDelivery). It is true of every other event.
-func ReadsReceipt(viewer model.Viewer, event model.Event, agents access.AddressedAgents) bool {
+// AttemptRules is what decides how much a reader reads of the attempts to deliver posts: what the agents that they were for are to the
+// reader, and which of the attempts are at a message (access.SentAsMessageSQL). The zero value knows no agent, and takes each
+// attempt for one at a message.
+type AttemptRules struct {
+	Agents   access.AddressedAgents
+	messages map[access.PostRecipient]bool
+}
+
+// ReadAttemptRules reads the rules for viewer of the attempts to reach agents with posts.
+func ReadAttemptRules(ctx context.Context, q Queryer, agents, posts []string, viewer model.Viewer) (rules AttemptRules, err error) {
+	ctx = asof.WithoutCut(ctx)
+	if rules.Agents, err = access.ReadAddressedAgents(ctx, q, agents, viewer); err != nil || viewer.Open || viewer.All || len(agents) == 0 {
+		return rules, err
+	}
+	rules.messages, err = access.ReadSentAsMessage(ctx, q, posts)
+	return rules, err
+}
+
+// ReadReceiptRules is ReadAttemptRules for the attempts of which events tell what became.
+func ReadReceiptRules(ctx context.Context, q Queryer, events []model.Event, viewer model.Viewer) (AttemptRules, error) {
+	var agents, posts []string
+	for _, event := range events {
+		if !contracts.IsDispatchReceiptEvent(event.Type) {
+			continue
+		}
+		told, err := receiptOf(event)
+		if agent, direct := strings.CutPrefix(told.Target, "session:"); err == nil && direct {
+			agents, posts = append(agents, agent), append(posts, told.Comment)
+		}
+	}
+	return ReadAttemptRules(ctx, q, agents, posts, viewer)
+}
+
+func (rules AttemptRules) isMessage(eventType, post, target string) bool {
+	return rules.messages == nil || strings.HasPrefix(eventType, "message.") || rules.messages[access.PostRecipient{Post: post, Target: target}]
+}
+
+// ReadsReceipt says that viewer may read event where it tells what became of an attempt (access.ReadsDelivery, or for a message
+// access.ReadsMessageDelivery). It is true of every other event.
+func (rules AttemptRules) ReadsReceipt(viewer model.Viewer, event model.Event) bool {
 	if !contracts.IsDispatchReceiptEvent(event.Type) {
 		return true
 	}
@@ -435,26 +466,14 @@ func ReadsReceipt(viewer model.Viewer, event model.Event, agents access.Addresse
 	if err != nil {
 		return false
 	}
-	if strings.HasPrefix(event.Type, "message.") {
-		return access.ReadsMessageDelivery(viewer, told.Target, Deref(told.Session), told.State, agents)
+	if rules.isMessage(event.Type, told.Comment, told.Target) {
+		return access.ReadsMessageDelivery(viewer, told.Target, Deref(told.Session), told.State, rules.Agents)
 	}
 	return access.ReadsDelivery(viewer, told.Target, Deref(told.Session))
 }
 
-// MessagedAgent is the agent that the message was for of which event tells what became, and empty for every other event.
-func MessagedAgent(event model.Event) string {
-	if !contracts.IsDispatchReceiptEvent(event.Type) || !strings.HasPrefix(event.Type, "message.") {
-		return ""
-	}
-	told, err := receiptOf(event)
-	agent, direct := strings.CutPrefix(told.Target, "session:")
-	if err != nil || !direct {
-		return ""
-	}
-	return agent
-}
-
 type receipt struct {
+	Comment string  `json:"comment_id"`
 	Target  string  `json:"target"`
 	Session *string `json:"session_id"`
 	State   string  `json:"state"`

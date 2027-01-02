@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,16 +70,52 @@ func ReadAddressedAgents(ctx context.Context, q store.Queryer, ids []string, vie
 	return agents, nil
 }
 
-// ReceiptClause passes an event of the type typeExpr that tells what became of a delivery, whose payload holds the state stateExpr. It
-// is ReadsMessageDelivery for an event of a message, and ReadsDelivery for every other.
-func ReceiptClause(typeExpr, targetExpr, sessionExpr, stateExpr, viewerParam string) string {
+// PostRecipient is a post and one of those whom it was sent to.
+type PostRecipient struct{ Post, Target string }
+
+// SentAsMessageSQL is true where the post postExpr was sent to targetExpr as a message is. An attempt at a message waits where nobody
+// has the agent, and an attempt to tell an agent of a comment fails.
+func SentAsMessageSQL(postExpr, targetExpr string) string {
+	return `exists (select 1 from comment_deliveries sent where sent.comment_id = ` + postExpr + ` and sent.target = ` + targetExpr + `
+		and sent.queues_unknown_session)`
+}
+
+// ReadSentAsMessage reads whom each post of ids was sent to as a message is (SentAsMessageSQL). An id that is no post's has none.
+func ReadSentAsMessage(ctx context.Context, q store.Queryer, ids []string) (map[PostRecipient]bool, error) {
+	posts := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if post, err := uuid.Parse(id); err == nil {
+			posts = append(posts, post)
+		}
+	}
+	messages := map[PostRecipient]bool{}
+	if len(posts) == 0 {
+		return messages, nil
+	}
+	rows, err := q.Query(ctx, `select distinct comment_id::text, target from comment_deliveries where comment_id = any($1::uuid[]) and queues_unknown_session`, posts)
+	if err != nil {
+		return nil, fmt.Errorf("read which posts were sent as messages: %w", err)
+	}
+	var sent PostRecipient
+	if _, err := pgx.ForEachRow(rows, []any{&sent.Post, &sent.Target}, func() error {
+		messages[sent] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which posts were sent as messages: %w", err)
+	}
+	return messages, nil
+}
+
+// ReceiptClause passes what became of an attempt in the state stateExpr. It is ReadsMessageDelivery where messageExpr says that the
+// attempt is one at a message, and ReadsDelivery for every other.
+func ReceiptClause(messageExpr, targetExpr, sessionExpr, stateExpr, viewerParam string) string {
 	agent := `substr(` + targetExpr + `, ` + fmt.Sprint(len(directTarget)+1) + `)`
 	return clause("ReceiptClause", `(`+DeliveryClause(targetExpr, sessionExpr, viewerParam)+`
-		and case when starts_with(`+typeExpr+`, 'message.') and starts_with(`+targetExpr+`, '`+directTarget+`') then
-			`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+`
-			or coalesce(`+agent+` = `+viewerParam+`::jsonb->>'session', false) or `+SessionOfPersonInRequestSQL(agent, ViewerPerson(viewerParam))+`
-			or coalesce(nullif(`+stateExpr+`, ''), '`+model.DeliveryStateSent+`') = '`+model.DeliveryStateSent+`' and `+AddressedSessionClause(agent, viewerParam)+`
-		else true end)`)
+		and case when not coalesce(starts_with(`+targetExpr+`, '`+directTarget+`'), false) then true
+			when `+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` then true
+			when `+messageExpr+` then coalesce(`+agent+` = `+viewerParam+`::jsonb->>'session', false) or `+SessionOfPersonInRequestSQL(agent, ViewerPerson(viewerParam))+`
+				or coalesce(nullif(`+stateExpr+`, ''), '`+model.DeliveryStateSent+`') = '`+model.DeliveryStateSent+`' and `+AddressedSessionClause(agent, viewerParam)+`
+			else true end)`)
 }
 
 // WriterReachesRole says whether what viewer writes may go to whoever holds role: always for an open viewer, and for a limited
