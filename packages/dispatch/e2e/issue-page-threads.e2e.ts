@@ -1325,7 +1325,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
           .filter(
             (path) =>
-              path !== "/api/v1/agents" &&
+              path !== "/api/v2/agents" &&
               path !== `/api/v1/issues/${key}/collaborators` &&
               !SHELL_POLLS.has(path)
           ),
@@ -3285,7 +3285,7 @@ function expectDrawnStatesReads(
   expect(
     gets
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => url.pathname === "/api/v1/agents")
+      .filter((url) => url.pathname === "/api/v2/agents")
       .map((url) => url.search),
     `${what} reads the full agents list`
   ).toEqual([]);

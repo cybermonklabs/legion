@@ -276,7 +276,7 @@ test("another tab dismissing a thread while its Inbox Reply waits on an agent's 
     const statesHeld = Promise.withResolvers<void>();
     const namingReads: string[] = [];
     await page.route(
-      (url) => url.pathname === "/api/v2/agents/states" || url.pathname === "/api/v1/agents",
+      (url) => url.pathname === "/api/v2/agents/states" || url.pathname === "/api/v2/agents",
       async (route) => {
         const url = new URL(route.request().url());
         if (url.searchParams.getAll("id").includes(UNSEEN_SESSION)) namingReads.push(url.href);

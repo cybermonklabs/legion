@@ -619,8 +619,8 @@ export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiO
   );
 }
 
-export function listAgents(options: ApiOptions = {}) {
-  return get("/api/v1/agents", {}, options);
+export async function listAgents(options: ApiOptions = {}) {
+  return (await get("/api/v2/agents", { query: EVERY_ROW }, options)).items ?? [];
 }
 
 export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
