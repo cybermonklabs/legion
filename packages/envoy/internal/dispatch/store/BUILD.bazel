@@ -53,7 +53,37 @@ _TABLE_CLASSES = [
 ]
 
 # keep
+_LEAVING_TABLES = [
+    "TestNoPropagationWritesATableThatLeaves",
+    "TestTheDownFileGivesTwoTablesBackToTheKeyFill",
+    "TestTheKeyFillHasNoStepForATableThatLeaves",
+    "TestTheStepsOfTwoTablesAreDoneWhereverTheFillStood",
+    "TestTheStepsOfTwoTablesStayDoneAfterEveryMigration",
+    "TestTwoTablesLeaveTheKeyFill",
+]
+
+# keep
+_STATE_FOLLOWS = [
+    "TestTheStateFollowsItsFactsAndIsComparedBesideWrites",
+    "TestTheStateFollowsItsFactsAndStartsNothingElse",
+    "TestTheStateFollowsItsFactsAsTheReleaseBeforeWroteIt",
+    "TestTheStateFollowsItsFactsAtReadCommittedAlone",
+    "TestTheStateFollowsItsFactsInSearch",
+    "TestTheStateFollowsItsFactsOrTheCommitIsRefused",
+    "TestTheStateFollowsItsFactsOrTheMigrationStops",
+    "TestTheStateFollowsItsFactsToTheLastOfTwoEndings",
+    "TestTheStateFollowsItsFactsWhereAQuestionComesBesideThem",
+    "TestTheStateFollowsItsFactsWhereTheLowerNumberWaits",
+    "TestTheStateFollowsItsFactsWhereTwoWritersMeet",
+    "TestTheStateFollowsItsFactsWithAPartForTheNamedSnoozerAlone",
+    "TestTheStateFollowsItsFactsWithNoAnswerInTheRow",
+    "TestTheStateFollowsItsFactsWithOneWrite",
+    "TestTheStateFollowsItsFactsWithTheAnswerOfTheView",
+    "TestTheStateFollowsItsFactsWithTheHighestNumber",
+]
+
 _ONE_SOURCE = [
+    "TestAShortAnswerWithoutWordsGetsTheSameRowKeys",
     "TestEachCopiedColumn",
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
     "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
@@ -161,7 +191,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
+        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + _STATE_FOLLOWS + _LEAVING_TABLES + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -306,6 +336,38 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_ONE_SOURCE),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_state_follows_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_STATE_FOLLOWS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_leaving_tables_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_LEAVING_TABLES),
     ],
     deadline = 60,
     services = ["postgres"],

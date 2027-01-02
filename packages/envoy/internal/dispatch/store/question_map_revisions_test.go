@@ -365,6 +365,12 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 
 	t.Run("asks: block ask with non-UUID and JSON number anchor artifact_id answered", func(t *testing.T) {
+		execSQL(t, ctx, pool, "let an answer pass a question with an anchor that the guard refuses", `
+			alter table asks disable trigger item_guard_state;
+			alter table graph_tuples disable trigger item_guard_state_insert`)
+		defer execSQL(t, ctx, pool, "let the guard refuse again", `
+			alter table asks enable trigger item_guard_state;
+			alter table graph_tuples enable trigger item_guard_state_insert`)
 		for _, tc := range []struct {
 			name    string
 			blockID string

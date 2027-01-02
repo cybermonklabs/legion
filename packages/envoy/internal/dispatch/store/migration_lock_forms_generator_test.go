@@ -70,6 +70,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	db := openEmptyTestStore(t)
 	if _, err := db.Pool.Exec(ctx, `
 		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
+		create table checked (a text constraint short check (length(a) < 9));
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,9 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
 		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
+		{"one, for a check that goes", `set local lock_timeout = '3s'; alter table checked drop constraint short`, ""},
+		{"one, for a check that gets another rule", `set local lock_timeout = '3s'; alter table checked drop constraint short, add constraint short check (length(a) < 8)`, ""},
+		{"one, for a check that is not there", `set local lock_timeout = '3s'; alter table checked drop constraint if exists long`, "stops the reads of checked and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"a view's new predicate, 3 s", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet where a <> ''`, ""},
 		{"a view replaced as it was", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet`, "stops the reads of seen and leaves it as it was"},

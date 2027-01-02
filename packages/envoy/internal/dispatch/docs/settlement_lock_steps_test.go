@@ -100,7 +100,7 @@ func (r *docsWriterRig) settledRetraction() docsWriter {
 		name: "the settled answer's facts under its event",
 		steps: []docsStep{
 			r.ownerStep(), settlementFenceStep(),
-			docsAskRowWriteStep("the retracted ask's row", holdDocsTableWrites(r, "asks")),
+			docsAskRowStep("the retracted ask's row", &ask, "select state from asks where id = $1::uuid for no key update", docsRowShareMode),
 			r.docsBlockNodesStep(),
 			r.docsBlockRowsAt("delete from document_blocks"),
 			docsVersionEventStep(holdDocsTableWrites(r, "events")),
@@ -269,7 +269,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 		steps: []docsStep{
 			r.ownerStep(), settlementFenceStep(), r.docsBlockNodesStep(),
 			r.docsBlockRowsAt("insert into document_blocks ("),
-			docsAskRowWriteStep("the request's row moved to the version", holdDocsTableWrites(r, "asks")),
+			docsAskRowStep("the request's row moved to the version", &request, "update asks set question = ", docsRowExclusiveMode),
 			{
 				name: "the move's event", order: docsEventStep,
 				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
@@ -280,9 +280,6 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				hold: holdDocsNewNode, at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
-			docsAskRowWriteStep("the request's row answered", gatedDocsWrites(r, "update", "asks", func() string {
-				return "new.id = " + docsLiteral(request) + "::uuid and new.state = 'answered'"
-			})),
 			docsGatedEventStep(r, "the answer's event", "ask.answered"),
 			docsCausedPlainTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(request)
@@ -404,11 +401,17 @@ func (r *docsWriterRig) docsBlockRowsAt(at string) docsStep {
 	return step
 }
 
-func docsAskRowWriteStep(name string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {
+func docsAskRowStep(name string, ask *string, at, mode string) docsStep {
 	return docsStep{
 		name: name, order: docsProjectionStep, fenced: true,
-		hold: hold, at: "update asks set ",
-		takes: []docsTableLock{{"asks", docsRowExclusiveMode}},
+		hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
+			t.Helper()
+			if _, err := holder.Exec(ctx, `select 1 from asks where id = $1::uuid for no key update`, *ask); err != nil {
+				t.Fatalf("hold the row of ask %s: %v", *ask, err)
+			}
+		},
+		at:    at,
+		takes: []docsTableLock{{"asks", mode}},
 	}
 }
 

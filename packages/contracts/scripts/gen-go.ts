@@ -867,8 +867,8 @@ const GoingWordsMax = ${GOING_WORDS_MAX}
 // and the page's account of it cannot drift apart.
 const GoingRunWindow = ${GOING_RUN_MS} * time.Millisecond
 
-// GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
-// created_at: then the sweep states the run's node gone and removes its rows, and the node, its
+// GoingRequestTTL is how long a run is readable, from its POST, by the made_at of its
+// interaction node: then the sweep states that node gone and removes the run's rows, and the node, its
 // words and its frames stay in the store. Generated from GOING_REQUEST_TTL_MS in packages/contracts.
 const GoingRequestTTL = ${GOING_REQUEST_TTL_MS} * time.Millisecond
 

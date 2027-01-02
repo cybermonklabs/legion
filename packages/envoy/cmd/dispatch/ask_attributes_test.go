@@ -131,7 +131,9 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	t.Helper()
 	var state, answeredBy, answeredAt string
 	var onNode bool
-	if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), coalesce(answer->>'at', ''), node_kind is not null from asks where id = $1::uuid`,
+	if err := database.QueryRow(ctx, `
+		select a.state, coalesce(v.answer->>'user', ''), coalesce(v.answer->>'at', ''), a.node_kind is not null
+		from asks a join ask_answers v on v.ask_id = a.id where a.id = $1::uuid`,
 		kept.ask).Scan(&state, &answeredBy, &answeredAt, &onNode); err != nil {
 		t.Fatalf("%s: read the ask %s: %v", what, kept.ask, err)
 	}

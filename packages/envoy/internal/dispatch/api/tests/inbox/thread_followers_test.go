@@ -530,7 +530,7 @@ func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 	if removed.Code != http.StatusNoContent {
 		t.Errorf("DELETE of the stored follower: %d %s, want 204", removed.Code, removed.Body.String())
 	}
-	if n := apitest.CountRows(t, f.Database, `select count(*) from ask_followers where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
+	if n := apitest.CountRows(t, f.Database, `select count(*) from ask_follows where ask_id = $1 and session_id = 'TT.victim'`, ask); n != 0 {
 		t.Errorf("DELETE left %d invalid followers, want none", n)
 	}
 	apitest.AnswerAskV2(t, f.Handler, ask, "alice", map[string]any{"text": "PostgreSQL."})
