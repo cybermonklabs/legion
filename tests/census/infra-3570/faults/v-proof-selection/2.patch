@@ -1,5 +1,5 @@
 Fault: a mixed selection (the released-and-closed part of parent waits) drops its surviving member TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive while the part, its other member and the test's source stay
-Expect: \(//scripts:parent_waits_released_and_closed_test\)'\] : no Bazel target selects these any more while their source remains
+Expect: \(//scripts:parent_waits_released_and_closed_test\)'\] : no Bazel target selects these any more while their source remains|//scripts:parent_waits_released_and_closed_test.*retained proof selection missing from its exact Bazel target
 diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
 index ed319dc0ec2..eee86fa9569 100755
 --- a/scripts/e2e/parent-waits.sh

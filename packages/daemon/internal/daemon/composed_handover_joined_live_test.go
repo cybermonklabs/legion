@@ -45,7 +45,15 @@ type handoverAttempt struct {
 	PlanVersion                                                          int
 	Launches                                                             []string
 	Report                                                               string
-	PassStands                                                           bool
+	PassStands, Delivered                                                bool
+}
+
+// handoverKeptDefect is the defect Dispatch recorded on the original team's delivered work: the
+// defect row, the report that found it, and the delivered report it names.
+type handoverKeptDefect struct {
+	defect    dispatch.WorkflowDefect
+	finding   report.Receipt
+	delivered report.Receipt
 }
 
 //nolint:paralleltest // The composed rig sets its broker and database environment and owns its evidence directory.
@@ -84,9 +92,15 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 		t.Fatalf("UNKNOWN: the source issue %s has parent %v, want %s", source.Key, source.Parent, parent.Key)
 	}
 
+	listener := f.deliveryListener()
+	pull := f.openDeliveryPull(listener, source.Key, "delivered-work", "main")
+	deliveredTask := composedOutsideTask("delivered")
+	deliveredTask["merges"], deliveredTask["repository"], deliveredTask["pull_request"] = true, composedSourceRepo, pull.number
+	lateReviewTask := composedTaskAs("late-review", "reviewer", "delivered")
+	lateReviewTask["attests"] = []string{"delivered"}
 	markdown := composedPlanMarkdown("prior-check", "working", "foreign-work") +
 		composedCheckMarkdown(source.Key, "unheld", "working") + composedCheckMarkdown(source.Key, "foreign-check", "foreign-work") +
-		composedPlanMarkdown("failed-launch")
+		composedPlanMarkdown("failed-launch", "delivered", "late-review")
 	tasks := []map[string]any{
 		composedTaskAs("prior-check", "reviewer"),
 		composedOutsideTask("working", "prior-check"),
@@ -94,15 +108,18 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 		composedCheckingTask("unheld", "working"),
 		composedCheckingTask("foreign-check", "foreign-work"),
 		composedTaskAs("failed-launch", "reviewer"),
+		deliveredTask,
+		lateReviewTask,
 	}
 	artifact := f.publishPlan("original-plan-published", former, source.Key, markdown)
 	planID := uuid.NewString()
 	plan := func() map[string]any { return composedPlanBody("owner", artifact, 1, tasks...) }
 	f.selectAs("original-plan-selected", former, source.Key, planID, plan(), http.StatusOK)
 
-	checked := f.worker(f.home, source.Key, claim.RoleReviewer)
+	checked := f.workerFor(f.home, source.Key, claim.RoleReviewer, f.workflow("prior-check-ready", source.Key).slot(t, "prior-check").Key)
 	f.assertStart(checked, source.Key, f.workflow("prior-check-start", source.Key).slot(t, "prior-check"))
 	failed := f.failedLaunchBeforeHandover(source.Key)
+	deliverer, late, defect := f.handoverDefect(listener, pull, source.Key)
 	question := "Should the original compatibility seam stay?"
 	status, asked := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks",
 		map[string]any{"question": question}, asPerson)
@@ -133,6 +150,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 	working := f.workerFor(f.home, source.Key, claim.RoleImplementer, workingKey)
 
 	before := f.handoverState("before-custody-change", source.Key, branch)
+	f.requireDefect("the home daemon's restart", before.snap, defect)
 	f.assertStart(working, source.Key, before.view.slot(t, "working"))
 	f.assertStart(foreignWorker, source.Key, before.view.slot(t, "foreign-work"))
 	if before.view.PlanTask == nil || before.view.PlanTask.Attempt != former.attempt || before.view.PlanTask.TeamRun != former.run {
@@ -179,7 +197,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 	if after.view.PlanTask == nil || after.view.PlanTask.Attempt != grant.Attempt {
 		t.Fatalf("the incoming team does not hold the plan after its take: %+v", after.view.PlanTask)
 	}
-	f.requireOriginalWork("the custody change", before, after, grant.Attempt)
+	f.requireOriginalWork("the custody change", before, after, grant.Attempt, defect)
 	if got := f.failedLaunch(after.view, "failed-launch"); got != failed {
 		t.Fatalf("the custody change lost the failed launch %+v, Dispatch now shows %+v", failed, got)
 	}
@@ -228,7 +246,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 	if fenced.view.Plan == nil || fenced.view.Plan.ID != planID || fenced.view.PlanTask == nil || fenced.view.PlanTask.Attempt != grant.Attempt {
 		t.Fatalf("a command of the former holder changed the selected plan or the plan's holder: plan %+v, holder %+v", fenced.view.Plan, fenced.view.PlanTask)
 	}
-	f.requireOriginalWork("the former holder's commands", before, fenced, grant.Attempt)
+	f.requireOriginalWork("the former holder's commands", before, fenced, grant.Attempt, defect)
 
 	unbound := f.registerRole(f.home, "composed-handover-unbound-"+uuid.NewString(), 1)
 	workingHead := f.gitHome.Commit(t, branch, map[string]string{"work.txt": "finished after the handover\n"}, "Finish the original task after the handover")
@@ -258,6 +276,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 	}
 
 	final := f.handoverState("after-completion", source.Key, branch)
+	f.requireDefect("the remaining check's start", final.snap, defect)
 	if len(final.branch) <= len(before.branch) || !slices.Equal(final.branch[len(final.branch)-len(before.branch):], before.branch) {
 		t.Fatalf("the retained branch lost or rewrote its earlier commits: before %q, after %q", before.branch, final.branch)
 	}
@@ -275,7 +294,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 	if placed == nil || final.snap.Repository == nil || placed.Repository != *final.snap.Repository || placed.Revision != workingHead {
 		t.Fatalf("the new holder's remaining check does not start on the retained work %s in %v: placement %+v", workingHead, final.snap.Repository, placed)
 	}
-	for _, id := range []string{checked.start.Attempt, working.start.Attempt, foreignWorker.start.Attempt, failed.Attempt} {
+	for _, id := range []string{checked.start.Attempt, working.start.Attempt, foreignWorker.start.Attempt, failed.Attempt, deliverer.start.Attempt, late.start.Attempt} {
 		was, _ := handoverAttemptOf(before.snap, id)
 		now, found := handoverAttemptOf(final.snap, id)
 		was.Report, now.Report, was.PassStands, now.PassStands = "", "", false, false
@@ -283,7 +302,7 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 			t.Fatalf("the original attempt %s changed its identity: before %+v, after %+v", id, was, now)
 		}
 	}
-	for _, kept := range []report.Receipt{verdict, workingReport, foreignReport} {
+	for _, kept := range []report.Receipt{verdict, workingReport, foreignReport, defect.delivered, defect.finding} {
 		now, found := handoverAttemptOf(final.snap, kept.Run)
 		if !found || now.Report != kept.ID+" "+kept.Session+" "+kept.Commit+" "+kept.Verdict {
 			t.Fatalf("the result %s of attempt %s is not kept under its author %s: %+v", kept.ID, kept.Run, kept.Session, now)
@@ -294,8 +313,8 @@ func composedHandoverJoinedRow(t *testing.T, row string, restartBefore bool) {
 		final.snap.Project != before.snap.Project {
 		t.Fatalf("the handover moved the source issue: status %s, parent %v, project %s (before project %s)", current.Status, current.Parent, final.snap.Project, before.snap.Project)
 	}
-	f.finish([]composedWorkerStart{checked.start, working.start, foreignWorker.start, next.start},
-		[]report.Receipt{verdict, workingReport, foreignReport})
+	f.finish([]composedWorkerStart{checked.start, working.start, foreignWorker.start, next.start, deliverer.start, late.start},
+		[]report.Receipt{verdict, workingReport, foreignReport, defect.delivered, defect.finding})
 }
 
 func (f *composedOutside) handoverState(label, issue, branch string) handoverState {
@@ -326,8 +345,9 @@ func (f *composedOutside) handoverState(label, issue, branch string) handoverSta
 	return state
 }
 
-func (f *composedOutside) requireOriginalWork(stage string, before, after handoverState, planGrant string) {
+func (f *composedOutside) requireOriginalWork(stage string, before, after handoverState, planGrant string, defect handoverKeptDefect) {
 	f.t.Helper()
+	f.requireDefect(stage, after.snap, defect)
 	if after.view.Plan == nil || before.view.Plan == nil || after.view.Plan.ID != before.view.Plan.ID || after.view.Plan.Version != before.view.Plan.Version {
 		f.t.Fatalf("%s changed the selected plan: before %+v, after %+v", stage, before.view.Plan, after.view.Plan)
 	}
@@ -385,9 +405,6 @@ func (f *composedOutside) requireOriginalWork(stage string, before, after handov
 	}
 	if was, now := links(before.snap), links(after.snap); was != now {
 		f.t.Fatalf("%s changed the source issue's project, repository or links: before %s, after %s", stage, was, now)
-	}
-	if was, now := handoverJSON(before.snap.Defects), handoverJSON(after.snap.Defects); was != now {
-		f.t.Fatalf("%s changed the recorded defects: before %s, after %s", stage, was, now)
 	}
 	if !slices.Equal(after.branch, before.branch) {
 		f.t.Fatalf("%s changed the retained branch or its authors: before %q, after %q", stage, before.branch, after.branch)
@@ -475,7 +492,8 @@ func handoverAttemptOf(snap dispatch.WorkflowSnapshot, id string) (handoverAttem
 			continue
 		}
 		kept := handoverAttempt{ID: a.ID, Task: a.Task, TaskKey: a.TaskKey, TeamRun: a.TeamRun, TeamProject: a.TeamProject,
-			TeamIssue: a.TeamIssue, PlanID: a.PlanID, Previous: a.Previous, PlanVersion: a.PlanVersion, PassStands: a.PassStands}
+			TeamIssue: a.TeamIssue, PlanID: a.PlanID, Previous: a.Previous, PlanVersion: a.PlanVersion, PassStands: a.PassStands,
+			Delivered: a.Delivered}
 		for _, launch := range a.Launches {
 			kept.Launches = append(kept.Launches, fmt.Sprintf("%d %s %s", launch.Number, launch.Session, launch.BindingID))
 		}
@@ -520,4 +538,89 @@ func (f *composedOutside) handoverAdmit(r *personHandoverRig, issue scratchIssue
 		gate := s.Issues[issue.Key].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
 	}))
+}
+
+// handoverDefect has the original team deliver one change through a protected merge, then has a
+// review of that merged change fail, so Dispatch records a defect of the delivered attempt before
+// any custody change. It returns once the original team has also started the retro its delivery
+// calls for, so no later start of the original team changes the census the custody change compares.
+func (f *composedOutside) handoverDefect(listener *statesListener, pull composedPull, issue string) (composedWorker, composedWorker, handoverKeptDefect) {
+	f.t.Helper()
+	deliverer := f.workerFor(f.home, issue, claim.RoleImplementer, f.workflow("delivered-ready", issue).slot(f.t, "delivered").Key)
+	f.assertStart(deliverer, issue, f.workflow("delivered-start", issue).slot(f.t, "delivered"))
+	delivered := f.report(deliverer, report.Facts{Summary: "The original team's change is ready to merge", Commit: pull.head, Body: `{}`,
+		PullRequest: pull.result()})
+	f.completed("delivered-report", issue, deliverer, delivered)
+	late := f.workerFor(f.home, issue, claim.RoleReviewer, f.workflow("late-review-ready", issue).slot(f.t, "late-review").Key)
+	f.assertStart(late, issue, f.workflow("late-review-start", issue).slot(f.t, "late-review"))
+	f.landDeliveryPull(listener, "delivered-protected", pull, true)
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		work, found := handoverAttemptOf(f.handoverSnapshot("delivered-merged", issue), deliverer.start.Attempt)
+		return found && work.Delivered
+	}) {
+		f.t.Fatalf("UNKNOWN: Dispatch never counted the protected merge of %s#%d as the delivery of attempt %s",
+			composedSourceRepo, pull.number, deliverer.start.Attempt)
+	}
+	finding := f.report(late, report.Facts{Summary: "The merged change breaks the original contract", Verdict: "fail",
+		Commit: pull.head, Body: `{}`})
+	kept := handoverKeptDefect{
+		defect:  dispatch.WorkflowDefect{Attempt: deliverer.start.Attempt, Receipt: finding.ID},
+		finding: finding, delivered: delivered,
+	}
+	var recorded dispatch.WorkflowSnapshot
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		recorded = f.handoverSnapshot("defect-recorded", issue)
+		return len(recorded.Defects) != 0
+	}) {
+		f.t.Fatalf("UNKNOWN: the failed review %s of the delivered attempt %s recorded no defect: %s",
+			finding.ID, deliverer.start.Attempt, handoverJSON(recorded.Defects))
+	}
+	f.requireDefect("the failed review of the merged change", recorded, kept)
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		return slices.ContainsFunc(f.handoverSnapshot("delivered-retro", issue).Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.Definition.Role == string(claim.RoleRetro) && len(a.Launches) != 0
+		})
+	}) {
+		f.t.Fatalf("UNKNOWN: the original team started no retro of its delivered attempt %s", deliverer.start.Attempt)
+	}
+	return deliverer, late, kept
+}
+
+// requireDefect checks that the issue has exactly the one recorded defect, on the same delivered
+// attempt, with the same finding report as its evidence.
+func (f *composedOutside) requireDefect(stage string, snap dispatch.WorkflowSnapshot, want handoverKeptDefect) {
+	f.t.Helper()
+	if got, wanted := handoverJSON(snap.Defects), handoverJSON([]dispatch.WorkflowDefect{want.defect}); got != wanted {
+		f.t.Fatalf("after %s the original work's defects are %s, want exactly %s", stage, got, wanted)
+	}
+	var work, finding *dispatch.WorkflowAttempt
+	for i := range snap.Attempts {
+		switch snap.Attempts[i].ID {
+		case want.defect.Attempt:
+			work = &snap.Attempts[i]
+		case want.finding.Run:
+			finding = &snap.Attempts[i]
+		}
+	}
+	if work == nil || !work.Delivered || work.Report == nil || work.Report.ID != want.delivered.ID ||
+		work.Report.Commit != want.delivered.Commit || work.Report.PullRequest == nil ||
+		work.Report.PullRequest.Number != want.delivered.PullRequest.Number {
+		f.t.Fatalf("after %s the defect no longer names the delivered attempt %s with its report %s: %s",
+			stage, want.defect.Attempt, want.delivered.ID, handoverJSON(work))
+	}
+	if finding == nil || finding.Report == nil || finding.Report.ID != want.finding.ID || finding.Report.Session != want.finding.Session ||
+		finding.Report.Commit != want.finding.Commit || finding.Report.Verdict != "fail" || finding.Report.Summary != want.finding.Summary {
+		f.t.Fatalf("after %s the evidence of the defect, report %s of attempt %s by %s, is not kept: %s",
+			stage, want.finding.ID, want.finding.Run, want.finding.Session, handoverJSON(finding))
+	}
+}
+
+func (f *composedOutside) handoverSnapshot(label, issue string) dispatch.WorkflowSnapshot {
+	f.t.Helper()
+	answer := f.call(label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+	var snap dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(answer, &snap); err != nil || snap.Issue != issue {
+		f.t.Fatalf("UNKNOWN: decode the workflow of %s: %s (%v)", issue, answer, err)
+	}
+	return snap
 }
