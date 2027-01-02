@@ -241,6 +241,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			return nil, err
 		}
 	}
+	if slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Cancelled }) {
+		for i := range read.checks {
+			read.checks[i].PassStands.Answer = model.PassStandsYes
+		}
+	}
 	failed, pending, err := closeCheckVerdicts(ctx, read, merges)
 	if err != nil {
 		return nil, err
