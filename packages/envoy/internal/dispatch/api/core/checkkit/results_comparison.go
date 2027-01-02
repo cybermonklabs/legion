@@ -98,6 +98,9 @@ type ComparisonReader struct {
 	readThroughs      map[[3]string]struct{}
 	recordedBranches  map[[2]string]core.RecordedBranchHead
 	branchFetches     map[[3]string]*delivery.BranchComparison
+	holdFetches       map[[3]string]*delivery.HoldRead
+	answering         []checkCommits
+	heldAsked         map[heldQuestion]bool
 	HeadCI            map[string]map[CiHeadKey]*model.CheckCI `json:"-" dispatch:"private"`
 	WholeReads        []delivery.CIWholeRead                  `json:"-" dispatch:"private"`
 	Deploys           map[string]CurrentDeploysAnswer         `json:"-" dispatch:"private"`
@@ -190,6 +193,8 @@ func NewComparisonReader(s *core.Server, at string, readOnly bool, repos map[str
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[landingKey]mergeSet{},
 		readThroughs:   map[[3]string]struct{}{},
+		holdFetches:    map[[3]string]*delivery.HoldRead{},
+		heldAsked:      map[heldQuestion]bool{},
 		spellings:      map[string]string{},
 		completionMark: s.CommitPulls.Completions(),
 		storedPulls:    delivery.StoredCommitPulls{},
@@ -210,10 +215,13 @@ const noMergedBranch = ""
 const noDefaultBranchNamed = ""
 
 func (c *ComparisonReader) comparisonOf(ctx context.Context, check *displaymodel.CheckBlock) comparison {
+	return c.ofCheck(ctx, check, c.comparedWith(ctx, *check))
+}
+
+func (c *ComparisonReader) ofCheck(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) comparison {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
-	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.HeadCI[check.BlockID]
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live, compared.at)
 	return compared
@@ -238,22 +246,35 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 }
 
 // PrepareAnswers chooses what each of checks is compared with, asks GitHub side by side whether the
-// default branch carries the commits that their answers (Answer) still ask it about, and then reads
-// what CI says of the checks that CI proves. CI goes last, because choosing a comparison can learn
+// default branch carries the commits that their answers (Answer) still ask it about, those that the
+// programs of production checks run included, and then reads what CI says of the checks that CI
+// proves. CI goes last, because choosing a comparison can learn
 // that a merged pull request is another issue's, which moves the heads that CI is read at. That
 // holds for a check without a result too, so it is chosen for like the others. Where two
 // merges or more were compared, the choices of the checks after the merge are then forgotten and made
 // again as those checks are answered, one for all that share a `when` and a repository: an answer can
 // learn that one merge of the issue holds another, and a later choice depends on that.
+//
+// For the same reason GitHub's answers about whether a commit holds a merge are not stored ahead of
+// their use. The first answer that needs one asks side by side for the commits of every check that is
+// compared with that merge (prefetchHolds), and each answer stores its own. The merge window's Git
+// store is asked before GitHub, one pair after another, since one answer that it is busy ends its use
+// for the whole request (delivery.StoreReads).
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
 	c.settleComparisons(ctx, checks)
-	c.prefetchBranchComparisons(ctx, checks)
+	running := c.runningCommits(ctx, checks)
+	c.prefetchBranchComparisons(ctx, slices.Concat(running, recordedCommits(checks)))
+	c.answersFor(running)
+	for _, commits := range running {
+		c.comparedWith(ctx, *commits.check)
+	}
 	c.forgetMergeChoices()
 	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)
 	if err != nil {
 		return err
 	}
 	c.HeadCI = headCI
+	c.answersFor(slices.Concat(running, recordedCommits(checks)))
 	return nil
 }
 
@@ -264,7 +285,7 @@ func (c *ComparisonReader) settleComparisons(ctx context.Context, checks []displ
 	for {
 		generation := c.Fills.Generation
 		for _, check := range checks {
-			c.comparedWith(ctx, check)
+			c.chosenFor(ctx, check)
 		}
 		if generation == c.Fills.Generation {
 			return
@@ -291,6 +312,19 @@ func fetchSideBySide(ctx context.Context, atOnce, count int, fetch func(ctx cont
 }
 
 func (c *ComparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
+	for {
+		compared := c.chosenFor(ctx, check)
+		generation := c.Fills.Generation
+		if compared.live {
+			compared = c.withLiveDeploy(ctx, check, compared)
+		}
+		if generation == c.Fills.Generation {
+			return compared
+		}
+	}
+}
+
+func (c *ComparisonReader) chosenFor(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	if c.at != NoCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
@@ -309,12 +343,12 @@ func (c *ComparisonReader) comparedWith(ctx context.Context, check displaymodel.
 				compared = c.branchBases(ctx, check)
 			}
 		}
-		answer := c.withLiveDeploy(ctx, check, compared)
 		if generation != c.Fills.Generation {
 			continue
 		}
 		c.bases[key] = compared
-		return answer
+		compared.live = ReadsTheLiveDeploy(check)
+		return compared
 	}
 }
 
@@ -327,6 +361,7 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.mergeTargets)
 	clear(c.afterMerges)
 	clear(c.landingSets)
+	clear(c.heldAsked)
 	c.headGeneration = c.Fills.Generation
 }
 

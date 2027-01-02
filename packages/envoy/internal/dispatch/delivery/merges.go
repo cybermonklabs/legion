@@ -341,42 +341,71 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	var holds bool
-	storeErr := pool.QueryRow(ctx, `
+	read := ReadStoredHold(ctx, pool, reads, repoFull, commit, merge)
+	read.AskGitHub(ctx, client)
+	return read.Answer(ctx, pool, now, readOnly)
+}
+
+// HoldRead is a read of CommitHolds in its three parts, for a caller that asks GitHub about several
+// pairs at once: what Dispatch holds itself (ReadStoredHold), GitHub's answer where that is none
+// (AskGitHub), and the answer, which alone writes (Answer).
+type HoldRead struct {
+	repo, commit, merge  string
+	holds, known, stored bool
+	storeErr, err        error
+}
+
+// ReadStoredHold reads whether commit's history holds merge from commit_holds, and else from the
+// merge window's Git store. It asks GitHub nothing and writes nothing.
+func ReadStoredHold(ctx context.Context, pool *store.Pool, reads *StoreReads, repoFull, commit, merge string) *HoldRead {
+	read := &HoldRead{repo: repoFull, commit: commit, merge: merge}
+	err := pool.QueryRow(ctx, `
 		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
-	switch {
-	case storeErr == nil:
-		return holdAnswerOf(holds), nil
-	case errors.Is(storeErr, pgx.ErrNoRows):
-		storeErr = nil
-	default:
-		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
-	}
-	if stored, known := reads.Holds(ctx, repoFull, merge, commit); known {
-		if !readOnly {
-			storeCommitHolds(ctx, pool, repoFull, commit, merge, stored, now)
-		}
-		return holdAnswerOf(stored), nil
-	}
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	`, repoFull, commit, merge).Scan(&read.holds)
 	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		read.known, read.stored = true, true
+		return read
 	}
-	if err != nil {
-		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		read.storeErr = err
+		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
+	}
+	read.holds, read.known = reads.Holds(ctx, repoFull, merge, commit)
+	return read
+}
+
+// Known reports whether the read needs nothing from GitHub.
+func (r *HoldRead) Known() bool {
+	return r.known
+}
+
+// AskGitHub asks GitHub where the read has no answer, and nothing where GitHub was asked before.
+func (r *HoldRead) AskGitHub(ctx context.Context, client *githubapp.Client) {
+	if r.known || r.err != nil {
+		return
+	}
+	owner, repo, token, err := repositoryRead(ctx, client, r.repo)
+	if err == nil {
+		r.holds, err = client.CommitOnBranch(ctx, token, owner, repo, r.commit, r.merge)
+	}
+	r.known, r.err = err == nil, err
+}
+
+// Answer is the read's answer. It stores one that commit_holds does not have yet, unless readOnly.
+func (r *HoldRead) Answer(ctx context.Context, pool *store.Pool, now time.Time, readOnly bool) (HoldAnswer, error) {
+	if r.err != nil {
+		if !cannotSeeRepository(r.err) {
+			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", r.repo, "commit", r.commit, "merge", r.merge}, apirefusal.LogFields(r.err)...)...)
 		}
-		if storeErr != nil && errors.Is(err, githubapp.ErrNoAppKey) {
-			return HoldUnknown, storeErr
+		if r.storeErr != nil && errors.Is(r.err, githubapp.ErrNoAppKey) {
+			return HoldUnknown, r.storeErr
 		}
-		return HoldUnknown, err
+		return HoldUnknown, r.err
 	}
-	if readOnly {
-		return holdAnswerOf(holds), nil
+	if !r.stored && !readOnly {
+		storeCommitHolds(ctx, pool, r.repo, r.commit, r.merge, r.holds, now)
 	}
-	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
-	return holdAnswerOf(holds), nil
+	return holdAnswerOf(r.holds), nil
 }
 
 func pairFailure(err error) bool {

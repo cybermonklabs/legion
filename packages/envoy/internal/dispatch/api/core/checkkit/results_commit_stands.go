@@ -14,19 +14,53 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+type checkCommits struct {
+	check   *displaymodel.CheckBlock
+	results []displaymodel.CheckResult
+}
+
+func recordedCommits(checks []displaymodel.CheckBlock) []checkCommits {
+	var recorded []checkCommits
+	for index := range checks {
+		if check := &checks[index]; check.When != docs.CheckWhenBeforeMerge && len(check.Results) != 0 {
+			recorded = append(recorded, checkCommits{check: check, results: check.Results})
+		}
+	}
+	return recorded
+}
+
+func (c *ComparisonReader) runningCommits(ctx context.Context, checks []displaymodel.CheckBlock) []checkCommits {
+	if c.at != NoCommitNamed {
+		return nil
+	}
+	var running []checkCommits
+	for index := range checks {
+		check := &checks[index]
+		if !ReadsTheLiveDeploy(*check) {
+			continue
+		}
+		if build := c.runningBuildOf(ctx, *check); build.deploy != nil {
+			running = append(running, checkCommits{check: check, results: []displaymodel.CheckResult{build.asResult(check.IssueKey)}})
+		}
+	}
+	return running
+}
+
+func (c *ComparisonReader) answersFor(commits []checkCommits) {
+	c.answering = commits
+	clear(c.heldAsked)
+}
+
+func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, commits []checkCommits) {
 	if c.at != NoCommitNamed {
 		return
 	}
 	var keys [][3]string
 	planned := map[[3]string]bool{}
-	for index := range checks {
-		check := &checks[index]
-		if check.When == docs.CheckWhenBeforeMerge || len(check.Results) == 0 {
-			continue
-		}
-		compared := c.comparisonOf(ctx, check)
-		for _, result := range check.Results {
+	for _, named := range commits {
+		check := named.check
+		compared := c.ofCheck(ctx, check, c.chosenFor(ctx, *check))
+		for _, result := range named.results {
 			target, _, decided := c.branchTargetOf(ctx, *check, compared, result)
 			if decided || target.exact {
 				continue
@@ -63,6 +97,49 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 			c.branchFetches[key] = reads[index]
 		}
 	}
+}
+
+type heldQuestion struct {
+	compared    comparisonKey
+	repo, merge string
+}
+
+func (c *ComparisonReader) prefetchHolds(ctx context.Context, check displaymodel.CheckBlock, target branchTarget) {
+	asked := heldQuestion{compared: comparisonKeyFor(check, CiRepoScope(check)), repo: strings.ToLower(target.repo), merge: target.merge.commit}
+	if c.heldAsked[asked] {
+		return
+	}
+	c.heldAsked[asked] = true
+	var reads []*delivery.HoldRead
+	for _, named := range c.answering {
+		if comparisonKeyFor(*named.check, CiRepoScope(*named.check)) != asked.compared {
+			continue
+		}
+		compared := c.ofCheck(ctx, named.check, c.chosenFor(ctx, *named.check))
+		for _, result := range named.results {
+			owner := c.branchCommitRepositoryOf(ctx, named.check.IssueKey, result.CommitRepo, result.CommitRepoID, compared.at)
+			if owner.other || !strings.EqualFold(owner.named, target.named) {
+				continue
+			}
+			at, _, decided := c.branchTargetOf(ctx, *named.check, compared, result)
+			if decided || at.exact || at.merge != target.merge || result.CommitSHA == at.merge.commit ||
+				c.onBranch(ctx, at.repo, at.basis.Branch, result.CommitSHA) != delivery.BranchCarries {
+				continue
+			}
+			key := holdKeyOf(at.repo, result.CommitSHA, at.merge.commit)
+			if _, answered := c.HoldAnswers[key]; answered || c.holdFetches[key] != nil {
+				continue
+			}
+			read := delivery.ReadStoredHold(ctx, c.server.Deps.Store.Pool, c.holdStore(ctx), at.repo, result.CommitSHA, at.merge.commit)
+			c.holdFetches[key] = read
+			if !read.Known() {
+				reads = append(reads, read)
+			}
+		}
+	}
+	fetchSideBySide(ctx, resultsReadConcurrency, len(reads), func(fetchCtx context.Context, index int) {
+		reads[index].AskGitHub(fetchCtx, c.server.Deps.ResultsGitHubForAPI())
+	})
 }
 
 func (c *ComparisonReader) commitStands(
@@ -257,6 +334,7 @@ func (c *ComparisonReader) onNamedBranch(
 		case mergeUnknown:
 			answer = delivery.BranchUnknown
 		case mergeHeld:
+			c.prefetchHolds(ctx, check, target)
 			switch c.holds(ctx, walked, result.CommitSHA, merge.commit) {
 			case delivery.DoesNotHold:
 				answer = delivery.BranchDoesNotCarry
