@@ -25,12 +25,13 @@ import (
 )
 
 var delegationOperationRows = map[string]bool{
-	"POST /api/v1/issues/{key}/comments":   true,
-	"POST /api/v1/artifacts/{id}/comments": true,
-	"POST /api/v1/comments/{id}/reply":     true,
-	"POST /api/v1/issues/{key}/messages":   true,
-	"POST /api/v1/messages/{id}/reply":     true,
-	"POST /api/v1/comments/{id}/resolve":   true,
+	"POST /api/v1/issues/{key}/comments":        true,
+	"POST /api/v1/artifacts/{id}/comments":      true,
+	"POST /api/v1/comments/{id}/reply":          true,
+	"POST /api/v1/comments/{id}/direct-replies": true,
+	"POST /api/v1/issues/{key}/messages":        true,
+	"POST /api/v1/messages/{id}/reply":          true,
+	"POST /api/v1/comments/{id}/resolve":        true,
 }
 
 var delegationComputationRows = map[string]bool{

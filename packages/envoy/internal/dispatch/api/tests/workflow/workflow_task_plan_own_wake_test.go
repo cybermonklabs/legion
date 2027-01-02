@@ -27,7 +27,8 @@ import (
 // A task plan the plan holder's current architect selects through its own proven session, not
 // through a daemon, is a plan.recorded no issue owns, and it goes out on the record family alone.
 // The plan issue's own daemon follows issue subjects only, so the outbox sends the plan's own issue
-// exactly one workflow.task.dependency_changed, which carries the record's event id. The same write
+// exactly one workflow.task.dependency_changed, which carries the record's event id, and one to the
+// issue of another project that holds the plan task. The same write
 // sent again records nothing and wakes the issue no more.
 func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	t.Parallel()
@@ -65,7 +66,10 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 				recorded, row, planID, architect.Token)
 		}
 	}
-	testserver.AssertTaskDependencyReceipts(t, source.RouteTour, client.JS(), recorded, map[string]string{source.Issue.Key: project})
+	testserver.AssertTaskDependencyReceipts(t, source.RouteTour, client.JS(), recorded, map[string]string{
+		source.Issue.Key: project,
+		holder.Issue.Key: core.LegionProjectOfForTest(holder.Issue.Key),
+	})
 
 	apitest.WantStatus(t, "replay the architect's selection",
 		source.Call(t, http.MethodPut, "/plans/"+planID, architect, selection), http.StatusOK)
