@@ -54,7 +54,7 @@ func TestAModelThatRefusesEachTimeGetsTheNewTriesAndNoMore(t *testing.T) {
 		wantPrompts(t, r, "Do it.", newTry, newTry, newTry)
 		ends := r.daemon.ends()
 		for i, end := range ends {
-			if last := i == r.settings.NewTries; end.Reason != launcherwire.EndReasonFailed || end.Error == nil || end.Error.Code != "model_refused" ||
+			if last := i == r.settings.NewTries; end.Reason != launcherwire.EndReasonFailed || end.Error.Code != "model_refused" ||
 				end.LastTry != last || end.NextTry.IsZero() != last {
 				t.Fatalf("end %d of %d = %+v, want a refusal with a new try, and the last try only after %d new ones", i+1, len(ends), end, r.settings.NewTries)
 			}
