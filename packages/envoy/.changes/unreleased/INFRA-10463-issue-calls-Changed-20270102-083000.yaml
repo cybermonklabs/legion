@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/internal/issues/{key}/workflow` is a call of its own, for the Legion daemon and the plugins' `legion` tool.
+  It answers what `GET /api/v2/issues/{key}/workflow` answers, without the display trees that `Dispatch-Trees: 1` adds there.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-10463
