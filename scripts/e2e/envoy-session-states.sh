@@ -871,9 +871,9 @@ claude_start() {
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token"
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token"
     ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms"
-    ENVOY_MACHINE_ID="$machine_id" "${nats_login_session_env[@]}")
+    ENVOY_MACHINE_ID="$machine_id")
   read_exec_env
-  (exec_with_env "${claude_settings[@]}" -- \
+  (exec_with_env "${claude_settings[@]}" "${nats_login_session_env[@]}" -- \
     setsid --fork sh -c "$record_pid_sh" record-pid "$work/claude.pid" \
     "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
     --permission-mode bypassPermissions --strict-mcp-config --mcp-config "$work/claude-mcp.json" \

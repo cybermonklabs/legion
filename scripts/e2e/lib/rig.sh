@@ -242,25 +242,16 @@ dispatch_listening_port() {
   printf '%s\n' "$_port"
 }
 
-dispatch_log_lines() {
-  _dispatch_log_fields "$1" "message=$2" "${@:3}"
-}
-
 dispatch_log_level_lines() {
-  _dispatch_log_fields "$1" "severity=$2" "${@:3}"
-}
-
-_dispatch_log_fields() {
-  local _log=$1
-  shift
   read_entry_fields
   # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
   jq -Rr "$entry_fields"'[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] as $want
     | . as $line
     | json_line_fields as $fields
     | select(all($want[]; ($fields[.key] | if type == "string" then . else tojson end) == .value))
-    | $line' "$_log" --args "$@"
+    | $line' "$1" --args "severity=$2" "${@:3}"
 }
+
 report_address() {
   local _match
   _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1

@@ -2758,6 +2758,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_http"
 ((RC == 1)) || fail "up took a commit whose Dispatch reads ENVOY_URL (exit $RC)"
 grep -qF "up: Dispatch at --dispatch-commit $commit_http reads its sessions at ENVOY_URL, the listener's HTTP address (packages/envoy/cmd/dispatch/settings_envoy.go)" "$tmp/out" ||
   fail "up's refusal does not name the commit and the file that reads ENVOY_URL: $(cat "$tmp/out")"
+grep -qF "run cluster.sh from a checkout of that commit" "$tmp/out" || fail "up's refusal does not say what to do instead: $(cat "$tmp/out")"
 checker_refused "a commit whose Dispatch reads ENVOY_URL"
 pass "up refuses, before it takes the lock, a loadgen without -without-role-service and a commit whose Dispatch reads its sessions at ENVOY_URL"
 

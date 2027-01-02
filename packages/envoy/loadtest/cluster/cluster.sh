@@ -337,9 +337,9 @@
 # the agents lists (GET /api/v1/agents, GET /api/v2/agents) and keeps a message to a role for ever. So
 # each loadgen run gets -without-role-service, which leaves out the reads of those lists and, in a
 # replay, every issue that the log routes to a role, and browser typing takes no document of such an
-# issue. Each command that drives load says so first (say_without_role_service). up and redeploy refuse
-# a --dispatch-commit whose Dispatch reads ENVOY_URL (reads_sessions_on_nats): the copy gives no build
-# that address.
+# issue. Each command that drives load says so first (say_without_role_service). up, redeploy and
+# roll refuse a --dispatch-commit whose Dispatch reads ENVOY_URL (reads_sessions_on_nats), since the
+# copy gives no build that address: such a commit needs the cluster.sh of its own checkout.
 #
 # The Postgres data volume (up --pg-volume, default 100Gi; db-size keeps the same claim): a
 # replay with browser typing on the reference seed filled a 20Gi volume, and Postgres crash-looped
@@ -1914,7 +1914,7 @@ reads_sessions_on_nats() {
     die "$1: git could not search packages/envoy/cmd/dispatch of --dispatch-commit $2 in this checkout's git store ($REPO_DIR); fetch the commit (jj git fetch)"
   readers=${readers//"$2:"/}
   [ -z "$readers" ] ||
-    die "$1: Dispatch at --dispatch-commit $2 reads its sessions at ENVOY_URL, the listener's HTTP address (${readers//$'\n'/, }), and the copy gives it its sessions over NATS alone; name a commit whose Dispatch reads none, or run the cluster.sh of that commit"
+    die "$1: Dispatch at --dispatch-commit $2 reads its sessions at ENVOY_URL, the listener's HTTP address (${readers//$'\n'/, }), and the copy gives it its sessions over NATS alone; name a commit whose Dispatch reads none, or run cluster.sh from a checkout of that commit (where it has no cluster.sh, of a later commit whose Dispatch still reads ENVOY_URL)"
 }
 
 tree_has() { git -C "$REPO_DIR" cat-file -e "$1:$2" 2>/dev/null; }

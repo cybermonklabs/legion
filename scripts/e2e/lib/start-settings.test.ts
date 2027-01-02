@@ -2642,29 +2642,26 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "rum_env in envoy-session-delivery.sh holds NAME=value for DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE, DISPATCH_RUM_ENV and DISPATCH_TEST_RUM_INTAKE_ORIGIN. isolated_exec exports these settings before --, then execs only the words after it. No RUM setting becomes a process argument. The unread arguments that remain are the issuer's audience=principal=token-file and held-port.py's words.",
+        why: "rum_env in envoy-session-delivery.sh holds NAME=value for DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE, DISPATCH_RUM_ENV and DISPATCH_TEST_RUM_INTAKE_ORIGIN. isolated_exec exports these settings before --, then execs only the words after it. No RUM setting becomes a process argument. The unread arguments that remain are held-port.py's words.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:1277: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
           'scripts/e2e/envoy-session-delivery.sh:808: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:810: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:810: "$@": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start four more in that form, for both listeners, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: the audience of NATS, a service-account name and the path of the file that the issuer writes the token to. dispatch-delivery-intents.sh gives it four, for both listeners, Dispatch and the role service. start_process in rig.sh runs these command words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           ...[
-            "$dispatch_identity_principal=$work/dispatch-nats-token",
+            "$dispatch_account=$work/dispatch-nats-token",
             "$dispatch_listener_account=$work/dispatch-listener-nats-token",
             "$listener_account=$work/listener-nats-token",
             "$role_service_account=$work/role-service-nats-token",
           ].map(
             (token) =>
-              `scripts/e2e/dispatch-delivery-intents.sh:325: dispatch_identity_start "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
+              `scripts/e2e/dispatch-delivery-intents.sh:356: start_process "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
           ),
-          'scripts/e2e/lib/dispatch-identity.sh:18: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
-          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/rig.sh:362: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_account=$work/dispatch-nats-token" "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
         ],
       },
       {

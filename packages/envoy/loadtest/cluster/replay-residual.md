@@ -13,7 +13,7 @@
 - The copy runs no role service of Envoy. The replay does not send the writes and reads of an issue that the log routes to a role, and does not read the agents lists. The replay's log gives the number of these issues.
 - The replay does not reproduce browser tabs beyond 2 streams.
 - The replay does not reproduce embeddings.
-- The copy runs Dispatch at 9b92ac14, not at the outage's 35efd326. `git log 35efd326..9b92ac14 -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` gives these 29 commits, newest first:
+- The copy runs Dispatch at the commit that `up --dispatch-commit` names, not at the outage's 35efd326. `git log 35efd326..<commit> -- packages/envoy/cmd/dispatch packages/envoy/internal/dispatch` gives the commits between them. Up to 9b92ac14 they are these 29, newest first:
   - `9b92ac14` fix(dispatch): the outbox publishes each batch as one pipelined window on its own connection, and the shared pool holds 64 (#2302)
   - `4bbb2a9c` ci(pr-title): drop the comment triggers and bound runs per pull request (#2247)
   - `7f7edb8d` perf(dispatch): keep one route roster per process for issue reads (#2267)

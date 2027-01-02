@@ -438,7 +438,8 @@ The local stack runs the role service and sends the whole mix.
   Run `gh workflow run release.yaml --ref main -f source_commit=<full sha>` with that commit.
 
 - The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.
-  A commit whose Dispatch reads its sessions at `ENVOY_URL` is refused.
+  A commit whose Dispatch reads its sessions at `ENVOY_URL` is refused, and so is `9b92ac14`, which the recorded outage replay ran.
+  For such a commit, run `cluster.sh` from a checkout of that commit; where it has no `cluster.sh`, as `9b92ac14` has none, take a later commit whose Dispatch still reads `ENVOY_URL`.
 
 - For the replay, the local stack's three variables; the worker downloads, and the copy never reaches production.
 
