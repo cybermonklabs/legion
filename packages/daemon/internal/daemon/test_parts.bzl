@@ -234,6 +234,8 @@ _READBACK_ROLE_WAKE_BUILDS = {
 }
 
 _READBACK_BACKLOG = {
+    "daemon_readback_backlog_notice_test": "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound",
+    "daemon_readback_backlog_withheld_test": "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter",
 }
 
 PART_TESTS = (

@@ -2,6 +2,12 @@
   "//packages/daemon/internal/daemon:composed_outside_verified_close_test": [
     "TestComposedWorkflowsLive/outside-verified-close"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_notice_test": [
+    "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_withheld_test": [
+    "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_both_reads_lag_test": [
     "TestReadbackRetriesWhileBothReadsLag"
   ],

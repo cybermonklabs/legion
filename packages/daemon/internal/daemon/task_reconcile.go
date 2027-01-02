@@ -1763,9 +1763,11 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
-	closed, err := intake.ReadUnobservedTaskCloseBeforeStop(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
-	if err != nil {
-		return nil, err
+	var closed intake.TaskCloseObservation
+	if !onlyTheStopIsMissed(*issue, through) {
+		if closed, err = intake.ReadUnobservedTaskCloseBeforeStop(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through); err != nil {
+			return nil, err
+		}
 	}
 	current, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
 	if err != nil || current.Parent != nil {
@@ -2158,6 +2160,9 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	}
 	local, err := q.readTaskIssue(ctx, "read the issue before recovering a stop it missed", snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(through) {
+		return err
+	}
+	if taken, err := q.takeOnlyMissedStopFromRead(ctx, snapshot, *local, through, applied, scan); taken || err != nil {
 		return err
 	}
 	snapshot = workflowReadmissionForIssue(snapshot, local)
@@ -2880,38 +2885,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		}
 		return true, q.retryWaitingNotices(ctx, scan)
 	}
-	local, err := q.recordedForStop(ctx, snapshot.Issue)
-	if err != nil || local == nil || !local.Behind(fact.Seq) {
-		return false, err
-	}
-	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
-		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
-	if !taskLifecycleStops(snapshot, change) {
-		return false, nil
-	}
-	change.Actor = record.StopActorDispatch
-	if change.Parked {
-		change.Actor = stopActorOfRead(snapshot, *local)
-	}
-	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: fact.Seq, Kind: "issue.updated", Lifecycle: true}
-	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
-	// observed view of a recorded issue applies nothing (intake.settleObserved).
-	fact.Observed, fact.Delivered = false, nil
-	if snapshot.Parent == nil {
-		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
-		if err != nil {
-			return false, err
-		}
-		fact.TaskRootHistory = history
-	}
-	if q.work.log != nil {
-		q.work.log.Info("workflow: took a stop from Dispatch's current facts, which no delivered event applied",
-			"issue", snapshot.Issue, "revision", fact.Seq, "status", snapshot.Status, "labeled", snapshot.Labeled, "actor", change.Actor)
-	}
-	if _, err := q.applyTaskLifecycle(ctx, snapshot, hint, change, fact, false); err != nil {
-		return false, err
-	}
-	return true, q.retryWaitingNotices(ctx, scan)
+	return q.takeStopFromRead(ctx, snapshot, fact, scan)
 }
 
 func (q *taskIssueQueue) applyReadAfterMissedStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) error {
