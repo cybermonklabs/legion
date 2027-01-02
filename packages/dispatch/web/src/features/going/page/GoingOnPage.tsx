@@ -243,6 +243,7 @@ function RunOnPage({
           busy: live.local.busy,
           drawn: drawn.length,
           edits,
+          left: live.local.steps.filter((step) => step.kind === "left"),
           onOpen: () => {
             askOpenRun(id, "bar");
             onOpen();

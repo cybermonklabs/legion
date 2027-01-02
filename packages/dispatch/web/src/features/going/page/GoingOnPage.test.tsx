@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -12,7 +12,7 @@ import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
-import { APPROVAL_KEPT } from "../plan-card/result-words";
+import { APPROVAL_KEPT, resultWords } from "../plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
 import { GoingOnPage } from "./GoingOnPage";
@@ -28,6 +28,7 @@ interface Page {
   readonly sent: { readonly method: string; readonly path: string; readonly body: unknown }[];
   closeBar(): void;
   end(next: ChangeRun): Promise<void>;
+  give(name: string, data: unknown): Promise<void>;
   stop(): void;
 }
 
@@ -95,6 +96,7 @@ function showPage({
     }) as unknown as typeof api.send),
   ];
   const held = holdStreams();
+  let frames = 0;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(whoAmIQuery().queryKey, {
@@ -141,6 +143,16 @@ function showPage({
         expect(reads.length).toBeGreaterThan(before);
       });
       await act(async () => {
+        await new Promise((settled) => setTimeout(settled, 30));
+      });
+    },
+    give: async (name, data) => {
+      const stream = held.reads
+        .filter((one) => one.path === `/api/v2/going-runs/${run.id}/events`)
+        .at(-1);
+      frames += 1;
+      await act(async () => {
+        stream?.give(`id: ${frames}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
         await new Promise((settled) => setTimeout(settled, 30));
       });
     },
@@ -580,6 +592,58 @@ test("the page bar says how much an Undo made elsewhere took back, as the card d
     expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone 1 of 2 changes")
   );
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+const LEFT = [
+  'Left out: "ask the reviewer to check the wording"',
+  "Left out: I found nothing to change for the assignee",
+  "Left out: a new issue cannot get its status in the plan that makes it",
+];
+
+function leftLines(scope: HTMLElement): readonly (string | null)[] {
+  return within(scope)
+    .getAllByRole("listitem")
+    .map((line) => line.textContent);
+}
+
+test("a waiting plan with parts left out says each on the page bar before its Approve, with nothing to open first", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  const bar = await waitFor(() => screen.getByTestId("going-page-bar"));
+  for (const label of LEFT) await open.give("call", { label });
+  await waitFor(() => expect(leftLines(bar)).toEqual(LEFT.map((label) => `–${label}`)));
+  const lines = bar.querySelector("[data-plan-done-steps]");
+  const approve = within(bar).getByRole("button", { name: /^Approve/u });
+  expect(lines?.compareDocumentPosition(approve), "Approve after the lines").toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING
+  );
+  expect(within(bar).queryByRole("button", { name: /^Worked for/u })).toBeNull();
+});
+
+test("after an Auto-review run, the page bar's result stands with what the plan left out", async () => {
+  const rows = [planRow(0)];
+  const landed = (state: "approved" | "done") =>
+    changePlan(
+      rows.map((row) => ({ ...row, state })),
+      { state }
+    );
+  open = showPage({
+    draws: "DEMO-15",
+    run: changeRun({ mode: "auto_review", plan: landed("approved"), state: "queued" }),
+  });
+  await waitFor(() =>
+    expect(screen.getByTestId("going-page-bar")).toHaveAttribute("data-phase", "landing")
+  );
+  await open.give("call", { label: LEFT[0] });
+  await open.end(
+    changeRun({ mode: "auto_review", plan: landed("done"), state: "done", undoable: true })
+  );
+  const bar = await waitFor(() => {
+    const found = screen.getByTestId("going-page-bar");
+    expect(found).toHaveAttribute("data-phase", "result");
+    return found;
+  });
+  expect(bar).toHaveTextContent(resultWords(landed("done")));
+  expect(leftLines(bar)).toEqual([`–${LEFT[0]}`]);
 });
 
 test("a run whose plan the server has not made yet still shows its chip", async () => {
