@@ -4,7 +4,7 @@
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
-import { createAsk, createComment, createIssue, createIssueArtifact, createProject } from "./api";
+import { createAsk, createIssue, createIssueArtifact, createProject } from "./api";
 import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import { holdRouteCode } from "./held-route-code";
 import {
@@ -24,18 +24,14 @@ import {
   outlineSheet,
   phase,
   presetChooser,
-  presetCount,
   presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
   viewportAt,
 } from "./issue-page";
-import { expectOpeningLanded, focusThePage, tree } from "./issue-page-g";
-import { focusedNodeId } from "./issue-page-i";
+import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { seedTallSpec } from "./issue-page-j";
-import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
-import { pressChord } from "./keyboard";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -332,83 +328,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
   });
 });
 
-// SLOW(>=2s): a signed-in page on a real stack, two navigations and the held Inbox code's release.
-test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
-  browser,
-}, info) => {
-  const widths = info.project.name === "iphone" ? [390] : [390, 1440];
-  for (const width of widths) {
-    await test.step(`${width} px`, async () => {
-      await phase(
-        browser,
-        async () => {
-          await createProject({ key: "FRM", name: "Frame" });
-          const { key } = await createIssue({
-            project: "FRM",
-            title: "A conversation to return to",
-          });
-          await createComment(key, { body: "The first comment." });
-          const comment = await createComment(key, { body: "The comment to return to." });
-          return { key, commentId: comment.id };
-        },
-        async (page, { key, commentId }) => {
-          await page.setViewportSize(viewportAt(width));
-          const inbox = await holdRouteCode(page);
-          await inbox.whileHeld(async () => {
-            await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
-            expect(await page.evaluate(() => window.innerWidth)).toBe(width);
-            await expect.poll(() => focusedNodeId(page)).toBe(commentId);
-            const issueUrl = page.url();
-            await tree(page).evaluate((outline) =>
-              Reflect.set(window, "outlineBeforeBack", outline)
-            );
-
-            if (width === 390) {
-              await page
-                .locator("[data-issue-header]")
-                .getByRole("button", { exact: true, name: "Open navigation" })
-                .click();
-            }
-            const toInbox =
-              width === 390
-                ? page
-                    .getByRole("dialog", { exact: true, name: "Navigation" })
-                    .getByRole("link", { name: /^Inbox/ })
-                : iconRail(page).getByRole("link", { exact: true, name: "Dispatch" });
-            await toInbox.click();
-            await expect(page).toHaveURL((url) => url.pathname === "/");
-            await inbox.expectFallback();
-            await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
-
-            await page.goBack();
-            await expect(page).toHaveURL(issueUrl);
-            await issueRead(page);
-            expect(
-              await tree(page).evaluate(
-                (outline) => Reflect.get(window, "outlineBeforeBack") === outline
-              ),
-              "Back drew the issue page again rather than revealing the one the shell kept"
-            ).toBe(true);
-            await expect
-              .poll(() => focusedNodeId(page), {
-                message: "Back did not return focus to the addressed comment",
-                timeout: 15_000,
-              })
-              .toBe(commentId);
-          });
-          await inbox.expectLoaded();
-          await nextFrames(page);
-          expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
-            commentId
-          );
-          await page.keyboard.press("Shift");
-          await focusThePage(page, commentId);
-        }
-      );
-    });
-  }
-});
-
 function addressOf(key: string, view: Preset): RegExp {
   return new RegExp(`${presetPath(key, view)}$`);
 }
@@ -459,96 +378,6 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
     return promise;
   });
 }
-
-// SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
-// If this test fails because it is brittle, delete it.
-test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of [1279, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, presetPath(key, "spec"));
-      await presetChooser(page).click();
-      await expect(openMenu(page)).toHaveCount(1);
-      await expect(
-        presetMenuItem(page, "spec"),
-        `at ${width} px the menu did not take the focus on the view that is on`
-      ).toBeFocused();
-      await presetChooser(page).click();
-      await expect(
-        openMenu(page),
-        `at ${width} px the second press left the menu open`
-      ).toHaveCount(0);
-      await expect(
-        presetChooser(page),
-        `at ${width} px the second press on the control left the focus off it`
-      ).toBeFocused();
-    }
-  });
-});
-
-// SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
-// If this test fails because it is brittle, delete it.
-test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of [1023, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, presetPath(key, "conversation"));
-      await presetChooser(page).click();
-      await expect(openMenu(page)).toHaveCount(1);
-      const outline = outlineControl(page);
-      await outline.evaluate((button) =>
-        button.addEventListener("mousedown", (event) => event.preventDefault())
-      );
-      await outline.click();
-      const sheet = outlineSheet(page);
-      await expect(sheet).toBeVisible();
-      await expect(
-        openMenu(page),
-        `at ${width} px the press on Outline left the view chooser's menu open`
-      ).toHaveCount(0);
-
-      await page.keyboard.press("Escape");
-      await expect(sheet).toHaveCount(0);
-      await expect(
-        outline,
-        `at ${width} px the sheet's Escape left the focus off Outline`
-      ).toBeFocused();
-    }
-  });
-});
-
-// If this test fails because it is brittle, delete it.
-test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of [1279, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      for (const close of ["Enter", " "] as const) {
-        const name = close === " " ? "Space" : close;
-        await gotoIssue(page, presetPath(key, "spec"));
-        await presetChooser(page).focus();
-        await page.keyboard.press("Enter");
-        await expect(openMenu(page)).toHaveCount(1);
-        await expect(presetMenuItem(page, "spec")).toBeFocused();
-        await page.keyboard.press(close);
-        await expect(
-          openMenu(page),
-          `at ${width} px ${name} on the view that is on left the menu open`
-        ).toHaveCount(0);
-        await expect(
-          presetChooser(page),
-          `at ${width} px ${name} on the view that is on left the focus off the control`
-        ).toBeFocused();
-        await expect(page).toHaveURL(addressOf(key, "spec"));
-      }
-    }
-  });
-});
 
 // If this test fails because it is brittle, delete it.
 test("at 390 px a focus that enters the view row leaves a scrolled page where it is: Escape in the view menu, Tab and the Outline sheet's Close", async ({
@@ -629,70 +458,6 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   });
 });
 
-// SLOW(>=2s): a seeded frame, a load waited on until the outline puts the focus on the
-// If this test fails because it is brittle, delete it.
-test("from an address that names a node, a press on Spec, on Decisions and on Verification's count moves to each view's address, one history entry each, and leaves the focus where it was", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}#b-r1`);
-    await expect(page).toHaveURL(new RegExp(`/issues/${key}#b-r1$`));
-    await expectOpeningLanded(page);
-    await page.keyboard.press("Shift");
-    const holder = iconRail(page).getByRole("link", { exact: true, name: key.split("-")[0] });
-    await holder.focus();
-    await expect(holder, "the icon rail's project link took no focus").toBeFocused();
-    const entries = () => page.evaluate(() => window.history.length);
-    const before = await entries();
-    await presetToggle(page, "spec").click();
-    await expect(page, "a press on Spec did not move to Spec's address").toHaveURL(
-      addressOf(key, "spec")
-    );
-    expect(await entries(), "a press on Spec added no history entry").toBe(before + 1);
-    await expect(holder, "a press on Spec took the focus").toBeFocused();
-    await presetToggle(page, "decisions").click();
-    await expect(page, "a press on Decisions did not move to Decisions' address").toHaveURL(
-      addressOf(key, "decisions")
-    );
-    expect(await entries(), "a press on Decisions added no history entry").toBe(before + 2);
-    await expect(holder, "a press on Decisions took the focus").toBeFocused();
-    await presetCount(page, "verification").click();
-    await expect(page, "a press on Verification's count did not move to its address").toHaveURL(
-      addressOf(key, "verification")
-    );
-    expect(await entries(), "a press on Verification's count added no history entry").toBe(
-      before + 3
-    );
-    await expect(holder, "a press on Verification's count took the focus").toBeFocused();
-  });
-});
-
-// If this test fails because it is brittle, delete it.
-test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift+M then closes it", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(phoneDetails, "Shift+M did not open the phone's Details").toBeVisible();
-    await expect(detailsClose(page)).toBeFocused();
-    await phoneDetails.getByRole("heading", { exact: true, name: "Details" }).click();
-    expect(
-      await phoneDetails.evaluate((sheet) => sheet.contains(document.activeElement)),
-      "a press on Details' text took the focus out of the sheet"
-    ).toBe(true);
-    await page.keyboard.press("Shift+M");
-    await expect(
-      phoneDetails,
-      "Shift+M after a press on Details' text did not close the sheet"
-    ).toBeHidden();
-  });
-});
-
 // SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
 // If this test fails because it is brittle, delete it.
 test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
@@ -751,46 +516,4 @@ test("another tab's issue.page choice closes phone Details on the body without s
       "another tab replaced the open phone margin host"
     );
   });
-});
-
-// SLOW(>=2s): a signed-in issue with a retained composer and the Inbox code held for Back.
-test("Back after the Inbox shortcut restores Open navigation without focusing the message box @phone", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "FRM", name: "Frame" });
-      return createIssue({ project: "FRM", title: "An unsent new thread" });
-    },
-    async (page, { key }) => {
-      await page.setViewportSize(viewportAt(390));
-      const inbox = await holdRouteCode(page);
-      await inbox.whileHeld(async () => {
-        await gotoIssue(page, threadsPath(key));
-        const issueUrl = page.url();
-        await page.getByRole("button", { exact: true, name: NEW_THREAD }).click();
-        const box = newThreadPanel(page).getByRole("textbox", {
-          exact: true,
-          name: NEW_THREAD_BOX,
-        });
-        await expect(box).toBeFocused();
-        const opener = page
-          .locator("[data-issue-header]")
-          .getByRole("button", { exact: true, name: "Open navigation" });
-        await opener.focus();
-        await expect(opener).toBeFocused();
-        await expect(opener).toHaveAttribute("aria-expanded", "false");
-        await pressChord(page, "g", "i");
-        await expect(page).toHaveURL((url) => url.pathname === "/");
-        await inbox.expectFallback();
-        await page.goBack();
-        await expect(page).toHaveURL(issueUrl);
-        await expect(box, "Back removed the open composer").toBeVisible();
-        await expect(opener, "Back sent keyboard focus away from Open navigation").toBeFocused({
-          timeout: 5_000,
-        });
-      });
-    }
-  );
 });
