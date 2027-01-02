@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -71,67 +72,120 @@ func TestDispatchPublisherRejectsAnUnclassifiedSessionCopy(t *testing.T) {
 	}
 }
 
-func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	ctx := testwait.Context(t)
-	owner, err := ConnectOwningStream([]string{url}, answered(t, WithEnvironment(func(key string) (string, bool) {
-		if key == ControllerDeliveryGateEnvVar {
+func gatedEnvironment(operatorMade bool) ConnectOption {
+	return WithEnvironment(func(key string) (string, bool) {
+		switch {
+		case key == ControllerDeliveryGateEnvVar:
 			return "on", true
+		case key == StreamsOperatorMadeEnvVar && operatorMade:
+			return "1", true
 		}
 		return "", false
-	}))...)
+	})
+}
+
+// TestAGatedStartTakesAStreamWithoutAtomicBatches holds that a start with the controller delivery
+// gate on succeeds over a stream with allow_atomic off, whether the client makes the stream or an
+// operator made it, and leaves allow_atomic off: the stream takes no atomic batches. The start of
+// an operator-made stream writes nothing to it. An owner's updates through the legacy and the
+// served writer keep allow_atomic off, and a permit commits its effect on the stream.
+func TestAGatedStartTakesAStreamWithoutAtomicBatches(t *testing.T) {
+	t.Parallel()
+	for _, operatorMade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("operator made %t", operatorMade), func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			ctx := testwait.Context(t)
+			var writes *testnats.StreamWrites
+			if operatorMade {
+				maker, err := ConnectOwningStream([]string{url}, answered(t)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeClient(t, maker)
+				writes = testnats.WatchStreamWrites(t, url)
+			}
+			owner, err := ConnectOwningStream([]string{url}, answered(t, gatedEnvironment(operatorMade))...)
+			if err != nil {
+				t.Fatalf("a gated start over a stream with allow_atomic off: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, owner) })
+			if writes != nil {
+				if written := writes.Take(t); len(written) != 0 {
+					t.Fatalf("the gated start of an operator-made stream wrote it: %v", written)
+				}
+			}
+			js, err := jetstream.New(owner.Connection())
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := js.Stream(ctx, Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := stream.Info(ctx)
+			if err != nil || info.Config.AllowAtomicPublish {
+				t.Fatalf("after the gated start the stream serves allow_atomic %t, want it off: %v", info != nil && info.Config.AllowAtomicPublish, err)
+			}
+			if !operatorMade {
+				legacy, err := owner.JS().StreamInfo(Stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				legacy.Config.MaxMsgs = 999
+				if _, err := owner.JS().UpdateStream(&legacy.Config); err != nil {
+					t.Fatalf("write another setting through the legacy owner: %v", err)
+				}
+				served, err := owner.servedJS().streamInfoServed(Stream, nats.Context(ctx))
+				if err != nil {
+					t.Fatal(err)
+				}
+				served.info.Config.MaxMsgs = 998
+				if _, err := owner.servedJS().updateStreamServed(&served.info.Config, served.settings, nats.Context(ctx)); err != nil {
+					t.Fatalf("update the stream with its served settings: %v", err)
+				}
+				info, err = stream.Info(ctx)
+				if err != nil || info.Config.AllowAtomicPublish || info.Config.MaxMsgs != 998 {
+					t.Fatalf("the owner's updates turned allow_atomic on or lost a setting: %+v, %v", info, err)
+				}
+			}
+			permit, err := owner.PrepareDeliveryPermit(ctx, "gated-start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := owner.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: contracts.LegacyAgentSubject("ses_gated_start"), Data: []byte("owned write")})
+			if err != nil || ack.Sequence <= permit.Sequence {
+				t.Fatalf("commit a permit on the stream without atomic batches: %+v, %v", ack, err)
+			}
+			if result, err := owner.ResolveDeliveryPermit(ctx, permit); err != nil || result != DeliveryPermitCommitted {
+				t.Fatalf("the committed permit resolves to %q, %v; want %q", result, err, DeliveryPermitCommitted)
+			}
+		})
+	}
+}
+
+// TestAGatedStartStillRefusesAMissingOperatorMadeStream holds that the gated start still refuses
+// what it refused for another reason: with the stream operator-made and absent, the start ends with
+// ErrStreamNotMade, asks for no stream write and makes no stream.
+func TestAGatedStartStillRefusesAMissingOperatorMadeStream(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	writes := testnats.WatchStreamWrites(t, url)
+	_, err := ConnectOwningStream([]string{url}, answered(t, gatedEnvironment(true))...)
+	if !errors.Is(err, ErrStreamNotMade) {
+		t.Fatalf("the gated start over a missing operator-made stream = %v, want ErrStreamNotMade", err)
+	}
+	if written := writes.Take(t); len(written) != 0 {
+		t.Fatalf("the refused start wrote a stream: %v", written)
+	}
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { closeClient(t, owner) })
-	js, err := jetstream.New(owner.Connection())
-	if err != nil {
-		t.Fatal(err)
-	}
-	stream, err := js.Stream(ctx, Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := stream.Info(ctx)
-	if err != nil || !before.Config.AllowAtomicPublish {
-		t.Fatalf("owner did not enable atomic publishing on the notification stream: %+v, %v", before, err)
-	}
-	before.Config.AllowBatchPublish = true
-	if _, err := js.UpdateStream(ctx, before.Config); err != nil {
-		t.Fatalf("enable batch publishing independently of the controller delivery gate: %v", err)
-	}
-	legacy, err := owner.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy.Config.MaxMsgs = 999
-	if _, err := owner.JS().UpdateStream(&legacy.Config); err != nil {
-		t.Fatalf("write another setting through the legacy owner: %v", err)
-	}
-	info, err := stream.Info(ctx)
-	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 999 {
-		t.Fatalf("legacy owner update did not retain atomic and batch publishing: %+v, %v", info, err)
-	}
-	served, err := owner.servedJS().streamInfoServed(Stream, nats.Context(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	served.info.Config.MaxMsgs = 998
-	if _, err := owner.servedJS().updateStreamServed(&served.info.Config, served.settings, nats.Context(ctx)); err != nil {
-		t.Fatalf("update the stream with its served settings: %v", err)
-	}
-	info, err = stream.Info(ctx)
-	if err != nil || !info.Config.AllowAtomicPublish || !info.Config.AllowBatchPublish || info.Config.MaxMsgs != 998 {
-		t.Fatalf("served owner update did not retain atomic and batch publishing: %+v, %v", info, err)
-	}
-	permit, err := owner.PrepareDeliveryPermit(ctx, "owner-update")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, err := owner.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: contracts.LegacyAgentSubject("ses_owner_update"), Data: []byte("owned write")})
-	if err != nil || ack.Sequence <= permit.Sequence {
-		t.Fatalf("send through the updated stream: %+v, %v", ack, err)
+	if _, err := js.StreamInfo(Stream); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("after the refused start the stream reads %v, want nats.ErrStreamNotFound", err)
 	}
 }
 
