@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"testing"
@@ -12,6 +13,7 @@ import (
 )
 
 const (
+	graceWrites         = `{"kind":"user","id":"grace"}`
 	erinWrites          = `{"kind":"user","id":"erin"}`
 	unplacedAgentWrites = `{"kind":"session","id":"direct-unplaced"}`
 	privateAgentWrites  = `{"kind":"session","id":"direct-private"}`
@@ -24,7 +26,7 @@ const (
 	eventOfFile = "payload ->> 'id' = $1::text"
 )
 
-// fileReaders are the readers of a file, of a comment on it and of the rows below that comment. erin writes the comments. Each
+// fileReaders are the readers of a file, of a comment on it and of the rows below that comment. erin writes most comments. Each
 // full member reads what is in no project, and a limited person only what names them among its parties.
 var fileReaders = map[string]Viewer{
 	"erin, who wrote the comment":            {Person: "erin", Open: true, Sees: publicProjectAlone},
@@ -85,12 +87,16 @@ func TestACommentOnAFileIsForTheReadersOfTheFile(t *testing.T) {
 		name                           string
 		writes                         *Viewer
 		column, place, author, project string
+		writer                         string
 		readers                        []string
 		moves                          string
 		after                          []string
 	}{
 		{name: "a file of an agent without a project", writes: &unplacedAgent, column: "session_id", place: agentUnplaced, author: unplacedAgentWrites, readers: append([]string{"frank, the limited person of an agent", "frank's agent without a project"}, everyMember...)},
 		{name: "a file that a person gave such an agent", column: "session_id", place: agentUnplaced, author: carolWrites, readers: everyMember},
+		{name: "a file that a limited person gave such an agent", column: "session_id", place: agentUnplaced, author: graceWrites, writer: graceWrites,
+			readers: append([]string{"grace, a limited person without agents"}, everyMember...)},
+		{name: "a file without a project on which a limited person wrote", column: "session_id", place: agentUnplaced, author: carolWrites, writer: graceWrites, readers: everyMember},
 		{name: "a file of an agent's own project", column: "session_id", place: agentOfPrivate, author: privateAgentWrites, readers: ofPrivate},
 		{name: "a document of a project", column: "project_key", place: directPrivate, author: carolWrites, project: directPrivate, readers: ofPrivate},
 		{name: "a file that whoever wrote the comment lost", column: "session_id", place: agentUnplaced, author: carolWrites, readers: everyMember,
@@ -98,7 +104,7 @@ func TestACommentOnAFileIsForTheReadersOfTheFile(t *testing.T) {
 	} {
 		t.Run(file.name, func(t *testing.T) {
 			id := storeFile(t, database, file.writes, file.column, file.place, file.author)
-			comment := storeCommentOnFile(t, database, id, erinWrites, file.project)
+			comment := storeCommentOnFile(t, database, id, cmp.Or(file.writer, erinWrites), file.project)
 			require := func(when string, readers, ofCopies []string) {
 				t.Helper()
 				if held, want := keysHeldIn(t, database, "comments", "id = $1", comment), fileKeys(t, database, id); held != want {
@@ -110,7 +116,7 @@ func TestACommentOnAFileIsForTheReadersOfTheFile(t *testing.T) {
 				}
 				for _, table := range slices.Sorted(maps.Keys(rows)) {
 					want := readers
-					if takes := RowSecurityClasses.passesTo("comments", table); len(takes) == 0 && table != "artifacts" && table != "comments" {
+					if slices.Contains([]string{"comment_deliveries", "delivery_intents", "events", "post_body_history"}, table) {
 						want = ofCopies
 					}
 					for _, name := range slices.Sorted(maps.Keys(fileReaders)) {

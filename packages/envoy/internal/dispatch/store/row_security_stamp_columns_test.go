@@ -243,6 +243,7 @@ var stampUnmoved = map[string]string{
 	"going_run_events.name":                 copiedOnce,
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
+	"comments.id":                           "the stamp reads which kind of id a comment of the outbox has, and a comment keeps its id",
 	"comments.body":                         copiedOnce,
 	"messages.body":                         copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
