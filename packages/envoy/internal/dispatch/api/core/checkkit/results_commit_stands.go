@@ -44,7 +44,7 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 		}
 		for _, result := range check.Results {
 			key := [3]string{repo, basis.Branch, result.CommitSHA}
-			if result.CommitRepo != nil || planned[key] ||
+			if c.leavesOut(result) || result.CommitRepo != nil || planned[key] ||
 				c.branchCommitRepositoryOf(ctx, check.IssueKey, nil, result.CommitRepoID, compared.at).other ||
 				compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
 				continue
