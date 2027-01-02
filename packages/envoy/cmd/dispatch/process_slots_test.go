@@ -217,21 +217,23 @@ func TestATestTakesItsProcessSlotBeforeItMakesATemplate(t *testing.T) {
 	t.Parallel()
 	slots := newProcessSlots(2)
 	making := make(chan struct{})
-	t.Run("maker", func(t *testing.T) {
-		t.Parallel()
-		slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1, Build: func(context.Context, string) error {
-			close(making)
-			testwait.Eventually(t, "the other test asks for its slots", func() bool {
-				slots.pool.mu.Lock()
-				defer slots.pool.mu.Unlock()
-				return slots.pool.free == 0 || len(slots.pool.queue) > 0
-			})
-			slots.take(t)()
-			return nil
-		}})
+	var maker sync.WaitGroup
+	defer maker.Wait()
+	maker.Go(func() {
+		t.Run("maker", func(t *testing.T) {
+			slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1, Build: func(context.Context, string) error {
+				close(making)
+				testwait.Eventually(t, "the other test asks for its slots", func() bool {
+					slots.pool.mu.Lock()
+					defer slots.pool.mu.Unlock()
+					return slots.pool.free == 0 || len(slots.pool.queue) > 0
+				})
+				slots.take(t)()
+				return nil
+			}})
+		})
 	})
 	t.Run("holder", func(t *testing.T) {
-		t.Parallel()
 		testwait.Receive(t, "the start of the template", making)
 		slots.reserve(t, 2)
 		slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1})
