@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon refuses a replay while a newer Dispatch issue row waits for the consumer to catch up.
+  If the hold starts during a replay's read, the daemon leaves the give-up open, including any
+  earlier give-up the replay would have applied. The operator can retry after the hold clears.
+time: 2026-12-31T09:58:32Z

@@ -31,7 +31,7 @@ const issueLeftLine = "workflow: the issue reconcile changed nothing of a record
 const leftOutOfAdmissionLine = "workflow: the issue reconcile's listing left a stale issue out of admission's decision; it reads it again"
 
 type issueReconcileOwed struct {
-	issues map[string]bool
+	issues map[string]bool // Each value says whether the read needs the consumer to catch up.
 	all    bool
 	after  string
 }
@@ -40,12 +40,20 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 	w.wakeIssueReconcileFor(issue, true)
 }
 
+func (w *workflowRuntime) wakeTaskAdmission(issue string) {
+	w.wakeIssueRead(issue, false, true)
+}
+
 func (w *workflowRuntime) wakeIssueReconcileFor(issue string, fresh bool) {
+	w.wakeIssueRead(issue, true, fresh)
+}
+
+func (w *workflowRuntime) wakeIssueRead(issue string, catchUp, fresh bool) {
 	w.issueReconcileMu.Lock()
 	if w.issueReconcileOwed.issues == nil {
 		w.issueReconcileOwed.issues = map[string]bool{}
 	}
-	w.issueReconcileOwed.issues[issue] = true
+	w.issueReconcileOwed.issues[issue] = catchUp || w.issueReconcileOwed.issues[issue]
 	if fresh {
 		w.issueReconcileFresh.add(issue)
 	}
@@ -140,7 +148,7 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 		}
 		keys = slices.Concat(keys[at:], keys[:at])
 	}
-	left := w.reconcileIssues(ctx, cause, keys)
+	left := w.reconcileIssuesFor(ctx, cause, keys, func(key string) bool { return owed.issues[key] })
 	if !left.all && len(left.issues) == 0 {
 		return
 	}
@@ -151,11 +159,11 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	if left.after != "" {
 		w.issueReconcileOwed.after = left.after
 	}
-	for issue := range left.issues {
+	for issue, catchUp := range left.issues {
 		if w.issueReconcileOwed.issues == nil {
 			w.issueReconcileOwed.issues = map[string]bool{}
 		}
-		w.issueReconcileOwed.issues[issue] = true
+		w.issueReconcileOwed.issues[issue] = catchUp || w.issueReconcileOwed.issues[issue]
 	}
 }
 
@@ -200,14 +208,21 @@ func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 }
 
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
+	return w.reconcileIssuesFor(ctx, cause, keys, func(string) bool { return true })
+}
+
+func (w *workflowRuntime) reconcileIssuesFor(ctx context.Context, cause string, keys []string, waitForCatchUp func(string) bool) issueReconcileOwed {
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
 	relist := cause == issueReconcileOnGap
-	owe := func(key string) {
+	recordOwed := func(key string, catchUp bool) {
 		if left.issues == nil {
 			left.issues = map[string]bool{}
 		}
-		left.issues[key] = true
+		left.issues[key] = left.issues[key] || catchUp
+	}
+	owe := func(key string) {
+		recordOwed(key, waitForCatchUp(key))
 	}
 	failed := func() issueReconcileOwed {
 		left.all = relist
@@ -268,7 +283,14 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		reads[key] = issue
 	}
 	if w.taskIssues != nil {
-		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, owe); err != nil {
+		needsCatchUp := func(key string) bool {
+			// A full relist after a gap needs catch-up even for an admission-only wake.
+			return relist || waitForCatchUp(key)
+		}
+		oweStandingStatus := func(key string) {
+			recordOwed(key, needsCatchUp(key))
+		}
+		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, oweStandingStatus, needsCatchUp); err != nil {
 			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)
 			return failed()
 		}

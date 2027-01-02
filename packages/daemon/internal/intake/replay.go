@@ -137,6 +137,10 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
+	ctx = withReplayClose(ctx, replayClose{
+		project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now,
+		issue: decoded.IssueKey, held: g.held,
+	})
 	if decoded.Fact == nil {
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
@@ -144,8 +148,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
 	}
 	log := g.replayLog(given)
-	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Clock.Now}),
-		g.spec.HandlerLimit)
+	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
 	defer cancel()
 	if !byID {
 		work = withWakeCopies(work, g.spec)
@@ -185,9 +188,9 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, give
 		return g.failed(ctx, replayed, err)
 	}
 
-	bounded, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+	ctx = context.WithValue(ctx, dispatchIssueReplayKey{}, check)
+	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
 	defer cancel()
-	work := context.WithValue(bounded, dispatchIssueReplayKey{}, check)
 	eventID := DispatchEventID(hint.Event)
 	already, err := Applied(work, g.pool, "dispatch", []string{eventID})
 	if err != nil {
@@ -226,7 +229,7 @@ func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, give
 		how = record.IntakeAlreadyApplied
 	}
 	if err := g.write(work, func(ctx context.Context, tx pgx.Tx) error {
-		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+		if err := checkReplayHold(ctx, tx); err != nil {
 			return err
 		}
 		records := record.NewStore()
@@ -265,17 +268,6 @@ func (g *GiveUps) storedReplayIssue(ctx context.Context, subject string, hint Is
 
 type dispatchIssueReplayKey struct{}
 
-func checkDispatchIssueReplayHold(ctx context.Context, tx pgx.Tx) error {
-	check, _ := ctx.Value(dispatchIssueReplayKey{}).(func() error)
-	if check == nil {
-		return nil
-	}
-	if err := store.LockAdmission(ctx, tx); err != nil {
-		return err
-	}
-	return check()
-}
-
 func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 	var headers nats.Header
 	if given.Headers != nil {
@@ -310,6 +302,9 @@ func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, gi
 func (g *GiveUps) closeAlone(ctx context.Context, replayed ReplayedGiveUp, how record.IntakeClosedHow, caller string) ReplayedGiveUp {
 	var closed bool
 	err := g.write(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkReplayHold(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		closed, err = record.NewStore().CloseIntakeGiveUp(ctx, tx, g.spec.Project, replayed.ID, how, caller, g.spec.Clock.Now())
 		return err
@@ -369,12 +364,35 @@ type replayClose struct {
 	id      int64
 	by      string
 	now     func() time.Time
+	issue   string
+	held    func(string) bool
 }
 
 type replayCloseKey struct{}
 
 func withReplayClose(ctx context.Context, replay replayClose) context.Context {
 	return context.WithValue(ctx, replayCloseKey{}, replay)
+}
+
+func checkReplayHold(ctx context.Context, tx pgx.Tx) error {
+	replay, _ := ctx.Value(replayCloseKey{}).(replayClose)
+	native, _ := ctx.Value(dispatchIssueReplayKey{}).(func() error)
+	hasGeneric := replay.issue != "" && replay.held != nil
+	if !hasGeneric && native == nil {
+		return nil
+	}
+	// Installing an admission hold can race the stored event read. Serialize this check with
+	// that installation until the replay commits.
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
+	if hasGeneric && replay.held(replay.issue) {
+		return &ReplayHeldError{Issue: replay.issue}
+	}
+	if native != nil {
+		return native()
+	}
+	return nil
 }
 
 func closeReplayed(ctx context.Context, tx pgx.Tx, how record.IntakeClosedHow) error {
@@ -418,8 +436,8 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 	}); err != nil {
 		return fmt.Errorf("read the open give-ups of %s's events: %w", issue.Key, err)
 	}
-	gaps := &GiveUps{pool: pool, spec: spec, handlers: handlers}
 	replaying, _ := ctx.Value(replayCloseKey{}).(replayClose)
+	gaps := &GiveUps{pool: pool, spec: spec, held: replaying.held, handlers: handlers}
 	for _, given := range open {
 		if given.ID == replaying.id {
 			continue

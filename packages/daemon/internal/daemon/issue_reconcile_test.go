@@ -43,13 +43,22 @@ var (
 
 type droppingDispatch struct {
 	eventLogDispatch
-	mu       sync.Mutex
-	listings int
-	rowReads map[string]int
-	links    map[string][]dispatch.IssueLink
-	rowErrs  map[string]error
-	logDelay time.Duration
-	onLog    func(key string)
+	mu              sync.Mutex
+	listings        int
+	rowReads        map[string]int
+	links           map[string][]dispatch.IssueLink
+	statusesByIssue map[string]dispatch.WorkflowStatus
+	eventIDs        map[reconcileEventRevision]int64
+	nextEventID     int64
+	native          bool
+	rowErrs         map[string]error
+	logDelay        time.Duration
+	onLog           func(key string)
+}
+
+type reconcileEventRevision struct {
+	key string
+	seq int64
 }
 
 func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -57,6 +66,21 @@ func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]disp
 	defer d.mu.Unlock()
 	d.listings++
 	return slices.Clone(d.listed), nil
+}
+
+func (d *droppingDispatch) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	if !d.native {
+		return d.eventLogDispatch.ListChildren(ctx, parent)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var children []dispatch.IssueSummary
+	for _, summary := range d.listed {
+		if summary.Parent != nil && *summary.Parent == parent {
+			children = append(children, summary)
+		}
+	}
+	return children, nil
 }
 
 func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -149,6 +173,7 @@ func (d *droppingDispatch) moveWith(t *testing.T, key, changed string, by dispat
 		t.Fatalf("the stand-in Dispatch shows no %s", key)
 	}
 	summary := d.listed[at]
+	wasLabeled := summary.HandedOver
 	change(&summary)
 	summary.LastSeq++
 	d.listed[at] = summary
@@ -166,7 +191,31 @@ func (d *droppingDispatch) moveWith(t *testing.T, key, changed string, by dispat
 		payload["parent"] = *summary.Parent
 	}
 	maps.Copy(payload, extra)
-	raw := issueEvent(key, summary.LastSeq, "issue.updated", by, payload)
+	kind := "issue.updated"
+	id := d.recordEventNumber(key, summary.LastSeq)
+	atTime := time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
+	if d.native {
+		if wasLabeled && !summary.HandedOver {
+			payload["legion_label_change"] = "removed"
+		}
+		if changed == "status" && summary.Status == record.DoneStatus {
+			kind = "issue.closed"
+			payload["closed_at"] = atTime
+		}
+		if changed == "status" {
+			status := dispatch.WorkflowStatus{Value: summary.Status, IssueRevision: summary.LastSeq,
+				Changed: &dispatch.WorkflowPeopleSource{EventID: id, Sequence: summary.LastSeq, Actor: by, At: atTime}}
+			if role, ok := extra["status_role"].(string); ok {
+				status.WriterRole = &role
+			}
+			d.statusesByIssue[key] = status
+		}
+	}
+	raw := issueEvent(key, summary.LastSeq, kind, by, payload)
+	if d.native {
+		raw = (busEvent{ID: id, Key: key, Seq: summary.LastSeq, Type: kind, At: atTime,
+			Actor: map[string]any{"kind": by.Kind, "id": by.ID}, Payload: payload}).raw()
+	}
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
 	}
@@ -180,6 +229,26 @@ func (d *droppingDispatch) moveWith(t *testing.T, key, changed string, by dispat
 		t.Fatalf("the event of %s's move decodes to %T, want an issue fact", key, fact)
 	}
 	return issue
+}
+
+func (d *droppingDispatch) eventNumber(key string, seq int64) int64 {
+	if !d.native {
+		return 1000 + seq
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.eventIDs[reconcileEventRevision{key, seq}]
+}
+
+// Dispatch orders historical membership across issues by event ID. Allocate IDs in
+// commit order, while each individual issue still has its own revision sequence.
+func (d *droppingDispatch) recordEventNumber(key string, seq int64) int64 {
+	if !d.native {
+		return 1000 + seq
+	}
+	d.nextEventID++
+	d.eventIDs[reconcileEventRevision{key, seq}] = d.nextEventID
+	return d.nextEventID
 }
 
 func (d *droppingDispatch) assertNoWrite(t *testing.T) {
@@ -306,6 +375,103 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "reconcile-boot",
 		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
 	}}
+}
+
+type reconcileTaskWorkflows struct {
+	dispatch.TaskIssueClient
+	board *droppingDispatch
+}
+
+func (c reconcileTaskWorkflows) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	c.board.mu.Lock()
+	defer c.board.mu.Unlock()
+	at := slices.IndexFunc(c.board.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
+	}
+	summary := c.board.listed[at]
+	open := summary.Status != record.DoneStatus
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: key, Project: "CAPTURE", Open: open, Labeled: summary.HandedOver,
+		Status: summary.Status, Revision: summary.LastSeq, Repository: &summary.ResolvedRepo,
+		Admission: dispatch.WorkflowAdmission{Rank: &summary.Rank,
+			Eligible: open && (summary.HandedOver || summary.Parent != nil) && !dispatch.Parked(summary.Status) && summary.Status != "triage"},
+	}
+	if summary.Parent != nil {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
+	}
+	if status, ok := c.board.statusesByIssue[key]; ok {
+		status.IssueRevision = summary.LastSeq
+		snapshot.People = &dispatch.WorkflowPeople{Status: status}
+	}
+	return snapshot, nil
+}
+
+func (reconcileTaskWorkflows) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (reconcileTaskWorkflows) PutTaskPlan(_ context.Context, issue, _ string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no selected plan for " + issue}
+}
+
+func newNativeIssueReconcileRig(t *testing.T) *issueReconcileRig {
+	t.Helper()
+	r := newIssueReconcileRig(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(r.logs.String())
+		}
+	})
+	r.client.native = true
+	r.client.statusesByIssue = make(map[string]dispatch.WorkflowStatus)
+	r.client.eventIDs = make(map[reconcileEventRevision]int64)
+	r.client.nextEventID = 1000
+	r.client.logs = make(map[string][]json.RawMessage)
+	for _, summary := range r.client.listed {
+		r.client.seedHistory(summary)
+	}
+	w := r.w
+	w.life = t.Context()
+	w.bootStore = openOutboxStore(t, w.pool)
+	tasks := reconcileTaskWorkflows{board: r.client}
+	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
+	})
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue.lifecycleHandlers = w.handlers
+	queue.life = w.life
+	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	return r
+}
+
+func (r *issueReconcileRig) settleNativeAdmission(t *testing.T) {
+	t.Helper()
+	if err := runFixtureOwedPasses(pg.Worker(t.Context(), pg.ClassSupervise), r.w.admission, r.w.applyOwedAdmissionPass); err != nil {
+		t.Fatalf("settle admission: %v\n%s", err, r.logs.String())
+	}
+}
+
+func (d *droppingDispatch) seedHistory(summary dispatch.IssueSummary) {
+	payload := map[string]any{"key": summary.Key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "resolved_repo": summary.ResolvedRepo}
+	if summary.HandedOver {
+		payload["labels"] = []string{dispatch.LegionLabel}
+	}
+	if summary.Parent != nil {
+		payload["parent"] = *summary.Parent
+	}
+	d.logs[summary.Key] = []json.RawMessage{(busEvent{
+		ID: d.recordEventNumber(summary.Key, summary.LastSeq), Key: summary.Key, Seq: summary.LastSeq, Type: "issue.created",
+		Actor: map[string]any{"kind": aPerson.Kind, "id": aPerson.ID}, Payload: payload,
+		At: time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC),
+	}).raw()}
 }
 
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
@@ -678,8 +844,9 @@ func TestATodoReadSurvivesAConcurrentRelist(t *testing.T) {
 		t.Fatalf("the issue worker recorded %+v before admission read the todo, want no record yet", got)
 	}
 	debt := rig.w.issueReconcileOwed
-	if !debt.all || !debt.issues[issue] {
-		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and the issue read", debt)
+	waitForCatchUp, owesIssue := debt.issues[issue]
+	if !debt.all || !owesIssue || waitForCatchUp {
+		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and an admission-only read of %s", debt, issue)
 	}
 
 	rig.w.reconcileOwed(t.Context())

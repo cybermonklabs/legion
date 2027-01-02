@@ -37,12 +37,22 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
-	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, nil)
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, nil, nil)
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary,
-	reads map[string]dispatch.Issue, boot bool, owe func(string),
+	reads map[string]dispatch.Issue, boot bool, owe func(string), waitForCatchUp func(string) bool,
 ) error {
+	if w.admission.Held() {
+		// Replace a withdrawn listing before classifying unrecorded issues. If release won
+		// the lock first, the records read below include the issue it admitted.
+		if err := store.TransactAdmission(ctx, w.pool, func(_ context.Context, _ pgx.Tx) error {
+			w.admission.RefreshHeldListings(listed)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("refresh held admission listings: %w", err)
+		}
+	}
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -294,6 +304,29 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
 		}
 	}
+	target := intake.NoBarrier()
+	var position intake.DispatchConsumerPosition
+	needsCatchUp := func(summary intake.DispatchIssue) bool { return waitForCatchUp(summary.Key) }
+	if waitForCatchUp != nil && (slices.ContainsFunc(candidates, needsCatchUp) || slices.ContainsFunc(retained, needsCatchUp)) {
+		// Capture the stream target after the recovery reads so it covers the state they observed.
+		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		target, position, err = w.consumers.ReconcileDispatch(read)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !position.Reached(target) {
+			withoutCatchUp := retained[:0]
+			for _, summary := range retained {
+				if needsCatchUp(summary) {
+					candidates = append(candidates, summary)
+				} else {
+					withoutCatchUp = append(withoutCatchUp, summary)
+				}
+			}
+			retained = withoutCatchUp
+		}
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -338,17 +371,29 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		if err := blockers.Reconcile(typedOnlyIfAsked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		reconcile := w.admission.Recover
+		ready := retained
+		toRecover := candidates
+		if waitForCatchUp != nil && w.admission.Held() {
+			ready = make([]intake.DispatchIssue, 0, len(retained))
+			for _, summary := range retained {
+				if w.admission.HoldsIssue(summary.Key) {
+					toRecover = append(toRecover, summary)
+				} else {
+					ready = append(ready, summary)
+				}
+			}
+		}
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
 				return err
 			}
-			reconcile = w.admission.Reconcile
-		}
-		if _, err := reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
+			if _, err := w.admission.Reconcile(ctx, tx, toRecover, target, position); err != nil {
+				return err
+			}
+		} else if _, err := w.admission.RecoverWithCatchUp(ctx, tx, toRecover, target, position, waitForCatchUp); err != nil {
 			return err
 		}
-		w.admission.QueueRetainedListings(ctx, retained)
+		w.admission.QueueRetainedListings(ctx, ready)
 		for _, standing := range standingReads {
 			if err := w.takeStandingStatus(ctx, tx, standing, owe); err != nil {
 				return fmt.Errorf("record the status shown by the read of %s: %w", standing.read.Key, err)

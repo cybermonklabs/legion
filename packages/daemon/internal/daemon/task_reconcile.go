@@ -3630,7 +3630,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}
 	}
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
-		w.wakeIssueReconcile(snapshot.Issue)
+		w.wakeTaskAdmission(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
 	taken, err := w.readTakenPodPlaces(ctx, snapshot)

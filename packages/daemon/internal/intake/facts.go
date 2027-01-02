@@ -1650,7 +1650,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
-		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+		if err := checkReplayHold(ctx, tx); err != nil {
 			return err
 		}
 
@@ -1835,6 +1835,9 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID string) (bool, error) {
 	source, eventID = storetext.Text(source), storetext.Text(eventID)
 	err := store.TransactScoped(ctx, pool, "record duplicate fact "+source+"/"+eventID, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := checkReplayHold(ctx, tx); err != nil {
+			return err
+		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
 			return err

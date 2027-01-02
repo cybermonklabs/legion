@@ -65,7 +65,10 @@ func (f *freshWork) keep(owed map[string]bool, all bool) {
 		return
 	}
 	f.all = false
-	maps.DeleteFunc(f.issues, func(key string, _ bool) bool { return !owed[key] })
+	maps.DeleteFunc(f.issues, func(key string, _ bool) bool {
+		_, pending := owed[key]
+		return !pending
+	})
 }
 
 func (f *freshWork) spread(keys []string) {

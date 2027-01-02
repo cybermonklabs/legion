@@ -84,7 +84,8 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 		if slices.Contains(behind, fact.Issue) {
 			add(fact.Repo, "record-behind-dispatch")
 		}
-		reconcileAll = reconcileAll || reconcile[fact.Issue]
+		_, issueOwed := reconcile[fact.Issue]
+		reconcileAll = reconcileAll || issueOwed
 		if _, owed := listed[fact.Issue]; owed {
 			add(fact.Repo, "listed-write-owed")
 		}
