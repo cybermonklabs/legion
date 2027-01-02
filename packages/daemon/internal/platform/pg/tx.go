@@ -56,7 +56,7 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 }
 
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
+	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx)) && firstRowOf(ctx) == nil
 	var tracked *storeTx
 	err := TransactRaw(ctx, typedBegins{begins{p}}, options, func(ctx context.Context, raw pgx.Tx) error {
 		tx := wrapTyped(raw)

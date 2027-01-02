@@ -198,9 +198,7 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	)
 	select case when seq = expected then seq else -seq end from appended`,
 		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel)
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, stmt).Scan(&seq)
-	})
+	err := l.pool.WriteRow(ctx, stmt, &seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return 0, false, ErrNoSession

@@ -229,7 +229,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		defer stop()
 		return writeBegun(open.join(joining, pool, options, write))
 	}
-	if firstOf(ctx) != nil && layerOf(pool) == nil {
+	if (firstOf(ctx) != nil || firstRowOf(ctx) != nil) && layerOf(pool) == nil {
 		return ErrFirstUnsent
 	}
 	tx, err := pool.BeginTx(ctx, options)
@@ -310,7 +310,7 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 }
 
 func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOptions, write func(ctx context.Context, tx pgx.Tx) error) error {
-	if firstOf(ctx) != nil {
+	if firstOf(ctx) != nil || firstRowOf(ctx) != nil {
 		return ErrFirstUnsent
 	}
 	if !samePool(s.pool, pool) {

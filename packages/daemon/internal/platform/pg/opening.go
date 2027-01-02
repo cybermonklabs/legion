@@ -22,9 +22,13 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	options.IsoLevel = pgx.ReadCommitted
 	project := p.gate.Project
 	gated := project != ""
+	row := firstRowOf(ctx)
 	size := len(first) + 2
 	if gated {
 		size += 2
+	}
+	if row != nil {
+		size++
 	}
 	batch := pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, size)}
 	batch.BeginTx(options)
@@ -35,10 +39,13 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	for _, s := range first {
 		batch.Queue(s.sql, s.args...)
 	}
+	if row != nil {
+		batch.Queue(row.statement.sql, row.statement.args...)
+	}
 	batch.Queue(currentXid)
 	storableBatch(&batch)
 	results := conn.SendBatch(ctx, &batch)
-	read := readOpening(results, gated, len(first))
+	read := readOpening(results, gated, len(first), row)
 	ended := results.Close()
 	tx := results.Tx()
 	if read.epochRead {
@@ -47,11 +54,24 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 			return nil, p.depose(&DeposedError{Project: project, Epoch: epoch, StoredEpoch: read.epoch, StoredBoot: read.boot})
 		}
 	}
-	if err := errors.Join(read.err, ended); err != nil {
+	if err := openingError(read.err, ended); err != nil {
 		rollback(ctx, tx)
 		return nil, err
 	}
 	return &storeTx{Tx: tx, xid: read.xid, opened: read.opened}, nil
+}
+
+// openingError is the opening's read error and the batch's close error together, each once: the
+// close repeats a statement's error that the read already returned, and a lone error comes back as
+// itself, so a caller compares it as it would the same statement's error inside Write.
+func openingError(read, ended error) error {
+	switch {
+	case ended == nil || errors.Is(read, ended):
+		return read
+	case read == nil:
+		return ended
+	}
+	return errors.Join(read, ended)
 }
 
 type opening struct {
@@ -63,7 +83,7 @@ type opening struct {
 	err         error
 }
 
-func readOpening(results pgx.BatchResults, gated bool, declared int) (read opening) {
+func readOpening(results pgx.BatchResults, gated bool, declared int, row *firstRow) (read opening) {
 	if _, read.err = results.Exec(); read.err != nil {
 		return read
 	}
@@ -87,6 +107,13 @@ func readOpening(results pgx.BatchResults, gated bool, declared int) (read openi
 				read.err = fmt.Errorf("declared first statement %d: %w", i+1, read.err)
 				return read
 			}
+		}
+	}
+	if row != nil {
+		// The row's error is the statement's own, unwrapped, as a Scan inside Write returns it:
+		// pgx.ErrNoRows included.
+		if read.err = results.QueryRow().Scan(row.dest...); read.err != nil {
+			return read
 		}
 	}
 	if read.err = results.QueryRow().Scan(&read.xid); read.err != nil {

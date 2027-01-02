@@ -67,15 +67,10 @@ type Drain struct {
 // and the holder's live lease, and commits launch_reserved with it.
 func (l *PG) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, epoch int64, req LaunchRequest) (LaunchTicket, error) {
 	var seq int64
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_reserve_tool_attempt(
+	err := l.pool.WriteRow(ctx, pg.Write(`select public.agentsession_reserve_tool_attempt(
 				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, epoch, req.AttemptID,
-			req.LaunchKind, req.CallID, req.Generation, int64(req.CgroupID), req.LauncherID, req.WorkspaceDir)).Scan(&seq); err != nil {
-			return err
-		}
-		return nil
-	})
+		sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, epoch, req.AttemptID,
+		req.LaunchKind, req.CallID, req.Generation, int64(req.CgroupID), req.LauncherID, req.WorkspaceDir), &seq)
 	if err != nil {
 		return LaunchTicket{}, fmt.Errorf("sessionlog: reserve attempt %s of %s: %w", req.AttemptID, sid, launchError(err))
 	}
@@ -86,12 +81,10 @@ func (l *PG) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter Exe
 // forker's identity. Any repeat, a replaced reporter, a seal or a stop answers false.
 func (l *PG) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, f Forker) (bool, error) {
 	var granted bool
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_consume_launch_ticket(
+	err := l.pool.WriteRow(ctx, pg.Write(`select public.agentsession_consume_launch_ticket(
 				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
-			int64(f.PID), f.StartTicks, f.BootID, int64(f.PIDNamespace), int64(f.CgroupNamespace))).Scan(&granted)
-	})
+		sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
+		int64(f.PID), f.StartTicks, f.BootID, int64(f.PIDNamespace), int64(f.CgroupNamespace)), &granted)
 	if err != nil {
 		return false, fmt.Errorf("sessionlog: consume attempt %s of %s: %w", attemptID, sid, launchError(err))
 	}

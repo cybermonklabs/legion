@@ -301,14 +301,20 @@ func (p *Pool) admitBegin(ctx context.Context, options pgx.TxOptions) ([]Stateme
 		return nil, err
 	}
 	first := firstOf(ctx)
+	row := firstRowOf(ctx)
 	if options.AccessMode == pgx.ReadOnly {
-		if first != nil {
+		if first != nil || row != nil {
 			return nil, ErrFirstUnsent
 		}
 		return nil, nil
 	}
 	if err := p.admitWrite(options); err != nil {
 		return nil, err
+	}
+	if row != nil {
+		if err := admitFirst([]Statement{row.statement}); err != nil {
+			return nil, err
+		}
 	}
 	return first, admitFirst(first)
 }
