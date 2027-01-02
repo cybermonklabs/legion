@@ -694,7 +694,9 @@ func TestABadQueryOfTheAnswersIsRefused(t *testing.T) {
 		{both + "&" + sort, "INVALID_INPUT", "sort"},
 		{both + "&limit=201", "INVALID_INPUT", "limit"}, {both + "&limit=-1", "INVALID_INPUT", "limit"}, {both + "&limit=abc", "INVALID_INPUT", "limit"}, {both + "&limit=", "INVALID_INPUT", "limit"},
 		{both + "&page_token=", "INVALID_INPUT", "page_token"},
-		{both + "&offset=1", "QUERY_KEY_UNKNOWN", ""}, {both + "&ask=" + apitest.MissingDocument, "QUERY_KEY_UNKNOWN", ""},
+		{both + "&offset=1", "QUERY_KEY_UNKNOWN", ""}, {both + "&ask=" + apitest.MissingDocument, "INVALID_INPUT", "artifact"},
+		{"ask=" + apitest.MissingDocument + "&" + sort, "INVALID_INPUT", "sort"}, {"ask=" + apitest.MissingDocument + "&sort=event_seq", "INVALID_INPUT", "sort"},
+		{"ask=" + apitest.MissingDocument + "&sort=id", "INVALID_INPUT", "sort"}, {"", "INVALID_INPUT", "artifact"},
 	} {
 		t.Run(refused.query, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/answers?"+refused.query, nil, "alice")

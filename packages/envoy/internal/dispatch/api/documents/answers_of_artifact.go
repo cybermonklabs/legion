@@ -30,13 +30,23 @@ func placeOfReview(review placedReview) keyset.Place {
 
 // artifactAnswers is what one statement reads of an artifact and the acts that reviewed it.
 type artifactAnswers struct {
-	artifact  string
-	found     bool
-	total     int
+	answerActs
+	found bool
+	total int
+}
+
+// answerActs is what a statement reads of the acts that it found.
+type answerActs struct {
+	// about is the artifact that the acts were asked for by, which each of them shows also where it is deleted, or "".
+	about     string
 	recorded  []placedReview
 	decided   []asks.Decided
 	asked     map[string]*asks.Asked
 	documents map[string]answeredDocument
+}
+
+func newAnswerActs(about string) answerActs {
+	return answerActs{about: about, asked: map[string]*asks.Asked{}, documents: map[string]answeredDocument{}}
 }
 
 type placedReview struct {
@@ -64,18 +74,18 @@ func (s *Server) answersOfArtifact(ctx context.Context, artifact string, order k
 	if artifact, err = core.SeenArtifactID(ctx, artifact); err != nil {
 		return answers.GivenAnswers{}, err
 	}
-	read := artifactAnswers{artifact: artifact, asked: map[string]*asks.Asked{}, documents: map[string]answeredDocument{}}
+	read := artifactAnswers{answerActs: newAnswerActs(artifact)}
 	args := []any{artifact, page.Fetch(), access.VisibilityArgument(viewer)}
 	if page.After != nil {
 		args = append(args, order.Arguments(page.After)...)
 	}
-	if err := readParts(ctx, s.StoreOf(ctx).Pool, artifactAnswersStatement(order, page.After != nil), read.parts(), args...); err != nil {
+	if err := readParts(ctx, s.StoreOf(ctx).Pool, artifactAnswersStatement(pageOfReviews(order, page.After != nil)), read.parts(), args...); err != nil {
 		return answers.GivenAnswers{}, fmt.Errorf("read the answers about an artifact: %w", err)
 	}
 	if !read.found {
 		return answers.GivenAnswers{}, core.ArtifactNotFound()
 	}
-	act := read.acts()
+	_, act := read.acts()
 	listed, next := keyset.Sort(page, slices.DeleteFunc(read.recorded, func(review placedReview) bool { return review.ArtifactID != artifact }), placeOfReview)
 	given := answers.GivenAnswers{Items: make([]answers.GivenAnswer, len(listed)), Total: read.total, Next: next}
 	reader := s.ReadDisplayTrees(ctx, trees)
@@ -90,18 +100,15 @@ func (s *Server) answersOfArtifact(ctx context.Context, artifact string, order k
 // artifactAnswersStatement reads the parts of artifactAnswers. An act has several reviews only under a request, which
 // names each of their artifacts, or as the approval of a parent: docs.Ledger refuses any other. So the cost does not follow
 // the number of artifacts of the issue. It can read a review that the page leaves out, of the time of one that it holds.
-func artifactAnswersStatement(order keyset.Order, later bool) string {
-	after := ""
-	if later {
-		after = ` where ` + order.After(4)
-	}
+// listed is the end of a select of the artifact's reviews, which finds those to tell the acts of.
+func artifactAnswersStatement(listed string) string {
 	return statementOfParts(asks.SightTable("$3")+`, place as materialized (
 		select artifacts.id, artifacts.issue_key, artifacts.project_key from sight cross join artifacts
 		where artifacts.id = (select $1::uuid) and `+access.DocumentClause("artifacts", asks.AnsweredSight)+`
 	), reviewed as materialized (
 		select artifact_reviews.id, event_seq, created_at, ask_id, kind from place join artifact_reviews on artifact_id = place.id
 	), listed as materialized (
-		select created_at, ask_id, kind from reviewed artifact_reviews`+after+` order by `+order.Terms()+` limit (select $2::bigint)
+		select created_at, ask_id, kind from reviewed artifact_reviews`+listed+`
 	), recorded as materialized (
 		select `+docs.ReviewColumns+`,
 			(select coalesce(placed.issue_key, placed.id::text) from artifacts placed where placed.id = artifact_reviews.artifact_id) as place
@@ -116,6 +123,14 @@ func artifactAnswersStatement(order keyset.Order, later bool) string {
 	)`, new(artifactAnswers).parts())
 }
 
+func pageOfReviews(order keyset.Order, later bool) string {
+	after := ""
+	if later {
+		after = ` where ` + order.After(4)
+	}
+	return after + ` order by ` + order.Terms() + ` limit (select $2::bigint)`
+}
+
 // requestedArtifacts selects the id of each artifact that an approval request names. An older request names one alone.
 func requestedArtifacts(approval string) string {
 	return `select named.id::uuid from jsonb_array_elements_text(
@@ -128,35 +143,49 @@ func (read *artifactAnswers) parts() []asks.Part {
 		{Select: `select exists (select from place), (select count(*) from reviewed)`, Keep: func(row pgx.Row) error {
 			return row.Scan(&read.found, &read.total)
 		}},
-		{Select: `select * from recorded`, Keep: func(row pgx.Row) error {
-			var review placedReview
-			var err error
-			review.ArtifactReview, err = docs.ScanReview(row, &review.place)
-			read.recorded = append(read.recorded, review)
-			return err
-		}},
+		read.recordedPart(),
 		asks.DecidedPartUnchecked(`array(select ask_id::text from listed where ask_id is not null)`, &read.decided),
 		asks.AskedPart(`array(select ask_id from listed where ask_id is not null)`, read.asked),
 		// The viewer sees the project of place, so each other artifact of that project too.
-		{Select: `
+		read.documentsPart(`place`, `coalesce(artifacts.project_key = place.project_key, false)`),
+	}
+}
+
+// recordedPart reads the reviews of the table recorded.
+func (read *answerActs) recordedPart() asks.Part {
+	return asks.Part{Select: `select * from recorded`, Keep: func(row pgx.Row) error {
+		var review placedReview
+		var err error
+		review.ArtifactReview, err = docs.ScanReview(row, &review.place)
+		read.recorded = append(read.recorded, review)
+		return err
+	}}
+}
+
+// documentsPart reads the artifacts of those reviews. from is a table of one row, and seen says by it whether the viewer
+// may see an artifact.
+func (read *answerActs) documentsPart(from, seen string) asks.Part {
+	return asks.Part{
+		Select: `
 			select artifacts.id::text, artifacts.project_key, artifacts.slug, artifacts.name, artifacts.ref_key,
-			       coalesce(artifacts.project_key = place.project_key, false),
+			       ` + seen + `,
 			       exists (select 1 from artifact_deletions gone where gone.artifact_id = artifacts.id and gone.deleted_at is not null),
 			       exists (select 1 from artifact_retirements retired where retired.artifact_id = artifacts.id),
 			       coalesce((select max(version.number) from artifact_versions version where version.artifact_id = artifacts.id), 0),
 			       standing.id::text
-			from place cross join artifacts left join lateral (
+			from ` + from + ` cross join artifacts left join lateral (
 				select artifact_reviews.id from artifact_reviews
 				where artifact_id = artifacts.id and ` + docs.CurrentReviewAuthoritySQL + `
 				order by ` + docs.ReviewOrder + ` limit 1
 			) standing on true
-			where artifacts.id = any(array(select artifact_id::uuid from recorded))`, Keep: func(row pgx.Row) error {
+			where artifacts.id = any(array(select artifact_id::uuid from recorded))`,
+		Keep: func(row pgx.Row) error {
 			var document answeredDocument
 			err := row.Scan(&document.ID, &document.Project, &document.Slug, &document.Name, &document.RefKey, &document.Seen, &document.Deleted,
 				&document.Retired, &document.Latest, &document.Standing)
 			read.documents[document.ID] = document
 			return err
-		}},
+		},
 	}
 }
 
@@ -172,16 +201,18 @@ type actKey struct {
 	kind, giverKind, giver, parent, place string
 }
 
-// acts is the act of each review, by the id of the review.
-func (read *artifactAnswers) acts() map[string]*answerAct {
+// acts are the act of each answer and decline, and the act of each review by the id of the review.
+func (read *answerActs) acts() (decided []*answerAct, reviewed map[string]*answerAct) {
 	slices.SortFunc(read.recorded, func(one, other placedReview) int {
 		return answers.ByEvent.Compare(placeOfReview(one), placeOfReview(other))
 	})
 	of := map[actKey]*answerAct{}
-	for index, decided := range read.decided {
-		of[actKey{ask: decided.AskID, at: decided.At.UnixMicro()}] = &answerAct{decided: &read.decided[index]}
+	for index, given := range read.decided {
+		act := &answerAct{decided: &read.decided[index]}
+		decided = append(decided, act)
+		of[actKey{ask: given.AskID, at: given.Recorded.UnixMicro()}] = act
 	}
-	acts := make(map[string]*answerAct, len(read.recorded))
+	reviewed = make(map[string]*answerAct, len(read.recorded))
 	for _, review := range read.recorded {
 		key := actKey{ask: core.Deref(review.AskID), at: review.CreatedAt.UnixMicro()}
 		act := of[key]
@@ -198,12 +229,15 @@ func (read *artifactAnswers) acts() map[string]*answerAct {
 			}
 		}
 		act.reviews = append(act.reviews, review)
-		acts[review.ID] = act
+		reviewed[review.ID] = act
 	}
-	return acts
+	return decided, reviewed
 }
 
-func (read *artifactAnswers) answer(ctx context.Context, act *answerAct) answers.GivenAnswer {
+func (read *answerActs) answer(ctx context.Context, act *answerAct) answers.GivenAnswer {
+	if len(act.reviews) == 0 {
+		return read.answerWithoutReview(ctx, *act.decided)
+	}
 	first := act.reviews[0]
 	answer := answers.GivenAnswer{
 		ID: first.ID, Type: "review", Kind: first.Kind, Outcome: first.State, Actor: core.VisibleActor(ctx, core.Deref(read.documents[first.ArtifactID].Project), first.Actor),
@@ -215,7 +249,7 @@ func (read *artifactAnswers) answer(ctx context.Context, act *answerAct) answers
 		answer.Selected = append(answer.Selected, given.Answer.Selected...)
 	}
 	for _, review := range act.reviews {
-		if document := read.documents[review.ArtifactID]; document.ID == read.artifact || document.Seen && !document.Deleted {
+		if document := read.documents[review.ArtifactID]; document.ID == read.about || document.Seen && !document.Deleted {
 			answer.Artifacts = append(answer.Artifacts, document.answered(review))
 		}
 	}
