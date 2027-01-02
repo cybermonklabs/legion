@@ -1,0 +1,7 @@
+//packages/envoy/checks/dead-code:deadcode_test
+//packages/envoy/checks/dead-code:unused_test
+//packages/envoy/checks/graph-kinds:graph-kinds_test
+//packages/envoy/checks/nogo:nogo_test
+//packages/envoy/checks/services:services_build_test
+//packages/envoy/checks/subject-order:subject_order_test
+//packages/envoy/checks/subject-order:subject_order_test_files_test
