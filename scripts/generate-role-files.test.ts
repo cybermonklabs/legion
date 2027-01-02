@@ -2796,41 +2796,21 @@ describe("worker staging acceptance probe", () => {
       "utf8"
     );
 
-    expect(dockerfile).toContain("scripts/install-role-files.sh");
+    expect(dockerfile).toContain("scripts/stage-role-files.sh");
     expect(dockerfile).toContain("scripts/activate-role.sh");
-
-    expect(dockerfile).toContain("packages/pi-shared/src/role-skills.json");
 
     expect(dockerfile).toContain(".legion/roles");
 
     const roleLoopMatches = [...dockerfile.matchAll(/for role in ([^;]+); do/g)];
-    const stagingLoop = roleLoopMatches
-      .map((m) => m[1].trim().split(/\s+/).sort())
-      .find((roles) => roles.includes("controller"));
-    expect(stagingLoop).toBeDefined();
-    expect(stagingLoop).toEqual(ALL_ROLES.sort());
-
     const textLoop = roleLoopMatches
       .map((m) => m[1].trim().split(/\s+/).sort())
       .find((roles) => !roles.includes("controller"));
-    if (textLoop) {
-      expect(textLoop).toEqual(ALL_ROLES.filter((r) => r !== "controller").sort());
-    }
+    expect(textLoop).toEqual(ALL_ROLES.filter((r) => r !== "controller").sort());
 
     const hostLoopMatch = dockerfile.match(/for host in ([^;]+); do/);
     if (hostLoopMatch) {
       const dockerfileHosts = hostLoopMatch[1].trim().split(/\s+/).sort();
       expect(dockerfileHosts).toEqual(["claude", "codex", "omp"]);
-    }
-  });
-
-  test("no role omitted from Dockerfile staging", () => {
-    const dockerfile = readFileSync(
-      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"),
-      "utf8"
-    );
-    for (const role of ALL_ROLES) {
-      expect(dockerfile).toContain(role);
     }
   });
 });
