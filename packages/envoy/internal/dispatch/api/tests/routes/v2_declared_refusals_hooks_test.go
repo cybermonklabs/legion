@@ -297,7 +297,7 @@ func TestTheSettingsOfAServerChangeNoRefusalPolicy(t *testing.T) {
 	}
 	plain := derived(testserver.TestServerOptions{})
 	other := derived(testserver.TestServerOptions{
-		TestHooks: true, RecipientsAtCommit: true, Relay: true, IdentityCacheOff: true, PrepareOpenAPI: true,
+		TestHooks: true, Relay: true, IdentityCacheOff: true, PrepareOpenAPI: true,
 		ServedOrigins: []string{"https://dispatch.example"}, EnvoyURL: "http://127.0.0.1:1",
 	})
 	if len(plain) < 300 {
