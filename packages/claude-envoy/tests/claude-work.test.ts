@@ -376,6 +376,7 @@ test("a host that starts after a subagent started shows it incomplete until its 
   view.feed(tasks.slice(0, QUEUED))
   expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toEqual({
     agent: "general-purpose",
+    endedAt: AFTER_ROWS,
     id: "toolu_msg_007_1",
     startedAt: at("21:24:14.169"),
     state: "incomplete",
@@ -401,6 +402,7 @@ test("a foreground subagent with no result when the host starts is incomplete", 
   expect(view.last().subagents).toEqual([
     {
       agent: "general-purpose",
+      endedAt: AFTER_ROWS,
       id: "toolu_msg_003_0",
       startedAt: at("21:24:13.864"),
       state: "incomplete",
@@ -1127,7 +1129,9 @@ test.each([
             expect(read(seen).subagents, label).toEqual(reference(seen).subagents)
           }
           const final = nested(read(order))
-          const late = expected.map((row) => row.replace(/ running$/, " incomplete"))
+          const late = expected.map((row) =>
+            row.replace(/ running$/, ` incomplete ${(startedAt - base) / 100}`),
+          )
           expect(final, `read ${place(order)}`).toEqual(startedAt < base ? [...expected] : late)
         }
       }
@@ -1440,6 +1444,49 @@ test.each([
     )
     const rows = view.last().subagents.map(({ id, state }) => `${id} ${state}`)
     expect(rows).toEqual([`parent ${state}`, `mid ${state}`])
+  },
+)
+
+const stoppedAll = (tasks: readonly string[], seconds: number): Row => ({
+  content: [
+    "<task-notification>",
+    ...tasks.map((task) => `<task-id>${task}</task-id>`),
+    "<status>stopped</status>",
+    "<summary>Background agents stopped</summary>",
+    "</task-notification>",
+  ].join("\n"),
+  operation: "enqueue",
+  timestamp: new Date(MADE + seconds * 1000).toISOString(),
+  type: "queue-operation",
+})
+
+test.each([
+  ["that completed, read before the notice", MADE - 1, ["end", "stop"], "completed 20"],
+  ["that completed, read after the notice", MADE - 1, ["stop", "end"], "completed 20"],
+  ["with no end", MADE - 1, ["stop"], "incomplete 30"],
+  ["with no end, from before the host start", MADE + 25_000, ["stop"], "incomplete 25"],
+  ["with no end and no notice, from before the host start", MADE + 25_000, [], "incomplete 25"],
+] as const)(
+  "a stopped notice of Claude Code that names a subagent of the session and a nested one %s, in any place among its task ids, leaves both %s",
+  (_label, startedAt, reads, shown) => {
+    for (const tasks of [
+      ["amid", "aparent", "aother"],
+      ["aother", "aparent", "amid"],
+    ]) {
+      const view = watching(startedAt)
+      ownAgents(view, ["parent"])
+      view.work.child("aparent", called("mid", 10, "aparent"))
+      view.work.child("aparent", acked("mid", 11, "aparent"))
+      for (const read of reads)
+        view.feed(
+          read === "end" ? [ended("mid", 20), ended("parent", 20)] : [stoppedAll(tasks, 30)],
+        )
+      const rows = view.last().subagents.map(({ endedAt, id, state }) => {
+        const end = endedAt === undefined ? "none" : (endedAt - MADE) / 1000
+        return `${id} ${state} ${end}`
+      })
+      expect(rows, tasks.join()).toEqual([`parent ${shown}`, `mid ${shown}`])
+    }
   },
 )
 

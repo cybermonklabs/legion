@@ -193,6 +193,7 @@ interface Source {
   readonly restart?: readonly Row[]
   readonly end: End
   readonly restartEnd?: End
+  readonly restartRow?: End
 }
 
 const SOURCES: readonly Source[] = [
@@ -270,7 +271,16 @@ const SOURCES: readonly Source[] = [
       queued(LATER + 1_000, notice("stopped", [OTHER_AGENT, AGENT], null)),
       told("orphan", LATER + 1_050, notice("stopped", [OTHER_AGENT, AGENT], null)),
     ],
-    restartEnd: ["incomplete", LATER + 1_000],
+    restartEnd: ["incomplete", LATER],
+    restartedAt: LATER,
+  },
+  {
+    end: RUNNING,
+    kickoff: SUBAGENT,
+    live: [],
+    name: "a subagent whose Claude Code process is gone, with no notice",
+    restartEnd: ["incomplete", LATER],
+    restartRow: ["incomplete", LATER],
     restartedAt: LATER,
   },
   {
@@ -353,6 +363,15 @@ const newest = (frames: readonly AgentStreamFrame[]) => {
   return [last?.result.status ?? "none", last?.result.endedAt]
 }
 
+const listed = (frames: readonly AgentStreamFrame[]) => {
+  const row = frames
+    .flatMap((frame) => (frame.kind === "subagents" ? [frame] : []))
+    .sort((left, right) => left.seq - right.seq)
+    .flatMap(({ subagents }) => subagents.filter(({ id }) => id === CALL))
+    .at(-1)
+  return [row?.state ?? "none", row?.endedAt]
+}
+
 const readThroughShown = (live: Running, pass: number) =>
   live
     .frames(SESSION)
@@ -394,7 +413,7 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
   const transcript = { configDir, sessionId: SESSION }
   await add([typed("ask", START, "Run it in the background.")], writeFile)
   const { kickoff } = source
-  const cells: { live?: unknown; replay?: unknown; restart?: unknown } = {}
+  const cells: { live?: unknown; replay?: unknown; restart?: unknown; row?: unknown } = {}
   const first = running(undefined, SESSION, {
     now: () => START + 3_000,
     startedAt: START - 60_000,
@@ -436,6 +455,7 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
     await again.control(SESSION, watchRequest)
     await until("the rows read through after the restart", () => readThroughShown(again, 2))
     cells.restart = once(await walk(again, "restart"))
+    if (source.restartRow !== undefined) cells.row = listed(again.frames(SESSION))
   } finally {
     again.runner.stop()
     again.mod.close()
@@ -452,8 +472,9 @@ describe("a Claude Code call whose work runs on in the background", () => {
         for (const watching of [true, false]) {
           const where = [dropped ? "dropped" : "in ring", watching ? "seen" : "cold"]
           shown.push([...where, await read(source, dropped, watching)])
-          const { end, restartEnd = end } = source
-          expected.push([...where, { live: end, replay: end, restart: restartEnd }])
+          const { end, restartEnd = end, restartRow } = source
+          const row = restartRow && { row: restartRow }
+          expected.push([...where, { live: end, replay: end, restart: restartEnd, ...row }])
         }
       }
       expect(shown).toEqual(expected)

@@ -1458,10 +1458,11 @@ a `backgroundTaskId` in its `toolUseResult`, a Monitor watch with a `taskId` and
 and an Agent or Task call that Claude Code launched in the background (`async_launched`). Its end
 comes from a notice of that task (completed, failed, or incomplete when it was killed or stopped),
 from a TaskStop result (incomplete), and for an Agent call from its row on the Agents page, so
-the call and the row say the same. A Bash call or a watch older than the start of the Claude Code
-process, with no end, reads incomplete at that start, as its work ended with that process; a
-restart of the plugin alone ends nothing. A subagent's page shows its calls as Claude Code
-answered them.
+the call and the row say the same. A call older than the start of the Claude Code process, with
+no end, reads incomplete at that start, as its work ended with that process: a Bash call or a
+watch by that rule itself, an Agent call from its row, which a subagent older than that start
+with no end shows with the same end. A restart of the plugin alone ends nothing. A subagent's
+page shows its calls as Claude Code answered them.
 
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
@@ -1488,13 +1489,14 @@ The latest fact gives the state. After the launch, a resume or a row of its own 
 runs; after a result or a notice it shows that end; a stop of all agents ends a running row as
 incomplete. At equal times an end wins. After a stop, or a notice that it was killed, only a
 resume runs the row again. A row whose launch or last activity is older than the start of the
-process, with no end, shows incomplete. The row is listed while the row of the subagent that
-launched it is listed, if its latest fact is not older than the start of that row; that row can
-itself be such a row. It stands among the other rows at the time of its launch. So the list is the
-same in whatever order the plugin reads the records, live or after a restart. When the subagent
-that launched the row leaves the list, the row leaves with it, also while it runs. Where the list
-is full, the session's own subagents come first; a nested row takes a place only together with
-each row above it, rows that run before rows that ended, and the latest end first.
+process, with no end, shows incomplete, ended at that start. The row is listed while the row of
+the subagent that launched it is listed, if its latest fact is not older than the start of that
+row; that row can itself be such a row. It stands among the other rows at the time of its launch.
+So the list is the same in whatever order the plugin reads the records, live or after a restart.
+When the subagent that launched the row leaves the list, the row leaves with it, also while it
+runs. Where the list is full, the session's own subagents come first; a nested row takes a place
+only together with each row above it, rows that run before rows that ended, and the latest end
+first.
 
 A notice counts only where Claude Code wrote it (`taskNotificationText` in
 `src/claude-transcript-events.ts`, the reader that also shows the notice on the page): a queue
@@ -1508,7 +1510,8 @@ own subagents too: before, a person's prompt that quoted a notice ended one. A q
 does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
 inside one of its elements, still ends its subagent or its background call. A notice that a task
 was stopped, which Claude Code also writes at a resume for the work of the process before, ends a
-session's own subagent only while it has no end.
+row only while it runs, the session's own row and a nested row alike, as a stop of all agents
+does; so it does not move the end of a row older than the start of the process.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the

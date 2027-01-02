@@ -172,6 +172,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
     )
     expect(shown(workFrames(live.nats, SESSION)).subagents?.[1]).toEqual({
       agent: "general-purpose",
+      endedAt: AFTER_ROWS,
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
@@ -275,6 +276,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
     )
     expect(shown(workFrames(live.nats, SESSION, before - 1)).subagents?.[1]).toEqual({
       agent: "general-purpose",
+      endedAt: AFTER_ROWS,
       id: "toolu_msg_007_1",
       startedAt: Date.parse("2026-12-28T21:24:14.169Z"),
       state: "incomplete",
