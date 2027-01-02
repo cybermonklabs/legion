@@ -274,18 +274,18 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 				_, err := publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1")
 				return err
 			}
-			if err := publish(); err == nil {
-				t.Fatal("the publish the listener answered 401 succeeded")
+			want := []string{"daemon-token-0", "daemon-token-1", "daemon-token-1"}
+			if !tc.retrades {
+				want = []string{"daemon-token-0", "daemon-token-0"}
+			}
+			if err := publish(); (err == nil) != tc.retrades {
+				t.Fatalf("the publish the listener first answered 401 = %v, want it stored: %t", err, tc.retrades)
 			}
 			if err := publish(); err != nil {
 				t.Fatalf("the publish after the 401: %v", err)
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := []string{"daemon-token-0", "daemon-token-0"}
-			if tc.retrades {
-				want[1] = "daemon-token-1"
-			}
 			if !slices.Equal(presented, want) {
 				t.Fatalf("the listener was presented %v, want %v", presented, want)
 			}

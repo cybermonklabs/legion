@@ -154,6 +154,34 @@ test("a send whose first attempt got no answer is sent again under the same key"
   expect(String(keys[0])).toMatch(MINTED_KEY)
 })
 
+test("a send whose token the broker ended goes once more, under the same key, with a new token", async () => {
+  requests.length = 0
+  answers.push(() =>
+    Response.json({ code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" }, { status: 401 }),
+  )
+  let token = 1
+  await sendEnvoyMessage({
+    baseUrl: server.url.origin,
+    credential: {
+      scheme: "DPoP",
+      headers: () => ({ Authorization: `DPoP token-${token}` }),
+      stale: (session, presented) => {
+        expect([session, presented]).toEqual(["ses_sender", { Authorization: "DPoP token-1" }])
+        token = 2
+      },
+      secret: () => `token-${token}`,
+    },
+    sourceSession: "ses_sender",
+    targetSession: "ses_receiver",
+    message: "sent after the switch",
+  })
+  expect(requests.map(({ authorization }) => authorization)).toEqual([
+    "DPoP token-1",
+    "DPoP token-2",
+  ])
+  expect(requests[1]?.body).toEqual(requests[0]?.body ?? {})
+})
+
 test("a send no attempt of which was answered says it may have arrived, naming the key that resends it safely", async () => {
   requests.length = 0
   for (let n = 0; n < 2; n++) {

@@ -427,8 +427,9 @@ func TestRegistryMirrorRetradesAnInactiveToken(t *testing.T) {
 	}
 	st, row := registryCredentialStore(t)
 	runRegistryCredentialMirror(t, cfg, credentials.listener, st, row, quietLogger())
-	testwait.Eventually(t, "three registry writes, or a refused one", func() bool { return listener.settled(len(registryWrites)) })
-	requireRegistryWrites(t, listener.received(), registryWrites)
+	want := slices.Concat(registryWrites[:1], registryWrites)
+	testwait.Eventually(t, "the first registry write twice and the two after it, or a refused one", func() bool { return listener.settled(len(want)) })
+	requireRegistryWrites(t, listener.received(), want)
 	if trades := broker.trades.Load(); trades != 2 {
 		t.Fatalf("broker trades = %d, want the boot trade and the re-trade", trades)
 	}
