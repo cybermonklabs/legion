@@ -501,7 +501,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 	{code: apicode.RunReportForbidden, check: "the take's hold of a session that is no project daemon to the current architect of a team (mutateTeamTask, errTakeCaller)",
 		why:     "the take admits every proven session of a project at the router, and only the handler reads which team that session is the current architect of",
 		mounts:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
-		witness: callerMounted{mount: "POST /api/v2/issues/{key}/tasks/{task}/take"},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "POST /api/v2/issues/{key}/tasks/{task}/take"},
 		admit:   admitAsIssueDaemon},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
