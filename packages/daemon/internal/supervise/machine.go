@@ -1602,9 +1602,6 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, relaun
 	if IsGone(m.claim.State) {
 		return m.persist(ctx)
 	}
-	if relaunchFor != 0 {
-		m.claim.PluginRelaunchFor = relaunchFor
-	}
 	return m.queueEndedTaskProcess(ctx)
 }
 
