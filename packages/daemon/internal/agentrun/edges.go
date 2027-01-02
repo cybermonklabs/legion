@@ -298,8 +298,10 @@ type Compacter interface {
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
 // change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
 // answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
-// offers no side question.
+// offers no side question, and neither does one whose Forks is false for what it said at its start of
+// session/fork, or for nil.
 type Forker interface {
+	Forks(offered *acp.SessionForkCapabilities) bool
 	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
