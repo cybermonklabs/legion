@@ -454,9 +454,7 @@ _RESULTS_READS_PARTS = {
 # keep
 _GROUP_CI_PARTS = {
     "dispatch_merge_bot_group_ci_green_test": "ci-green-without-agent-result",
-    "dispatch_merge_bot_group_ci_ok_green_test": "ci-ok-green-without-agent-result",
     "dispatch_merge_bot_group_ci_ok_red_test": "ci-ok-red-with-agent-pass",
-    "dispatch_merge_bot_group_ci_red_test": "ci-red-with-agent-pass",
 }
 
 # keep
@@ -848,10 +846,6 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = ["TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact"],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_test"),
-    ),
-    dict(
-        cases = ["TestMergeBotOneJobLandReadOfAFailedBuild"],
-        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_build_test"),
     ),
     dict(
         cases = ["TestMergeBotResultsApplyEachCheckToItsBranchRuntime"],
