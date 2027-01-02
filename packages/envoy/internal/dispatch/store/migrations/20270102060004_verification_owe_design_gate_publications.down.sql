@@ -1,3 +1,0 @@
-drop trigger verification_owe_design_gate_publications_insert on design_gate_publications;
-drop trigger verification_owe_design_gate_publications_update on design_gate_publications;
-drop trigger verification_owe_design_gate_publications_delete on design_gate_publications;

@@ -1,3 +1,0 @@
-drop trigger verification_owe_merge_bot_pull_request_claims_insert on merge_bot_pull_request_claims;
-drop trigger verification_owe_merge_bot_pull_request_claims_update on merge_bot_pull_request_claims;
-drop trigger verification_owe_merge_bot_pull_request_claims_delete on merge_bot_pull_request_claims;

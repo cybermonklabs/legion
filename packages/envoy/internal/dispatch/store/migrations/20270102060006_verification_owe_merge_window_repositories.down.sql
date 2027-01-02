@@ -1,3 +1,0 @@
-drop trigger verification_owe_merge_window_repositories_insert on merge_window_repositories;
-drop trigger verification_owe_merge_window_repositories_update on merge_window_repositories;
-drop trigger verification_owe_merge_window_repositories_delete on merge_window_repositories;

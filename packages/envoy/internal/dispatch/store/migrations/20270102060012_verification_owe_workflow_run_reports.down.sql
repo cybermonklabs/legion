@@ -1,3 +1,0 @@
-drop trigger verification_owe_workflow_run_reports_insert on workflow_run_reports;
-drop trigger verification_owe_workflow_run_reports_update on workflow_run_reports;
-drop trigger verification_owe_workflow_run_reports_delete on workflow_run_reports;

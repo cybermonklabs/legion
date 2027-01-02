@@ -1,3 +1,0 @@
-drop trigger verification_owe_workflow_task_slots_insert on workflow_task_slots;
-drop trigger verification_owe_workflow_task_slots_update on workflow_task_slots;
-drop trigger verification_owe_workflow_task_slots_delete on workflow_task_slots;
