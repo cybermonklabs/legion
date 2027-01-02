@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -319,15 +318,14 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 	inbox := conn.NewInbox()
 	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
 	defer unwatch()
-	replies := &notificationReplies{added: make(chan struct{}, 1)}
-	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
+	replies := &notificationReplies{arrived: make(chan *nats.Msg, 1+pullReplyRoom), kept: func(msg *nats.Msg) bool {
 		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
-			if _, delivered := p.own.Of(msg); !delivered {
-				return
-			}
+			_, delivered := p.own.Of(msg)
+			return delivered
 		}
-		replies.add(msg)
-	})
+		return true
+	}}
+	sub, err := conn.ChanSubscribe(inbox, replies.arrived)
 	if err != nil {
 		return nil, err
 	}
@@ -348,30 +346,21 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 }
 
 type notificationReplies struct {
-	mu     sync.Mutex
-	queued []*nats.Msg
-	added  chan struct{}
-}
-
-func (r *notificationReplies) add(msg *nats.Msg) {
-	r.mu.Lock()
-	r.queued = append(r.queued, msg)
-	r.mu.Unlock()
-	select {
-	case r.added <- struct{}{}:
-	default:
-	}
+	arrived chan *nats.Msg
+	kept    func(*nats.Msg) bool
 }
 
 func (r *notificationReplies) take() (*nats.Msg, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.queued) == 0 {
-		return nil, false
+	for {
+		select {
+		case msg := <-r.arrived:
+			if r.kept(msg) {
+				return msg, true
+			}
+		default:
+			return nil, false
+		}
 	}
-	msg := r.queued[0]
-	r.queued = r.queued[1:]
-	return msg, true
 }
 
 func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
@@ -385,7 +374,10 @@ func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
 			return nil, false
 		}
 		select {
-		case <-r.added:
+		case msg := <-r.arrived:
+			if r.kept(msg) {
+				return msg, true
+			}
 		case <-ctx.Done():
 		}
 	}
