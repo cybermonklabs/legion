@@ -2,6 +2,8 @@ kind: Fixed
 body: >-
   After an upgrade, a task converted from a plan step can start with the prompt and model of the registered plan role.
   Already converted tasks can recover their role without registering the plan again or starting another attempt.
+  When Dispatch cannot give the plan document that holds such a role, only that task waits, and other work on the issue goes on.
+  A task with a plan role does not continue a conversation that recorded another role type.
 time: 2027-01-02T04:58:40Z
 custom:
     Issue: imported-plan-role

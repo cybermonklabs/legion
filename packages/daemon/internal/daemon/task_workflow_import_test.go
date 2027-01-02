@@ -209,6 +209,9 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				"id": "prober", "type": "plan_role", "from": 0, "to": len(markdown),
 				"attributes": []map[string]string{{"name": "type", "value": "testing"}, {"name": "model", "value": model}},
 			}}}
+		case artifactPath + "/versions/2":
+			http.Error(w, "the document store is down", http.StatusInternalServerError)
+			return
 		default:
 			if !servedBootCall(t, w, r, "CAPTURE") {
 				http.Error(w, "unexpected read", http.StatusNotFound)
@@ -227,7 +230,7 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 		issue, typ, role        string
 		ended                   bool
 		reported                bool
-		hook                    bool
+		hook, readFails         bool
 		recordedModel           string
 		wantPrompt, wantModel   string
 	}{
@@ -252,6 +255,7 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 		{name: "outside team", issue: "LEGION-210", version: 3, attempt: nextID, attemptVersion: 3},
 		{name: "ended attempt", ended: true, version: 3, attempt: attemptID, attemptVersion: 2},
 		{name: "reported attempt", reported: true, version: 3, attempt: attemptID, attemptVersion: 2},
+		{name: "unreadable plan document", version: 3, attempt: attemptID, attemptVersion: 2, hook: true, readFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selectedPlan := cmp.Or(tc.plan, planID)
@@ -287,14 +291,19 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				}
 				snapshot, attempt = got, &got.Attempts[0]
 				launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, *attempt, issue, report.Placement{})
-				if err != nil {
+				if tc.readFails {
+					if err == nil || !strings.Contains(err.Error(), "read version 2 of plan document "+art) {
+						t.Fatalf("the launch after an unreadable plan document returned %v; want the read failure", err)
+					}
+				} else if err != nil {
 					t.Fatal(err)
-				}
-				models := specs{models: []string{"recorded-attempt-model", "first-edit-model", "last-edit-model"}}
-				role, found, err := resolvedTaskRole(ctx, models, supervise.Claim{Issue: issue}, "prober", launch)
-				if err != nil || !found || role.prompt != tc.wantPrompt || role.def.Model != tc.wantModel {
-					t.Fatalf("launch resolved prompt %q and model %q, found %t, error %v; want %q and %q",
-						role.prompt, role.def.Model, found, err, tc.wantPrompt, tc.wantModel)
+				} else {
+					models := specs{models: []string{"recorded-attempt-model", "first-edit-model", "last-edit-model"}}
+					role, found, err := resolvedTaskRole(ctx, models, supervise.Claim{Issue: issue}, "prober", launch)
+					if err != nil || !found || role.prompt != tc.wantPrompt || role.def.Model != tc.wantModel {
+						t.Fatalf("launch resolved prompt %q and model %q, found %t, error %v; want %q and %q",
+							role.prompt, role.def.Model, found, err, tc.wantPrompt, tc.wantModel)
+					}
 				}
 			} else if err := restoreImportedWorkflowRoles(ctx, pool, &snapshot, read); err != nil {
 				t.Fatal(err)
