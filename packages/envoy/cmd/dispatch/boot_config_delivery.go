@@ -36,6 +36,7 @@ type deliveryBootConfig struct {
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeBotNewStagingTester       string
+	MergeBotNewStagingTesters      map[string]string
 	MergeBotBuildTester            *mergebotbuild.Loaded
 	DeliveryReconcileInterval      time.Duration
 	ParentPullRequestReadEvery     time.Duration
@@ -80,9 +81,14 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	boot.MergeBotNewStagingTester, err = mergeBotNewStagingTester(env)
+	if mergeWindowReposValid {
+		boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters, err = mergeBotNewStagingTester(env, boot.MergeWindowRepos)
+	} else {
+		boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters, err = mergeBotNewStagingTesterWithoutRepos(env)
+	}
 	problems.invalid("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER", err)
-	boot.MergeBotBuildTester, err = mergeBotBuildTester(env, boot.MergeBotNewStagingTester)
+	namesBuild := mergebot.NamesBuild(boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters)
+	boot.MergeBotBuildTester, err = mergeBotBuildTester(env, namesBuild)
 	problems.invalid("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE", err)
 	const mainFailureDocument = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
 	if raw := strings.TrimSpace(env.get(mainFailureDocument)); raw != "" {
@@ -92,7 +98,7 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		} else {
 			boot.MergeBotMainFailureDocument = document.String()
 		}
-	} else if boot.MergeBotBuildTester != nil || boot.MergeBotNewStagingTester == mergebot.TesterBuild {
+	} else if boot.MergeBotBuildTester != nil || namesBuild {
 		for _, mode := range boot.MergeBotModes {
 			if mode == mergebot.ModeLand {
 				problems.add(mainFailureDocument, "required", errors.New(mainFailureDocument+" is required when the build tester is configured and a repository is in land mode"))

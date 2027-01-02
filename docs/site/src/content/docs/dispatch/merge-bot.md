@@ -74,6 +74,12 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   profile, at startup and for each write. So a test repository can hold grants that Legion's
   profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
   `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+- `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` names the tester of each new staging: `github` or
+  `build` for every repository, or comma-separated `owner/name=<tester>` entries, such as
+  `acme/widgets=build,acme/proof=github`. Names are trimmed, lowercased, unique and present in
+  `DISPATCH_MERGE_WINDOW_REPOS`, and a repository with no entry takes `github`. Blank is `github`.
+  One tester mixed with entries, or any other value, refuses startup. `build` for any repository
+  needs `DISPATCH_MERGE_BOT_BUILD_TESTER_FILE`. A staging keeps the tester it started with.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as

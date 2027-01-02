@@ -12,27 +12,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
-// mergeBotNewStagingTester is DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: the tester of each new
-// staging, github unless it names build.
-func mergeBotNewStagingTester(env settingValues) (string, error) {
-	switch v := strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER")); v {
-	case "", mergebot.TesterGitHub:
-		return mergebot.TesterGitHub, nil
-	case mergebot.TesterBuild:
-		return mergebot.TesterBuild, nil
-	default:
-		return "", fmt.Errorf("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: %q is neither github nor build", v)
+// mergeBotNewStagingTester is DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: one tester of each new
+// staging, github unless it names build, or `owner/name=<tester>` entries, each for one of repos
+// (mergebot.ParseNewStagingTesters). all is the tester of each repository byRepo does not name.
+func mergeBotNewStagingTester(env settingValues, repos []string) (all string, byRepo map[string]string, err error) {
+	all, byRepo, err = mergebot.ParseNewStagingTesters(env.get("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"), repos)
+	if err != nil {
+		return "", nil, fmt.Errorf("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: %w", err)
 	}
+	return all, byRepo, nil
+}
+
+// mergeBotNewStagingTesterWithoutRepos reads DISPATCH_MERGE_BOT_NEW_STAGING_TESTER as
+// mergeBotNewStagingTester does where the window's repository list is refused, withholding only
+// the entries' repository membership.
+func mergeBotNewStagingTesterWithoutRepos(env settingValues) (all string, byRepo map[string]string, err error) {
+	all, byRepo, err = mergebot.CheckNewStagingTesters(env.get("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"))
+	if err != nil {
+		return "", nil, fmt.Errorf("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER: %w", err)
+	}
+	return all, byRepo, nil
 }
 
 // mergeBotBuildTester reads the build-service tester's settings file that
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. A file that leaves a name of the build service unset
-// refuses startup, and so does the build tester chosen with no file.
-func mergeBotBuildTester(env settingValues, tester string) (*mergebotbuild.Loaded, error) {
+// refuses startup, and so does the build tester chosen for any repository with no file.
+func mergeBotBuildTester(env settingValues, build bool) (*mergebotbuild.Loaded, error) {
 	path := strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"))
 	if path == "" {
-		if tester == mergebot.TesterBuild {
-			return nil, errors.New("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE: unset, and DISPATCH_MERGE_BOT_NEW_STAGING_TESTER is build")
+		if build {
+			return nil, errors.New("DISPATCH_MERGE_BOT_BUILD_TESTER_FILE: unset, and DISPATCH_MERGE_BOT_NEW_STAGING_TESTER names build")
 		}
 		return nil, nil
 	}
@@ -47,7 +56,7 @@ func mergeBotBuildTester(env settingValues, tester string) (*mergebotbuild.Loade
 // whose clients cannot be built is left out and logged; a bot set to the build tester then starts
 // no staging, and none starts on GitHub's tester in its place.
 func withBuildTester(bot *mergebot.Bot, boot bootConfig, journal *mergebotstore.Store) {
-	bot.NewStagingTester = boot.MergeBotNewStagingTester
+	bot.NewStagingTester, bot.NewStagingTesters = boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters
 	if boot.MergeBotBuildTester == nil {
 		return
 	}

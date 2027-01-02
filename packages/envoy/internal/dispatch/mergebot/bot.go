@@ -139,8 +139,11 @@ type Bot struct {
 	Intervals     Intervals
 	// BuildTester tests the stagings that the build-service tester started. NewStagingTester names
 	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
-	BuildTester      *BuildTester
-	NewStagingTester string
+	// NewStagingTesters names the tester of each new staging of a repository it names, over
+	// NewStagingTester (ParseNewStagingTesters).
+	BuildTester       *BuildTester
+	NewStagingTester  string
+	NewStagingTesters map[string]string
 	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
 	// before it starts a staging, and again at each guard of a landing (before each post and each
 	// merge), and acts only where they are the rules the window judged under (Version). After a read

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` can name a tester for each repository with comma-separated `owner/name=<tester>` entries, such as `cybermonklabs/legion=build,cybermonklabs/merge-queue-spike=github`. A repository with no entry takes `github`. One value, `github` or `build`, still serves every repository, so today's settings start unchanged. `DISPATCH_MERGE_BOT_BUILD_TESTER_FILE` is required when any repository gets `build`. Before this change, one tester served every repository that has a mode, so a test repository that the build service cannot test could not stay on GitHub's tester after Legion's tester turned to `build`.
+time: 2027-01-02T14:51:19Z
+custom:
+  Issue: INFRA-7964

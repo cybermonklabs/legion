@@ -278,7 +278,7 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 }
 
 func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
-	tester, err := b.newStagingTester()
+	tester, err := b.newStagingTester(repo)
 	if err != nil {
 		return IssueResults{}, err
 	}

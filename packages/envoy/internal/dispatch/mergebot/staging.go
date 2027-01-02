@@ -152,7 +152,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain {
 		return false, nil
 	}
-	tester, err := b.newStagingTester()
+	tester, err := b.newStagingTester(repo)
 	if err != nil {
 		return false, err
 	}

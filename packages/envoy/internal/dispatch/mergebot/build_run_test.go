@@ -1215,11 +1215,11 @@ func TestMergeBotBuildServiceTester(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
 	b, _ := r.bot()
-	if got, err := b.newStagingTester(); got != TesterBuild || err != nil {
+	if got, err := b.newStagingTester(r.s.Repo); got != TesterBuild || err != nil {
 		t.Fatalf("a new staging gets tester %q (%v), want build", got, err)
 	}
 	b.NewStagingTester = TesterGitHub
-	if got, err := b.newStagingTester(); got != TesterGitHub || err != nil {
+	if got, err := b.newStagingTester(r.s.Repo); got != TesterGitHub || err != nil {
 		t.Fatalf("after the switch back a new staging gets tester %q (%v), want github", got, err)
 	}
 	if tester := b.testerOf(r.s); tester == nil || tester.Kind() != TesterBuild {
@@ -1241,7 +1241,7 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	t.Parallel()
 	stagings := &buildStagings{}
 	b := &Bot{Modes: Modes{"acme/widgets": ModeStage}, Stagings: stagings, NewStagingTester: TesterBuild}
-	if got, err := b.newStagingTester(); !errors.Is(err, errBuildTesterMissing) {
+	if got, err := b.newStagingTester("acme/widgets"); !errors.Is(err, errBuildTesterMissing) {
 		t.Fatalf("the tester of a new staging is %q (%v), want a refusal", got, err)
 	}
 	moved, err := b.startStaging(context.Background(), "acme/widgets", &outcomeState{})

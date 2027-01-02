@@ -303,7 +303,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 		settled, ownCI = fence(records), v.Takes.ownCI(key, digest)
 	}
-	tester, err := v.Bot.newStagingTester()
+	tester, err := v.Bot.newStagingTester(s.Repo)
 	var results IssueResults
 	if err == nil {
 		results, err = v.Bot.readIssueForTester(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, base, tester, ownCI)

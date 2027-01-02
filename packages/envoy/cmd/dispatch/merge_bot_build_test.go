@@ -140,7 +140,9 @@ func TestMergeBotNewStagingTesterEntries(t *testing.T) {
 					boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters, boot.MergeBotBuildTester != nil, row.all, row.byRepo, row.file)
 			}
 			bot := &mergebot.Bot{}
-			withBuildTester(bot, bootConfig{MergeBotNewStagingTester: boot.MergeBotNewStagingTester, MergeBotNewStagingTesters: boot.MergeBotNewStagingTesters}, nil)
+			withBuildTester(bot, bootConfig{deliveryBootConfig: deliveryBootConfig{
+				MergeBotNewStagingTester: boot.MergeBotNewStagingTester, MergeBotNewStagingTesters: boot.MergeBotNewStagingTesters,
+			}}, nil)
 			if bot.NewStagingTester != row.all || !maps.Equal(bot.NewStagingTesters, row.byRepo) {
 				t.Fatalf("the bot got tester %q and entries %v; want %q and %v", bot.NewStagingTester, bot.NewStagingTesters, row.all, row.byRepo)
 			}
