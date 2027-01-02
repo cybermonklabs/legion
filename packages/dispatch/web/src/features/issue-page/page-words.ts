@@ -12,6 +12,7 @@ import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { freeze, HELP_LINES, KEY_REPORTS, PROPERTY_GROUP_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
+import { STEP_LINES } from "./step-lines";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -174,7 +175,7 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   chart: "Chart",
-  cycle: "Steps that need each other",
+  cycle: STEP_LINES.cycle,
   /** Before the date of the due mark: the end of the issue's due day. */
   due: "Due",
   /** Before the instant a row's actual times end. */
@@ -186,7 +187,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   needs: "needs",
   /** A row that holds no estimate: a task with no size, in its track and its facts, and under
    *  Steps. */
-  no_estimate: "No estimate",
+  no_estimate: STEP_LINES.no_estimate,
   /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
    *  the default that carries it has a record. */
   not_run: "Not run; the issue closed",
@@ -251,7 +252,7 @@ export function issueStatusWord(token: string): string {
 }
 
 export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
-  no_match: "Nothing here holds these words.",
+  no_match: STEP_LINES.no_match,
   plan: "This issue has no plan tasks yet.",
   spec_no_decision_many: "No decision shaped these statements.",
   spec_no_decision_one: "No decision shaped this statement.",

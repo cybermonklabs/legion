@@ -56,14 +56,18 @@ interface HeldOpen {
 
 const SHUT = "shut";
 
-export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
-  const following = useFollowing();
-  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
-  const [shutWhenWide, setShutWhenWide] = useUserPreference(
+export function useDetailsShutBeside() {
+  return useUserPreference(
     "issue.drawer",
     (stored) => stored === SHUT,
     (shut) => (shut ? SHUT : "open")
   );
+}
+
+export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
+  const following = useFollowing();
+  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
+  const [shutWhenWide, setShutWhenWide] = useDetailsShutBeside();
   const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
   const current =
     held !== undefined && held.owner === owner && held.wide === wide ? held : undefined;

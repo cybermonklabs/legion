@@ -1292,7 +1292,7 @@ test("Close issue pressed while the title is being saved reads Closing…, and t
 });
 
 // SLOW(>=2s): a seeded issue with a pull request, a touch sign-in and four viewport reads of the header's real targets.
-test("by touch the header's pull request has a 44 px target and Edit title clears Assignee at 360, 390, 768 and 1280 px", async ({
+test("by touch the header's pull request has a 44 px target and Edit title clears the row under it at 360, 390, 768 and 1280 px", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedHead();
@@ -1321,24 +1321,31 @@ test("by touch the header's pull request has a 44 px target and Edit title clear
           .toBeGreaterThanOrEqual(44);
       }
       const title = await editTitleButton(page).boundingBox();
-      const assignee = await issueHeader(page)
-        .getByRole("button", { name: assigneeControlName(seeded.key), exact: false })
-        .boundingBox();
+      const under = await issueHeader(page)
+        .getByTestId("issue-state-actions")
+        .locator("a, button")
+        .filter({ visible: true })
+        .all();
+      const row = await Promise.all(under.map((control) => control.boundingBox()));
       expect(title, `Edit title was not drawn at ${width} px`).not.toBeNull();
-      expect(assignee, `Assignee was not drawn at ${width} px`).not.toBeNull();
-      if (title !== null && assignee !== null) {
+      expect(row, `no control stands under the title at ${width} px`).not.toHaveLength(0);
+      for (const control of row) {
+        expect(control, `a control under the title was not drawn at ${width} px`).not.toBeNull();
+        if (title === null || control === null) continue;
         const across =
-          Math.min(title.x + title.width, assignee.x + assignee.width) -
-          Math.max(title.x, assignee.x);
+          Math.min(title.x + title.width, control.x + control.width) - Math.max(title.x, control.x);
         const down =
-          Math.min(title.y + title.height, assignee.y + assignee.height) -
-          Math.max(title.y, assignee.y);
+          Math.min(title.y + title.height, control.y + control.height) -
+          Math.max(title.y, control.y);
         expect
-          .soft(Math.min(across, down), `Edit title overlaps Assignee at ${width} px`)
+          .soft(
+            Math.min(across, down),
+            `Edit title overlaps a control under it at ${width} px: ${JSON.stringify(control)}`
+          )
           .toBeLessThanOrEqual(0);
       }
       await testInfo.attach(`header-touch-${width}`, {
-        body: JSON.stringify({ assignee, pull, title, width }),
+        body: JSON.stringify({ pull, row, title, width }),
         contentType: "application/json",
       });
     }

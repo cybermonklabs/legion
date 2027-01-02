@@ -17,12 +17,24 @@ import { keptConversationSwitch } from "./conversation-switch";
 
 export function OutlineControl({ issue }: { readonly issue: IssueDetails }): ReactNode {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   return (
     <PaletteScope name="page">
-      <Button aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Button
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+        ref={opener}
+      >
         {CONTROL_LABELS.outline}
       </Button>
-      {open ? <OutlineSheet issue={issue} onClose={() => setOpen(false)} /> : null}
+      {open ? (
+        <OutlineSheet
+          issue={issue}
+          onClose={() => setOpen(false)}
+          restoreFocusTo={() => opener.current}
+        />
+      ) : null}
     </PaletteScope>
   );
 }
@@ -30,9 +42,11 @@ export function OutlineControl({ issue }: { readonly issue: IssueDetails }): Rea
 function OutlineSheet({
   issue,
   onClose,
+  restoreFocusTo,
 }: {
   readonly issue: IssueDetails;
   readonly onClose: () => void;
+  readonly restoreFocusTo: () => HTMLElement | null;
 }): ReactNode {
   const { search } = useLocation();
   const navigate = useNavigate();
@@ -71,6 +85,7 @@ function OutlineSheet({
       label={TREE_WORDS.contents}
       onClose={onClose}
       placement="bottom"
+      restoreFocusTo={restoreFocusTo}
     >
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-semibold">{TREE_WORDS.contents}</h2>

@@ -14,6 +14,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { runningAgent } from "../credentials/agent-fixture";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { subscriber } from "../inbox/ask-recipients-fixture";
@@ -25,7 +26,7 @@ import { standsFailed } from "../refs/reference-target";
 import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,

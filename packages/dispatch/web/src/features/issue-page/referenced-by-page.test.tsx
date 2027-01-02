@@ -15,12 +15,15 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { BlockItemKind } from "../refs/block-reference";
+import { footControl, renderFoot } from "../refs/foot-references-fixture";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
+import { DETAILS } from "../refs/referenced-by-list-fixture";
 import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { LIST_MORE_WORDS } from "./details-leaves";
+import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const REFERENCE = buildDispatchReference({ key: "CORE-1", kind: "issue" });
 const CREATED_AT = "2026-11-16T10:00:00Z";
@@ -37,6 +40,7 @@ function clientWithSummaries(): QueryClient {
   for (const [key, title] of [
     ["CORE-1", "The target issue"],
     ["CORE-2", "The citing issue"],
+    ["CORE-3", "The issue whose notes cite it"],
   ] as const) {
     client.setQueryData(["issue-summary", key], {
       documents: [],
@@ -308,3 +312,171 @@ test("with pages each excerpt is drawn whole, with no clamp and no Show more, an
     reads.restore();
   }
 });
+
+function otherIssueComment(n: number): GraphEdge {
+  return itemEdge(
+    "CORE-2",
+    "comment",
+    `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`,
+    `CORE-2's comment ${n} cites CORE-1.`
+  );
+}
+
+function notesBlock(block: string): GraphEdge {
+  return {
+    created_at: CREATED_AT,
+    direction: "in",
+    excerpt: { block_id: block, text: `Block ${block} of CORE-3's notes cites CORE-1.` },
+    kind: "mentions",
+    node: graphNode({
+      block_id: block,
+      document: "dispatch://CORE-3/artifact/notes-md",
+      id: `notes-md#${block}`,
+      issue_key: "CORE-3",
+      kind: "block",
+      project: "CORE",
+      ref: `dispatch://CORE-3/artifact/notes-md#b-${block}`,
+    }),
+    source_seq: 9,
+  };
+}
+
+test("the new page's foot draws Referenced by 20 rows at a time as one list across its sources, and its control counts them all", async () => {
+  const user = userEvent.setup();
+  const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
+  const edges = [
+    ...comments.slice(0, 19),
+    notesBlock("b1"),
+    notesBlock("b2"),
+    notesBlock("b3"),
+    ...comments.slice(19),
+  ];
+  const reads = answerPages(edges, 45);
+  const { unmount } = renderFoot(DETAILS, clientWithSummaries());
+
+  try {
+    await user.click(footControl());
+    expect(
+      await screen.findByRole("button", { name: "Referenced by (45)" }),
+      "Referenced by's control does not count every row of the list"
+    ).toBeInTheDocument();
+    const list = screen.getByRole("region", { name: "Referenced by" });
+    const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
+    await waitFor(() =>
+      expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20)
+    );
+    const notes = rows()[19]?.parentElement;
+    expect(notes?.children, "the notes' card does not draw its rows before the cut").toHaveLength(
+      1
+    );
+    const more = within(list).getByRole("button", { name: SHOW_MORE });
+    expect(more.textContent).toBe(showMoreName(25));
+
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(rows(), "Show more did not draw the next 20 rows").toHaveLength(40));
+    expect(notes?.children, "the notes' card did not draw the rest of its rows").toHaveLength(3);
+    expect(more.textContent).toBe(showMoreName(5));
+    expect(
+      rows()[20]?.contains(document.activeElement),
+      "Show more did not move the focus to the first row it drew"
+    ).toBe(true);
+
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(rows()).toHaveLength(45));
+    expect(more.isConnected, "Show more stayed once every row was drawn").toBe(false);
+    const opened = rows()[40]?.parentElement?.parentElement;
+    if (opened === null || opened === undefined) throw new Error("the list drew no 41st row");
+    expect(
+      document.activeElement,
+      "Show more did not move the focus to the link of the card its first row opens"
+    ).toBe(opened.querySelector("a[href]"));
+  } finally {
+    unmount();
+    reads.restore();
+  }
+});
+
+test.each(["Retry", "close and reopen"] as const)(
+  "the new page's foot recovers a failed next read with %s without skipping rows",
+  async (recovery) => {
+    const user = userEvent.setup();
+    const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
+    const reads = answerPages(edges, 45);
+    const { client, unmount } = renderFoot(DETAILS, clientWithSummaries());
+    const restoreFocus = emulateChromiumFocusFixup();
+
+    try {
+      await user.click(footControl());
+      const toggle = await screen.findByRole("button", { name: "Referenced by (45)" });
+      const list = () => screen.getByRole("region", { name: "Referenced by" });
+      const rows = () => [...list().querySelectorAll<HTMLElement>("[data-reference-rows]")];
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const more = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(more.textContent).toBe(showMoreName(25));
+      const second = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => second.promise);
+
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(reads.page.mock.calls.at(-1)?.[0].offset).toBe(20));
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      expect(rows()).toHaveLength(20);
+      await act(async () => second.reject(new Error("the next page is down")));
+      const retry = await within(list()).findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      expect(rows()).toHaveLength(20);
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+
+      await waitFor(() => expect(client.isFetching({ queryKey: ["referenced-by"] })).toBe(0));
+      const recoveryReads = reads.page.mock.calls.length;
+      const again = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => again.promise);
+      if (recovery === "Retry") {
+        act(() => retry.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+        expect(retry).toHaveFocus();
+      } else {
+        await user.click(toggle);
+        expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+        await user.click(toggle);
+        await waitFor(() => expect(reads.page.mock.calls.length).toBe(recoveryReads + 1));
+        expect(within(list()).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+        expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      }
+      expect(rows()).toHaveLength(20);
+      await act(async () => again.resolve(referencedByPageAt(READ.node, edges, 20)));
+      if (recovery === "close and reopen") {
+        const resume = await within(list()).findByRole("button", { name: SHOW_MORE });
+        expect(resume.textContent).toBe(showMoreName(25));
+        expect(rows()).toHaveLength(20);
+        act(() => resume.focus());
+        await user.keyboard("{Enter}");
+      }
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(rows()[20]?.textContent).toContain("CORE-2's comment 21 cites");
+      expect(document.activeElement).toBe(
+        rows()[20]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      expect(within(list()).queryByRole("button", { name: "Retry" })).toBeNull();
+      const last = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(last.textContent).toBe(showMoreName(5));
+
+      await user.click(last);
+      await waitFor(() => expect(rows()).toHaveLength(45));
+      expect(rows()[40]?.textContent).toContain("CORE-2's comment 41 cites");
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(document.activeElement).toBe(
+        rows()[40]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      const recovered = reads.page.mock.calls.slice(recoveryReads).map(([read]) => read.offset);
+      expect(recovered).toEqual([20, 40]);
+    } finally {
+      restoreFocus();
+      unmount();
+      reads.restore();
+    }
+  }
+);

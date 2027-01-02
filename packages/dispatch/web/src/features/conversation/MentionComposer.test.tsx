@@ -181,6 +181,7 @@ interface ComposerOptions {
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
   onSent?: ComponentProps<typeof MentionComposer>["onSent"];
   owner?: ComposerOwner;
+  palette?: ComponentProps<typeof MentionComposer>["palette"];
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   replyParent?: ReplyParent;
@@ -221,6 +222,7 @@ function renderComposer(options: ComposerOptions = {}) {
         onKindChange={props.onKindChange}
         onSent={props.onSent ?? (() => {})}
         owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
+        palette={props.palette}
         replyParent={props.replyParent}
         replyTo={
           props.replyTo === null
@@ -2553,6 +2555,23 @@ test("an edit whose body read fails sends nothing, its Save and its Retry each o
     saveCommentBody.mockRestore();
   }
 });
+
+for (const palette of ["main", "page"] as const) {
+  test(`an edit whose body read Dispatch refuses says so and offers no Retry, in the ${palette} palette`, async () => {
+    const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot read this comment." })
+    );
+    const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" }, palette });
+    try {
+      const line = await screen.findByText(`${EDIT_READ_FAILED} You cannot read this comment.`);
+      expect(line.closest('[role="alert"]')).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } finally {
+      view.unmount();
+      getCommentBody.mockRestore();
+    }
+  });
+}
 
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();

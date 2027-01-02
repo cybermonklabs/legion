@@ -87,6 +87,7 @@ func checkAnswerSize(settings Settings, deps Deps, level int, issuer, xkey nkeys
 // answerSizes makes its labels with a key of its own, since the service starts before the login's
 // database has given it the real one. A label is as long whatever the key is.
 func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.KeyPair, account string) ([]answerSize, error) {
+	deps = hubDeps(settings, deps)
 	if deps.Label != nil {
 		label, err := NewLabel(make([]byte, labelKeyBytes))
 		if err != nil {

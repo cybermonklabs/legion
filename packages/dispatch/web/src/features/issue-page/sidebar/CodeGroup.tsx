@@ -5,6 +5,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { CappedGroup } from "../../../components/CappedGroup";
 import { ListMoreControl } from "../../../components/ShowMore";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { GitHubLink } from "../../issue/GitHubLink";
@@ -16,7 +17,7 @@ import {
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-queries";
-import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine } from "../details-error";
 import { useListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
 import { FILE_WORDS } from "../page-words";

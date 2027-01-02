@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
 import type { IssueLoadingProps } from "../issue/issue-frame";
-import { useDockWidth } from "./dock-width";
+import { useComingDockWidth } from "./dock-width";
 import { CONTENTS_BESIDE, PAGE_INSET } from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
 
@@ -46,7 +46,7 @@ export function IssueLoadingStatus(): ReactNode {
 }
 
 function WholeBars({ contents }: { readonly contents: boolean }): ReactNode {
-  const dock = useDockWidth();
+  const dock = useComingDockWidth();
   return (
     <div>
       <HeadBars />
@@ -83,12 +83,12 @@ function HeadBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-11 items-center gap-3 border-b any-pointer-coarse:h-12 md:h-9 md:any-pointer-coarse:h-14 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 any-pointer-coarse:h-12 any-pointer-coarse:max-[761px]:h-2 md:h-9 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="w-12 max-[761px]:hidden" />
         <Skeleton className="w-32 max-[761px]:hidden" />
-        <Skeleton className="w-14" />
-        <Skeleton className="w-24" />
+        <Skeleton className="w-14 max-[761px]:hidden" />
+        <Skeleton className="w-24 max-[761px]:hidden" />
       </div>
     </div>
   );

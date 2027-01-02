@@ -581,6 +581,10 @@ def service_producer(label, kind, attributes, rules, inners):
         target = executable_label(args[at], package) if at < len(args) else None
     elif with_tools:
         target = wrapped
+        runner_data = runner_attrs.get("data", {}).get("stringListValue", [])
+        if (len(inners) == 1 and wrapped and wrapped.endswith(".sh")
+                and wrapped in {absolute(item, runner_package) for item in runner_data}):
+            target = inners[0]
     else:
         target = inners[0] if len(inners) == 1 else None
     if target not in inners:

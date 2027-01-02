@@ -139,7 +139,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			}
 			entry := SessionEntry{Title: row.title, Capabilities: append([]string{}, row.capabilities...), Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
 			if !row.fenced {
-				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil); err != nil {
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil, nil); err != nil {
 					t.Fatalf("reconcile the record: %v", err)
 				}
 				if head, err := known.watch().KV().Get(sessionID); err != nil || head.Revision() != before {
@@ -147,7 +147,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 				}
 				return
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: row.capabilities, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}
@@ -202,7 +202,7 @@ func TestAReconcileRequiresLeaderAuthorityForItsBucketCreationCheck(t *testing.T
 	}
 	before := storedRevision(t, known, sessionID)
 	streams.armed.Store(true)
-	err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil)
+	err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil, nil)
 	if err == nil {
 		t.Error("ReconcileTopicsWithin accepted a non-leader stream state for its creation-time check; want an error and no write")
 	}
@@ -210,7 +210,7 @@ func TestAReconcileRequiresLeaderAuthorityForItsBucketCreationCheck(t *testing.T
 		t.Errorf("the non-leader creation-time check wrote revision %d over %d", got, before)
 	}
 	streams.armed.Store(false)
-	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil, nil); err != nil {
 		t.Fatalf("control: leader-confirmed creation check answered %v", err)
 	}
 	if got := storedRecord(t, known, sessionID); !slices.Equal(got.Topics, []string{kept}) {
