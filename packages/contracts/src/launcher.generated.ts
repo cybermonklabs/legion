@@ -547,8 +547,9 @@ export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSav
     /**
      * The path of the request to Dispatch: /api/internal/issues/{issue}/runs/{attempt}/reports, with
      * the issue and the attempt of this file. A file that an older command saved has the method PUT and
-     * the path /api/v2/issues/{issue}/runs/{attempt}/reports. Its request goes to the same address as
-     * that of a newer file.
+     * the path /api/v2/issues/{issue}/runs/{attempt}/reports. The launcher does not read the path. It
+     * sends each repeat, of an older and of a newer file, to the address that its own version calls,
+     * which can be the older one.
      */
     path: z.string(),
     /**
@@ -612,8 +613,9 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
     /**
      * The path of the request to Dispatch: /api/internal/issues/{issue}/waits/{key}, with the issue and
      * the key of this file. A file that an older command saved has the path
-     * /api/v2/issues/{issue}/workflow/waits/{key}. Its request goes to the same address as that of a
-     * newer file.
+     * /api/v2/issues/{issue}/workflow/waits/{key}. The launcher does not read the path. It sends each
+     * repeat, of an older and of a newer file, to the address that its own version calls, which can be
+     * the older one.
      */
     path: z.string(),
     /**

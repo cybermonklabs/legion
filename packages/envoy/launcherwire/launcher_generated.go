@@ -922,8 +922,9 @@ type SavedReport struct {
 	Method string `json:"method"`
 	// The path of the request to Dispatch: /api/internal/issues/{issue}/runs/{attempt}/reports, with
 	// the issue and the attempt of this file. A file that an older command saved has the method PUT
-	// and the path /api/v2/issues/{issue}/runs/{attempt}/reports. Its request goes to the same address
-	// as that of a newer file.
+	// and the path /api/v2/issues/{issue}/runs/{attempt}/reports. The launcher does not read the path.
+	// It sends each repeat, of an older and of a newer file, to the address that its own version
+	// calls, which can be the older one.
 	Path string `json:"path"`
 	// The exact text of the request's body, as the dispatch command and the launcher send it. It has
 	// no field session, which Dispatch refuses from a worker. It can hold saved_at beside the facts of
@@ -1003,8 +1004,9 @@ type SavedWait struct {
 	Method string `json:"method"`
 	// The path of the request to Dispatch: /api/internal/issues/{issue}/waits/{key}, with the issue
 	// and the key of this file. A file that an older command saved has the path
-	// /api/v2/issues/{issue}/workflow/waits/{key}. Its request goes to the same address as that of a
-	// newer file.
+	// /api/v2/issues/{issue}/workflow/waits/{key}. The launcher does not read the path. It sends each
+	// repeat, of an older and of a newer file, to the address that its own version calls, which can be
+	// the older one.
 	Path string `json:"path"`
 	// The exact text of the request's body, so a repeat has the same bytes. It is a
 	// WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the

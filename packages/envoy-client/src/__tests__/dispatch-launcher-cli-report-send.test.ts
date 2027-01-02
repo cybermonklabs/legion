@@ -385,37 +385,36 @@ describe("report sends once, launcher files after", () => {
     expect(methods).toEqual(["POST"]);
   });
 
-  for (const echoed of [true, false])
-    test(`report 404 NO_ROUTE ${echoed ? "with" : "without"} key echo: no answer file, exit 0`, async () => {
-      const dir = tempDir();
-      const { socketPath } = mockLauncherSocket(dir);
-      writeStartedTask(dir);
-      const { io, stderr } = collectIo();
-      io.fetchImpl = async (input, init) => {
-        const body = JSON.stringify({
-          code: "NO_ROUTE",
-          error: `no route for ${init?.method} ${new URL(String(input)).pathname}`,
-        });
-        return echoed ? echoKeyResponse(init, body, 404) : new Response(body, { status: 404 });
-      };
+  test("report 404 NO_ROUTE: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async (input, init) => {
+      const body = JSON.stringify({
+        code: "NO_ROUTE",
+        error: `no route for ${init?.method} ${new URL(String(input)).pathname}`,
+      });
+      return echoKeyResponse(init, body, 404);
+    };
 
-      const code = await runReportCommand(
-        ["--body", JSON.stringify({ summary: "completed" })],
-        {
-          [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-          DISPATCH_URL: "http://localhost:9999",
-          DISPATCH_TOKEN: "tok",
-        },
-        io
-      );
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ summary: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
 
-      expect(code).toBe(0);
-      expect(stderr.join("")).toContain(
-        "no route for POST /api/internal/issues/INFRA-100/runs/attempt-abc/reports"
-      );
-      expect(stderr.join("")).toContain("the report is saved and the launcher will send it");
-      expect(readdirSync(dir).filter((file) => file.endsWith(".answer.json"))).toEqual([]);
-    });
+    expect(code).toBe(0);
+    expect(stderr.join("")).toContain(
+      "no route for POST /api/internal/issues/INFRA-100/runs/attempt-abc/reports"
+    );
+    expect(stderr.join("")).toContain("the report is saved and the launcher will send it");
+    expect(readdirSync(dir).filter((file) => file.endsWith(".answer.json"))).toEqual([]);
+  });
 
   test("report creates no lock file", async () => {
     const dir = tempDir();

@@ -168,18 +168,20 @@ describe("saveRequest and readSavedRequest", () => {
     expect(parsedBody.task_wait.wake_at).toBe("2026-12-29T12:00:00Z");
   });
 
-  test("a request that an older command saved is pending, and goes to the internal address with its key and its bytes", () => {
+  test("a request that an older command saved is pending, and is read as it was saved", () => {
     const dir = tempDir();
     const report = { v: 1 as const, ...sampleReport({ body: '{ "launch" : 1 }' }), number: 6 };
     const wait = { v: 1 as const, ...sampleWait({ body: '{ "task_wait" : {} }' }), number: 7 };
-    const older = [
-      { ...report, method: "PUT", path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports" },
-      { ...wait, method: "PUT", path: `/api/v2/issues/INFRA-100/workflow/waits/${wait.key}` },
-    ];
-    for (const request of older)
+    const olderReport = {
+      ...report,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+    };
+    const olderWait = { ...wait, path: `/api/v2/issues/INFRA-100/workflow/waits/${wait.key}` };
+    for (const request of [olderReport, olderWait])
       writeFileSync(join(dir, `${request.key}.json`), JSON.stringify(request));
-    expect(listPendingRequests(dir, "report")).toEqual([report]);
-    expect(listPendingRequests(dir, "wait")).toEqual([wait]);
+    expect(listPendingRequests(dir, "report")).toEqual([olderReport]);
+    expect(listPendingRequests(dir, "wait")).toEqual([olderWait]);
     expect(saveRequest(dir, sampleReport()).number).toBe(8);
   });
 
