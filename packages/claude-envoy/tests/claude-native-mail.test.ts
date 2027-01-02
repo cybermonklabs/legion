@@ -182,7 +182,11 @@ const listWritten = (write: string, ...topics: readonly string[]) => ({
 })
 const firstList = (...topics: readonly string[]) => listWritten("a", ...topics)
 
-function signingIn(): { readonly envoy: StandInEnvoy; readonly signIn: () => Promise<void> } {
+function signingIn(): {
+  readonly envoy: StandInEnvoy
+  readonly endSignIn: () => void
+  readonly signIn: () => Promise<void>
+} {
   const envoy = new StandInEnvoy()
   const signed = Promise.withResolvers<void>()
   const { broker } = envoy.nativePath
@@ -200,6 +204,7 @@ function signingIn(): { readonly envoy: StandInEnvoy; readonly signIn: () => Pro
   })
   return {
     envoy,
+    endSignIn: signed.resolve,
     async signIn() {
       signed.resolve()
       await until("the path of the process that signs in", () => envoy.libraries.length > 0)
@@ -1445,6 +1450,53 @@ describe("a topic that one process is asked for while another one signs in", () 
 })
 
 describe("what a session was asked for while it signed in", () => {
+  test.each(
+    (["its very first start", "its start after the relay"] as const).flatMap((start) =>
+      (["the agent", "another process"] as const).map((by) => ({ start, by })),
+    ),
+  )("a topic that $by follows while $start saves that the session had none stays", async ({
+    start,
+    by,
+  }) => {
+    const machine = await new Machine().create()
+    const isFirst = start === "its very first start"
+    if (!isFirst) {
+      const onRelay = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+      await servesOnRelay(onRelay, { name: "card-1", seq: 1 })
+      await onRelay.process.kill()
+    }
+    const { envoy, endSignIn, signIn } = signingIn()
+    const starting = await startSession({ envoy, machine })
+    const noTopic = starting.process.holdSave(
+      ({ kind, payload }) =>
+        kind === "follow-change" && payload.operation === "replace" && payload.topics.length === 0,
+    )
+    const asking =
+      by === "the agent"
+        ? starting
+        : await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+    endSignIn()
+    await noTopic.reached
+    const answer = await tool(asking, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    if (asking !== starting) await asking.process.kill()
+    noTopic.letIn()
+    await signIn()
+    const { host, start: opened } = envoy.library.options
+    expect({
+      answer,
+      isNew: opened.isNew,
+      saved: await machine.follows(),
+      isListed: await isListedBy(starting, TEAM_TOPIC),
+      asked: await host.wholeList(),
+    }).toMatchObject({
+      answer: { added: [TEAM_TOPIC] },
+      isNew: isFirst,
+      saved: [TEAM_TOPIC],
+      isListed: true,
+      asked: [{ topic: TEAM_TOPIC, kind: "follow" }],
+    })
+  })
+
   test("a follow does not undo that another process left the topic since", async () => {
     const first = await startNative()
     const { envoy, signIn } = signingIn()

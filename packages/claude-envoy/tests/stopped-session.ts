@@ -7,6 +7,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -216,6 +217,11 @@ export class Machine {
     return (await this.#view())?.owed ?? []
   }
 
+  async follows(): Promise<readonly string[]> {
+    const view = await this.#view()
+    return view === undefined ? [] : (savedFollows(view).state?.topics ?? [])
+  }
+
   async openChanges() {
     return [...((await this.#view())?.native.changes.values() ?? [])]
   }
@@ -295,7 +301,10 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
     }),
-    appendIf: unless(saves, records.appendIf),
+    appendIf: unless(saves, async (...asked: Parameters<DeliveryRecords["appendIf"]>) => {
+      await opening.beforeSave?.(asked[1])
+      return await records.appendIf(...asked)
+    }),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
     recordPersonAttribution: unless(saves, records.recordPersonAttribution),

@@ -5349,6 +5349,27 @@ describe("what a start gives back", () => {
       }
     );
 
+    test("stays where two processes start the session at once, and the one without it saves last that the session had none", async () => {
+      const world = new World();
+      const saving = Promise.withResolvers<void>();
+      world.holdWrite = (batch) => {
+        if (!batch.some(({ kind }) => kind === "follow-change")) return undefined;
+        world.holdWrite = () => undefined;
+        return saving.promise;
+      };
+      await world.openBeside({ startsFirst: true });
+      const { mail } = await world.openBeside({ startsFirst: true });
+      const asked = idsOf(await handedOn(mail, FOLLOW));
+      saving.resolve();
+      await world.settle();
+      await mail.host.save(news({ list: list("deploys"), answered: asked }));
+      expect({
+        saved: await topicsOf(world),
+        unfollows: world.handed.filter(({ kind }) => kind === "unfollow"),
+        told: await toldIn(world),
+      }).toEqual({ saved: ["deploys"], unfollows: [], told: [] });
+    });
+
     test.each(["on the relay", "on the native path"] as const)(
       "stays ended where another process leaves it %s before the first list",
       async (left) => {
