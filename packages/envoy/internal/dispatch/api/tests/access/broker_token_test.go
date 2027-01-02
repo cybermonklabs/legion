@@ -1015,6 +1015,47 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 	}
 }
 
+func TestABrokerTokenReadsAndWritesBeforeItsExpiryAndNotFromItOn(t *testing.T) {
+	t.Parallel()
+	const left = 3 * time.Second
+	now := clocktest.New(time.Now())
+	rig := testserver.NewBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = now.Now })
+	apitest.WantStatus(t, "create the project as a person", rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
+		"key": apitest.BrokerTestProject, "name": "Broker",
+	}), http.StatusCreated)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-token-that-expires"
+	expiry := now.Now().Add(left)
+	live := apitest.LiveNamedTokenAt(caller.Jkt, now.Now())
+	live.ExpiresAt, live.ValidFor = expiry.Unix(), new(int64(left/time.Second))
+	rig.Broker.Says(token, live)
+	read := func() *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
+	}
+	write := func(title string) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
+			"project": apitest.BrokerTestProject, "title": title, "spec": "# Spec",
+		}))
+	}
+	apitest.WantStatus(t, "a read before the expiry", read(), http.StatusOK)
+	apitest.WantStatus(t, "a write before the expiry", write("Before the expiry"), http.StatusCreated)
+
+	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
+	now.Set(expiry)
+	for name, answer := range map[string]*httptest.ResponseRecorder{"read": read(), "write": write("From the expiry on")} {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+			t.Errorf("a %s at the token's expiry: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", name, answer.Code, refusal)
+		}
+	}
+	var issues int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatal(err)
+	}
+	if issues != 1 {
+		t.Errorf("the store holds %d issues, want the one written before the expiry", issues)
+	}
+}
+
 // TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
 // caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
 // so a client reads the wait without parsing a sentence. The bucket here holds one request, so
