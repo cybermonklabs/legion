@@ -321,7 +321,8 @@ func StepWrittenSince(issueKey, since string) string {
 			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
 				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
 			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
-				and t.from_kind = '` + KindStep + `' and t.asserted)`
+				and t.from_kind = '` + KindStep + `' and t.asserted
+			offset 0)`
 }
 
 func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {

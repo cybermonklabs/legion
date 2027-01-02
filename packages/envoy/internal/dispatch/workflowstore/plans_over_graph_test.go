@@ -2,7 +2,12 @@ package workflowstore
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -11,11 +16,11 @@ import (
 
 func readWorkflowFromTheGraph(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	const kinds = `('` + KindStep + `', '` + KindPlan + `')`
+	const kinds = `('step', 'plan', 'attestation', 'attestation_run', 'pull_request_attestation', 'milestone')`
 	if err := storetest.RunScript(t.Context(), pool, `
 		alter table workflow_nodes rename to old_workflow_nodes;
 		alter table workflow_tuples rename to old_workflow_tuples;
-		create view workflow_nodes with (security_invoker = true) as select * from graph_nodes where kind in `+kinds+`;
+		create view workflow_nodes with (security_invoker = true) as select * from graph_nodes where coalesce(kind in `+kinds+`, false);
 		create view workflow_tuples with (security_invoker = true) as select * from graph_tuples where from_kind in `+kinds+`;
 		analyze graph_nodes, graph_tuples;
 	`); err != nil {
@@ -23,11 +28,9 @@ func readWorkflowFromTheGraph(t *testing.T, pool *store.Pool) {
 	}
 }
 
-func TestKeepingThePlannedIssuesReadsNoStepOfAPlannedOne(t *testing.T) {
-	t.Parallel()
+func seedPlannedIssues(t *testing.T, pool *store.Pool, planned, unplanned, steps int) {
+	t.Helper()
 	ctx := t.Context()
-	pool := storetest.Open(t).Pool
-	const planned, unplanned, steps = 60, 240, 20
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('LEG', 'LEG', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
@@ -50,39 +53,95 @@ func TestKeepingThePlannedIssuesReadsNoStepOfAPlannedOne(t *testing.T) {
 			from record
 		)
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select kind, id, $9, $10, issue, at, '{}', $8 from record
-	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue); err != nil {
+		select kind, id, $9, $10, issue, at, '{}'::jsonb, $8::bigint from record
+		union all
+		select kind, id, $11, $12, '1', at, '{}', $8 from record where kind = $5
+	`, minute(0), planned, steps, KindPlan, KindStep, VisibilityProject, StateLive, NoEvent, RelationPartOf, KindIssue,
+		AttributeGeneration, KindValue); err != nil {
 		t.Fatalf("seed a plan and its later steps for each planned issue: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `analyze issues, workflow_nodes, workflow_tuples`); err != nil {
 		t.Fatal(err)
 	}
-	require := func(store, nodes string) {
+}
+
+func TestTheReadsOfPlansAndStepsReadNoRecordOfAnotherIssue(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const planned, unplanned, steps = 60, 240, 20
+	const records = 1 + steps
+	seedPlannedIssues(t, pool, planned, unplanned, steps)
+	closed := minute(7)
+	after := closed.Add(time.Microsecond)
+	finished := func(q store.Queryer, window Window, limit, listed, kept, done int) error {
+		read, err := ProjectPlans(ctx, q, "LEG", window, PlansFilter{PlannedOrRated: true, Limit: limit})
+		if err == nil && (len(read.Issues) != listed || read.Total != kept || read.FinishedTotal != done) {
+			err = fmt.Errorf("lists %d issues of %d kept and %d finished, want %d of %d and %d",
+				len(read.Issues), read.Total, read.FinishedTotal, listed, kept, done)
+		}
+		return err
+	}
+	reads := []struct {
+		name         string
+		read         func(store.Queryer) error
+		nodes, links float64
+	}{
+		{"the plans of one issue", func(q store.Queryer) error {
+			read, err := PlansOfIssues(ctx, q, []string{"LEG-7"}, nil)
+			if err == nil && (len(read) != 1 || read[0].Attempts != steps) {
+				err = fmt.Errorf("answers %+v, want LEG-7 with its %d runs", read, steps)
+			}
+			return err
+		}, records, records},
+		{"the newest planned issue of the project", func(q store.Queryer) error {
+			return finished(q, Window{}, 1, 1, planned, planned+unplanned)
+		}, planned + records, planned*records + records},
+		{"the planned issues of a moment", func(q store.Queryer) error {
+			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
+		}, 1 + records, 2 * records},
+		{"whether an issue has a step since a time", func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+StepWrittenSince("i.key", "$2::timestamptz"),
+				[]string{"LEG-7", "LEG-299"}, minute(3))
+			if err != nil {
+				return err
+			}
+			keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err == nil && !slices.Equal(keys, []string{"LEG-7"}) {
+				err = fmt.Errorf("answers %v, want LEG-7 alone", keys)
+			}
+			return err
+		}, 0, 2 * records},
+	}
+	require := func(nodes, links string) {
 		t.Helper()
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(context.WithoutCancel(ctx))
-		recorded := &explaintest.RecordedTx{Tx: tx}
-		read, err := ProjectPlans(ctx, recorded, "LEG", Window{}, PlansFilter{PlannedOrRated: true, Limit: 1})
-		if err != nil || len(read.Issues) != 1 || read.Total != planned || read.FinishedTotal != planned+unplanned {
-			t.Fatalf("%s lists %d issues of %d kept and %d finished (%v), want 1 of %d and %d",
-				store, len(read.Issues), read.Total, read.FinishedTotal, err, planned, planned+unplanned)
-		}
-		plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], "force_generic_plan", "json")
-		rows := 0.0
-		for _, scan := range explaintest.ScanReads(t, plan) {
-			if scan.Relation == nodes && scan.Node.Type != "Bitmap Index Scan" {
-				rows += scan.RowsRead
+		for _, read := range reads {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorded := &explaintest.RecordedTx{Tx: tx}
+			err = read.read(recorded)
+			tx.Rollback(context.WithoutCancel(ctx))
+			if err != nil {
+				t.Fatalf("%s over %s: %v", read.name, nodes, err)
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
+				rows := map[string]float64{}
+				for _, scan := range explaintest.ScanReads(t, plan) {
+					if scan.Node.Type != "Bitmap Index Scan" {
+						rows[scan.Relation] += scan.RowsRead
+					}
+				}
+				if rows[nodes] > read.nodes || rows[links] > read.links {
+					t.Errorf("%s under %s reads %.0f rows of %s and %.0f of %s, want at most %.0f and %.0f:\n%s",
+						read.name, mode, rows[nodes], nodes, rows[links], links, read.nodes, read.links, explaintest.Outline(t, plan))
+				}
 			}
 		}
-		if want := float64(planned + 1 + steps); rows != want {
-			t.Errorf("under a kept plan %s reads %.0f nodes, want the plan of each planned issue and the records of the listed one, %.0f:\n%s",
-				store, rows, want, explaintest.Outline(t, plan))
-		}
 	}
-	require("the workflow tables", "workflow_nodes")
+	require("workflow_nodes", "workflow_tuples")
 	readWorkflowFromTheGraph(t, pool)
-	require("the graph", "graph_nodes")
+	require("graph_nodes", "graph_tuples")
 }

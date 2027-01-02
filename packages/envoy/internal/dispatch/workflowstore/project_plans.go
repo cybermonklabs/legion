@@ -63,11 +63,13 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				select 1
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindPlan+`'
+				offset 0
 			) or exists (
 				select 1
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindStep+`'
 					and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0
+				offset 0
 			) or exists (
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
@@ -140,8 +142,18 @@ func plansStatement(listed, counts, visible string) string {
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
 			from listed l
-			join workflow_tuples t on ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			cross join lateral (
+				select t.from_kind, t.from_id
+				from workflow_tuples t
+				where ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
+				offset 0
+			) part
+			cross join lateral (
+				select n.kind, n.id, n.attributes, n.made_by, n.made_at
+				from workflow_nodes n
+				where n.kind = part.from_kind and n.id = part.from_id
+				offset 0
+			) n
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
