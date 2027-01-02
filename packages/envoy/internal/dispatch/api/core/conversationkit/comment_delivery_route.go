@@ -35,10 +35,14 @@ type commentRoute struct {
 	route   string
 }
 
+// CommentResolution is whom a new comment is sent to: the sessions its mentions resolve to, and the
+// issue's route that they may stand in for. quiet says that the comment tells nobody, because an
+// item of another kind gave it its words: its comment.created wakes nobody.
 type CommentResolution struct {
 	Mentions      []model.Mention `json:"-" dispatch:"private"`
 	route         commentRoute
 	DecidesRoutes bool `json:"-" dispatch:"private"`
+	quiet         bool
 }
 
 func (resolved CommentResolution) routeSuppression() (suppressed bool, suppressedRoute string, suppressedSessionID *string) {

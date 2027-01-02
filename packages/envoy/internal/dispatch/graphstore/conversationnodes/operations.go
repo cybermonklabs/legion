@@ -1,5 +1,5 @@
 // Package conversationnodes writes the requirement and check nodes of an issue's conversation
-// tree, and moves its asks and root comments in it: the ops of POST
+// tree, moves its asks and root comments in it, and changes the kind of its items: the ops of POST
 // /api/v2/issues/{key}/node-operations, applied in one transaction under the issue's owner lock.
 // The store's writer holds each write to the rules of the requirement and check kinds
 // (graphstore.ConversationStateRefusal and the source check) and judges the end of the whole batch
@@ -30,14 +30,15 @@ const MaxOperations = 100
 
 // The ops a write takes.
 const (
-	OpCreate   = "create"
-	OpText     = "text"
-	OpSet      = "set"
-	OpMove     = "move"
-	OpSettle   = "settle"
-	OpUnsettle = "unsettle"
-	OpDelete   = "delete"
-	OpRestore  = "restore"
+	OpCreate     = "create"
+	OpText       = "text"
+	OpSet        = "set"
+	OpMove       = "move"
+	OpSettle     = "settle"
+	OpUnsettle   = "unsettle"
+	OpDelete     = "delete"
+	OpRestore    = "restore"
+	OpChangeKind = "change_kind"
 )
 
 // NodeOperation is one op of a write. create takes kind, text, under (a check may leave it out and
@@ -60,15 +61,26 @@ const (
 // write created, N counting from 1, so one write proposes a requirement and the check that serves it.
 // A move also takes, as its node, an ask or a root comment of the issue that every reader of the
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
-// place in the tree (movePost): no other op takes one.
+// place in the tree (movePost).
+// change_kind takes node, kind (ask, comment, requirement or check, another than the node's) and
+// revision, and the members the new kind takes where it is made: informed_by for a requirement,
+// serves and fields for a check as create takes them, options, multiple, urgency and asked_of for
+// an ask as POST /api/v2/issues/{key}/asks takes them, and none for a comment. Its node is a
+// requirement, a check, a question or a comment of the issue that every reader sees, a reply that
+// is no answer included. In the same write it makes an item of the new kind with the node's words
+// right after the node under the node's parent, a reply's under what it replies to, moves the rows
+// under the node to the new item, takes the node away as a delete, a retraction or a delete of a
+// comment does, and leads the node's address to the new one by a moved_to (changeKind). Only the
+// author changes the kind of a question or a comment, and not one with a reply every reader sees nor
+// an answered or closed question. An ask and a comment take move and change_kind, and no other op.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
 // head of the branch it supersedes, an ask, a comment or a message of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for
 // every writer: settle is the agreement of a person, and there node may be op:N, the supersession that
-// op N of the same write created. A supersession takes no text, set or move.
+// op N of the same write created. A supersession takes no text, set, move or change_kind.
 type NodeOperation struct {
-	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore"`
-	Kind       string            `json:"kind,omitempty" enum:"requirement,check,supersession"`
+	Op         string            `json:"op" required:"true" enum:"create,text,set,move,settle,unsettle,delete,restore,change_kind"`
+	Kind       string            `json:"kind,omitempty" enum:"requirement,check,supersession,ask,comment"`
 	Of         string            `json:"of,omitempty" enum:"answer" description:"In a create of a supersession, answer supersedes the current answer of the ask under names, and not the ask."`
 	Node       string            `json:"node,omitempty" description:"In a settle, op:N names the supersession that op N of the same write made, N counting from 1."`
 	Text       string            `json:"text,omitempty"`
@@ -77,12 +89,16 @@ type NodeOperation struct {
 	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the requirement that op N of the same write made, N counting from 1."`
 	InformedBy []string          `json:"informed_by,omitempty"`
 	Fields     map[string]string `json:"fields,omitempty"`
+	Options    []model.AskOption `json:"options,omitempty" description:"In a change_kind to an ask, its options, as POST /api/v2/issues/{key}/asks takes them."`
+	Multiple   *bool             `json:"multiple,omitempty" description:"In a change_kind to an ask, whether it takes more than one option."`
+	Urgency    string            `json:"urgency,omitempty" closedset:"urgency" description:"In a change_kind to an ask, its urgency."`
+	AskedOf    *string           `json:"asked_of,omitempty" description:"In a change_kind to an ask, a signed-in person's email, as POST /api/v2/issues/{key}/asks takes it."`
 	Revision   string            `json:"revision,omitempty"`
 }
 
 // Written is one node a write leaves, as the store holds it once the whole write is applied: a
-// requirement, a check or a supersession of the issue Issue, or an ask or a comment a move placed,
-// whose State is its graph node's, live.
+// requirement, a check or a supersession of the issue Issue, or an ask or a comment a move placed or
+// a change_kind made, whose State is its graph node's, live.
 type Written struct {
 	Kind, ID, Issue, State, Revision string
 }
@@ -110,6 +126,7 @@ type batch struct {
 	ops     []NodeOperation
 	made    []nodeKey
 	current int
+	posts   Posts
 }
 
 // CheckSize refuses a write that holds no op, or more than MaxOperations.
@@ -122,14 +139,15 @@ func CheckSize(ops []NodeOperation) error {
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
 // as the store holds it after the last op. writer carries its request's credential, whose approve
-// scope makes a write a person's own. A refused op refuses the whole write: the caller rolls tx back.
-func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation) ([]Written, error) {
+// scope makes a write a person's own. posts makes and takes away the asks and the comments of a
+// change_kind. A refused op refuses the whole write: the caller rolls tx back.
+func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation, posts Posts) ([]Written, error) {
 	if err := CheckSize(ops); err != nil {
 		return nil, err
 	}
 	b := &batch{
 		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
-		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
+		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)), posts: posts,
 	}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
@@ -190,11 +208,17 @@ func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
 }
 
 func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
+	if op.Op == OpChangeKind {
+		return b.changeKind(ctx, op)
+	}
+	if op.Options != nil || op.Multiple != nil || op.Urgency != "" || op.AskedOf != nil {
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "only a change_kind to an ask takes options, multiple, urgency and asked_of")
+	}
 	if op.Op == OpCreate {
 		return b.create(ctx, op)
 	}
 	if op.Kind != "" || op.Of != "" {
-		return nodeKey{}, refuse(apicode.NodeOperationInput, "only create takes kind and of")
+		return nodeKey{}, refuse(apicode.NodeOperationInput, "only create and change_kind take kind, and only create takes of")
 	}
 	if op.Op == OpSettle {
 		var err error
@@ -210,7 +234,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		return nodeKey{}, refuse(apicode.NodeOperationInput,
 			"node %q is no address of a requirement or a check, dispatch://requirement/<uuid> or dispatch://check/<uuid>, "+
 				"nor of a supersession, dispatch://supersession/<uuid>, "+
-				"nor, for a move, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
+				"nor, for a move or a change_kind, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
 			op.Node, b.issue)
 	}
 	switch op.Op {
@@ -251,7 +275,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		}
 		return key, b.refuseSecondSupersession(ctx, key)
 	}
-	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore", op.Op)
+	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore, change_kind", op.Op)
 }
 
 func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.ConversationHeld) error {

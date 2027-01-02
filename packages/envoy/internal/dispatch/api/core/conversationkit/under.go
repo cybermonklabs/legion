@@ -213,7 +213,7 @@ func resolveUnder(ctx context.Context, q store.Queryer, reader model.Actor, issu
 	if err != nil || !found {
 		return nil, err
 	}
-	if node.IssueKey == nil || *node.IssueKey != issue || node.DeletedAt != nil || node.State == graphstore.StateGone {
+	if node.IssueKey == nil || *node.IssueKey != issue || node.DeletedAt != nil || node.State == graphstore.StateGone || node.MovedTo != "" {
 		return nil, nil
 	}
 	return &underPlace{kind: kind, id: node.ID, ref: node.Ref}, nil
@@ -294,14 +294,14 @@ func underNodeNames(items []string, kinds []string) string {
 func askUnderRefused(issue string) error {
 	return core.Errorf(apicode.UnderInput,
 		"under names no node an ask of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
-			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask, comment or message does not count",
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask, comment or message, and an ask or a comment that became another item, do not count",
 		issue, underNodeNames([]string{"an ask", "a comment", "a message"}, underNodeKinds))
 }
 
 func commentUnderRefused(issue string) error {
 	return core.Errorf(apicode.UnderInput,
 		"under names no node a comment of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
-			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count, and under "+
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment, and one that became another item, do not count, and under "+
 			"an ask or a comment the comment is a reply to it",
 		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
 }

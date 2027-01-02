@@ -39,6 +39,9 @@ type Facts struct {
 	Scope *string
 	// Opened says that an event opened the ask.
 	Opened bool
+	// ChangedTo is the dispatch:// address of the item the ask became by a change of its kind, the
+	// last of a chain of such changes, or "" where its kind never changed.
+	ChangedTo string
 
 	slug *string
 }
@@ -63,7 +66,8 @@ var FactsStatement = `
 		case when a.block_id is not null then a.block_artifact_id::text end,
 		a.kind, a.question, a.state, a.row_open, a.turn, a.moved,
 		case when a.author->>'kind' = 'session' then a.author->>'id' end,
-		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `
+		` + refs.AskScopeColumn(`a`, `sp`) + `::text, a.document_slug, ` + events.AskOpenedEventExistsSQL + `,
+		coalesce(` + graphstore.ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, `a.id::text`) + `, '')
 	from ` + rows.Judged(rows.ID, rows.IssueKey, rows.ArtifactID, rows.ProjectKey, rows.DocumentSlug, rows.BlockID, rows.BlockArtifactID,
 	rows.Anchor, rows.Kind, rows.Question, rows.State, rows.RowOpen, rows.Turn, rows.Moved, rows.Author) + ` a
 	` + refs.AskScopeJoin(`a`, `sp`) + `
@@ -77,7 +81,7 @@ func FactsUnchecked(ctx context.Context, q store.Queryer, id string) (Facts, err
 	}
 	var f Facts
 	err := q.QueryRow(ctx, FactsStatement, id).Scan(&f.ID, &f.IssueKey, &f.ArtifactID, &f.Project, &f.BlockArtifactID,
-		&f.Kind, &f.Question, &f.State, &f.RowOpen, &f.Turn, &f.Moved, &f.Session, &f.Scope, &f.slug, &f.Opened)
+		&f.Kind, &f.Question, &f.State, &f.RowOpen, &f.Turn, &f.Moved, &f.Session, &f.Scope, &f.slug, &f.Opened, &f.ChangedTo)
 	return f, err
 }
 

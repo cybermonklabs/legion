@@ -69,12 +69,14 @@ var (
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
 	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
-	// NodePostMissing is the ask or the comment that a move places, named by its address.
+	// NodePostMissing is the ask or the comment that a move or a change of kind names, by its address.
 	NodePostMissing          = Condition{"ask or comment missing"}
 	NodePostDeleted          = Condition{"comment deleted"}
-	NodePostNotMovable       = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
-	NodeCommentUnderMessage  = Condition{"comment moved under a message"}
+	NodePostNotMovable       = Condition{"op other than move or change_kind on an ask or a comment, or either of a reply or of a post on a document's text"}
+	NodeCommentUnderMessage  = Condition{"comment moved or made under a message"}
 	NodeInformedByUnreadable = Condition{"informed_by names no node of the issue the writer reads"}
+	NodePostNotOwn           = Condition{"change of kind of an ask or a comment by another than its author"}
+	NodePostEnded            = Condition{"change of kind of an ask that is resolved"}
 )
 
 // Conditions specific to the writes of an issue's constraints, risks, findings, pointers and node

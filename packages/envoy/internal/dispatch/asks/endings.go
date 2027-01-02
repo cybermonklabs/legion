@@ -25,12 +25,20 @@ type Ending struct {
 	given  *Given
 	named  []string
 	beside func(Ask) error
+	quiet  bool
 }
 
 // Beside has write queue the caller's own rows about the ask, as the ending leaves it, between
 // the ask's row and its links. A row that a person's Inbox locks too goes there.
 func (e Ending) Beside(write func(Ask) error) Ending {
 	e.beside = write
+	return e
+}
+
+// Quiet marks the ending's event as one that wakes nobody (model.AskEventPayload.Quiet): the ask
+// ends because an item of another kind takes its place with its words.
+func (e Ending) Quiet() Ending {
+	e.quiet = true
 	return e
 }
 
@@ -186,7 +194,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 		ask = next.whole()
 	}
 	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
-	payload.Restored = ending.restores
+	payload.Restored, payload.Quiet = ending.restores, ending.quiet
 	event := Event{
 		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
 		namesOpening: ending.routeEvent && opening,

@@ -97,6 +97,11 @@ func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step)
 
 func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.AfterWrites(step) }
 
+// Send runs the queue now and leaves the commit to the caller, for a write whose later statements
+// read what the queue writes. It refuses a queue that holds a step of AfterWrites, and the queue
+// takes no step after it.
+func (l *Ledger) Send(ctx context.Context) error { return l.writes.Send(ctx) }
+
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }

@@ -152,54 +152,55 @@ func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text
 func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who model.Actor, personPod bool, read ReadBack) (Written, error) {
 	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
 		return RefuseResolving(ask, who, personPod)
-	}, func(time.Time) model.AskResolution {
-		return asks.Resolution(kind, reason, who, time.Now())
+	}, func(time.Time) asks.Ending {
+		return asks.NowResolved(asks.Resolution(kind, reason, who, time.Now()))
 	})
+}
+
+// RetractIn retracts an open ask of an issue in its caller's transaction, through the caller's
+// ledger, which the caller sends or commits, because an item of another kind takes its place with
+// its words: reason is that item's address, and the event wakes nobody. It refuses what Resolve
+// refuses.
+func (a *Asks) RetractIn(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID, reason string, who model.Actor) (*model.Event, error) {
+	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
+	if err != nil {
+		return nil, err
+	}
+	var dismissed Dismissal
+	_, event, err := a.closeIn(ledger.ReadContext(ctx), ledger, lock, askID, who, func(ask asks.Ask) error {
+		return RefuseResolving(ask, who, false)
+	}, func(now time.Time) asks.Ending {
+		return asks.NowResolved(asks.Resolution("retracted", reason, who, now)).Quiet()
+	}, &dismissed)
+	return event, err
 }
 
 // Decline closes an open ask because the person asked does not want to decide it.
 func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who model.Actor, read ReadBack) (Written, error) {
 	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
 		return RefuseDeclining(ask, decline)
-	}, func(now time.Time) model.AskResolution {
-		return asks.Resolution(model.AskResolutionDeclined, decline.Note, who, now)
+	}, func(now time.Time) asks.Ending {
+		return asks.NowResolved(asks.Resolution(model.AskResolutionDeclined, decline.Note, who, now))
 	})
 }
 
 func (a *Asks) close(
-	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, end func(now time.Time) asks.Ending,
 ) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
-		return a.closeOnce(ctx, askID, who, read, refuse, resolve)
+		return a.closeOnce(ctx, askID, who, read, refuse, end)
 	})
 }
 
 func (a *Asks) closeOnce(
-	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
+	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, end func(now time.Time) asks.Ending,
 ) (Written, error) {
 	var written Written
 	var event *model.Event
 	var dismissed Dismissal
 	var lock store.OwnerLock
-	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
-		current, err := a.heldAsk(joined, ledger, lock, askID)
-		if err != nil {
-			return err
-		}
-		if err := refuse(current.Ask); err != nil {
-			return err
-		}
-		now, err := ledger.Now(joined)
-		if err != nil {
-			return err
-		}
-		resolution := resolve(now)
-		closed := current.Ask
-		closed.State = asks.StateResolved
-		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
-			return err
-		}
-		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) (err error) {
+		written.Ask, event, err = a.closeIn(joined, ledger, lock, askID, who, refuse, end, &dismissed)
 		return err
 	})
 	if err != nil {
@@ -208,6 +209,29 @@ func (a *Asks) closeOnce(
 	dismissed.Note(ctx)
 	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
+}
+
+func (a *Asks) closeIn(
+	joined context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, who model.Actor,
+	refuse func(asks.Ask) error, end func(now time.Time) asks.Ending, dismissed *Dismissal,
+) (asks.Ask, *model.Event, error) {
+	current, err := a.heldAsk(joined, ledger, lock, askID)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	if err := refuse(current.Ask); err != nil {
+		return asks.Ask{}, nil, err
+	}
+	now, err := ledger.Now(joined)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	closed := current.Ask
+	closed.State = asks.StateResolved
+	if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
+		return asks.Ask{}, nil, err
+	}
+	return a.settle(joined, ledger, lock, current.Ask.ID, end(now), who, dismissed, nil)
 }
 
 func (a *Asks) settle(

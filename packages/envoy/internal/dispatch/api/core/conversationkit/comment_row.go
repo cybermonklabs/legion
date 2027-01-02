@@ -125,7 +125,7 @@ func (s *Server) QueueCommentCreated(
 	}
 	payload.Under = thread.Under.address()
 	payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = resolved.routeSuppression()
-	payload.MentionsDecideRoutes = resolved.DecidesRoutes
+	payload.MentionsDecideRoutes, payload.Quiet = resolved.DecidesRoutes, resolved.quiet
 	if comment.AskID != nil {
 		payload.AskSessions = AskSessions(reads.followers, thread.AskAuthorSession, comment.Author)
 	}

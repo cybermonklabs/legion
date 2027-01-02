@@ -465,7 +465,7 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 		Wait: func(ctx context.Context, tx pgx.Tx) error {
 			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
 				{Op: conversationnodes.OpText, Node: requirement.Address, Text: "Writes keep the order they came in."},
-			})
+			}, nil)
 			return err
 		},
 	}, {
@@ -477,7 +477,7 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 		Wait: func(ctx context.Context, tx pgx.Tx) error {
 			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
 				{Op: conversationnodes.OpMove, Node: comment, Under: requirement.Address},
-			})
+			}, nil)
 			return err
 		},
 	}})
@@ -937,7 +937,7 @@ func TestTwoWritesNamingEachOthersNodesAreRefusedWithoutWaiting(t *testing.T) {
 	}
 	edit := func(tx pgx.Tx, issue string, node nodeOperationAnswer, words string) error {
 		_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), issue,
-			[]conversationnodes.NodeOperation{{Op: conversationnodes.OpText, Node: node.Address, Text: words}})
+			[]conversationnodes.NodeOperation{{Op: conversationnodes.OpText, Node: node.Address, Text: words}}, nil)
 		return err
 	}
 	writers := make([]pgx.Tx, 2)

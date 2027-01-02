@@ -34,6 +34,7 @@ type CommentThreadTarget struct {
 	AskState         string
 	AskOpen          bool
 	AskMoved         bool
+	AskChangedTo     string
 	AskAuthorSession *string
 	ReplyBlock       *NamedBlock
 	Under            *underPlace
@@ -104,6 +105,9 @@ func (s *Server) NormalizeCommentThreadTarget(
 			return CommentThreadTarget{}, refs.ItemRepair{}, core.DeletedPostError(refs.ItemComment)
 		}
 		target, err := s.ThreadHeadOf(ctx, q, owner, parent)
+		if err == nil {
+			err = target.refuseChangedAsk()
+		}
 		if err != nil || input.ReplyToBlock == nil {
 			return target, refs.ItemRepair{}, err
 		}
@@ -122,6 +126,9 @@ func (s *Server) NormalizeCommentThreadTarget(
 		return CommentThreadTarget{}, refs.ItemRepair{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
 	target, err := s.DescribeAsk(ctx, q, owner, &askID)
+	if err == nil {
+		err = target.refuseChangedAsk()
+	}
 	if err != nil || input.ReplyToBlock == nil {
 		return target, refs.ItemRepair{}, err
 	}
@@ -131,6 +138,13 @@ func (s *Server) NormalizeCommentThreadTarget(
 	}
 	target.ReplyBlock = block
 	return target, repair, nil
+}
+
+func (t CommentThreadTarget) refuseChangedAsk() error {
+	if t.AskChangedTo == "" {
+		return nil
+	}
+	return core.Errorf(apicode.PostDeleted, "the ask %s became %s by a change of its kind and takes no reply: write to %[2]s", *t.AskID, t.AskChangedTo)
 }
 
 func (s *Server) namedReplyBlock(
@@ -186,6 +200,6 @@ func (s *Server) DescribeAsk(
 	}
 	return CommentThreadTarget{
 		AskID: askID, AskQuestion: facts.Question, AskState: facts.State, AskOpen: facts.RowOpen, AskMoved: facts.Moved,
-		AskAuthorSession: facts.Session,
+		AskChangedTo: facts.ChangedTo, AskAuthorSession: facts.Session,
 	}, nil
 }

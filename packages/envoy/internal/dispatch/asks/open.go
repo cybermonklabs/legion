@@ -46,6 +46,8 @@ type New struct {
 	// Beside, where set, queues the caller's own rows about the new ask, between the ask's row
 	// and its follower and links.
 	Beside func(Ask) error
+	// Quiet marks the event that opens the ask as one that wakes nobody.
+	Quiet bool
 }
 
 // Block is the block of a document that a settlement opens an ask for.
@@ -198,6 +200,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	if new.Under != nil {
 		payload.Under = new.Under.Address
 	}
+	payload.Quiet = new.Quiet
 	opened := handOut(u, ask, model.AskOpened, ask.Author, payload, Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
 	})

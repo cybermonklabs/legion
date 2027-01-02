@@ -169,6 +169,8 @@ type AskLastReply struct {
 // NoQuestion marks a payload read from a stored one whose question is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree an
 // `ask.opened` names as the place its ask was written under, and empty on every other event.
+// Quiet on an `ask.opened` marks an ask that a change of an item's kind wrote in the item's place:
+// its words were there before, so the event wakes nobody (events.Quiet).
 type AskEventPayload struct {
 	Ask
 	NoQuestion bool `json:"-"`
