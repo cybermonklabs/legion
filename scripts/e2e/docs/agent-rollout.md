@@ -82,6 +82,7 @@ What it adds to the readings of `agent-staging.ts` is this:
 
 - It gives each agent the name of its claim, `legion-<project>-<issue>-<slot>`, also in Dispatch's workflow.
   There an agent has only its name in the plan, such as `implementer`, which two issues can share.
+  The slot is that name or a free place of the pod, such as `place-2`, so the session of the launch tells which claim it is.
 
 - A report that was on the disk and is not there any more, while the pod lives, gets the answer `gone from the disk`.
   The script then asks Dispatch whether that report counts.

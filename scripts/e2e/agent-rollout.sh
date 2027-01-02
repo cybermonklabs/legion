@@ -213,9 +213,10 @@ judge() {
 }
 
 one_move='
-  def tries($key): first(.tasks[] | select(.key == $key) | .id) as $id | .attempts[] | select(.task == $id);
+  def tries($key): first(.tasks[] | select((.key // .id) | test("(^|#)\($key)(@[0-9]+)?$")) | .id) as $id | .attempts[] | select(.task == $id);
   def counts($key): any(tries($key); .counts);
-  def named($who): .agents[] | select(.agent | endswith("-\($who)"));
+  def named($who): [{first: ["code", "length", "tell"], second: ["wait"]}[$who][] as $key | tries($key) | .agent] as $names
+    | .agents[] | select(.agent | IN($names[]));
   def between: . as $look | [busy] == [] and all("first", "second"; . as $who | any($look | named($who); .living and .way == "v1"))
     and counts("code") and counts("length") and [tries("tell")] == [] and ([tries("wait") | [.launches > 0, .report]] == [[true, null]]);
   def told: . as $look | all("tell", "wait"; . as $key | $look | counts($key));
@@ -232,9 +233,11 @@ judge_old_pod() {
 
     ("first", "second" | . as $who
       | ([$b | named($who)] | max_by(.generation)) as $was
-      | [$e | named($who) | select(.generation > $was.generation)] as $starts
-      | ($starts | max_by(.generation) | .conversation) as $is
+      | [$e.agents[] | select([.agent, .generation, .way] | IN($b.agents[] | [.agent, .generation, .way]) | not)] as $new
+      | [$e | named($who) | select(IN($new[]))] as $starts
+      | ($starts | last | .conversation) as $is
       | if $was.conversation == null then "UNKNOWN the conversation of \($who) before the move was not read"
+        elif $starts == [] and any($new[]; .conversation == null) then "UNKNOWN the conversation of \($who) after the move was not read"
         elif $starts == [] then "\($who) did not start again"
         elif any($starts[]; .way != "v2") then "\($who) started as v1, want v2"
         elif $is == null then "UNKNOWN the conversation of \($who) after the move was not read"
@@ -303,7 +306,7 @@ last_look() {
   jq -rs '(.[0] + .[1]) as $look | [
       ($look.agents[] | "\(.agent) \(.generation) \(.way) \(if .living | not then "ended" elif .turn then "in a turn" else "idle" end)"),
       ($look.tasks[] | . as $task | "task \(.key // .id): " +
-        ([$look.attempts[] | select(.task == $task.id) | "\(.launches) starts, \(if .counts then "done" elif .report then "reported" else "open" end)"] | join("; ")))
+        ([$look.attempts[] | select(.task == $task.id) | "\(.launches) starts of \(.agent), \(if .counts then "done" elif .report then "reported" else "open" end)"] | join("; ")))
     ] | join(" | ")' "$dir/look-agents.json" "$dir/look-work.json" 2>/dev/null || echo "nothing was read"
 }
 within() {
@@ -571,24 +574,24 @@ self_test() {
   expect "UNKNOWN no agent changed its way" all '.shown = []'
 
   jq -n '
-    def start($who; $generation; $way; $entries): {agent: "legion-x-1-\($who)", issue: "X-1", role: "implementer", $generation, $way, living: true, turn: false,
+    def start($who; $slot; $generation; $way; $entries): {agent: "legion-x-1-\($slot)", issue: "X-1", role: "implementer", $generation, $way, living: true, turn: false,
       conversation: {id: $who, first: "e", $entries}};
-    def attempt($key; $launches; $done): {issue: "X-1", id: "a-\($key)", task: "t-\($key)", $launches, report: (if $done then "r-\($key)" else null end), counts: $done};
+    def attempt($key; $slot; $launches; $done): {issue: "X-1", id: "a-\($key)", task: "X-1/plan#\($key)@1", agent: "legion-x-1-\($slot)", $launches, report: (if $done then "r-\($key)" else null end), counts: $done};
     def line($kind; $text): {$kind, $text};
-    {daemon: {start: "s1", roles: []}, agents: [start("first"; 1; "v1"; 9), start("second"; 1; "v1"; 5)],
-      tasks: [("code", "length", "wait", "tell") | {issue: "X-1", id: "t-\(.)", key: .}],
-      attempts: [attempt("code"; 1; true), attempt("length"; 1; true), attempt("wait"; 1; false)]} as $before
+    {daemon: {start: "s1", roles: []}, agents: [start("first"; "place-2"; 1; "v1"; 9), start("second"; "place-3"; 1; "v1"; 5)],
+      tasks: [("code", "length", "wait", "tell") | {issue: "X-1", id: "X-1/plan#\(.)@1", key: "X-1/plan#\(.)@1"}],
+      attempts: [attempt("code"; "place-2"; 1; true), attempt("length"; "place-2"; 1; true), attempt("wait"; "place-3"; 1; false)]} as $before
     | [line("call"; "echo code-$(head)"), line("result"; "code-0a1b2c3d\n")] as $first | [line("call"; "date -u")] as $second
     | {$before, during: ($before | .daemon = {start: "s2", roles: ["implementer"]}), answer: {tasks: []},
-      end: ($before | .daemon = {start: "s2", roles: ["implementer"]} | .agents += [start("first"; 2; "v2"; 15), start("second"; 2; "v2"; 12)]
-        | .attempts = (.attempts[:2] + [attempt("wait"; 2; true), attempt("tell"; 1; true)])),
+      end: ($before | .daemon = {start: "s2", roles: ["implementer"]} | .agents += [start("first"; "place-2"; 2; "v2"; 15), start("second"; "second"; 1; "v2"; 12)]
+        | .attempts = (.attempts[:2] + [attempt("wait"; "second"; 2; true), attempt("tell"; "place-2"; 1; true)])),
       talks: {first: {before: $first, end: ($first + [line("call"; "dispatch task start"), line("call"; "dispatch report code-0a1b2c3d")])},
         second: {before: $second, end: ($second + [line("call"; "dispatch task start")])}}}' >"$work/old-pod.json"
   expect "" old-pod
   expect "UNKNOWN the daemon did not start again" old-pod '.during.daemon.start = "s1"'
   expect "UNKNOWN acp_roles was [], then []" old-pod '.during.daemon.roles = []'
   expect "UNKNOWN when the pod ended" old-pod '.before.agents[1].turn = true'
-  expect "UNKNOWN when the pod ended" old-pod '.before.agents[0].way = "v2"'
+  expect "UNKNOWN when the pod ended" old-pod '(.before, .end).agents[0].way = "v2"'
   expect "UNKNOWN when the pod ended" old-pod '.before.attempts[1].counts = false'
   expect "UNKNOWN when the pod ended" old-pod '.before.attempts[2].report = "r-wait"'
   expect "UNKNOWN when the pod ended" old-pod '.before.attempts += [.end.attempts[3]]'
@@ -596,7 +599,9 @@ self_test() {
   expect "UNKNOWN the conversation of first after the move was not read" old-pod '.end.agents[2].conversation = null'
   expect "UNKNOWN the conversation of first before the move has 0 words, want 1" old-pod '.talks.first.before[1].text = ""'
   expect "UNKNOWN the word stands in Dispatch" old-pod '.answer.tasks = ["code-0a1b2c3d"]'
-  expect "first did not start again" old-pod '.end.agents |= map(select(.generation == 1))'
+  expect "first did not start again" old-pod '.end.agents |= map(select(.way == "v1"))'
+  expect "first did not start again" old-pod 'del(.end.agents[2])'
+  expect "UNKNOWN when the pod ended" old-pod '.before.attempts[].agent |= sub("place-.*"; "first")'
   expect "second started as v1, want v2" old-pod '.end.agents[3].way = "v1"'
   expect "first does not go on in its conversation" old-pod '.end.agents[2].conversation.id = "new"'
   expect "second does not go on in its conversation" old-pod '.end.agents[3].conversation.entries = 5'
