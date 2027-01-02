@@ -169,7 +169,7 @@ var grantForm = regexp.MustCompile(`^GRANT (.+ ON \S+) TO (\w+(?: WITH GRANT OPT
 func grantsByGrantee(grants []string) ([]string, error) {
 	var grantees []string
 	elements := map[string][]string{}
-	for _, grant := range grants {
+	for _, grant := range grants[:len(grants)-1] {
 		match := grantForm.FindStringSubmatch(grant)
 		if match == nil {
 			return nil, fmt.Errorf("a grant of the fixture is not GRANT <privileges> ON <object> TO <grantee>: %q", grant)
