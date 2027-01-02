@@ -2288,7 +2288,17 @@ const stepModelsRead = 10 * time.Second
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
+	// The last read starts while one read still fits the test's budget: a read that the budget cuts fails
+	// the test at its own HTTP error and hides what the reads before it found.
+	until := time.Now().Add(stepModelsWait)
+	if last := r.deadline.Add(-stepModelsRead); last.Before(until) {
+		until = last
+	}
+	issue.readErr = fmt.Errorf("no read started: the test's budget of %s had less than one read's %s left", stepModelsBudget, stepModelsRead)
 	read := func() bool {
+		if !time.Now().Before(until) {
+			return false
+		}
 		before()
 		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
 		defer cancel()
@@ -2323,9 +2333,9 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 		}
 		return true
 	}
-	if !testwait.Holds(r.bound(stepModelsWait), 2*time.Second, read) {
-		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
-			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
+	if !testwait.Holds(time.Until(until), 2*time.Second, read) {
+		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, by %s: %v\n%s",
+			issue.key, want, until.UTC().Format(time.RFC3339Nano), issue.readErr, issue.printed)
 	}
 	r.note("`dispatch steps --issue %s` as the person:\n%s", issue.key, indentOutput(strings.TrimSpace(issue.printed)))
 }
