@@ -837,6 +837,7 @@ th:has(> [data-markdown-table-header]) {
   }
 }
 
+[data-markdown-table-resize]:active,
 :is([data-markdown-table-resize], .dispatch-table-resize-edge)[data-resizing] {
   background-color: var(--color-accent);
 }
