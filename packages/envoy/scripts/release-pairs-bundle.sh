@@ -5,40 +5,55 @@ root=${RELEASE_PAIRS_BUNDLE_ROOT:-/bundle}
 manifest=$root/manifest.json
 contract_prefix='two-build transition case: '
 test_setting='is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it'
+digest_pattern='^sha256:[0-9a-f]{64}$'
+commit_pattern='^[0-9a-f]{40}$'
+release_pattern='^legion-envoy-v[0-9]+\.[0-9]+\.[0-9]+$'
 
 usage() {
   cat >&2 << 'EOF'
-usage: release-pairs-bundle.sh prepare <image>@sha256:<digest> <directory>
-       release-pairs-bundle.sh run <set> <directory> <record file>
+usage: release-pairs-bundle.sh prepare <role> <image>@sha256:<digest> <os>/<arch> <directory>
+       release-pairs-bundle.sh run <set> <direction> <candidate directory> <previous directory> <record file>
+       release-pairs-bundle.sh driver-for <release> <drivers file>
        release-pairs-bundle.sh manifest [<set>]
 
 The release pairs test bundle holds the compiled two-build tests of one release N. This driver is
-an image of its own, versioned apart from the tests it runs. It tests N beside an older build M,
-which is a published image, never a build from source.
+an image of its own, versioned apart from the tests it runs. A run tests two published images: the
+candidate (N) and the previous build (M), each by digest. A build from source never takes the
+place of either.
 
-prepare  copies the image of M into <directory> and writes there INDEX_DIGEST (the digest asked
-         for), MANIFEST_DIGEST (the digest of the platform manifest it took), COMMIT (the image's
-         org.opencontainers.image.revision label) and build/ (the files of the build). It reads the
-         registry, so it runs before the test run, outside the network-free container. It refuses a
-         reference that is not <image>@sha256:<64 hex>.
-run      runs the cases of <set> (full or transition) that the manifest marks `bundle`, beside the
-         build in <directory>, and writes the record to <record file>. It makes no network call and
-         reads no credential: the directory comes from prepare. It refuses a directory with no
-         INDEX_DIGEST, so a build from source cannot take the place of a published image, and it
-         fails when the commit the tests loaded is not the one the image's label gives. Each case
-         writes its name (contract.Ran), and a case of the set whose name no log holds fails the
-         run. A case that the published executable refuses a test setting for fails the run and is
-         named for the manifest's `source-only` list; it is never skipped in silence.
-manifest prints the bundle's manifest, or the cases of one set as <case> <kind> <reason>.
+prepare     copies the image of one role (candidate or previous) for one platform into <directory>
+            and writes there ROLE, INDEX_DIGEST (the digest asked for), MANIFEST_DIGEST (the digest
+            of the platform manifest it took), COMMIT (the org.opencontainers.image.revision label),
+            RELEASE (the org.opencontainers.image.version label, or empty), PLATFORM and build/ (the
+            files of the image). It reads the registry, so it runs before the test run, outside the
+            network-free container. It refuses a reference that is not <image>@sha256:<64 hex>, and
+            an image whose configuration gives another platform than the one asked for.
+run         runs the cases of <set> (full or transition) that the manifest marks `bundle`, in one
+            <direction>: forward (the previous build serves first and the candidate steps in) or
+            rollback (the candidate serves first and the previous build serves after it). It makes
+            no network call and reads no credential. It refuses:
+            - a directory with no INDEX_DIGEST, which no prepare wrote, so a build from source;
+            - a directory that prepare wrote for the other role;
+            - an image of another platform than this run's (RELEASE_PAIRS_PLATFORM, else the host's);
+            - a candidate that is not the build and the digest this bundle was built for;
+            - a previous build of a release the manifest does not list as compatible.
+            Each case writes its name (contract.Ran), and a case whose log holds no name fails the
+            run. A case that the published executable refuses a test setting for fails the run and
+            is named for the manifest's `source-only` list. It is never skipped in silence. The log
+            of each case goes to <record file without .json>.logs/<case>.log.
+driver-for  prints the one driver of <drivers file> (one JSON object a line, {driver, releases})
+            that names <release>. A release that no driver names has no compatible driver, and a
+            build of its source does not stand in for it.
+manifest    prints the bundle's manifest, or the cases of one set as <case> <kind> <reason>.
 
 A container cannot read its own digest, so run takes the digests of the two images it runs from
 the caller: RELEASE_PAIRS_DRIVER_DIGEST (the driver's image) and RELEASE_PAIRS_BUNDLE_DIGEST (the
 bundle's image), each sha256:<64 hex>, and it refuses to run without them.
 
 The record holds the same fields as a pair leg of .github/scripts/release-pairs.sh, and names as
-well the case set it ran (`bundle` cases and the `source-only` cases it left to the Legion leg),
-and each input with its role, media type, index digest and platform manifest digest: the
-candidate (N's published image, from the manifest), the driver, the bundle and the build of M.
+well the direction, the platform, the case set it ran (`bundle` cases and the `source-only` cases
+it left to ordinary source CI, which are no released-build coverage), and each input with its
+role, media type, index digest and platform manifest digest.
 EOF
   exit 2
 }
@@ -50,13 +65,16 @@ fail() {
 
 read_manifest() {
   [[ -f $manifest ]] || fail "this bundle holds no $manifest"
-  jq -e '(.commit | test("^[0-9a-f]{40}$")) and (.sets | type == "object") and
+  jq -e --arg d "$digest_pattern" --arg c "$commit_pattern" '(.commit | test($c)) and (.sets | type == "object") and
     (.inputs | type == "array" and length > 0) and
-    all(.inputs[]; (.role | type == "string") and (.media_type | type == "string") and
-      (.index_digest | test("^sha256:[0-9a-f]{64}$")))' "$manifest" > /dev/null 2>&1 ||
+    all(.inputs[]; (.role | type == "string") and (.media_type | type == "string") and (.index_digest | test($d)))' \
+    "$manifest" > /dev/null 2>&1 ||
     fail "$manifest gives no release commit, sets and inputs with a role, a media type and a digest"
   jq -e '[.inputs[] | select(.role == "candidate")] | length == 1' "$manifest" > /dev/null 2>&1 ||
     fail "$manifest names no candidate input, so a record of it would not say which build of N it ran"
+  jq -e --arg c "$commit_pattern" --arg r "$release_pattern" '.compatible | type == "array" and length > 0 and
+    all(.[]; (.release | test($r)) and (.commit | test($c)))' "$manifest" > /dev/null 2>&1 ||
+    fail "$manifest names no older release this driver is compatible with, so it could test no older build"
 }
 
 set_cases() {
@@ -71,40 +89,76 @@ digest_of() {
   printf 'sha256:%s\n' "$(sha256sum "$1" | cut -d' ' -f1)"
 }
 
+host_platform() {
+  local arch
+  case $(uname -m) in
+    x86_64 | amd64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) arch=$(uname -m) ;;
+  esac
+  printf 'linux/%s\n' "$arch"
+}
+
 prepare() {
-  local reference=$1 directory=$2 index label layer
+  local role=$1 reference=$2 platform=$3 directory=$4 index label release found layer
+  [[ $role == candidate || $role == previous ]] || fail "give the role candidate or previous, not '$role'"
   [[ $reference =~ ^([^@]+)@(sha256:[0-9a-f]{64})$ ]] ||
-    fail "give the build as <image>@sha256:<64 hex>, a published image by digest, not '$reference'"
+    fail "give the $role as <image>@sha256:<64 hex>, a published image by digest, not '$reference'"
   index=${BASH_REMATCH[2]}
+  [[ $platform =~ ^([a-z0-9]+)/([a-z0-9]+)$ ]] ||
+    fail "give the platform as <os>/<arch>, such as linux/amd64, not '$platform'"
   mkdir -p "$directory"
-  skopeo copy --override-os linux "docker://$reference" "dir:$directory/image" ||
+  skopeo copy --override-os "${BASH_REMATCH[1]}" --override-arch "${BASH_REMATCH[2]}" \
+    "docker://$reference" "dir:$directory/image" ||
     fail "skopeo could not copy $reference"
-  label=$(skopeo inspect "dir:$directory/image" | jq -r '.Labels["org.opencontainers.image.revision"] // ""') ||
-    fail "skopeo could not read the labels of $reference"
-  [[ $label =~ ^[0-9a-f]{40}$ ]] ||
+  skopeo inspect "dir:$directory/image" > "$directory/inspect.json" ||
+    fail "skopeo could not read the configuration of $reference"
+  found=$(jq -r '"\(.Os)/\(.Architecture)"' "$directory/inspect.json")
+  [[ $found == "$platform" ]] ||
+    fail "$reference gave the $found build, and this run asked for $platform, so it would not test the executable published for $platform"
+  label=$(jq -r '.Labels["org.opencontainers.image.revision"] // ""' "$directory/inspect.json")
+  [[ $label =~ $commit_pattern ]] ||
     fail "$reference gives no org.opencontainers.image.revision of a commit, so its build is unknown"
+  release=$(jq -r '.Labels["org.opencontainers.image.version"] // ""' "$directory/inspect.json")
   mkdir -p "$directory/build"
   while read -r layer; do
     tar -C "$directory/build" -xf "$directory/image/${layer#sha256:}" ||
       fail "the layer $layer of $reference did not unpack into $directory/build"
   done < <(jq -r '.layers[].digest' "$directory/image/manifest.json")
+  printf '%s\n' "$role" > "$directory/ROLE"
   printf '%s\n' "$index" > "$directory/INDEX_DIGEST"
   digest_of "$directory/image/manifest.json" > "$directory/MANIFEST_DIGEST"
   printf '%s\n' "$label" > "$directory/COMMIT"
-  echo "release-pairs-bundle: $reference is the build of commit $label"
+  if [[ -e $directory/build/COMMIT ]]; then
+    [[ $(tr -d '[:space:]' < "$directory/build/COMMIT") == "$label" ]] ||
+      fail "$reference holds a COMMIT file of another commit than its revision label $label"
+  else
+    printf '%s\n' "$label" > "$directory/build/COMMIT"
+  fi
+  printf '%s\n' "$release" > "$directory/RELEASE"
+  printf '%s\n' "$platform" > "$directory/PLATFORM"
+  echo "release-pairs-bundle: the $role $reference is the $platform build of commit $label"
 }
 
-read_build() {
-  local directory=$1
+read_role() {
+  local directory=$1 role=$2 name
   [[ -s $directory/INDEX_DIGEST ]] ||
-    fail "$directory holds no INDEX_DIGEST, so it is no published image that prepare wrote, and this run would test a build from source"
-  [[ -s $directory/MANIFEST_DIGEST ]] || fail "$directory holds no MANIFEST_DIGEST"
-  [[ -s $directory/COMMIT ]] || fail "$directory holds no COMMIT, so the build it holds is unknown"
+    fail "$directory holds no INDEX_DIGEST, so it is no published image that prepare wrote, and this run would test a build from source as the $role"
+  for name in ROLE MANIFEST_DIGEST COMMIT PLATFORM RELEASE; do
+    [[ -f $directory/$name ]] || fail "$directory holds no $name, so prepare did not write it"
+  done
   [[ -d $directory/build ]] || fail "$directory holds no build directory"
-  index=$(< "$directory/INDEX_DIGEST") platform=$(< "$directory/MANIFEST_DIGEST") commit=$(< "$directory/COMMIT")
-  [[ $index =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$directory/INDEX_DIGEST is no digest: $index"
-  [[ $platform =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$directory/MANIFEST_DIGEST is no digest: $platform"
-  [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "$directory/COMMIT is no commit: $commit"
+  [[ $(< "$directory/ROLE") == "$role" ]] ||
+    fail "$directory holds the $(< "$directory/ROLE") image, and this run takes it as the $role"
+  jq -cn --arg role "$role" --arg index "$(< "$directory/INDEX_DIGEST")" \
+    --arg platform_digest "$(< "$directory/MANIFEST_DIGEST")" --arg commit "$(< "$directory/COMMIT")" \
+    --arg platform "$(< "$directory/PLATFORM")" --arg release "$(< "$directory/RELEASE")" \
+    --arg d "$digest_pattern" --arg c "$commit_pattern" '
+    if ($index | test($d)) and ($platform_digest | test($d)) and ($commit | test($c)) then
+      {role: $role, media_type: "image", index_digest: $index, manifest_digest: $platform_digest,
+        commit: $commit, platform: $platform} + (if $release == "" then {} else {release: $release} end)
+    else error("wrong form") end' 2> /dev/null ||
+    fail "$directory holds a digest or a commit of the wrong form"
 }
 
 loaded_of() {
@@ -113,19 +167,45 @@ loaded_of() {
       map({key: .[0].key, value: map(.value)}) | from_entries'
 }
 
+field() {
+  jq -r "$1" <<< "$2"
+}
+
 run_set() {
-  local set=$1 directory=$2 record=$3 index platform commit case kind binary reason log status work
+  local set=$1 direction=$2 candidate_dir=$3 previous_dir=$4 record=$5
+  local candidate previous platform role role_digest listed work logs case kind binary reason log status
   local -a failed=()
   read_manifest
   [[ $set == full || $set == transition ]] || usage
-  local role_digest
+  [[ $direction == forward || $direction == rollback ]] ||
+    fail "give the direction forward (the previous build serves first) or rollback (the candidate serves first), not '$direction'"
   for role_digest in RELEASE_PAIRS_DRIVER_DIGEST RELEASE_PAIRS_BUNDLE_DIGEST; do
-    [[ ${!role_digest-} =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    [[ ${!role_digest-} =~ $digest_pattern ]] ||
       fail "$role_digest gives no digest of the image this run comes from, so its record could not name it"
   done
-  read_build "$directory"
+  platform=${RELEASE_PAIRS_PLATFORM:-$(host_platform)}
+  candidate=$(read_role "$candidate_dir" candidate)
+  previous=$(read_role "$previous_dir" previous)
+  for role in "$candidate" "$previous"; do
+    [[ $(field .platform "$role") == "$platform" ]] ||
+      fail "the $(field .role "$role") image $(field .index_digest "$role") is the $(field .platform "$role") build, and this run is $platform, so it would not test the executable published for this platform"
+  done
+  [[ $(field .commit "$candidate") == "$(jq -r .commit "$manifest")" ]] ||
+    fail "the candidate image is the build of commit $(field .commit "$candidate"), and this bundle holds the tests of commit $(jq -r .commit "$manifest")"
+  [[ $(field .index_digest "$candidate") == "$(jq -r '.inputs[] | select(.role == "candidate") | .index_digest' "$manifest")" ]] ||
+    fail "the candidate image is $(field .index_digest "$candidate"), and this bundle was built for the candidate $(jq -r '.inputs[] | select(.role == "candidate") | .index_digest' "$manifest")"
+  listed=$(jq -r --arg commit "$(field .commit "$previous")" \
+    '[.compatible[] | select(.commit == $commit) | .release] | first // ""' "$manifest")
+  [[ -n $listed ]] ||
+    fail "this driver is compatible with no release of commit $(field .commit "$previous"), so it cannot test that previous build. Choose the driver of its release with driver-for. A build of its source does not stand in"
+  [[ $(field '.release // ""' "$previous") == "" || $(field .release "$previous") == "$listed" ]] ||
+    fail "the previous image says it is $(field .release "$previous"), and this driver knows commit $(field .commit "$previous") as $listed"
+  previous=$(jq -c --arg release "$listed" '.release = $release' <<< "$previous")
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' RETURN
+  logs=${record%.json}.logs
+  rm -rf -- "$logs"
+  mkdir -p "$logs"
   : > "$work/cases"
   : > "$work/source-only"
   set_cases "$set" > "$work/set"
@@ -135,14 +215,15 @@ run_set() {
       jq -cn --arg case "$case" --arg reason "$reason" '{case: $case, reason: $reason}' >> "$work/source-only"
       continue
     fi
-    log=$work/$case.log
+    log=$logs/$case.log
     if [[ -z $binary || ! -x $root/$binary ]]; then
       failed+=("$case (the bundle holds no runnable ${binary:-binary})")
       jq -cn --arg case "$case" '{case: $case, status: "absent", loaded: {}}' >> "$work/cases"
       continue
     fi
     status=passed
-    DISPATCH_PREVIOUS_BUILD=$directory/build "$root/$binary" -test.v > "$log" 2>&1 || status=failed
+    DISPATCH_PREVIOUS_BUILD=$previous_dir/build DISPATCH_CANDIDATE_BUILD=$candidate_dir/build \
+      DISPATCH_PAIR_DIRECTION=$direction "$root/$binary" -test.v > "$log" 2>&1 || status=failed
     if grep -qF -- "$test_setting" "$log"; then
       failed+=("$case needs a test setting that the published executable refuses, so the manifest lists it source-only, not bundle")
       status=refused
@@ -152,33 +233,55 @@ run_set() {
     elif [[ $status == failed ]]; then
       failed+=("$case (the test failed)")
     fi
-    jq -cn --arg case "$case" --arg status "$status" --argjson loaded "$(loaded_of "$log")" \
-      '{case: $case, status: $status, loaded: $loaded}' >> "$work/cases"
+    jq -cn --arg case "$case" --arg status "$status" --arg log "${log##*/}" --argjson loaded "$(loaded_of "$log")" \
+      '{case: $case, status: $status, log: $log, loaded: $loaded}' >> "$work/cases"
   done < "$work/set"
-  local loaded
-  while read -r loaded; do
-    [[ -z $loaded || $loaded == "$commit" ]] ||
-      fail "a test loaded the build of commit $loaded, and $index is the build of commit $commit"
-  done < <(jq -r '.loaded.DISPATCH_PREVIOUS_BUILD // [] | .[]' "$work/cases" | sort -u)
-  jq -cs --arg set "$set" --arg commit "$commit" --arg index "$index" --arg platform "$platform" \
+  local variable want loaded
+  for variable in DISPATCH_PREVIOUS_BUILD DISPATCH_CANDIDATE_BUILD; do
+    [[ $variable == DISPATCH_PREVIOUS_BUILD ]] && want=$(field .commit "$previous") || want=$(field .commit "$candidate")
+    while read -r loaded; do
+      [[ -z $loaded || $loaded == "$want" ]] ||
+        fail "a test loaded the build of commit $loaded as $variable, and that image is the build of commit $want"
+    done < <(jq -r --arg v "$variable" '.loaded[$v] // [] | .[]' "$work/cases" | sort -u)
+  done
+  jq -cs --arg set "$set" --arg direction "$direction" --arg platform "$platform" \
     --arg conclusion "$([[ ${#failed[@]} -eq 0 ]] && echo success || echo failure)" \
     --arg driver "$RELEASE_PAIRS_DRIVER_DIGEST" --arg bundle "$RELEASE_PAIRS_BUNDLE_DIGEST" \
+    --argjson candidate "$candidate" --argjson previous "$previous" \
     --slurpfile manifest "$manifest" --slurpfile only "$work/source-only" \
-    '{set: $set, commit: $commit, tested: $manifest[0].commit, conclusion: $conclusion, source: "bundle",
+    '{set: $set, direction: $direction, platform: $platform, commit: $previous.commit, tested: $manifest[0].commit,
+      conclusion: $conclusion, source: "bundle",
       case_set: {bundle: [.[].case], source_only: $only},
-      inputs: ($manifest[0].inputs + [{role: "driver", media_type: "image", index_digest: $driver},
-        {role: "bundle", media_type: "image", index_digest: $bundle},
-        {role: "previous", media_type: "image", index_digest: $index, manifest_digest: $platform, commit: $commit}]),
-      loaded: {DISPATCH_PREVIOUS_BUILD: ([.[].loaded.DISPATCH_PREVIOUS_BUILD // [] | .[]] | unique)},
+      inputs: [$candidate, $previous, {role: "driver", media_type: "image", index_digest: $driver},
+        {role: "bundle", media_type: "image", index_digest: $bundle}],
+      loaded: {DISPATCH_PREVIOUS_BUILD: ([.[].loaded.DISPATCH_PREVIOUS_BUILD // [] | .[]] | unique),
+        DISPATCH_CANDIDATE_BUILD: ([.[].loaded.DISPATCH_CANDIDATE_BUILD // [] | .[]] | unique)},
       cases: ., failures: $ARGS.positional}' \
     --args ${failed[@]+"${failed[@]}"} < "$work/cases" > "$record"
-  ((${#failed[@]} == 0)) || fail "the $set set failed beside $commit ($index): $(printf '%s; ' "${failed[@]}")"
-  echo "release-pairs-bundle: the $set set passed beside $commit ($index)"
+  ((${#failed[@]} == 0)) ||
+    fail "the $set set failed $direction beside $(field .commit "$previous") ($(field .index_digest "$previous")): $(printf '%s; ' "${failed[@]}")"
+  echo "release-pairs-bundle: the $set set passed $direction beside $(field .commit "$previous") ($(field .index_digest "$previous"))"
+}
+
+driver_for() {
+  local release=$1 drivers=$2 found
+  [[ $release =~ $release_pattern ]] || fail "give a release tag, legion-envoy-v<major>.<minor>.<patch>, not '$release'"
+  [[ -f $drivers ]] || fail "there is no drivers file $drivers"
+  found=$(jq -rs --arg release "$release" --arg d "@sha256:[0-9a-f]{64}$" '
+    if all(.[]; (.driver | type == "string" and test($d)) and (.releases | type == "array"))
+    then [.[] | select(.releases | index($release)) | .driver] | unique | .[]
+    else error("wrong form") end' "$drivers" 2> /dev/null) ||
+    fail "$drivers is no list of drivers, one {driver: <image>@sha256:<64 hex>, releases: [...]} a line"
+  [[ -n $found ]] ||
+    fail "no driver of $drivers names $release, so its binaries have no compatible driver. A build of its source does not stand in for them"
+  (($(wc -l <<< "$found") == 1)) || fail "more than one driver of $drivers names $release: $(tr '\n' ' ' <<< "$found")"
+  printf '%s\n' "$found"
 }
 
 case ${1-} in
-  prepare) (($# == 3)) || usage; prepare "$2" "$3" ;;
-  run) (($# == 4)) || usage; run_set "$2" "$3" "$4" ;;
+  prepare) (($# == 5)) || usage; prepare "$2" "$3" "$4" "$5" ;;
+  run) (($# == 6)) || usage; run_set "$2" "$3" "$4" "$5" "$6" ;;
+  driver-for) (($# == 3)) || usage; driver_for "$2" "$3" ;;
   manifest)
     read_manifest
     case $# in

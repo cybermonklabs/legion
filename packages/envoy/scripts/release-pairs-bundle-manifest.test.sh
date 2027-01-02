@@ -10,10 +10,12 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/../../../bazel/sh/test-lib.sh"
 
 release=$(printf 'a%.0s' {1..40})
+previous=$(printf 'b%.0s' {1..40})
 candidate=sha256:$(printf 'c%.0s' {1..64})
+compatible=$'compatible\tlegion-envoy-v9.9.8\t'$previous$'\n'
 
 generate() {
-  printf '%s' "$1" | bash "$generator" "${2:-legion-envoy-v9.9.9}" "${3:-$release}" "${4:-$candidate}" \
+  printf '%s%s' "$compatible" "$1" | bash "$generator" "${2:-legion-envoy-v9.9.9}" "${3:-$release}" "${4:-$candidate}" \
     > "$work/manifest.json" 2> "$work/err" || echo "exit $?"
 }
 tab=$'\t'
@@ -33,13 +35,27 @@ check "a bundle case gives its binary and a source-only case its reason" \
 check "each set holds its own cases" "$(is "$(jq -c '.sets | keys' "$work/manifest.json")" '["full","transition"]')"
 check "a last line with no newline still counts" \
   "$(is "$(generate "transition${tab}TestA${tab}bundle${tab}bin/TestA" && jq -c '.sets.transition | map(.case)' "$work/manifest.json")" '["TestA"]')"
+check "the manifest lists each compatible older release with its commit" \
+  "$(is "$(jq -c .compatible "$work/manifest.json")" "[{\"release\":\"legion-envoy-v9.9.8\",\"commit\":\"$previous\"}]")"
+
+echo "Case: the compatible older releases"
+check "an input with no compatible release is refused" \
+  "$(is "$(compatible='' generate "transition${tab}TestA${tab}bundle${tab}bin/TestA
+")" "exit 1")"
+check "it says the driver could test no previous build" "$(contains "$(< "$work/err")" "names no compatible older release")"
+check "a compatible line with a short commit is refused" \
+  "$(is "$(compatible=$'compatible\tlegion-envoy-v9.9.8\tabc\n' generate "transition${tab}TestA${tab}bundle${tab}bin/TestA
+")" "exit 1")"
+check "a compatible line that names no release tag is refused" \
+  "$(is "$(compatible=$'compatible\tv9.9.8\t'$previous$'\n' generate "transition${tab}TestA${tab}bundle${tab}bin/TestA
+")" "exit 1")"
 
 echo "Case: lines the generator refuses"
 check "a source-only case with no reason is refused" \
   "$(is "$(generate "transition${tab}TestA${tab}bundle${tab}bin/TestA
 transition${tab}TestC${tab}source-only${tab}
 ")" "exit 1")"
-check "it names the case and the line" "$(contains "$(< "$work/err")" "line 2 gives TestC no binary and no reason")"
+check "it names the case and the line" "$(contains "$(< "$work/err")" "line 3 gives TestC no binary and no reason")"
 check "a kind other than bundle or source-only is refused" \
   "$(is "$(generate "transition${tab}TestA${tab}skipped${tab}bin/TestA
 ")" "exit 1")"
