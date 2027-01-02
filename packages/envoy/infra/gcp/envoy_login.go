@@ -23,7 +23,8 @@ const maxEnvoyLoginNameBytes = 52 - len(core.EnvoyLoginSuffix)
 // AuthCallout is the hub's own input of that name, and LoginUser the entry of the hub's users that its
 // serviceUser names: give both the same values as the hub. Exactly one of Cipher and SignInService is set.
 // SecretName is a Secret that the operator makes, and the component never reads what is in it. Settings
-// are the program's settings that no other input gives, each by its name.
+// are the program's settings that no other input gives, each by its name. ProgramRecords is required where
+// they let in Dispatch.
 type EnvoyLoginArgs struct {
 	Kubeconfig        pulumi.StringInput            `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster        *ClusteredHubGkeClusterArgs   `pulumi:"gkeCluster,optional"`
@@ -40,6 +41,7 @@ type EnvoyLoginArgs struct {
 	DatabaseId        string                        `pulumi:"databaseId,optional"`
 	SecretName        string                        `pulumi:"secretName"`
 	Settings          map[string]pulumi.StringInput `pulumi:"settings"`
+	ProgramRecords    *EnvoyLoginProgramRecordsArgs `pulumi:"programRecords,optional"`
 	RoutesNamespaces  []string                      `pulumi:"routesNamespaces,optional"`
 	Replicas          *int                          `pulumi:"replicas,optional"`
 	Cpu               *string                       `pulumi:"cpu,optional"`
@@ -70,6 +72,21 @@ func (s *EnvoyLoginSignInServiceArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "EnvoyLoginSignInService")
 }
 
+// EnvoyLoginProgramRecordsArgs is the entry Key of a ConfigMap in the component's namespace. Its text is the
+// file of the program records, which say what Dispatch and other programs may do at the hub.
+//
+// The component mounts it as a directory and not by subPath: the program reads a change of the records while it
+// runs, and Kubernetes never renews a file that is mounted by subPath.
+type EnvoyLoginProgramRecordsArgs struct {
+	ConfigMapName string `pulumi:"configMapName"`
+	Key           string `pulumi:"key"`
+}
+
+// Annotate names the type in the schema.
+func (r *EnvoyLoginProgramRecordsArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "EnvoyLoginProgramRecords")
+}
+
 // EnvoyLogin is the login of the NATS hub, envoy-login, on GKE. ServiceAccount is the account with which
 // it signs in at the hub and asks about tokens, and it follows from Namespace and Name alone.
 type EnvoyLogin struct {
@@ -81,6 +98,7 @@ type envoyLoginSettings struct {
 	core.EnvoyLoginWorkload
 	release, namespace, secretName      string
 	routesNamespaces, metricsNamespaces []string
+	programRecords                      *EnvoyLoginProgramRecordsArgs
 }
 
 func envoyLoginConfig(args *EnvoyLoginArgs) core.EnvoyLoginConfig {
@@ -103,6 +121,9 @@ func envoyLoginConfig(args *EnvoyLoginArgs) core.EnvoyLoginConfig {
 func envoyLoginSeededInput(args *EnvoyLoginArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{{"namespace", args.Namespace}, {"secretName", args.SecretName}}
+	if r := args.ProgramRecords; r != nil {
+		fields = append(fields, field{"programRecords.configMapName", r.ConfigMapName}, field{"programRecords.key", r.Key})
+	}
 	for i, namespace := range args.MetricsNamespaces {
 		fields = append(fields, field{fmt.Sprintf("metricsNamespaces[%d]", i), namespace})
 	}
@@ -144,6 +165,14 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	if !dnsSubdomain(args.SecretName) {
 		return envoyLoginSettings{}, core.InputErrorf("secretName", "secretName %q must be the name of a Secret in the component's namespace", args.SecretName)
 	}
+	if r := args.ProgramRecords; r != nil {
+		if !dnsSubdomain(r.ConfigMapName) {
+			return envoyLoginSettings{}, core.InputErrorf("programRecords.configMapName", "programRecords.configMapName %q must be the name of a ConfigMap in the component's namespace", r.ConfigMapName)
+		}
+		if !isSecretKey(r.Key) {
+			return envoyLoginSettings{}, core.InputErrorf("programRecords.key", "programRecords.key %q must be the name of an entry of a ConfigMap: letters, digits, \"-\", \"_\" and \".\"", r.Key)
+		}
+	}
 	if _, _, err := autopilotPodSize(autopilotPod{
 		name:     "a copy",
 		cpuInput: "cpu", memoryInput: "memory",
@@ -159,6 +188,7 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	s := envoyLoginSettings{
 		EnvoyLoginWorkload: workload, release: args.Name, namespace: args.Namespace, secretName: args.SecretName,
 		routesNamespaces: args.RoutesNamespaces, metricsNamespaces: defaultClusteredHubMetricsNamespaces(),
+		programRecords: args.ProgramRecords,
 	}
 	if len(args.MetricsNamespaces) > 0 {
 		s.metricsNamespaces = args.MetricsNamespaces

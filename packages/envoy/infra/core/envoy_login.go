@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/envoylogin/settingnames"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -39,6 +40,7 @@ const (
 	envoyLoginProjects      = "BROKER_NATS_LEGION_PROJECTS"
 	envoyLoginListeners     = "BROKER_NATS_LISTENER_MACHINE_IDS"
 	envoyLoginServerNames   = "BROKER_NATS_SERVER_NAMES"
+	envoyLoginServices      = "BROKER_NATS_SERVICES"
 	envoyLoginCiphersOwn    = "BROKER_NATS_LOGIN_URL"
 	envoyLoginRecordsFile   = "BROKER_NATS_PROGRAM_RECORDS_FILE"
 	envoyLoginTokenSetting  = "ENVOY_LOGIN_CIPHER_TOKEN_FILE"
@@ -103,8 +105,10 @@ type EnvoyLoginToken struct{ Setting, File, Audience string }
 // the operator's Secret.
 type EnvoyLoginSetting struct{ Name, Value, SecretEntry string }
 
-// EnvoyLoginFiles says where a setup puts the files of the seeds and of the tokens.
-type EnvoyLoginFiles struct{ SeedDir, TokenDir string }
+// EnvoyLoginFiles says where a setup puts the files of the seeds and of the tokens. ProgramRecords is the
+// whole path of the file that says what Dispatch and other programs may do at the hub, and it is empty where a
+// setup has none.
+type EnvoyLoginFiles struct{ SeedDir, TokenDir, ProgramRecords string }
 
 // EnvoyLoginWorkload is the login as a setup runs it. CPU and Memory are both the request and the limit
 // of a copy. The ports, the times and the order of a rollout stand here and not in a setup, so that no two
@@ -188,6 +192,13 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 			return nil, requiredLoginSetting(name)
 		}
 	}
+	if files.ProgramRecords == "" {
+		for _, entry := range strings.Fields(settings[envoyLoginServices]) {
+			if strings.HasPrefix(entry, natsgrant.KindDispatch+"/") {
+				return nil, InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
+			}
+		}
+	}
 	c := w.config
 	seed := func(entry string) string { return path.Join(files.SeedDir, entry) }
 	env := []EnvoyLoginSetting{
@@ -205,6 +216,9 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 		c.database())
 	if len(nativeURLs) > 0 {
 		env = append(env, EnvoyLoginSetting{Name: "BROKER_NATIVE_NATS_URLS", Value: strings.Join(nativeURLs, ",")})
+	}
+	if files.ProgramRecords != "" {
+		env = append(env, EnvoyLoginSetting{Name: envoyLoginRecordsFile, Value: files.ProgramRecords})
 	}
 	for _, token := range w.Tokens {
 		env = append(env, EnvoyLoginSetting{Name: token.Setting, Value: path.Join(files.TokenDir, token.File)})
@@ -244,8 +258,6 @@ func (w EnvoyLoginWorkload) CheckSettings(names []string) error {
 			return InputErrorf("settings", "%w", SeedRefusal("a name in settings"))
 		case name == envoyLoginCiphersOwn:
 			return InputErrorf("settings", "settings.%s is a setting of Cipher's, and the program does not start with it", name)
-		case name == envoyLoginRecordsFile:
-			return InputErrorf("settings", "settings.%s names a file that the component cannot mount: it has no input for that file, and a copy does not start without it", name)
 		case written && input == "":
 			return InputErrorf("settings", "settings.%s: the component writes this setting itself", name)
 		case written:
@@ -281,6 +293,7 @@ var envoyLoginWritten = map[string]string{
 	"ENVOY_LOGIN_WITHOUT_CUT":         "settings." + envoyLoginServerNames,
 	envoyLoginTokenSetting:            "cipher or signInService",
 	envoyLoginTradeSetting:            "cipher",
+	envoyLoginRecordsFile:             "programRecords",
 	EnvNATSServiceTokenFile:           "natsAudience",
 }
 

@@ -84,6 +84,10 @@
                   }
                 },
                 {
+                  "name": "BROKER_NATS_PROGRAM_RECORDS_FILE",
+                  "value": "/etc/envoy-login/program-records.json"
+                },
+                {
                   "name": "NATS_SERVICE_TOKEN_FILE",
                   "value": "/var/run/secrets/envoy/nats-token"
                 },
@@ -188,6 +192,11 @@
                   "mountPath": "/var/run/secrets/envoy-login",
                   "name": "seeds",
                   "readOnly": true
+                },
+                {
+                  "mountPath": "/etc/envoy-login",
+                  "name": "program-records",
+                  "readOnly": true
                 }
               ]
             }
@@ -280,6 +289,18 @@
                 ],
                 "secretName": "example-login-keys"
               }
+            },
+            {
+              "configMap": {
+                "items": [
+                  {
+                    "key": "records.json",
+                    "path": "program-records.json"
+                  }
+                ],
+                "name": "example-program-records"
+              },
+              "name": "program-records"
             }
           ]
         }

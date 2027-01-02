@@ -41,6 +41,7 @@ func loginArgs() *gcp.EnvoyLoginArgs {
 			"BROKER_NATS_LISTENER_MACHINE_IDS": pulumi.String("example-listener"),
 			"BROKER_NATS_SERVER_NAMES":         pulumi.String("example-nats-0"),
 		},
+		ProgramRecords: &gcp.EnvoyLoginProgramRecordsArgs{ConfigMapName: "example-program-records", Key: "records.json"},
 	}
 }
 
@@ -49,6 +50,7 @@ func loginArgsWithoutCipher() *gcp.EnvoyLoginArgs {
 	args.Cipher, args.DatabaseId, args.RoutesNamespaces = nil, "", nil
 	args.SignInService = &gcp.EnvoyLoginSignInServiceArgs{Url: "https://sign-in.example.invalid", Audience: "example-sign-in"}
 	delete(args.Settings, "BROKER_NATS_SERVER_NAMES")
+	args.ProgramRecords = nil
 	return args
 }
 
@@ -134,6 +136,8 @@ func TestTheLoginRefusesAWrongInputByItsName(t *testing.T) {
 		{"a namespace at the routes twice", func(a *A) { a.RoutesNamespaces = []string{"example", "example"} }, "routesNamespaces", "repeats routesNamespaces[0]"},
 		{"a setting that the program does not know", func(a *A) { a.Settings["BROKER_DATABASE_URL"] = pulumi.String("example") }, "settings", "settings.BROKER_DATABASE_URL is no setting of envoy-login"},
 		{"more memory than the cpu may have", func(a *A) { a.Cpu, a.Memory = str("1"), str("16Gi") }, "cpu", `cpu "1" and memory "16Gi": a copy must hold between 1 and 6.5 GiB`},
+		{"program records without their ConfigMap", func(a *A) { a.ProgramRecords.ConfigMapName = "" }, "programRecords.configMapName", `programRecords.configMapName "" must be the name of a ConfigMap`},
+		{"program records at a path", func(a *A) { a.ProgramRecords.Key = "example/records.json" }, "programRecords.key", `programRecords.key "example/records.json" must be the name of an entry of a ConfigMap`},
 		{"no copy", func(a *A) { a.Replicas = pulumi.IntRef(0) }, "replicas", "replicas 0 must be between 1 and 10"},
 		{"a metrics namespace twice", func(a *A) { a.MetricsNamespaces = []string{"example", "example"} }, "metricsNamespaces", "repeats metricsNamespaces[0]"},
 		{"a seed as the Secret's name", func(a *A) { a.SecretName = strings.ToLower(seed) }, "secretName", "secretName holds an nkey seed (not echoed)"},
@@ -162,6 +166,10 @@ func TestTheLoginRefusesAWrongValueBeforeItDeploys(t *testing.T) {
 		{"a server with a credential", func(a *gcp.EnvoyLoginArgs) {
 			a.NatsUrls = pulumi.ToStringArray([]string{"nats://someone:word@example.invalid:4222"})
 		}, "natsUrls[0] holds whitespace, a credential"},
+		{"Dispatch without the program records", func(a *gcp.EnvoyLoginArgs) {
+			a.ProgramRecords = nil
+			a.Settings["BROKER_NATS_SERVICES"] = pulumi.String("dispatch/example/*=system:serviceaccount:envoy:example")
+		}, "programRecords is required with the entry"},
 		{"a seed as a setting", func(a *gcp.EnvoyLoginArgs) { a.Settings["BROKER_NATS_SERVICES"] = pulumi.String(seed) }, "settings.BROKER_NATS_SERVICES holds an nkey seed (not echoed)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

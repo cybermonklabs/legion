@@ -20,6 +20,8 @@ const (
 	envoyLoginHealthPortName = "health"
 	envoyLoginSeedDir        = "/var/run/secrets/envoy-login"
 	envoyLoginSeedMode       = 0o440
+	envoyLoginRecordsDir     = "/etc/envoy-login"
+	envoyLoginRecordsFile    = "program-records.json"
 )
 
 func (s envoyLoginSettings) selector() map[string]string {
@@ -47,7 +49,11 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 		natsURLs, _ := values[0].([]string)
 		nativeURLs, _ := values[1].([]string)
 		settings, _ := values[2].(map[string]string)
-		env, err := s.Env(natsURLs, nativeURLs, settings, core.EnvoyLoginFiles{SeedDir: envoyLoginSeedDir, TokenDir: natsCredentialDir})
+		files := core.EnvoyLoginFiles{SeedDir: envoyLoginSeedDir, TokenDir: natsCredentialDir}
+		if s.programRecords != nil {
+			files.ProgramRecords = envoyLoginRecordsDir + "/" + envoyLoginRecordsFile
+		}
+		env, err := s.Env(natsURLs, nativeURLs, settings, files)
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", envoyLoginType, name, err)
 		}
@@ -82,12 +88,30 @@ func (s envoyLoginSettings) volumes() corev1.VolumeArray {
 	for _, entry := range core.EnvoyLoginSeedFiles() {
 		seeds = append(seeds, corev1.KeyToPathArgs{Key: pulumi.String(entry), Path: pulumi.String(entry)})
 	}
-	return corev1.VolumeArray{
+	volumes := corev1.VolumeArray{
 		corev1.VolumeArgs{Name: pulumi.String("tokens"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: tokens}},
 		corev1.VolumeArgs{Name: pulumi.String("seeds"), Secret: &corev1.SecretVolumeSourceArgs{
 			SecretName: pulumi.String(s.secretName), DefaultMode: pulumi.Int(envoyLoginSeedMode), Items: seeds,
 		}},
 	}
+	if r := s.programRecords; r != nil {
+		volumes = append(volumes, corev1.VolumeArgs{Name: pulumi.String("program-records"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{
+			Name:  pulumi.String(r.ConfigMapName),
+			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String(r.Key), Path: pulumi.String(envoyLoginRecordsFile)}},
+		}})
+	}
+	return volumes
+}
+
+func (s envoyLoginSettings) volumeMounts() corev1.VolumeMountArray {
+	mounts := corev1.VolumeMountArray{
+		corev1.VolumeMountArgs{Name: pulumi.String("tokens"), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true)},
+		corev1.VolumeMountArgs{Name: pulumi.String("seeds"), MountPath: pulumi.String(envoyLoginSeedDir), ReadOnly: pulumi.Bool(true)},
+	}
+	if s.programRecords != nil {
+		mounts = append(mounts, corev1.VolumeMountArgs{Name: pulumi.String("program-records"), MountPath: pulumi.String(envoyLoginRecordsDir), ReadOnly: pulumi.Bool(true)})
+	}
+	return mounts
 }
 
 func envoyLoginPod(s envoyLoginSettings, env corev1.EnvVarArrayOutput) corev1.PodSpecArgs {
@@ -107,11 +131,8 @@ func envoyLoginPod(s envoyLoginSettings, env corev1.EnvVarArrayOutput) corev1.Po
 				corev1.ContainerPortArgs{Name: pulumi.String(envoyLoginRoutesPortName), ContainerPort: pulumi.Int(s.RoutesPort)},
 				corev1.ContainerPortArgs{Name: pulumi.String(envoyLoginHealthPortName), ContainerPort: pulumi.Int(s.HealthPort)},
 			},
-			Resources: resources(s.CPU, s.Memory),
-			VolumeMounts: corev1.VolumeMountArray{
-				corev1.VolumeMountArgs{Name: pulumi.String("tokens"), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true)},
-				corev1.VolumeMountArgs{Name: pulumi.String("seeds"), MountPath: pulumi.String(envoyLoginSeedDir), ReadOnly: pulumi.Bool(true)},
-			},
+			Resources:       resources(s.CPU, s.Memory),
+			VolumeMounts:    s.volumeMounts(),
 			LivenessProbe:   dispatchHTTPProbe(s.HealthPort, "/livez", 10, 6, 6),
 			ReadinessProbe:  dispatchHTTPProbe(s.HealthPort, "/readyz", 5, 6, 2),
 			SecurityContext: restrictedContainerSecurity(),

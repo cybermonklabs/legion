@@ -3,7 +3,7 @@
 # must fail: TestALoginSetupRefusesAWrongSettingByItsName
 --- a/packages/envoy/infra/core/envoy_login.go
 +++ b/packages/envoy/infra/core/envoy_login.go
-@@ -251,7 +251,6 @@
+@@ -263,7 +263,6 @@
  		case written:
  			return InputErrorf("settings", "settings.%s: the component writes this setting from %s", name, input)
  		case !slices.Contains(known, name):
