@@ -16,7 +16,7 @@ go packages/envoy/internal/dispatch/store/integration ^TestALaterQueueReadKeepsT
 go packages/envoy/internal/dispatch/store/integration ^TestAQueueReadEqualToTheLastOneMarksNothing$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAGroupStaysUnboundWhileAnEntryBeforeItNamesNoHead$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAGroupsMembersFollowTheQueuePositions$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
-go packages/envoy/internal/dispatch/store/integration ^TestADestroyedGroupEndsItsMarkAndADeletedOneItsRows$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestADestroyedGroupGetsNoMarkAndADeletedOneTakesItsRows$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAMembersDecisionAtTheMergedHeadMarksTheGroup$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAGroupMarkWakesTheWriter$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
@@ -44,3 +44,8 @@ go packages/envoy/internal/dispatch/verification ^TestAWaitingGroupIsDecidedAgai
 go packages/envoy/internal/dispatch/verification ^TestTheSummarySaysAnUndecidedMemberIsNotDecidedYet$ packages/envoy/internal/dispatch/verification/group_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroup$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
 go packages/envoy/internal/dispatch/store/integration ^TestAGroupMarkTakesItsGroupsInCommitOrder$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestTwoTransactionsMarkOneGroupWithoutWaiting$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAnIssueLinkThatNamesAMemberMarksItsGroups$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/verification ^TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroupAcrossARound$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go
+go packages/envoy/internal/dispatch/verification ^TestAPullRequestAtALiveGroupCommitKeepsItsDecision$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go
+go packages/envoy/internal/dispatch/verification ^TestAHeadThatBecomesALiveGroupCommitBeforeThePostGetsNoRunOfItsOwn$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go

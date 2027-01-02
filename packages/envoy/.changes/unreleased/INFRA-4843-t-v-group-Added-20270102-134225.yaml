@@ -2,16 +2,19 @@ kind: Added
 body: |-
   On a repository of `DISPATCH_VERIFICATION_REPOS` that keeps GitHub's merge queue, the
   verification writer also posts `Dispatch verification` on each live merge group commit that the
-  merge window records. A queue read binds the group, once, to the pull requests up to its last
-  entry at the heads the read lists (`verification_group_members`). The run passes where each member
-  passes at its bound head as its own run there does: every pull request that decides at that head
-  passes by its issue's newest stored decision, and the member has not moved. A member that moved,
-  fails there, or has a deciding pull request of no issue fails the group, and the run names it. A
-  member with no stored head, with an owed issue or with no stored decision at its bound head is not
-  decided yet, and the writer writes nothing on the group until it is. Each group decision is stored
-  in `verification_group_decisions` with its revision, and the run names it. While a group is live,
-  the writer posts no pull request's own run at its commit. At boot the writer decides every live
-  group again; a group whose run already carries its decision is not posted again.
+  merge window records. The writer binds the group, once, from the stored queue read to the pull
+  requests up to its last entry at the heads the read lists (`verification_group_members`). A queue
+  read, a stored head and a recorded group mark what the writer binds, and no trigger binds, defers
+  or waits for a lock. The run passes where each member passes at its bound head as its own run
+  there does: every pull request that decides at that head passes by its issue's newest stored
+  decision, and the member has not moved. A member that moved, fails there, or has a deciding pull
+  request of no issue fails the group, and the run names it. A member with no stored head, with an
+  owed issue or with no stored decision at its bound head is not decided yet, and the writer writes
+  nothing on the group until it is. Each group decision is stored in `verification_group_decisions`
+  with its revision, and the run names it. While a group is live, the writer stores the decisions
+  of each pull request at its commit and posts no pull request's own run there. At boot the writer
+  decides every live group again; a group whose run already carries its decision is not posted
+  again.
 time: 2027-01-02T13:42:25Z
 custom:
   Issue: INFRA-4843

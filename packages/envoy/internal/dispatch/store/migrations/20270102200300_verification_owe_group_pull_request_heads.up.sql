@@ -10,13 +10,12 @@
 -- The writer then decides the group again: it fails a member whose head moved, and judges each
 -- member by the pull requests that decide at its head now.
 --
--- A first head row or a new head also binds each group of the repository's stored queue read that
--- waited for Dispatch to store the head the read listed (verification_bind_stored_groups).
---
--- The trigger runs when its transaction commits, and first tries the repository's binding lock
--- (verification_group_lock). Where it holds it, it sees each binding that a transaction which held
--- the lock before committed, and a binding after it sees this row. Where another transaction holds
--- it, every live group of the repository is marked instead.
+-- A first head row, a new head or a deleted row also marks the repository for the writer to bind
+-- each group of its stored queue read that waited for Dispatch to store the head the read listed
+-- (verification_owe_group_bind): a read binds a member only at the head Dispatch stores, or at the
+-- listed head where Dispatch stores none. The repository's mark names no group, so it holds for a
+-- queue read or a group that a transaction open at the same time writes, and the writer binds from
+-- the rows it finds stored once this transaction commits.
 --
 -- Locks: create trigger takes SHARE ROW EXCLUSIVE on pull_request_heads alone.
 -- The way back is an image rollback and this file's rollback.
@@ -28,11 +27,11 @@ declare
   repository text := coalesce(new.repo, old.repo);
   grouped record;
 begin
-  if not public.verification_group_lock(repository) then
-    return null;
-  end if;
-  if tg_op = 'INSERT' or (tg_op = 'UPDATE' and old.head_sha is distinct from new.head_sha) then
-    perform public.verification_bind_stored_groups(repository);
+  if tg_op <> 'UPDATE' or old.head_sha is distinct from new.head_sha or lower(old.repo) <> lower(new.repo) then
+    perform public.verification_owe_group_bind(repository);
+    if tg_op = 'UPDATE' and lower(old.repo) <> lower(new.repo) then
+      perform public.verification_owe_group_bind(old.repo);
+    end if;
   end if;
   for grouped in
     select b.repo, array_agg(distinct b.head_sha) as heads from public.verification_group_members b
@@ -48,13 +47,13 @@ end
 $$;
 revoke all on function public.verification_owe_group_on_pull_request_heads() from public;
 
-create constraint trigger verification_owe_group_pull_request_heads_insert
+create trigger verification_owe_group_pull_request_heads_insert
   after insert on public.pull_request_heads
-  deferrable initially deferred for each row
+  for each row
   execute function public.verification_owe_group_on_pull_request_heads();
-create constraint trigger verification_owe_group_pull_request_heads_update
+create trigger verification_owe_group_pull_request_heads_update
   after update on public.pull_request_heads
-  deferrable initially deferred for each row
+  for each row
   when ((old.repo, old.number, old.head_sha, old.base_ref, old.state, old.issue_key, old.head_ref, old.read_via)
     is distinct from (new.repo, new.number, new.head_sha, new.base_ref, new.state, new.issue_key, new.head_ref, new.read_via)
     or (old.event_at, old.checked_at, old.verified_head_repository, old.verified_repository_head_sha,
@@ -62,7 +61,7 @@ create constraint trigger verification_owe_group_pull_request_heads_update
     is distinct from (new.event_at, new.checked_at, new.verified_head_repository, new.verified_repository_head_sha,
       new.verified_repository_event_at))
   execute function public.verification_owe_group_on_pull_request_heads();
-create constraint trigger verification_owe_group_pull_request_heads_delete
+create trigger verification_owe_group_pull_request_heads_delete
   after delete on public.pull_request_heads
-  deferrable initially deferred for each row
+  for each row
   execute function public.verification_owe_group_on_pull_request_heads();

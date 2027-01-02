@@ -1,11 +1,14 @@
 package verification
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -55,6 +58,7 @@ func (r *writerRig) drain() {
 	r.t.Helper()
 	for range 10 {
 		if !r.round() && r.count(`select count(*) from verification_owed_groups where due_at <= now()`) == 0 &&
+			r.count(`select count(*) from verification_owed_group_binds`) == 0 &&
 			r.count(`select count(*) from verification_owed where due_at <= now()`) == 0 {
 			return
 		}
@@ -238,7 +242,7 @@ func TestTheCatchUpMarksEachLiveGroup(t *testing.T) {
 	r.exec(`delete from verification_owed_groups`)
 	marked := func(head string) bool {
 		t.Helper()
-		return r.count(`select count(*) from verification_owed_groups where head_sha = $1`, head) == 1
+		return r.count(`select count(*) from verification_owed_groups where head_sha = $1`, head) > 0
 	}
 	r.catchUp(r.writer)
 	if !marked(groupOne) || !marked(groupTwo) || marked(groupThree) {
@@ -530,5 +534,84 @@ func TestAWaitingGroupIsDecidedAgainWhenAMemberLosesItsIssue(t *testing.T) {
 	r.drain()
 	if conclusion, title, summary := r.run(groupOne); conclusion != "failure" || !strings.Contains(summary, "#7 has no issue") {
 		t.Fatalf("group one after #7 lost its issue = %q %q\n%s\nwant a failure that says #7 has no issue", conclusion, title, summary)
+	}
+}
+
+// A read of the merge queue and the head write it waits for, in two transactions open at once, bind
+// the group whichever commits last, with a round of the writer between the two commits. The round
+// finds the read and the old head, so the group stays unbound; the head write, which could not see
+// the read, still asks for a binding, and the writer binds the group once it commits.
+func TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroupAcrossARound(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head2)
+	r.drain()
+	r.recordGroup(groupOne)
+	ctx := t.Context()
+	headWrite, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = headWrite.Rollback(context.Background()) }()
+	if _, err := headWrite.Exec(ctx, `update pull_request_heads set head_sha = $2 where lower(repo) = lower($1) and number = 7`, wRepo, head2); err != nil {
+		t.Fatal(err)
+	}
+	r.readQueue(queued{Number: 7, Head: head2, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if got := r.members(groupOne); got != "" {
+		t.Fatalf("setup: group one merges %q while Dispatch stores #7 at its old head, want no binding", got)
+	}
+	if err := headWrite.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.drain()
+	if got, want := r.members(groupOne), "#7@2222222222"; got != want {
+		t.Fatalf("group one merges %q once the head write committed, want %q", got, want)
+	}
+	if conclusion := r.conclusion(groupOne); conclusion != "success" {
+		t.Fatalf("group one once the head write committed = %q, want success", conclusion)
+	}
+}
+
+// A pull request whose head is a live group commit is decided, and its decision is stored, since a
+// group that merges a pull request at that commit judges it by every decision there. Its run is the
+// group's, so the commit gets no run of its own.
+func TestAPullRequestAtALiveGroupCommitKeepsItsDecision(t *testing.T) {
+	r := newWriterRig(t)
+	r.recordGroup(groupOne)
+	r.pull(11, groupOne, issue3)
+	r.reader.failCheck(issue3, 11, groupOne)
+	r.owe(issue3)
+	r.drain()
+	if n := r.count(`select count(*) from verification_decisions
+		where lower(repo) = lower($1) and number = 11 and head_sha = $2 and issue_key = $3 and not pass`, wRepo, groupOne, issue3); n != 1 {
+		t.Fatalf("#11 at the live group commit has %d stored failures, want its decision stored", n)
+	}
+	if conclusion, title, _ := r.run(groupOne); conclusion != "" {
+		t.Fatalf("the live group commit got #11's run %q %q, want none", conclusion, title)
+	}
+}
+
+// A commit that the window records as a live group after the round read the live groups, and before
+// the publisher posts, gets no run of its own: the group takes the commit, and the issue is owed
+// again.
+func TestAHeadThatBecomesALiveGroupCommitBeforeThePostGetsNoRunOfItsOwn(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
+		if _, err := lease.Exec(ctx, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
+			on conflict (repo, head_sha) do nothing`, wRepo, head1, mainHead); err != nil {
+			t.Error(err)
+		}
+	}
+	r.round()
+	if conclusion, title, _ := r.run(head1); conclusion != "" {
+		t.Fatalf("#7's head got its own run %q %q after the window recorded a live group there, want none", conclusion, title)
+	}
+	if n := r.marks(issue1); n == 0 {
+		t.Fatalf("%s has no mark after its post was superseded, want it owed again", issue1)
 	}
 }

@@ -178,13 +178,14 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	return next
 }
 
-// nextDue is the due time of the earliest mark a round of this writer reads, an issue's or a merge
-// group's, or the zero time.
+// nextDue is the due time of the earliest mark a round of this writer reads, an issue's, a merge
+// group's or a repository's binding, or the zero time.
 func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
 	if err := q.QueryRow(ctx, `select least(
 			(select min(due_at) from verification_owed where app_id is null or app_id = $1),
-			(select min(due_at) from verification_owed_groups where lower(repo) = any($2::text[])))`,
+			(select min(due_at) from verification_owed_groups where lower(repo) = any($2::text[])),
+			(select min(due_at) from verification_owed_group_binds where cardinality($2::text[]) > 0))`,
 		w.AppID, w.repos()).Scan(&next); err != nil {
 		return time.Time{}, err
 	}
@@ -195,7 +196,7 @@ func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error
 }
 
 // round decides one round of due marks: the owed issues' heads, then the owed merge group commits.
-// more is true where the round read a full round of either, so more may be due.
+// more is true where the round read a full round of either, or served a binding, so more may be due.
 func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err error) {
 	more, err = w.drainIssues(ctx, lease)
 	if err != nil {
@@ -521,7 +522,9 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 
 // publishRepo stores the decisions of repo's stable heads, hands the publisher each head whose
 // run differs from the one it posted last, and then logs each planned head's run that the journal
-// holds as posted and the writer has not logged (logPosted).
+// holds as posted and the writer has not logged (logPosted). A head that is a live merge group
+// commit keeps its stored decisions, which the groups that merge a pull request there read, and
+// gets no run of its own: the group's decision is written there.
 func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, works map[string]*issueWork) error {
 	keys := sortedHeads(plans, repo)
 	heads := make([]string, len(keys))
@@ -536,11 +539,6 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 	var served []*headPlan
 	for _, key := range keys {
 		plan := plans[key]
-		if groups[plan.head] {
-			w.log().Info("dispatch: verification: the head is a live merge group commit; the group's decision is written there",
-				"repository", repo, "head", plan.head)
-			continue
-		}
 		if !plan.stable {
 			for _, issue := range plan.issues {
 				works[issue].failed = true
@@ -566,9 +564,14 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
+		if groups[plan.head] {
+			w.log().Info("dispatch: verification: the head is a live merge group commit; the group's decision is written there",
+				"repository", repo, "head", plan.head)
+			continue
+		}
 		conclusion, title, summary := CheckRunText(plan.prs)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
-			Current: current(repo, plan.head, plan.prs)}
+			Current: outsideLiveGroup(repo, plan.head, current(repo, plan.head, plan.prs))}
 		unchanged, err := w.posted(ctx, lease, repo, post)
 		if err != nil {
 			return err
