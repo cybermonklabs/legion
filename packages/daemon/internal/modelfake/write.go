@@ -607,7 +607,7 @@ func (s *Stream) finishResponses(turn Turn) {
 	case "failed":
 		failed("server_error", "modelfake: the turn failed the response")
 	case "cyber_policy":
-		failed("cyber_policy", "modelfake: the turn is refused")
+		failed("cyber_policy", "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.")
 	default:
 		s.responsesEvent("response.completed", map[string]any{"response": s.response("completed", output, usage)})
 	}

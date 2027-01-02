@@ -106,7 +106,7 @@ func liveChain(t *testing.T, chain []string, answers map[string]modelfake.Turn) 
 	rig.settings.Environment = append(rig.settings.Environment, "PI_CONFIG_FILES="+filepath.Join(rig.dir, "chain.yml"))
 	rig.settings.NewTries = 2
 	settings := ohmypi.Settings{
-		Program:     []string{omp},
+		Program:     []string{omp, "acp"},
 		Environment: rig.settings.Environment,
 		Directory:   rig.settings.Directory,
 		Socket:      rig.settings.Socket,
