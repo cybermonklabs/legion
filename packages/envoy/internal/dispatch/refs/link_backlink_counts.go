@@ -11,7 +11,7 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 		return `select l.to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address
 			from text_links l
 			` + linkSources + `
-			where l.to_kind = '` + target.kind + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
+			where l.to_kind = '` + graphstore.StoredLinkKind(target.kind) + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
 	}
 	links := into(target.addressed())
 	if target.blocks != "" {

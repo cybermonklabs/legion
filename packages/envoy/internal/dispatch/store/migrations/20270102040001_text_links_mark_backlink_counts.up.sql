@@ -1,6 +1,7 @@
 -- The kept counts of the links into a question (backlink_counts) read text_links. Each change of a link into a
 -- question or a part of one marks that question, as the triggers backlink_mark_block_refs_* do for block_refs,
--- which stay for the build before.
+-- which stay for the build before. text_links names a part of a question a block, and backlink_marks an ask_block. A
+-- new name of the same target marks nothing.
 create function public.backlink_mark_text_links() returns trigger
 language plpgsql as $$
 declare
@@ -9,18 +10,20 @@ declare
 begin
   if tg_op = 'INSERT' then
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
-    from (select distinct r.to_kind, r.to_id from new_rows r where r.to_kind in ('ask', 'ask_block')) c;
+    from (select distinct case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from new_rows r
+          where r.to_kind in ('ask', 'ask_block') or r.to_kind = 'block' and r.to_id like 'ask/%') c;
   elsif tg_op = 'DELETE' then
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
-    from (select distinct r.to_kind, r.to_id from old_rows r where r.to_kind in ('ask', 'ask_block')) c;
+    from (select distinct case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from old_rows r
+          where r.to_kind in ('ask', 'ask_block') or r.to_kind = 'block' and r.to_id like 'ask/%') c;
   else
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
     from (select distinct c.to_kind, c.to_id from (
-      (select r.from_kind, r.from_id, r.block_id, r.kind, r.to_kind, r.to_id from old_rows r
-        except all select r.from_kind, r.from_id, r.block_id, r.kind, r.to_kind, r.to_id from new_rows r)
+      (select r.from_kind, r.from_id, r.block_id, r.kind, case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from old_rows r
+        except all select r.from_kind, r.from_id, r.block_id, r.kind, case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from new_rows r)
       union all
-      (select r.from_kind, r.from_id, r.block_id, r.kind, r.to_kind, r.to_id from new_rows r
-        except all select r.from_kind, r.from_id, r.block_id, r.kind, r.to_kind, r.to_id from old_rows r)
+      (select r.from_kind, r.from_id, r.block_id, r.kind, case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from new_rows r
+        except all select r.from_kind, r.from_id, r.block_id, r.kind, case when r.to_kind = 'block' and r.to_id like 'ask/%' then 'ask_block' else r.to_kind end as to_kind, r.to_id from old_rows r)
     ) c where c.to_kind in ('ask', 'ask_block')) c;
   end if;
   perform public.backlink_mark_links(kinds, ids);

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -128,10 +129,12 @@ func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []bloc
 const isLinkOfTheQuestion = `(h.block_id = '' or exists (
 				select from ask_blocks q where q.ask_id = $2::uuid and q.block_id = h.block_id and q.type = '` + AskQuestionPart + `'))`
 
+var heldTargetKind = graphstore.FactKindSQL("h.to_kind", "h.to_id")
+
 // heldTargetsStatement reads what the text itself links to. The links of a question's options and answer are not among
 // them, because its own references are planned from the question alone.
-const heldTargetsStatement = `
-		select distinct h.to_kind, h.to_id from text_links_held($1, $2::uuid) h
-		where h.to_kind = any($3) and ($1 <> 'ask' or ` + isLinkOfTheQuestion + `)
-		order by h.to_kind, h.to_id
+var heldTargetsStatement = `
+		select distinct ` + heldTargetKind + ` as to_kind, h.to_id from text_links_held($1, $2::uuid) h
+		where ` + heldTargetKind + ` = any($3) and ($1 <> 'ask' or ` + isLinkOfTheQuestion + `)
+		order by to_kind, h.to_id
 	`

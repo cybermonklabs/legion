@@ -104,7 +104,7 @@ type ReferenceLink struct {
 //
 // A block node (kind `block`, id `<document ref_key>#<block id>`) also carries BlockID, its
 // document's reference as Document, and ChangedVersion, the document version in which its text
-// last changed (ChangedAt is that version's time). A finding of a lens (kind `lens_block`, id
+// last changed (ChangedAt is that version's time). A finding of a lens (kind `block`, id
 // `lens/<uuid>#<block id>`) carries BlockID and no Document, and its parent is its lens. A run of
 // the command bar (kind `interaction`, id the run's uuid) stands under no issue, so it carries no
 // IssueKey and no Parent, and reaches the credential that asked it alone; the read of its own
@@ -129,7 +129,7 @@ type ReferenceLink struct {
 // own (api's GraphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,block,comment,component,constraint,interaction,issue,lens,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`

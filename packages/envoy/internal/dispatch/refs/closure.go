@@ -194,7 +194,7 @@ func linksOut(created, kinds string) string {
 			select r.kind, r.to_kind, r.to_id, s.kind, s.id::text, r.created_at
 			from sources s
 			cross join lateral (
-				select r.kind, r.to_kind, r.to_id, ` + created + ` as created_at from text_links r
+				select r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at from text_links r
 				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
 				and ` + linkCounts("r", address, `block_pointer_targets(`+address+`, r.kind)`) + `
 				offset 0
@@ -227,10 +227,10 @@ func linksIn(viewer func() string, created, kinds string) string {
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
-		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+		ranges = append(ranges, `select '`+graphstore.StoredLinkKind(item.BlockKind())+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 	}
 	linked := `
-				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, ` + created + ` as created_at
+				select r.from_kind, r.from_id, r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at
 				from text_links r
 				left join artifacts holder on r.from_kind = 'artifact' and r.block_id <> '' and holder.id = r.from_id
 				where ` + linkCounts("r", `case r.from_kind when 'artifact' then holder.ref_key else r.from_kind || '/' || r.from_id end || '#' || r.block_id`,

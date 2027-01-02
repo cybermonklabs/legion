@@ -63,20 +63,6 @@ const BlockRefKindsSQL = `select 'mentions'
 		union select attribute.attributes->>'name' from graph_nodes attribute
 		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
 
-// BlockRefKinds reads the kinds BlockRefKindsSQL selects through q. A read whose plan may reach
-// graph_nodes only by its key reads them here first, by a statement of its own in the caller's
-// transaction, and binds them as a text[] parameter (`t.kind = any($N::text[])`), so the read of
-// the store's attribute nodes is no part of its plan: the store's held statement of a document
-// (heldDocumentBlocks). An attribute node that names no attribute is no kind.
-func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
-	var kinds []string
-	if err := q.QueryRow(ctx, `select array_agg(linked.kind) from (`+BlockRefKindsSQL+`) linked (kind)
-		where linked.kind is not null`).Scan(&kinds); err != nil {
-		return nil, fmt.Errorf("read the kinds block_refs projects: %w", err)
-	}
-	return kinds, nil
-}
-
 // BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source
@@ -163,7 +149,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 // each of its decisions, which only the graph states.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select l.block_id, l.kind, l.to_kind, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
+		select l.block_id, l.kind, `+linkTargetKind+`, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
 		from text_links_held('artifact', $1::uuid, $2::text[]) l
 		`+linkSources+`
 		where l.block_id <> ''
@@ -2019,7 +2005,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.from_kind = 'artifact' and r.from_id = $1::uuid and r.to_kind = 'block'
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
 		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
 			or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)

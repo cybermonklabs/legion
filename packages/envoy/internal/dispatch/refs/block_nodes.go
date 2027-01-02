@@ -499,8 +499,8 @@ func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, wh
 // wholeTextLinks is the links of the document that no block of it holds yet.
 func wholeTextLinks(ctx context.Context, q store.Queryer, artifactID string) (map[Target]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select to_kind, to_id, created_at, source_seq, source_event from text_links
-		where from_kind = 'artifact' and from_id = $1::uuid and block_id = ''
+		select `+linkTargetKind+`, l.to_id, l.created_at, l.source_seq, l.source_event from text_links l
+		where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.block_id = ''
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the links of the whole text of %s: %w", artifactID, err)
@@ -538,7 +538,7 @@ func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
 	toKinds = make([]string, len(pairs))
 	toIDs = make([]string, len(pairs))
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), graphstore.StoredLinkKind(pair.target.Kind), pair.target.ID
 	}
 	return blockIDs, kinds, toKinds, toIDs
 }

@@ -75,12 +75,12 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 			},
 		},
 		{
-			name: "the finding", address: finding.Address, kind: graphstore.KindLensBlock, visibility: graphstore.VisibilityProject,
+			name: "the finding", address: finding.Address, kind: refs.BlockNodeKind, visibility: graphstore.VisibilityProject,
 			to:   []string{"in part_of " + onFinding.Address, "in part_of " + hiddenLens.Address},
 			from: []string{"out authored_by " + alice, "out part_of " + lens.Address},
 		},
 		{
-			name: "alice's own finding", address: hiddenFinding.Address, kind: graphstore.KindLensBlock, visibility: graphstore.VisibilityAuthor,
+			name: "alice's own finding", address: hiddenFinding.Address, kind: refs.BlockNodeKind, visibility: graphstore.VisibilityAuthor,
 			to:   []string{},
 			from: []string{"out authored_by " + alice, "out part_of " + lens.Address},
 		},
@@ -184,10 +184,10 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	risks, preventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
 	apitest.RequireRefused(t, rig.Post(apitest.NodePath("risk/"+risk.ID, "pointers"), map[string]any{
 		"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": finding.Address,
-	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, graphstore.KindRisk, graphstore.KindLensBlock)
+	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, graphstore.KindRisk, refs.BlockNodeKind)
 	apitest.RequireRefused(t, rig.Post("/risks", map[string]any{
 		"lens": finding.Address, "heading": "No lens.", "early_warning": "None.", "prevention": "None.",
-	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePartOf, graphstore.KindRisk, graphstore.KindLensBlock)
+	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePartOf, graphstore.KindRisk, refs.BlockNodeKind)
 	if afterRisks, afterPreventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); afterRisks != risks || afterPreventions != preventions {
 		t.Errorf("the store holds %d risks and %d prevented_by tuples after the refusals, and held %d and %d before",
 			afterRisks, afterPreventions, risks, preventions)

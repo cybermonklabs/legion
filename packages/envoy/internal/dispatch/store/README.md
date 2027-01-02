@@ -400,13 +400,13 @@ In the first case the migration also ends the table's row there: it sets `done_a
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
-A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
+A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedTextLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
 With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
-Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isLinkOfItsBlock` and `isNamedTarget` do.
+Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isNamedTextLink` does.
 On tables without statistics PostgreSQL rates an index on the target as highly as the primary key and takes it where it is smaller, and then reads the rows of every document that names the same target.
 That index serves the row comparison too, but PostgreSQL expects many rows from it there, and only the primary key narrows them by the source or the document first; a hash join of long lists uses the expression.
-Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
+Where the source precedes the target in the key, as in `text_links`, the statement compares it with `= any(array[…])`, as `isNamedTextLink` does.
 With `=`, PostgreSQL can sort the list and join it with the key's index on the source alone, and then it compares each of the document's references with each entry.
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
@@ -645,6 +645,11 @@ The steps are the work of a `store.TableCopier`, and `store.TableCopyJob` runs t
 Only the copy of the priorities and the workflow records into the graph has a job of its own, `graphstore.CopyStores`, which ends once it has its proof.
 `DISPATCH_TABLE_COPIES=off` stops the job of every copy, and the triggers go on.
 
+The release whose saves write the new table has triggers in both directions, and each keeps the other place right for the build that reads it.
+In that release `dispatch migrate` takes the steps that are left of the copy (`TableCopyJob.End`), and the comparison runs again once every live server is of that build.
+
+A migration that closes the old table first sets `table_copies.ended_at`, under the lock of the copy's row, which each step of the job holds.
+From then on no server takes a step of the copy, a server of the build before included, which would otherwise read the old table as if nobody had saved since.
 The copy's row stays until no build with its job can come back, because such a build would begin the copy again.
 
 ## Row security

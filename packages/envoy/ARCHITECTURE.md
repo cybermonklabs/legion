@@ -1214,6 +1214,17 @@ The six share one module, which pins their dependency versions, and one image; t
   A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
   The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
 
+- A save writes the links of its text into `text_links` alone, and triggers on that table write the same change into the five old tables and into `graph_tuples` (`text_links_back`).
+  So both builds can save the same text in turn during a roll and after a rollback.
+  Each row that a save changes is one row in an old table, so the work of a save grows with its change and not with the text.
+  A write that such a trigger or the job made runs under the setting `dispatch.copy_mirrors`, under which no trigger of the other direction writes.
+  A save plans its change from the links that the text holds, so `text_links_held` first finishes the copy of a text whose mark stands in `table_copy_open`, under the lock of the text.
+  The fact of a link is written once the link has its position, which the event of the save gives it, because the order of the facts is the order of the events.
+
+- `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
+  The five old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
+  `graphstore.StoredLinkKind` and `graphstore.FactKindSQL` translate between the two, where a statement meets `text_links` and where an answer leaves the server.
+
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
   The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) is the exception: three partial indexes hold only the links set on purpose, so that read does not grow with the mentions that comments make.

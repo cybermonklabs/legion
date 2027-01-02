@@ -36,7 +36,8 @@ type linkWorld struct {
 	likeServers bool
 }
 
-var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"}}
+var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"},
+	{"ask_block", "ask/9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5#question"}, {"lens_block", "lens/9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5#first"}}
 
 func linkWorldOn(t *testing.T, database *store.Store) *linkWorld {
 	t.Helper()
@@ -322,7 +323,7 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 
 func newEvent(ctx context.Context, tx pgx.Tx, kind string) (event int64, err error) {
 	err = tx.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('LNK-1', nextval(pg_get_serial_sequence('events', 'id')), $1, '{"kind":"user","id":"alice"}', '{}', false) returning id`, kind).Scan(&event)
+		values ('LNK-1', 1000 + nextval(pg_get_serial_sequence('events', 'id')), $1, '{"kind":"user","id":"alice"}', '{}', false) returning id`, kind).Scan(&event)
 	return event, err
 }
 

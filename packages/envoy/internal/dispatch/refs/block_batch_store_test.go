@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -924,99 +923,6 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 						t.Errorf("%s left %d identity neighbors untouched, want 3: %v", operation.name, untouched, err)
 					}
 				})
-			}
-		})
-	}
-}
-
-// TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics holds the statements that name a value which rows of
-// every document share. Postgres has no statistics of a table that was just filled or restored, and then expects one
-// row of any value.
-func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
-	t.Parallel()
-	// The two indexes of refs cost the same without statistics until the table is of some size.
-	const others, sources, most = 400, 5000, 50
-	ctx := context.Background()
-	database := parentDatabase(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	decisions := func(document parentDocument, count int) {
-		var markdown strings.Builder
-		for index := range count {
-			fmt.Fprintf(&markdown, ":::decision{#d%d}\nWe chose it.\n:::\n\nParagraph %d cites dispatch://%s/artifact/notes#b-d0.\n\n", index, index, document.issue)
-		}
-		version := renderTypedVersion(t, markdown.String())
-		indexWhole(t, database, document, 1, version, document.writeVersion(t, 1, version.markdown, alice))
-	}
-	document := newParentDocument(t, database, "OWN", "notes")
-	decisions(document, 2)
-	decisions(newParentDocument(t, database, "OTHER", "notes"), others)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		select 'issue', 'SOURCE-' || n, 'issue', 'HOT-1' from generate_series(1, $2::int) n
-		union all
-		select 'artifact', $1::text, 'issue', target from unnest('{HOT-1,COLD-1,COLD-2}'::text[]) target
-	`, document.artifact, sources); err != nil {
-		t.Fatalf("store the references: %v", err)
-	}
-
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take a connection: %v", err)
-	}
-	defer connection.Release()
-
-	// A table this small is cheaper to read whole than by any index.
-	settings := []string{"set local enable_seqscan = off"}
-	for _, table := range []string{"asks", "block_refs", "document_blocks", "graph_nodes", "graph_tuples", "refs"} {
-		settings = append(settings,
-			"select pg_clear_relation_stats('public', '"+table+"')",
-			"select pg_clear_attribute_stats('public', '"+table+"', attname::text, false) from pg_attribute "+
-				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
-	}
-	replacement := PlanReplaceFrom([]Target{{Kind: "issue", ID: "HOT-1"}}, "artifact", document.artifact, nil, nil)
-	dropped := sentBy(t, ctx, replacement.queueDropped)
-	if len(dropped) != 1 {
-		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
-	}
-	artifact := "'" + document.artifact + "'"
-	targetAlone := [2]string{isNamedTarget, "r.to_kind = p.to_kind and r.to_id = p.to_id"}
-	for _, statement := range []struct {
-		name, sql            string
-		parameters, literals []string
-		equalities           [][2]string
-	}{
-		{
-			"the dropped references", dropped[0].SQL,
-			[]string{"text", "text", "text[]", "text[]"},
-			[]string{"'artifact'", artifact, "'{issue}'", "'{HOT-1}'"},
-			[][2]string{targetAlone},
-		},
-	} {
-		t.Run(statement.name, func(t *testing.T) {
-			planned := func(sql string) json.RawMessage {
-				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "own_rows", sql, statement.parameters, statement.literals, settings...)
-			}
-			check := func(plan json.RawMessage) func(testing.TB) {
-				return func(t testing.TB) {
-					t.Helper()
-					for _, node := range explaintest.Nodes(t, plan) {
-						if node.Relation == "" && node.Index == "" {
-							continue
-						}
-						if read := (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops; read > most {
-							t.Errorf("%s reads %g rows, want at most %d:\n%s", node, read, most, explaintest.Outline(t, plan))
-						}
-					}
-				}
-			}
-			check(planned(statement.sql))(t)
-			for _, equality := range statement.equalities {
-				if strings.Count(statement.sql, equality[0]) != 1 {
-					t.Fatalf("the statement does not hold %q once", equality[0])
-				}
-				control := planned(strings.Replace(statement.sql, equality[0], equality[1], 1))
-				explaintest.RequireControlFails(t, "the statement of "+statement.name, "with "+equality[1],
-					"the rows of the document from those of others", control, check(control))
 			}
 		})
 	}

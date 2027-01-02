@@ -105,7 +105,20 @@ var releasePasses = [...]releasePass{
 	textLinksReleasePass: {
 		Name: readiness.PassTextLinksCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			open, err := env.Database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(slog.Default()), slog.Default(), clock.Real(), 0).End(ctx)
+			links := refs.NewTextLinks(slog.Default())
+			renamed, err := links.OpenOldNames(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			owed, err := links.OweUnlistedLinks(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if renamed > 0 || owed > 0 {
+				slog.Info("dispatch: the links of some texts are in the form of the release before: the copy writes them again, and a server indexes the documents again",
+					"pass", readiness.PassTextLinksCopy, "texts", renamed, "documents", owed)
+			}
+			open, err := env.Database.NewTableCopyJob(refs.TextLinksCopy, links, slog.Default(), clock.Real(), 0).End(ctx)
 			if err != nil {
 				return err
 			}

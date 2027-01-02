@@ -54,9 +54,7 @@ type Replacement struct {
 	fromKind, fromID string
 	kinds, ids       []string
 	insertedAt       *time.Time
-	stored           map[Target]struct{}
 	changed          []Target
-	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -104,13 +102,12 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
-	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -127,46 +124,14 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
+	kinds := make([]string, len(r.kinds))
+	for index, kind := range r.kinds {
+		kinds[index] = graphstore.StoredLinkKind(kind)
+	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, kinds, r.ids, r.insertedAt)
 		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 	})
-}
-
-const insertReferencesStatement = `
-	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-	from unnest($3::text[], $4::text[]) as target(kind, id)
-	on conflict (from_kind, from_id, to_kind, to_id) do nothing
-`
-
-const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
-		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
-		  and (r.to_id || '') = p.to_id`
-
-const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
-
-func (r Replacement) queueDropped(b *store.WriteBatch) {
-	if len(r.dropped) == 0 {
-		return
-	}
-	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
-	for index, target := range r.dropped {
-		kinds[index], ids[index] = target.Kind, target.ID
-	}
-	b.Queue("clear references", `
-		with p as materialized (
-			select $1::text as from_kind, $2::text as from_id, named.*
-			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
-		)
-		delete from refs r using p where `+isNamedReference+`
-	`, r.fromKind, r.fromID, kinds, ids)
-}
-
-func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
-	if len(kinds) > 0 {
-		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
-	}
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
@@ -672,6 +637,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if artifact == nil {
 			outgoing = append(outgoing, reference)
 			continue
@@ -704,7 +670,7 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-const outgoingFrom = `from (select distinct l.to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
+var outgoingFrom = `from (select distinct ` + linkTargetKind + ` as to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
 
@@ -774,6 +740,7 @@ func OutgoingRows(ctx context.Context, q store.Queryer, who model.Actor, artifac
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if target.artifactID != nil {
 			if _, found := seen[reference.ToID]; found {
 				continue

@@ -213,14 +213,14 @@ func (s textLinkSource) compareBlocks(ofText string) string {
 	key := `l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind`
 	return `
 	with part as materialized (
-		select '` + s.kind + `' as from_kind, l.` + s.item + ` as from_id, l.block_id, l.kind, l.to_kind, l.to_id, l.created_at, l.source_seq,
+		select '` + s.kind + `' as from_kind, l.` + s.item + ` as from_id, l.block_id, l.kind, ` + graphstore.StoredLinkKindSQL(`l.to_kind`) + ` as to_kind, l.to_kind as old_kind, l.to_id, l.created_at, l.source_seq,
 			` + version + ` as created_version, ` + node + ` as node_kind, ` + address + ` as node_address, row_number() over (order by ` + key + `) as place
 		from ` + s.links + ` l
 		where (` + key + `) > (($3::text[])[1]::uuid, ($3::text[])[2], ($3::text[])[3], ($3::text[])[4], ($3::text[])[5])` + ofText + `
 		order by ` + key + ` limit $2
 	),
 	due as materialized (
-		select p.from_kind, p.from_id, p.block_id, p.kind, p.to_kind, p.to_id, p.created_version, p.node_kind is not null as names_node,
+		select p.from_kind, p.from_id, p.block_id, p.kind, p.to_kind, p.old_kind, p.to_id, p.created_version, p.node_kind is not null as names_node,
 			fact.seq is not null as by_fact, fact.asserted,
 			case when fact.seq is null then p.created_at else fact.at end as created_at,
 			case when fact.seq is null then p.source_seq else fact.legacy_source_seq end as source_seq,
@@ -231,7 +231,7 @@ func (s textLinkSource) compareBlocks(ofText string) string {
 		from part p
 		left join lateral (
 			` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.seq, t.at, t.source_event, t.legacy_source_seq, t.asserted`,
-		`t.from_kind = p.node_kind and t.from_id = p.node_address and t.kind = p.kind and t.to_kind = p.to_kind and t.to_id = p.to_id
+		`t.from_kind = p.node_kind and t.from_id = p.node_address and t.kind = p.kind and t.to_kind = p.old_kind and t.to_id = p.to_id
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.kind <> '`+graphstore.TupleDeliveredTo+`'`) + `
 			limit 1
 		) fact on fact.asserted or p.source_seq is not null
@@ -240,7 +240,7 @@ func (s textLinkSource) compareBlocks(ofText string) string {
 	),
 	wrong as materialized (
 		select p.from_kind, p.from_id, ` + textStandsOpen + ` as waits, ` + wrongColumns + ` as columns from due p ` + heldLink + `
-	)` + comparedLines(`p.from_id::text, p.block_id, p.to_kind, p.to_id, p.kind`, `
+	)` + comparedLines(`p.from_id::text, p.block_id, p.old_kind, p.to_id, p.kind`, `
 		select 'links' as name, count(*) from due
 		union all
 		select 'block_gone', count(*) from due where not block_stands
@@ -255,7 +255,7 @@ func (s textLinkSource) compareBlocks(ofText string) string {
 func compareWholeTexts(ofText string) string {
 	return `
 	with part as materialized (
-		select r.from_kind, r.from_id, r.to_kind, r.to_id, r.created_at, r.source_seq,
+		select r.from_kind, r.from_id, ` + graphstore.StoredLinkKindSQL(`r.to_kind`) + ` as to_kind, r.to_kind as old_kind, r.to_id, r.created_at, r.source_seq,
 			r.from_kind in ('artifact', 'ask', 'comment', 'message') and r.from_id` + isTextID + ` as known,
 			row_number() over (order by r.from_kind, r.from_id, r.to_kind, r.to_id) as place
 		from refs r
@@ -272,7 +272,7 @@ func compareWholeTexts(ofText string) string {
 	),
 	wrong as materialized (
 		select p.from_kind, p.from_id, ` + textStandsOpen + ` as waits, ` + wrongColumns + ` as columns from due p ` + heldLink + `
-	)` + comparedLines(`p.from_kind, p.from_id, p.to_kind, p.to_id`, `
+	)` + comparedLines(`p.from_kind, p.from_id, p.old_kind, p.to_id`, `
 		select 'links' as name, count(*) from due
 		union all
 		select 'unknown_text', count(*) from part where not known`)
@@ -281,7 +281,7 @@ func compareWholeTexts(ofText string) string {
 func (s textLinkSource) compareLeft(ofText string) string {
 	return `
 	with part as materialized (
-		select t.from_kind, t.from_id, t.block_id, t.kind, t.to_kind, t.to_id,
+		select t.from_kind, t.from_id, t.block_id, t.kind, t.to_kind, ` + graphstore.FactKindSQL(`t.to_kind`, `t.to_id`) + ` as old_kind, t.to_id,
 			row_number() over (order by t.from_id, t.block_id, t.kind, t.to_kind, t.to_id) as place
 		from text_links t
 		where t.from_kind = '` + s.kind + `'
@@ -290,14 +290,15 @@ func (s textLinkSource) compareLeft(ofText string) string {
 	),
 	wrong as materialized (
 		select p.from_kind, p.from_id, ` + textStandsOpen + ` as waits, case
+			when p.to_kind <> ` + graphstore.StoredLinkKindSQL(`p.to_kind`) + ` then array['old name']
 			when p.block_id = '' and exists (
-				select from refs r where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (p.from_kind, p.from_id::text, p.to_kind, p.to_id)
-					and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (p.from_kind, p.from_id::text, p.to_kind, p.to_id) offset 0)
+				select from refs r where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (p.from_kind, p.from_id::text, p.old_kind, p.to_id)
+					and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (p.from_kind, p.from_id::text, p.old_kind, p.to_id) offset 0)
 				and not exists (
 				select from text_links b where ` + isLinkToTheTarget + ` and b.block_id <> '' offset 0)
 				or p.block_id <> '' and p.kind <> '` + graphstore.TupleDecidedBy + `' and exists (
-				select from ` + s.links + ` l where (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) >= (p.from_id, p.block_id, p.to_kind, p.to_id, p.kind)
-					and (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) <= (p.from_id, p.block_id, p.to_kind, p.to_id, p.kind) offset 0)
+				select from ` + s.links + ` l where (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) >= (p.from_id, p.block_id, p.old_kind, p.to_id, p.kind)
+					and (l.` + s.item + `, l.block_id, l.to_kind, l.to_id, l.kind) <= (p.from_id, p.block_id, p.old_kind, p.to_id, p.kind) offset 0)
 			then '{}'::text[] else array['left over'] end as columns
 		from part p
 	)` + comparedLines(`p.from_id::text, p.block_id, p.kind, p.to_kind, p.to_id`, `

@@ -11,9 +11,14 @@ import (
 
 // LinkedTo is the condition that a row alias of text_links leads to the node of toKind and toID. The
 // indexes of text_links hold a target in the order of its bytes, so no index serves a comparison in the
-// database's own collation.
+// database's own collation. toKind is the kind that the facts have for the target, as a literal or as an
+// expression. text_links holds another one for some targets (graphstore.StoredLinkKind).
 func LinkedTo(alias, toKind, toID string) string {
-	return alias + `.to_kind = ` + toKind + ` and ` + alias + `.to_id collate "C" = ` + toID
+	stored := graphstore.StoredLinkKindSQL(toKind)
+	if literal, quoted := strings.CutPrefix(toKind, `'`); quoted {
+		stored = `'` + graphstore.StoredLinkKind(strings.TrimSuffix(literal, `'`)) + `'`
+	}
+	return alias + `.to_kind = ` + stored + ` and ` + alias + `.to_id collate "C" = ` + toID
 }
 
 // DecidesNow is the condition that the block at address is a decision of its document now. A question's
@@ -47,16 +52,18 @@ const (
 			and ` + linkAllowed
 )
 
+var linkTargetKind = graphstore.FactKindSQL("l.to_kind", "l.to_id")
+
 func linkEdges(where string) string {
 	return `select ` + linkSourceKind + `, ` + linkSourceID + `,
-			l.kind, l.to_kind, l.to_id, l.created_at, l.source_seq
+			l.kind, ` + linkTargetKind + `, l.to_id, l.created_at, l.source_seq
 			from text_links l
 			` + linkSources + `
 			where ` + where + ` and ` + linkListed
 }
 
 func textEdges(where string) string {
-	return `select l.from_kind, l.from_id::text, 'mentions', l.to_kind, l.to_id,
+	return `select l.from_kind, l.from_id::text, 'mentions', ` + linkTargetKind + `, l.to_id,
 			case l.from_kind when '` + graphstore.KindAsk + `' then max(l.created_at) else min(l.created_at) end,
 			case l.from_kind when '` + graphstore.KindAsk + `' then max(l.source_seq) else min(l.source_seq) end
 			from text_links l
@@ -92,9 +99,9 @@ func textsOf(query Query, id string, bind func(any) string) []textEnd {
 }
 
 func textLinksOut(text textEnd, blockKind, seen string) string {
-	return `select l.kind, l.to_kind, l.to_id, l.created_at, l.source_seq, ` + text.at + `, null::text
+	return `select l.kind, ` + linkTargetKind + `, l.to_id, l.created_at, l.source_seq, ` + text.at + `, null::text
 			from text_links l
 			` + linkSources + `
 			where ` + text.where + ` and ` + linkListed + `
-			and (l.block_id = '' or ` + gatedKind(blockKind, "block.address", seen) + `) and ` + gatedEnd("l.to_kind", "l.to_id", true, seen)
+			and (l.block_id = '' or ` + gatedKind(blockKind, "block.address", seen) + `) and ` + gatedEnd(linkTargetKind, "l.to_id", true, seen)
 }

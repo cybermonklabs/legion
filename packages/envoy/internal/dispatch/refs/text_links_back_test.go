@@ -59,7 +59,7 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	case 0, 1:
 		links := make([]indexedLink, 0, len(targets))
 		for _, target := range targets {
-			pair := blockPair{blockID: fmt.Sprintf("b%d", 1+random.IntN(4)), kind: []graphstore.LinkKind{graphstore.LinkMentions, graphstore.LinkNeeds}[random.IntN(2)], target: Target{Kind: target[0], ID: target[1]}}
+			pair := blockPair{blockID: fmt.Sprintf("b%d", 1+random.IntN(4)), kind: []graphstore.LinkKind{graphstore.LinkMentions, graphstore.LinkNeeds}[random.IntN(2)], target: Target{Kind: graphstore.StoredLinkKind(target[0]), ID: target[1]}}
 			if !slices.Contains(held, pair) {
 				links = append(links, indexedLink{blockPair: pair, createdAt: at})
 			}
@@ -81,7 +81,7 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	case 3:
 		kinds, ids := make([]string, len(targets)), make([]string, len(targets))
 		for index, target := range targets {
-			kinds[index], ids[index] = target[0], target[1]
+			kinds[index], ids[index] = graphstore.StoredLinkKind(target[0]), target[1]
 		}
 		_, err := tx.Exec(ctx, settleWholeTextLinksStatement, text.Kind, text.ID, kinds, ids, at)
 		return err
@@ -93,8 +93,9 @@ func (w *linkWorld) saveLinks(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	return Stamp(ctx, tx, text.Kind, text.ID, event)
 }
 
-// One server of this build and one of the build before save the same texts in turn, and the job runs beside them. Some
-// commits of the build before have no time left to copy their text, so the next save of this build has to build it first.
+// One server of this build and one of the build before save the same texts in turn, and beside them run the job and the
+// end of the copy, as migrate does it. Some commits of the build before have no time left to copy their text, so the next
+// save of this build has to build it first.
 //
 // Controls: without the triggers on text_links, or with triggers on the old tables that also follow what those wrote,
 // the comparison finds texts that differ. Without the build of an open text, the job undoes saves of this build.
@@ -129,22 +130,14 @@ func TestBothBuildsSaveTheSameTextsInTurn(t *testing.T) {
 				if _, err := w.newJob().Step(t.Context()); err != nil {
 					t.Fatalf("a step of the job beside the saves: %v", err)
 				}
+				if _, err := w.newJob().End(t.Context()); err != nil {
+					t.Fatalf("the end of the copy beside the saves: %v", err)
+				}
 			}
 		}
 	}
 	race.requireFewDeadlocks(t, "the saves of both builds")
 	w.requireEqualAfterTheJob(t, "after the saves of both builds")
-	if t.Failed() {
-		for _, statement := range []string{
-			`select 'new ' || from_id || ' ' || block_id || ' ' || kind || ' ' || to_id || ' ' || created_at || ' ' || coalesce(source_seq::text, '-') || ' ' || coalesce(source_event::text, '-') from text_links where from_kind = 'artifact' order by 1`,
-			`select 'old ' || artifact_id || ' ' || block_id || ' ' || kind || ' ' || to_id || ' ' || created_at || ' ' || coalesce(source_seq::text, '-') || ' ' || coalesce(node_address, '-') from block_refs order by 1`,
-			`select 'fact ' || seq || ' ' || from_id || ' ' || kind || ' ' || to_id || ' ' || at || ' ' || coalesce(legacy_source_seq::text, '-') || ' ' || source_event || ' ' || asserted from graph_tuples where from_kind = 'block' order by seq`,
-		} {
-			for _, line := range linesIn(t, w.database.Pool, statement) {
-				t.Log("DEBUG", line)
-			}
-		}
-	}
 }
 
 // The fill of the access keys updates every link of a text, and no other table may have a written row from it: neither

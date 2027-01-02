@@ -26,6 +26,9 @@
 -- functions that owe a text another index (refs_forms_owe_deleted_* and the like) act on what a server wrote
 -- there, so they do nothing under dispatch.copy_mirrors either.
 --
+-- text_links calls each part of a text and each finding a block. The old tables and the facts keep the three names of
+-- the release before, which text_link_old_kind takes from the address.
+--
 -- PostgreSQL keeps the plan that a session made for its first call, and that call may have had one row. So the
 -- function joins by nested loops alone, each of which looks up one key in an index, and it brings no two lists of
 -- links together. A comparison of rows names the whole key of one index, so that no plan can take another one, whose
@@ -86,8 +89,8 @@ begin
     with taken as (
       delete from public.block_refs r using gone g
       where g.from_kind = 'artifact' and g.block_id <> ''
-        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
-        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
+        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+        and (r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
       returning r.artifact_id, r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
     ),
     version as materialized (
@@ -113,15 +116,15 @@ begin
         execute format('
           delete from public.%I r using gone g
           where g.from_kind = %L and g.block_id <> ''''
-            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)
-            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, g.to_kind, g.to_id, g.kind)',
+            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) >= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)
+            and (r.%I, r.block_id, r.to_kind, r.to_id, r.kind) <= (g.from_id, g.block_id, public.text_link_old_kind(g.to_kind, g.to_id), g.to_id, g.kind)',
           of_kind || '_block_refs', of_kind, of_kind || '_id', of_kind || '_id');
       end if;
     end loop;
 
-    delete from public.refs r using (select distinct g.from_kind, g.from_id, g.to_kind, g.to_id from gone g) g
-    where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (g.from_kind, g.from_id::text, g.to_kind, g.to_id)
-      and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (g.from_kind, g.from_id::text, g.to_kind, g.to_id)
+    delete from public.refs r using (select distinct g.from_kind, g.from_id, g.to_kind, public.text_link_old_kind(g.to_kind, g.to_id) as old_kind, g.to_id from gone g) g
+    where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
+      and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
       and not exists (
         select from public.text_links t
         where (t.to_kind, t.to_id collate "C", t.from_kind, t.from_id) >= (g.to_kind, g.to_id, g.from_kind, g.from_id)
@@ -136,7 +139,7 @@ begin
         case when octet_length(l.to_id) <= most_bytes then n.kind end as node_kind,
         case when octet_length(l.to_id) <= most_bytes then n.id end as node_address
       from (
-        select f.from_id, f.block_id, f.kind, f.created_version, array_agg(f.to_kind) as to_kinds, array_agg(f.to_id) as to_ids,
+        select f.from_id, f.block_id, f.kind, f.created_version, array_agg(public.text_link_old_kind(f.to_kind, f.to_id)) as to_kinds, array_agg(f.to_id) as to_ids,
           array_agg(f.created_at) as created_ats, array_agg(f.source_seq) as source_seqs, array_agg(f.source_event) as source_events
         from fresh f where f.from_kind = 'artifact' and f.block_id <> ''
         group by f.from_id, f.block_id, f.kind, f.created_version
@@ -186,7 +189,7 @@ begin
       if strpos(texts, ',' || of_kind || ' ') > 0 then
         execute format('
           insert into public.%I as held (%I, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
-          select f.from_id, f.block_id, f.from_kind || ''/'' || f.from_id || ''#'' || f.block_id, f.to_kind, f.to_id, f.kind, f.created_at, f.source_seq
+          select f.from_id, f.block_id, f.from_kind || ''/'' || f.from_id || ''#'' || f.block_id, public.text_link_old_kind(f.to_kind, f.to_id), f.to_id, f.kind, f.created_at, f.source_seq
           from fresh f where f.from_kind = %L and f.block_id <> ''''
           on conflict (%I, block_id, to_kind, to_id, kind) do update set created_at = excluded.created_at, source_seq = excluded.source_seq
           where (held.created_at, held.source_seq) is distinct from (excluded.created_at, excluded.source_seq)',
@@ -195,11 +198,11 @@ begin
     end loop;
 
     insert into public.refs as held (from_kind, from_id, to_kind, to_id, created_at, source_seq)
-    select f.from_kind, f.from_id::text, f.to_kind, f.to_id, f.created_at, f.source_seq from fresh f where f.block_id = ''
+    select f.from_kind, f.from_id::text, public.text_link_old_kind(f.to_kind, f.to_id), f.to_id, f.created_at, f.source_seq from fresh f where f.block_id = ''
     on conflict (from_kind, from_id, to_kind, to_id) do update set created_at = excluded.created_at, source_seq = excluded.source_seq
     where (held.created_at, held.source_seq) is distinct from (excluded.created_at, excluded.source_seq);
     insert into public.refs as held (from_kind, from_id, to_kind, to_id, created_at, source_seq)
-    select f.from_kind, f.from_id::text, f.to_kind, f.to_id, min(f.created_at), min(f.source_seq) from fresh f
+    select f.from_kind, f.from_id::text, public.text_link_old_kind(f.to_kind, f.to_id), f.to_id, min(f.created_at), min(f.source_seq) from fresh f
     where f.block_id <> '' and (f.from_kind <> 'ask' or exists (
       select from public.ask_blocks q where q.ask_id = f.from_id and q.block_id = f.block_id and q.type = 'question'))
     group by f.from_kind, f.from_id, f.to_kind, f.to_id
