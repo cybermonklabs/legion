@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { holdStreams } from "../../../__tests__/held-streams";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { owedRefreshes, refreshQueries } from "../../../api/query-refresh";
 import type { DispatchEvent } from "../../../api/types";
@@ -436,6 +436,32 @@ test("a Try again whose answer is lost says the issue may have been made, and th
   expect(first?.key).toBeString();
   expect(second?.key).toBe(first?.key);
   await act(async () => release());
+});
+
+test("a Try again whose answer is lost keeps its key through a later refusal, so the next Try again files no second issue", async () => {
+  let answers = 0;
+  const { sent } = show(filedNothing, false, true, () => {
+    answers += 1;
+    if (answers === 1) return Promise.reject(new TypeError("the connection was lost"));
+    if (answers === 2) {
+      return Promise.reject(
+        new ApiError(401, { code: "AUTH_NO_IDENTITY", error: "sign in again" })
+      );
+    }
+    return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+  });
+  await notice();
+  for (let press = 0; press < 3; press += 1) {
+    await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+  }
+  const starts = sent.filter((one) => one.path === "/api/v2/going-runs");
+  expect(starts).toHaveLength(3);
+  const [first, second, third] = starts;
+  expect(first?.key).toBeString();
+  expect(second?.key, "a Try again after the lost answer").toBe(first?.key);
+  expect(third?.key, "a Try again after the refusal that followed the lost answer").toBe(
+    first?.key
+  );
 });
 
 test("a Try again whose answer is lost keeps its key while the bar is open, and the next Try again sends that key", async () => {

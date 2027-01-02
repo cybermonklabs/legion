@@ -88,7 +88,7 @@ export function useNewIssueOffer({
     sent.then(
       (started) => {
         setState({ kind: "filing", run: started.id, words });
-        keepFiling({ context, login, mode, place, project: project ?? "", run: started.id, words });
+        keepFiling({ ...started.write, place, project: project ?? "", run: started.id });
       },
       (error: unknown) => {
         setState(unconfirmedPress(error, words, "The request did not reach Dispatch."));
