@@ -781,7 +781,7 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-const outgoingFrom = `from graph_edges e
+const outgoingFrom = `from (select distinct l.to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
 
@@ -823,7 +823,7 @@ func (o *outgoingTarget) resolved() (*model.Artifact, error) {
 }
 
 func outgoingMentionsWhere() string {
-	return `where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+	return `where e.to_kind = any($2)
 		  and e.to_kind not in ` + itemBlockKinds + `
 		  and (e.to_kind <> 'block' or d.node_id is not null)
 		  and ` + VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3") + `

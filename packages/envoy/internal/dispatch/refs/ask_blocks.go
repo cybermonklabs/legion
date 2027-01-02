@@ -470,39 +470,6 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	return repair, nil
 }
 
-// asksCitingTheDocument lists, as the ask itself, every ask holding a current part that cites
-// the document whose ref_key is the numbered parameter param, or one of that document's current
-// blocks: the arms a whole-document "in" read adds (readEdgeRows). Each ask is listed once per
-// target it cites, at the latest time one of its parts took that link; the read's own dedupe
-// (ReferencedBy) keeps it once overall, as it does for a comment citing the document from two
-// blocks. The arm over the document's blocks reads their ids once and then ask_block_refs by its
-// index of targets for each id, as keyedBlockArm reads every link table.
-//
-// seen names the acting credential, bound by the read these arms belong to: an ask the acting
-// person may not see cites nothing here, and neither does a part that cites one of the
-// document's blocks the acting person may not see. Each predicate is bound where the gate keeps
-// it (gatedKind, authorOnlyGate): the block's is, and an ask's is not, since the store reserves
-// no ask for its author, so every ask is one the acting person may see. An ask's link is no
-// depends_on edge, so each row answers a null dependency kind, the read's last column.
-func asksCitingTheDocument(param, seen string) string {
-	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
-	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
-	return `select r.kind, ` + ask + `null::text, null::text
-		from ask_block_refs r
-		where ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
-		group by r.kind, r.ask_id
-		union all
-		select r.kind, ` + ask + `r.to_id, null::text
-		from ` + documentBlockIDs(param) + ` k (node_id)
-		cross join lateral (
-			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
-			from ask_block_refs r
-			where ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
-		) r
-		where ` + gatedKind("block", "k.node_id", seen) + `
-		group by r.kind, r.ask_id, r.to_id`
-}
-
 // AskIDs is the part ids one read of an ask shows: the revision its parts have reached, the id
 // of each of its options in the ask's order and the id of its answer. An option or an answer no
 // current part stands for carries "", as every part of an ask the index has not reached does,

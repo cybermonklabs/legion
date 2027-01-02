@@ -163,8 +163,9 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 			condition = plan[index+1]
 		}
 		if !strings.Contains(condition, "Index Cond:") ||
-			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") {
-			t.Errorf("the plan reads %q with %q, which binds no node's id", strings.TrimSpace(line), strings.TrimSpace(condition))
+			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") &&
+				!strings.Contains(condition, "(split_part(id, '#'::text, 1) = ") {
+			t.Errorf("the plan reads %q with %q, which binds no node's id and no document", strings.TrimSpace(line), strings.TrimSpace(condition))
 		}
 	}
 }

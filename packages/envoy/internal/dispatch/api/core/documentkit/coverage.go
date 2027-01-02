@@ -280,9 +280,9 @@ var servingBlockCountsQuery = `
 	)
 	select t.block_id, s.type, count(*), null::jsonb
 	from document_blocks t
-	join block_refs r on r.to_kind = 'block' and r.to_id = t.node_id
-	join document_blocks s on s.artifact_id = r.artifact_id and s.block_id = r.block_id
-	join artifacts a on a.id = r.artifact_id
+	join text_links r on ` + refs.LinkedTo("r", "'block'", "t.node_id") + ` and r.from_kind = 'artifact'
+	join document_blocks s on s.artifact_id = r.from_id and s.block_id = r.block_id
+	join artifacts a on a.id = r.from_id
 	where t.artifact_id = $1::uuid and t.block_id = any($2) and t.type = 'requirement'
 	  and r.kind = 'serves' and a.issue_key = any($3) and s.type = any($5)
 	  and not coalesce((

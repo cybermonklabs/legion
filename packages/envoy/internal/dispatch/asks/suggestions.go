@@ -127,17 +127,17 @@ update write_suggestions ws
        outcome_detail = 'cited from a ' || c.from_kind || ' on the source'
   from pending p
   join lateral (
-    select r.from_kind
-      from refs r
-     where r.to_kind = p.suggested_kind and r.to_id = p.suggested_id and r.created_at > p.created_at
+    select l.from_kind
+      from text_links l
+     where l.to_kind = p.suggested_kind and l.to_id collate "C" = p.suggested_id and l.created_at > p.created_at
        and (
-         (r.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id::text = r.from_id
+         (l.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id = l.from_id
             and (a.issue_key = p.source_issue_key or a.id = p.source_artifact_id)))
-         or (r.from_kind = 'ask' and exists(select 1 from asks k where k.id::text = r.from_id
+         or (l.from_kind = 'ask' and exists(select 1 from asks k where k.id = l.from_id
             and (k.issue_key = p.source_issue_key or k.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id::text = r.from_id
+         or (l.from_kind = 'comment' and exists(select 1 from comments c2 where c2.id = l.from_id
             and (c2.issue_key = p.source_issue_key or c2.artifact_id = p.source_artifact_id)))
-         or (r.from_kind = 'message' and exists(select 1 from messages m where m.id::text = r.from_id and m.issue_key = p.source_issue_key))
+         or (l.from_kind = 'message' and exists(select 1 from messages m where m.id = l.from_id and m.issue_key = p.source_issue_key))
        )
      limit 1
   ) c on true

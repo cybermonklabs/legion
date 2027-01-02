@@ -1793,8 +1793,7 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
-// block_refs row points at its node), as a block target.
+// citedBlocks is, of the document's blocks named by ids, each that a text links to, as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1806,8 +1805,7 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
-		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where exists (select 1 from text_links l where `+LinkedTo("l", "'block'", "b.node_id")+`)
 	`, artifactID, ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the cited blocks of %s: %w", artifactID, err)
@@ -2107,8 +2105,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 // stands costs the probe alone. A mention whose target's moves end at an ask whose row names
 // toArtifact - the heading of a section that cites an answered ask a person removed - counts as a
 // link to that ask, which it names. A pointer's link counts only while the block it reaches has a
-// type the pointer allows, tested as the arm of graph_edges that answers the row tests it
-// (blockRefListed), and a pointer reaches no ask. A link either of whose ends who may not see
+// type the pointer allows, and a pointer reaches no ask. A link either of whose ends who may not see
 // drops out the same way, since that end resolves to no node.
 //
 // It reads no document's address and follows no document's move: it takes the two documents by
@@ -2117,17 +2114,18 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 // read as they did before it was retired.
 func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `
-		select r.kind, r.from_node, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,
-		       r.created_at, r.created_version
-		from block_refs r
-		join document_blocks f on f.artifact_id = r.artifact_id and f.block_id = r.block_id
+		select r.kind, f.node_id, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,
+		       r.created_at, coalesce(r.created_version, 0)
+		from text_links r
+		join document_blocks f on f.artifact_id = r.from_id and f.block_id = r.block_id
 		cross join lateral (`+movedTarget(`r.to_id`)+`
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.artifact_id = $1::uuid and r.to_kind = 'block'
-		  and (t.node_id is not null and `+blockRefListed("r", "t.node_id")+` or k.id is not null and r.kind = 'mentions')
-		order by r.created_at desc, r.from_node, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and r.to_kind = 'block'
+		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
+			or k.id is not null and r.kind = 'mentions')
+		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
 	if err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}

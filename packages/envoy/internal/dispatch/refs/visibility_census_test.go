@@ -115,30 +115,30 @@ var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
-	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_edges`)
+	rows, err := database.Pool.Query(ctx, `select kind from graph_nodes union select to_kind from graph_ties union select to_kind from text_links`)
 	if err != nil {
-		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
+		t.Fatalf("read the kinds graph_nodes, graph_ties and text_links hold: %v", err)
 	}
 	for rows.Next() {
 		var kind string
 		if err := rows.Scan(&kind); err != nil {
 			rows.Close()
-			t.Fatalf("scan a kind graph_nodes or graph_edges holds: %v", err)
+			t.Fatalf("scan a kind graph_nodes, graph_ties or text_links holds: %v", err)
 		}
 		held[kind] = struct{}{}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
+		t.Fatalf("read the kinds graph_nodes, graph_ties and text_links hold: %v", err)
 	}
 	var definition string
 	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('graph_ties'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_ties definition: %v", err)
 	}
 	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
 	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
+		t.Fatalf("the graph_ties definition names no node kind this test can read:\n%s", definition)
 	}
 	for _, match := range matches {
 		held[match[1]] = struct{}{}
