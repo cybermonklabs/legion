@@ -23,6 +23,7 @@ const PAGE_NAMES: Record<KeySurface, string> = {
   inbox: "the Inbox",
   issue: "the issue page",
   margin: "every page with a margin",
+  priorities: "the Priorities page",
   "project-list": "a project's lists",
   "project-page": "a project's pages",
   threads: "the Threads tab",

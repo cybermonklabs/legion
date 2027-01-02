@@ -36,4 +36,31 @@ export const DOCUMENT_ACTIONS = {
     palette: false,
     surface: "document",
   },
+  "document-issue-next": {
+    label: "Next issue",
+    keys: ["j"],
+    palette: false,
+    repeats: true,
+    surface: "document",
+  },
+  "document-issue-previous": {
+    label: "Previous issue",
+    keys: ["k"],
+    palette: false,
+    repeats: true,
+    surface: "document",
+  },
+  "document-issue-open": {
+    label: "Open issue",
+    keys: ["o"],
+    palette: true,
+    surface: "document",
+  },
+  "document-issue-enter": {
+    label: "Open the focused issue",
+    keys: [],
+    fixedKeys: ["Enter"],
+    palette: false,
+    surface: "document",
+  },
 } as const satisfies ScopeTable;

@@ -133,12 +133,12 @@ const ROW_CHECKBOX = '[role="checkbox"]';
 const ISSUE_TABLE_NAMES: DataTableNames = {
   groupAttribute: ISSUE_GROUP_ATTRIBUTE,
   keymap: {
-    next: { id: "list-next", keys: "j", label: "Next issue" },
-    open: { id: "list-open", keys: "o", label: "Open issue" },
-    openOnEnter: { id: "list-open-enter", keys: "Enter", label: "Open the focused issue" },
-    previous: { id: "list-previous", keys: "k", label: "Previous issue" },
+    next: "project.list-next",
+    open: "project.list-open",
+    openOnEnter: "project.list-open-enter",
+    previous: "project.list-previous",
     scope: "project",
-    select: { id: "list-select", keys: "x", label: "Select or deselect the focused issue" },
+    select: "project.list-select",
   },
   linkAttribute: ISSUE_LINK_ATTRIBUTE,
   rowAttribute: ISSUE_ROW_ATTRIBUTE,

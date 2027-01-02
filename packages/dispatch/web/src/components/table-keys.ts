@@ -1,6 +1,7 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../hooks/keymap";
+import type { KeymapActionId } from "../hooks/keymap-catalogue";
 import { closestMatching, watchFocusLeaving } from "../lib/roving";
 import { CONTROL } from "./control-names";
 import { abortOnReaderAct } from "./reader-acts";
@@ -15,14 +16,20 @@ export interface RowKeyBinding {
   readonly label: string;
 }
 
+export type RowKey = KeymapActionId | RowKeyBinding;
+
 export interface RowKeymap {
   readonly scope: KeymapScope;
-  readonly next: RowKeyBinding;
-  readonly previous: RowKeyBinding;
+  readonly next: RowKey;
+  readonly previous: RowKey;
   readonly moveFrom?: "page" | "row";
-  readonly open: RowKeyBinding;
-  readonly openOnEnter: RowKeyBinding;
-  readonly select?: RowKeyBinding;
+  readonly open: RowKey;
+  readonly openOnEnter: RowKey;
+  readonly select?: RowKey;
+}
+
+function rowBinding(key: RowKey, palette: boolean) {
+  return typeof key === "string" ? { action: key } : { ...key, palette };
 }
 
 export type FocusRow = (
@@ -156,29 +163,26 @@ export function useRowKeymap<TData>({
   const { select } = keymap;
   useKeymap(keymap.scope, [
     {
-      ...keymap.next,
+      ...rowBinding(keymap.next, false),
       effect: "moves the reader",
-      palette: false,
       run: () => moveFocus(1),
       when: canMove,
     },
     {
-      ...keymap.previous,
+      ...rowBinding(keymap.previous, false),
       effect: "moves the reader",
-      palette: false,
       run: () => moveFocus(-1),
       when: canMove,
     },
     {
-      ...keymap.open,
+      ...rowBinding(keymap.open, true),
       effect: "moves the reader",
       run: openFocusedRow,
       when: () => focusedRow() !== null,
     },
     {
-      ...keymap.openOnEnter,
+      ...rowBinding(keymap.openOnEnter, false),
       effect: "moves the reader",
-      palette: false,
       run: openFocusedRow,
       when: () =>
         document.activeElement?.matches(`[${rowAttribute}]`) === true && focusedRow() !== null,
@@ -187,9 +191,8 @@ export function useRowKeymap<TData>({
       ? []
       : [
           {
-            ...select,
+            ...rowBinding(select, false),
             effect: "moves nothing" as const,
-            palette: false,
             run: () => {
               const key = focusedRow()?.getAttribute(rowAttribute);
               const row = key === null || key === undefined ? undefined : rowsById[key];

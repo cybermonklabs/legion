@@ -60,10 +60,10 @@ const names: DataTableNames = {
   keymap: {
     scope: "document",
     moveFrom: "row",
-    next: { id: "document-issue-next", keys: "j", label: "Next issue" },
-    previous: { id: "document-issue-previous", keys: "k", label: "Previous issue" },
-    open: { id: "document-issue-open", keys: "o", label: "Open issue" },
-    openOnEnter: { id: "document-issue-enter", keys: "Enter", label: "Open the focused issue" },
+    next: "document.document-issue-next",
+    previous: "document.document-issue-previous",
+    open: "document.document-issue-open",
+    openOnEnter: "document.document-issue-enter",
   },
 };
 

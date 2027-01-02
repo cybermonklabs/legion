@@ -46,10 +46,10 @@ const NOUN: RowNoun = {
 const NAMES: DataTableNames = {
   groupAttribute: PRIORITY_GROUP_ATTRIBUTE,
   keymap: {
-    next: { id: "priorities-next", keys: "j", label: "Next priority" },
-    open: { id: "priorities-open", keys: "o", label: "Open priority" },
-    openOnEnter: { id: "priorities-open-enter", keys: "Enter", label: "Open the focused priority" },
-    previous: { id: "priorities-previous", keys: "k", label: "Previous priority" },
+    next: "project.priorities-next",
+    open: "project.priorities-open",
+    openOnEnter: "project.priorities-open-enter",
+    previous: "project.priorities-previous",
     scope: "project",
   },
   linkAttribute: PRIORITY_LINK_ATTRIBUTE,

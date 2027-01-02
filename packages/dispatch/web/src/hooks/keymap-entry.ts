@@ -26,6 +26,7 @@ export type KeySurface =
   | "inbox"
   | "issue"
   | "margin"
+  | "priorities"
   | "project-list"
   | "project-page"
   | "threads"
