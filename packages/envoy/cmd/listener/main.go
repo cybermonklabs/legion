@@ -65,6 +65,7 @@ type listenerDeps struct {
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
+	checkWaitLimits              *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -1413,6 +1414,9 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	if !cfg.HostListener {
+		recordFreedRoles(registry, deliveryConfig)
+	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))

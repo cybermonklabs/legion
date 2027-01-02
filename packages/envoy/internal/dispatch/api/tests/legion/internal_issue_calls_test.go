@@ -510,7 +510,7 @@ func TestARepeatThatFindsItsReportRunningKeepsTheRefusalThatFollows(t *testing.T
 	for _, order := range reportPairs {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
-			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\twith released as (\n\t\t\tdelete from request_keys"}
+			readsItsKey := &apitest.HoldConversationStatement{Prefix: "\n\t\t\twith released as (\n\t\t\t\tdelete from request_keys"}
 			tour := testserver.NewRouteTourTracing(t, readsItsKey)
 			issue := tour.Issue(t)
 			f := reportOn(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue,

@@ -103,11 +103,11 @@ func searchWordPairsOf(query string) searchWordPairs {
 type searchTextsByWords struct{ declared, from, holdWords, ofKinds string }
 
 func (pairs searchWordPairs) texts(versions store.TextVersions, kinds SearchKinds, param int) searchTextsByWords {
-	ofKinds := kinds.versionsOn("v.kind")
+	ofKinds := kinds.versionsOn("v.stored_kind")
 	if pairs == nil {
 		return searchTextsByWords{from: "text_versions", holdWords: "v.match_search @@ " + searchAsOfQueryWords, ofKinds: ofKinds}
 	}
-	const from, held = "text_versions_by_pairs", "word_pairs(v.match_search, v.kind) @> "
+	const from, held = "text_versions_by_pairs", "word_pairs(v.match_search, v.stored_kind) @> "
 	issues := ""
 	if kinds&(1<<searchIssueKind) == 0 {
 		issues = " or " + held + "'{-1}'::integer[]"

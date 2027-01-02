@@ -30,6 +30,7 @@ import {
   TRADE_DEADLINE_MS,
   untilReplaced,
 } from "../nats-credential";
+import { logNatsOutages } from "../nats-outage";
 import { type NativeClock, systemClock } from "./clock";
 import type { PathNeed, SignedIn } from "./mail-connection";
 import { type OtherPath, OtherPathError, otherPathOf } from "./mail-path";
@@ -64,6 +65,14 @@ export function brokerSignIn(
     }
   };
   const { clock = systemClock } = options;
+  const watched = (connection: NatsConnection): NatsConnection => {
+    logNatsOutages(connection, {
+      session: () => sessionName(session),
+      log: warn,
+      clock: dialClock(clock),
+    });
+    return connection;
+  };
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
@@ -106,7 +115,7 @@ export function brokerSignIn(
   return async (signal, need) => {
     if (usesTokenFile(env)) {
       const connection = await open(sessionNatsCredential(env, session), signal);
-      return { connection, rights: undefined, current: () => true };
+      return { connection: watched(connection), rights: undefined, current: () => true };
     }
     for (;;) {
       signal?.throwIfAborted();
@@ -143,7 +152,7 @@ export function brokerSignIn(
       }
       if (!isTaken) continue;
       return {
-        connection,
+        connection: watched(connection),
         rights: own.rights(),
         pathChange: own.pathChange,
         otherPath: own.otherPath,

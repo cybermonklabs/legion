@@ -343,6 +343,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		NativeNATSURLs:         cfg.NativeNatsURLs,
 		Tools:                  workerImageTools,
 		Pod:                    sandbox.Pod(k.Pod),
+		FreePlaces:             freePodPlaces,
 		RoleConfigFiles:        cfg.RoleConfigFiles,
 		ProviderKeys:           providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:          launchSecretNames(cfg, lookup),

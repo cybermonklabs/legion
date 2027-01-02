@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch uses the repository ID from default-branch preparation when available, then the issue project's recorded repository ID. It confirms pull IDs from recorded observations in that repository. " +
 			"A launch with neither repository ID can use a complete observation of its named pull, provided no newer complete observation under that name identifies a different repository. A launch can proceed without IDs when the placement and its evidence leave them unknown. " +
 			"A placement that supplies a pull ID alone waits for an observation of that ID and number, which can arrive under a renamed repository. " +
-			"The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. " +
+			"The report_write_route query marks a launch for durable report submission. Use reports-worker-key to require a task's session and worker key. A marked task confirmation returns reports. " +
 			"A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. " +
 			"A task confirmation can save the text of the task for the launch's worker, in task_text with the plan and the review inputs that it was written from. " +
 			"Dispatch saves it only while the launch still has these inputs, and a saved text never changes: a later confirmation answers the saved text, also when it brings another one. " +

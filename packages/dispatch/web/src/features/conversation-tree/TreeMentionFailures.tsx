@@ -1,11 +1,15 @@
+import type { CommentDelivery } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-import type { CommentDelivery } from "../../api/types";
+import type { ThreadAnswer } from "../conversation/conversation-model";
 import { failedMentions, withAnswer } from "../conversation/delivery";
 import { MentionFailures } from "../conversation/MentionFailures";
 import type { TreeRow } from "./assemble";
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { patchRead } from "./useNodeActs";
+
+/** The server leaves out a failed attempt whose post its agent answered. */
+const NO_ANSWERS: readonly ThreadAnswer[] = [];
 
 function withRetried(node: ConversationNode, answer: CommentDelivery): ConversationNode {
   const { failed_deliveries: held = [], ...rest } = node;
@@ -37,6 +41,7 @@ export function TreeMentionFailures({
         void queryClient.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
       }}
       post={post}
+      thread={NO_ANSWERS}
     />
   );
 }

@@ -110,7 +110,7 @@ export function writeAtomicSync(filePath: string, content: string): void {
 }
 
 export function newIdempotencyKey(): string {
-  return randomUUID();
+  return Bun.randomUUIDv7();
 }
 
 export class UnsafeSequence extends Error {}

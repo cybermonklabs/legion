@@ -1,11 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Actor, DisplayTree, IssueAskRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor, within } from "@testing-library/react";
-
 import type { ReactNode } from "react";
-
 import { api } from "../../api/client";
-import type { Actor, DisplayTree, IssueAskRow } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
@@ -30,6 +28,7 @@ const HANDS: RowHands = {
   act: () => undefined,
   closeMenu: () => undefined,
   draft: () => undefined,
+  holdDatePicker: () => undefined,
   leave: () => undefined,
   menuAct: () => undefined,
   quote: () => undefined,
