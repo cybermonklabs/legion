@@ -56,7 +56,7 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 		t.Fatalf("changed replay returned %d %s, want 409 PLAN_REFUSED for the different disposition write", status, body)
 	}
 	var snapshot dispatch.WorkflowSnapshot
-	dispatchCallAs(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &snapshot, asPerson)
+	dispatchCallAs(t, rig.baseURL, http.MethodGet, "/api/internal/issues/"+issue.Key+"/workflow", nil, &snapshot, asPerson)
 	for _, task := range snapshot.Tasks {
 		if task.ID == "drop" && task.Cancelled && task.CancelReason != nil && *task.CancelReason == reason {
 			t.Logf("Dispatch stored the authored reason on cancelled task %s: %q", task.Key, reason)

@@ -180,7 +180,7 @@ func (w *idleRigTaskWork) reportReadsOf(issue, attempt string) int {
 }
 
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
-	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
+	path, execution := calledLaunchPath(req)
 	issue, attempt, number, ours := w.launchOf(path)
 	key := issueOfDispatchPath(req.URL.Path)
 	switch {
@@ -192,7 +192,7 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.confirmLaunch(issue, attempt, number, rw, req)
 	case ours && !execution && req.Method == http.MethodDelete:
 		w.retireLaunch(issue, attempt, number, rw, req)
-	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/internal/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.takeOf(key, req.URL.Path) != "":
 		w.takeTask(key, w.takeOf(key, req.URL.Path), rw, req)
@@ -369,7 +369,7 @@ func (w *idleRigTaskWork) publishChanged(issue, eventID string, stored json.RawM
 }
 
 func (w *idleRigTaskWork) takeOf(key, path string) string {
-	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
+	tail, ok := strings.CutPrefix(path, "/api/internal/issues/"+key+"/tasks/")
 	if !ok {
 		return ""
 	}

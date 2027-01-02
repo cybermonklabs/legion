@@ -255,7 +255,7 @@ func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatc
 	payload := record.MessagePost{Body: "Architect of " + issue + ": the workspace was kept.", NoticeFallback: true}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
 	other := record.MessagePost{Body: "Another comment holds the same key."}
-	postAs(t, d, issue, "notice-comments", other.RawPost(math.MaxInt64), messageKey("LEGION", newestRowID(t, pool)))
+	postAs(t, d, issue, "notices", other.RawPost(math.MaxInt64), messageKey("LEGION", newestRowID(t, pool)))
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	logs := &syncBuffer{}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,
@@ -783,7 +783,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 			t.Errorf("post %d = %+v, want %s as a comment.created of the daemon's session %s", i, post, want.what, dispatch.DaemonSession(issue))
 		}
 	}
-	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
+	noticeRoute := http.MethodPost + " /api/internal/issues/" + issue + "/notices"
 	comments := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
 		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
