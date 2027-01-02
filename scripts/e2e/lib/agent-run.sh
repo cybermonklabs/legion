@@ -20,6 +20,15 @@ agents_in() {
   jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$1"
 }
 
+# others_now: sets "others" to the sessions and the attempts of the agents that had a launch before the implementer, such
+# as the planner, as a pattern. A fault that is meant for the implementer leaves them out.
+others_now() {
+  staging read "$issue" work >"$dir/work.json" && others=$(others_in "$dir/work.json") && [ -n "$others" ]
+}
+others_in() {
+  jq -r '[.attempts[] | select(.definition.role != "implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
+}
+
 works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
@@ -51,8 +60,12 @@ with_late_results() {
 }
 
 # plain_talk: gives a conversation in one form for both programs: with the late results, and without the messages that
-# Oh My Pi writes into it by itself, which have a name.
-plain_talk() { with_late_results | jq -c 'map(select(.kind != "message" or (.name // "") == ""))'; }
+# Oh My Pi writes into it by itself. They have a name, and one that came through Envoy has the name envoy-message. With two
+# of them Legion's plugin starts a turn for an open task, so the answer before such a message gets "ends", as its turn is over.
+plain_talk() {
+  with_late_results | jq -c 'reduce .[] as $row ([]; if $row.kind != "message" or ($row.name // "" | IN("", "envoy-message")) then . + [$row]
+    elif ($row.name | IN("session-stop-continuation", "legion-phase-reminder")) and last.kind? == "answer" then .[-1].ends = true else . end)'
+}
 
 program_in() {
   jq -r --arg agents "$1" '[.[] | select(.agent | IN($agents / " " | .[])) | .program]
@@ -60,18 +73,24 @@ program_in() {
 }
 
 # task_starts: gives each start of a task with what it printed, without the lines that the shell tool of Oh My Pi puts
-# before and behind it.
+# before and behind it. "task" is the key of the task that it gave, from the first line of the task's text. "joined" says
+# whether other commands stand in the same line, so that the text can hold their output too. It is null when the start is
+# not a command of the line by itself. The text is null when nobody saw any.
 task_starts() {
   jq -c 'def printed: sub("^(?:<system-notice>\n)?Background job [^\n]*\n+"; "") | sub("^[A-Za-z0-9_-]+ [(][^\n]*[)] ─+\n"; "")
       | sub("^[A-Za-z0-9_-]+ \\[[^\n]*\n(?:(?:Intent|Label|Delivery): [^\n]*\n)*(?:`{3}[^\n]*\n)?"; "") | . / "\n"
-      | until(length == 0 or (last | test("^\\s*(?:\\[.*\\]|Wall time: .*|`{3}|</system-notice>|[(]no output[)])?\\s*$") | not); .[:-1]) | join("\n");
+      | until(length == 0 or (last | test("^\\s*(?:\\[.*\\]|Wall time: .*|`{3}|</system-notice>|[(]no output[^)]*[)])?\\s*$") | not); .[:-1]) | join("\n");
+    def commands: reduce (match("[<>]&|&>|\\\\[\\s\\S]|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\u0027[^\u0027]*\u0027|[|][|]|&&|[;&\n]|[^;&|<>\\\\\"\u0027\n]+|[\\s\\S]"; "g").string) as $part
+        ([""]; if $part | IN("||", "&&", ";", "&", "\n") then . + [""] else .[-1] += $part end) | map(select(test("\\S")));
+    def joined: commands | if any(.[]; test("^\\s*dispatch (?:task start|start-task)\\s*(?:2>&1\\s*)?$")) then length > 1 else null end;
     [.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b")))] as $calls
     | [.[] | select(.kind == "result")] as $results
     | [$calls[] | .id as $id | first($results[] | select(.id == $id)) as $result
-        | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: ($result.text | if . == null then null else printed end),
-           refused: ([$result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}]'
+        | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: (($result.text | values | printed | select(. != "")) // null),
+           refused: ([$result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}
+        | .joined = (.command | joined) | .task = ([.text // "" | match("(?:^|\n)Work on task (\\S+) of \\S+ as ") | .captures[0].string] | first)]'
 }
-got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' >/dev/null; }
+got_task() { task_starts | jq -e 'any(.[]; .task != null)' >/dev/null; }
 
 begin_run() {
   [ ! -e "$dir" ] || unknown "$dir is there already"

@@ -13,9 +13,9 @@ judge_idle() {
     ([$notices[] | select(.payload.attempt == $order[$want] and (.status == null or .status < 300))] | first(.[] | select(.status != null)) // first) as $sent |
     def heard($id): first(range($said | length) as $at | select($said[$at] | .kind == "message" and (.text | contains("attempt \($id), launch "))) | $at) // null;
     (if $attempt == null then null else heard($attempt.id) end) as $at |
-    (if $at == null then null else first(range($at; $said | length) as $end | select($said[$end].kind == "answer" and ($said[$end + 1].kind // "message") == "message") | $said[$end].at) // null end) as $end |
-    (if $at == null then null else first($starts[] | select(.asked >= $said[$at].at and .asked <= ($end // .asked) and .text != null)) // null end) as $start |
-    def bare: .text // "" | rtrimstr("\n");
+    (if $at == null then null else first(range($at; $said | length) as $end | select($said[$end].kind == "answer" and ($said[$end].ends or ($said[$end + 1].kind // "message") == "message")) | $said[$end].at) // null end) as $end |
+    [$starts[] | select($at != null and .asked >= $said[$at].at and .asked <= ($end // .asked))] as $asked |
+    (first($asked[] | select(.task != null or .refused != null)) // $asked[0]) as $start |
     if $sent == null then "UNKNOWN nobody saw the message about the \($which) task"
     elif $want == 1 and heard($order[0]) == null then "UNKNOWN the message about the first task is not in the conversation"
     elif $at == null and any($said[]; acts and .at > $sent.at) then "UNKNOWN the agent had another turn, and the message about its \($which) task is not in its conversation"
@@ -25,10 +25,10 @@ judge_idle() {
     elif $want == 0 and any($said[:$at][]; acts) then "UNKNOWN the agent had a turn before the message about its first task"
     elif $want == 1 and ($said[$at - 1].kind != "answer" or $sent.at - $said[$at - 1].at < 30) then "UNKNOWN the agent was not idle for 30 seconds before the message about its second task"
     elif $said[$at].at - $sent.at > 60 then "the message about the \($which) task started a turn only after \($said[$at].at - $sent.at | floor) seconds"
-    elif ($start | bare) == "" and ($start != null or $attempt.report != null) then "UNKNOWN nobody saw how the agent got its \($which) task"
+    elif $start.task == null and $start.refused == null and ($start != null or $attempt.report != null) then "UNKNOWN nobody saw how the agent got its \($which) task"
     elif $start == null then "the agent did not ask for its \($which) task in the turn that its message started"
     elif $start.refused != null then "after the message about the \($which) task, the start said: \($start.refused)"
-    elif $want == 1 and any($starts[]; .asked < $said[$at].at and .refused == null and bare != "" and (. as $one | $start | bare | endswith($one | bare))) then "after the message about the second task, the start gave the first one"
+    elif $start.task != $attempt.task_key then "after the message about the \($which) task, the start gave the task \($start.task)"
     elif ($attempt.launches | length) > 1 then "the \($which) task was launched \($attempt.launches | length) times"
     elif $attempt.report == null then "the \($which) task has no report"
     else "" end'
@@ -93,13 +93,18 @@ test_idle() {
   expect idle-second "UNKNOWN the message about the first task is not in the conversation" last "[$second]"
   expect idle-first "UNKNOWN nobody saw how the agent got its first task" starts '[]'
   expect idle-first "UNKNOWN nobody saw how the agent got its first task" starts "[$(start 12 13 $'\n')]"
+  expect idle-first "UNKNOWN nobody saw how the agent got its first task" starts "[$(start 12 null '' | jq -c '.text = null')]" work "$(work_with "$(of a '' one)")"
+  expect idle-first "" starts "[$(start 12 null '' | jq -c '.text = null'),$(start 12.5 13 'do first')]"
   expect idle-first "UNKNOWN nobody saw how the agent got its first task" starts "[$(start 12 13 '')]" work "$(work_with "$(of a '' one)")"
   expect idle-first "the agent did not ask for its first task in the turn that its message started" starts '[]' work "$(work_with "$(of a '' one)")"
   expect idle-second "the agent did not ask for its second task in the turn that its message started" starts "[$(start 12 13 'do first')]" work "$(work_with "$(of b '' one)" "$(of a r1 one)")"
   expect idle-second "the agent did not ask for its second task in the turn that its message started" starts "[$(start 12 13 'do first'),$(start 231 232 'do second')]" last "[$first,$second,$(line_at 230 message 'Start it now.'),$(call_at 231 'dispatch task start')]" work "$(work_with "$(of b '' one)" "$(of a r1 one)")"
   expect idle-first "" published "[$(sent_at 1 a | jq -c '.status = 503'),$(sent_at 2 a | jq -c '.status = null'),$(sent_at 10 a),$(sent_at 90 m),$(sent_at 200 b)]" last "[$(line_at 75 message 'The role of this agent'),$(waits_for 69 a),$(call_at 70 'dispatch task start'),$(line_at 71 answer 'x')]" starts "[$(start 70 71 'do first')]"
   expect idle-second "after the message about the second task, the start said: no task is ready" starts "[$(start 12 13 'do first'),$(start 202 203 'no task is ready' 'no task is ready')]"
-  expect idle-second "after the message about the second task, the start gave the first one" starts "[$(start 12 13 'do first'),$(start 202 203 $'a notice\n\ndo first\n')]"
+  expect idle-second "after the message about the second task, the start gave the task key-a" starts "[$(start 12 13 'do first'),$(start 202 203 $'a notice\n\ndo first\n')]"
+  expect idle-first "after the message about the first task, the start gave the task key-c" starts "[$(start 12 13 'do U')]"
+  expect idle-first "" starts "[$(start 12 13 'do first' | with_others)]"
+  expect idle-first "the agent did not ask for its first task in the turn that its message started" last "[$(waits_for 11 a),$(line_at 13 answer 'Hello.' | jq -c '.ends = true'),$(call_at 15 'dispatch task start')]" starts "[$(start 15 16 'do first')]" work "$(work_with "$(of a '' one)")"
   expect idle-second "" starts "[$(start 12 13 ''),$(start 202 203 'do second')]"
   expect idle-second "the second task was launched 2 times" work "$(work_with "$(of b r2 one 2)" "$(of a r1 one)")"
   expect idle-first "the first task has no report" work "$(work_with "$(of a '' one)")"
@@ -131,7 +136,7 @@ test_idle() {
 one_runs() { read_program=$(staging read "$issue" agents | program_in one) && [ "$read_program" = "$program" ]; }
 talk_of_one() {
   if staging read "$issue" conversation one >"$dir/reading.json" 2>"$dir/reading.txt"; then
-    plain_talk <"$dir/reading.json" >"$dir/last.json"
+    mv "$dir/reading.json" "$dir/conversation.json" && plain_talk <"$dir/conversation.json" >"$dir/last.json"
   elif grep -q 'no conversation of the one is on the disk' "$dir/reading.txt"; then
     echo '[]' >"$dir/last.json"
   else
@@ -150,7 +155,7 @@ dropped() {
 }
 drop_next() {
   faulty=yes
-  staging on "$issue" envoy late --from daemon --body task-waiting --times 1 || unknown "the fault did not start"
+  staging on "$issue" envoy late --from daemon --body "$task_waiting" --times 1 || unknown "the fault did not start"
 }
 let_go() {
   staging off "$issue" || unknown "the fault did not end"
@@ -160,6 +165,7 @@ let_go() {
 run_idle() {
   local first second
   if [ "$case" = idle-dropped ]; then
+    leave_others
     drop_next
     dropped first
     first=$(judge_idle "$dir" 0) || unknown "the observations cannot be read"
