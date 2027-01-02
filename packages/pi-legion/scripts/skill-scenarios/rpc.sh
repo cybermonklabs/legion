@@ -463,7 +463,10 @@ rpc_end() {
 }
 
 rpc_network() {
-  local bwrap resolver network=() view=(--bind / / --proc /proc --unshare-net) bound=()
+  # --bind remounts every mount under / nodev, /dev too, so no device opens there: --dev gives the
+  # sandbox its own /dev (as system_view does). Oh My Pi opens /dev/null for the stdin of each
+  # child, its apiKey command too, and the child exits 127 unstarted where that open fails.
+  local bwrap resolver network=() view=(--bind / / --dev /dev --tmpfs /dev/shm --proc /proc --unshare-net) bound=()
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent needs a private network"
   pid_view
   if [ -d /run/systemd/resolve ]; then
