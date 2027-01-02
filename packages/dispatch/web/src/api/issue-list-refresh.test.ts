@@ -288,6 +288,31 @@ test("a change during a whole read shows before it lands, and is read again afte
   expect(wholes).toHaveLength(2);
 });
 
+test("a change whose read by name is out when a whole read lands shows beside the whole read that follows", async () => {
+  server = rowsTo(3);
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  wholeMs = 3_000;
+  namedMs = 500;
+  readingAs(
+    backgroundRead(),
+    () => void client.refetchQueries({ exact: true, queryKey: projectKey })
+  );
+  await advance(500);
+  refreshQueries(client, [{ queryKey: projectKey }]);
+  await advance(2_200);
+  write("CORE-1", { title: "Renamed" });
+  tell(client, issueEvent("CORE-1", ["title"]));
+  await advance(1_500);
+  expect(wholes).toHaveLength(3);
+  expect(client.isFetching({ exact: true, queryKey: projectKey })).toBe(1);
+  expect(titleOf(client, "CORE-1")).toBe("Renamed");
+  await advance(3_000);
+  expect(shown(client)).toEqual(freshList({ project: ["CORE"] }));
+  expect(wholes).toHaveLength(3);
+});
+
 function waitingFeed(client: DispatchQueryClient): (event: DispatchEvent) => void {
   const sockets = installFakeLiveSockets();
   client.setQueryData(["whoami"], { event_head: "5", kind: "user", login: "alice" });

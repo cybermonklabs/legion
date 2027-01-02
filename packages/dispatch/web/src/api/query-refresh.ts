@@ -566,7 +566,11 @@ function readBeside(
   reader.out = true;
   const next = Date.now() + MIN_REFETCH_INTERVAL_MS;
   void readingAs(context, () => reader.read(rows))
-    .catch(() => undefined)
+    .catch(() => {
+      if (state.readers.get(hash) === reader) return;
+      want(state, hash, [rows]);
+      driveBeside(state, queryClient, hash);
+    })
     .then(() => {
       window.setTimeout(
         () => {
