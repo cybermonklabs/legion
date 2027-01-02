@@ -101,6 +101,27 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
 
+    def test_a_change_of_a_declaration_selects_the_test_of_another_package_that_reads_it(self):
+        client, toolspec = 'packages/envoy-client', 'packages/envoy/internal/dispatch/toolspec'
+        rules = {toolspec: [['sh_test', 'toolspec_test', []]], client: [['sh_test', 'bun_test_dispatch', []]]}
+        cases = (('dispatch_tool_dispatch_pin_generated.go', True), ('dispatch_tools.go', False))
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(f'{toolspec}/{path}', 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (path, selected), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertIn(f'//{toolspec}:toolspec_test', labels)
+                self.assertEqual(selected, f'//{client}:bun_test_dispatch' in labels)
+
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'
         readers = {
