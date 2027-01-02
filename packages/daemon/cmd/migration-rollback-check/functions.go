@@ -290,7 +290,7 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		tables.read(tree)
 		// WayBackOf errs for a header whose last paragraph ends with no ";": it holds no way back.
 		back, err := migrations.WayBackOf(migrations.Migration{Name: path.Base(name), SQL: files[name]})
-		if err != nil {
+		if err != nil || len(back) > 0 { // MUTANT M3
 			continue
 		}
 		tree, err = pgquery.Parse(back)
@@ -967,7 +967,7 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		return reads
 	case node.GetRangeTableSample() != nil:
 		sample := node.GetRangeTableSample()
-		use.exprs(append(slices.Clone(sample.GetArgs()), sample.GetRepeatable()), base, scope)
+		// MUTANT M2: the TABLESAMPLE arguments are not read.
 		return use.item(sample.GetRelation(), outer, base, left, scope, names)
 	case node.GetRangeSubselect() != nil:
 		sub := node.GetRangeSubselect()
@@ -1036,7 +1036,7 @@ func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer
 	reads := namesTable(target, use.table)
 	name := cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname())
 	names := map[string]bool{name: reads}
-	lateral := &frame{outer: outer, reads: reads, items: true, names: map[string]bool{name: reads}}
+	lateral := &frame{outer: outer} // MUTANT M1
 	reads = use.fromList(from, outer, &frame{outer: outer}, lateral, scope, names) || reads
 	level := &frame{outer: outer, reads: reads, items: true, names: names}
 	use.exprs(clauses, level, scope)
