@@ -3456,6 +3456,7 @@ A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
 Login level 9 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service and its replies, the delivery permits and duplicates on the kept lane, the marked expiries, and the answers to an edge's claim and to a feed's intake.
+Only Dispatch's grant can publish an answer of the delivery service, which Dispatch serves; the listeners call the service and hear its answers.
 Only the grants of the listeners that relay a session can publish a feed receipt: the listener beside Dispatch relays none.
 An edge's grant may also publish its own claim and intake.
 Only the cutover operator's grant may publish a request for a projection install to a Dispatch worker.

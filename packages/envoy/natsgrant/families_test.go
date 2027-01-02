@@ -82,7 +82,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.delivery-permit.>", "notifications.envoy.kept.delivery-permit.>", writers(nil)},
 		{"notifications.envoy.kept.delivery-duplicate.>", "notifications.envoy.kept.delivery-duplicate.>", writers(nil)},
 		{"envoy.dispatch.controller-delivery.*", "envoy.dispatch.controller-delivery.*", writers(nil)},
-		{"envoy.dispatch.controller-delivery-reply.*", "envoy.dispatch.controller-delivery-reply.*", writers(nil)},
+		{"envoy.dispatch.controller-delivery-reply.*", "envoy.dispatch.controller-delivery-reply.*", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
 		{"envoy.dispatch.edge-controller-claim.*.*", "envoy.dispatch.edge-controller-claim.*.*", writers(edge)},
 		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.>", writers(nil)},
 		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", writers(edge)},
