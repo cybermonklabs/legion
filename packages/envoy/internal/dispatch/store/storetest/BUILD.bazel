@@ -44,6 +44,7 @@ go_library(
         "pipeline.go",
         "places.go",
         "plans.go",
+        "pull_facts.go",
         "race_disabled.go",
         "race_enabled.go",
         "read_role.go",

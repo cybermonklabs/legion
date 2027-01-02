@@ -139,6 +139,7 @@ go_test(
         "github_inputs_test.go",
         "group_database_time_test.go",
         "group_test.go",
+        "head_repository_test.go",
         "inactive_writes_test.go",
         "intervals_test.go",
         "issue_results_log_test.go",
