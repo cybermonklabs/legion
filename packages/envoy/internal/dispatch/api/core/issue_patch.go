@@ -2,52 +2,15 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type UpdateIssueInput struct {
-	issues.Patch
-	Title         *string               `json:"title"`
-	FoldedInto    *string               `json:"folded_into,omitempty"`
-	FoldReason    *string               `json:"fold_reason,omitempty"`
-	Rank          *RankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
-	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd      *[]string             `json:"needs_add"`
-	NeedsRemove   *[]string             `json:"needs_remove"`
-	// may change at most one relation (RefuseAdvancesRevision).
-	Advances         *[]string       `json:"advances"`
-	AdvancesRevision *int64          `json:"advances_revision"`
-	Components       json.RawMessage `json:"components"`
-	Repo             json.RawMessage `json:"repo"`
-	DueDate          json.RawMessage `json:"due_date"`
-	Actor            *model.Actor    `json:"actor"`
-	// while a child of another project is open (RefuseOpenForeignChildren). The Legion daemon's
-	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
-}
-
-type IssuePatchAnswer struct {
-	model.Issue
-	NeedsChange      *IssueNeedsChange `json:"needs_change,omitempty"`
-	AdmissionChecked bool              `json:"admission_checked,omitempty"`
-}
 
 type IssueWriteCall struct {
 	Writer         IssueWriter                            `json:"-" dispatch:"private"`
@@ -75,56 +38,6 @@ type IssueWriteCallStep struct {
 	Point  StatusChangePoint                                                      `json:"-" dispatch:"private"`
 	Leaves func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved  func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
-}
-
-type IssueWriteRead struct {
-	ChangesBlockers               bool             `json:"-" dispatch:"private"`
-	Waits                         IssueWaitsInput  `json:"-" dispatch:"private"`
-	BlockerAdds, BlockerRemoves   []string         `json:"-" dispatch:"private"`
-	Advances                      []string         `json:"-" dispatch:"private"`
-	AdvancesProvided              bool             `json:"-" dispatch:"private"`
-	AdvancesRevisionProvided      bool             `json:"-" dispatch:"private"`
-	Status                        string           `json:"-" dispatch:"private"`
-	Labels, LabelsAdd             []string         `json:"-" dispatch:"private"`
-	Priority                      *int             `json:"-" dispatch:"private"`
-	PriorityProvided              bool             `json:"-" dispatch:"private"`
-	Assignee                      *string          `json:"-" dispatch:"private"`
-	AssigneeProvided              bool             `json:"-" dispatch:"private"`
-	Parent                        *string          `json:"-" dispatch:"private"`
-	ParentNamed, ParentProvided   bool             `json:"-" dispatch:"private"`
-	Components                    *ComponentsInput `json:"-" dispatch:"private"`
-	ComponentsProvided            bool             `json:"-" dispatch:"private"`
-	Repo, DueDate                 *string          `json:"-" dispatch:"private"`
-	RepoProvided, DueDateProvided bool             `json:"-" dispatch:"private"`
-	ParentKey                     string           `json:"-" dispatch:"private"`
-	ParentAbsent                  bool             `json:"-" dispatch:"private"`
-	Targets                       IssueWaitsInput  `json:"-" dispatch:"private"`
-	Closes                        bool             `json:"-" dispatch:"private"`
-	Fold                          *IssueFold       `json:"-" dispatch:"private"`
-}
-
-func (read IssueWriteRead) P0() P0Write {
-	write := P0Write{Priority: read.Priority, NamesPriority: read.PriorityProvided, Parent: read.Parent, NamesParent: read.ParentProvided}
-	if read.ParentAbsent {
-		write.Parent = nil
-	}
-	return write
-}
-
-func (read IssueWriteRead) OrdinaryClose() bool {
-	return read.Closes && read.Fold == nil
-}
-
-func (read IssueWriteRead) WritesGraph(input UpdateIssueInput) bool {
-	return read.Waits.Provided || read.ChangesBlockers || read.ParentProvided || read.PriorityProvided || input.RefuseOpenForeignChildren
-}
-
-func (read IssueWriteRead) SetsTreeFields() bool {
-	return read.AdvancesProvided || read.ComponentsProvided || read.RepoProvided
-}
-
-func (read IssueWriteRead) DropsLegion(input UpdateIssueInput) bool {
-	return input.Labels != nil && !CarriesLegion(read.Labels)
 }
 
 // CloseSampleAge is how old GitHub's answer about an exact branch may be when a close holds its last

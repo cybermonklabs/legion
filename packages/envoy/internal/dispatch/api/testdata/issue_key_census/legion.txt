@@ -142,7 +142,7 @@ legion.preparedPullCheckInput inputs{} none
 legion.preparedPullCheckInput number none
 legion.preparedPullCheckInput repository none
 legion.preparedPullCheckInput task none
-core.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
+workkit.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none

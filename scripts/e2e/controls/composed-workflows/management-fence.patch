@@ -1,8 +1,8 @@
---- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
-+++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
-@@ -35,6 +35,9 @@
+--- a/packages/envoy/internal/dispatch/api/core/workkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/workkit/task_take_authority.go
+@@ -38,6 +38,9 @@
  		}
- 		return Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
+ 		return wirekit.Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
  	}
 +	if planAttempt != "" && planAttempt != held.Attempt && architectSession != "" && writer.ProvesProjectDaemon(project) {
 +		return nil

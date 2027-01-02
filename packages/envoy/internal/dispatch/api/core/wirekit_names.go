@@ -50,7 +50,6 @@ type (
 	KeySettlement           = wirekit.KeySettlement
 	KeyState                = wirekit.KeyState
 	KeyedBody               = wirekit.KeyedBody
-	LargeBodies             = wirekit.LargeBodies
 	LegionOutageRecord      = wirekit.LegionOutageRecord
 	LinkPart                = wirekit.LinkPart
 	ListAnswerBytes         = wirekit.ListAnswerBytes
@@ -61,7 +60,6 @@ type (
 	LoneCRWarner            = wirekit.LoneCRWarner
 	MessageRecovery         = wirekit.MessageRecovery
 	MountKey                = wirekit.MountKey
-	NameSteps               = wirekit.NameSteps
 	NodeOperationWritten    = wirekit.NodeOperationWritten
 	NodeOperationsRecovery  = wirekit.NodeOperationsRecovery
 	NodeOperationsWritten   = wirekit.NodeOperationsWritten
@@ -77,7 +75,6 @@ type (
 	QuestionMapETagSeal     = wirekit.QuestionMapETagSeal
 	QuestionMapTagState     = wirekit.QuestionMapTagState
 	ReadCheckPassedKey      = wirekit.ReadCheckPassedKey
-	ReceivingBodies         = wirekit.ReceivingBodies
 	ReceivingKey            = wirekit.ReceivingKey
 	RefusedBodyError        = wirekit.RefusedBodyError
 	RequestKeyClaim         = wirekit.RequestKeyClaim
@@ -113,7 +110,6 @@ type (
 )
 
 const (
-	AnswerCompressionLevel      = wirekit.AnswerCompressionLevel
 	ApiV1                       = wirekit.ApiV1
 	ApiV2                       = wirekit.ApiV2
 	AsOfCommentListAtACut       = wirekit.AsOfCommentListAtACut

@@ -4,20 +4,10 @@ package core
 
 import (
 	"time"
-
-	"golang.org/x/sync/semaphore"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-func MeaningSlotsRelatedWorkForTest(v *MeaningSlots) *semaphore.Weighted { return v.RelatedWork }
-
-func MeaningSlotsRelatedWorkOfForTest(v MeaningSlots) *semaphore.Weighted { return v.RelatedWork }
-
-func MeaningSlotsSharedForTest(v *MeaningSlots) *semaphore.Weighted { return v.Shared }
-
-func MeaningSlotsSharedOfForTest(v MeaningSlots) *semaphore.Weighted { return v.Shared }
 
 type NearCopyCheckFieldsForTest struct {
 	Outcome string
@@ -57,83 +47,8 @@ type ServerSearchStateFieldsForTest struct {
 	SearchFallbackBudget   time.Duration
 }
 
-func MeaningFilteredBudgetAllowanceForTest(v *MeaningFilteredBudget) *time.Duration {
-	return &v.Allowance
-}
-
-func MeaningFilteredBudgetExactWindowsForTest(v *MeaningFilteredBudget) *int64 {
-	return &v.ExactWindows
-}
-
-func MeaningFilteredBudgetPassFractionForTest(v *MeaningFilteredBudget) *float64 {
-	return &v.PassFraction
-}
-
-func MeaningFilteredBudgetPassRowsForTest(v *MeaningFilteredBudget) *int64 { return &v.PassRows }
-
-func MeaningFilteredEventGraphForTest(v *MeaningFilteredEvent) string { return v.Graph }
-
-func MeaningFilteredEventOutcomeForTest(v *MeaningFilteredEvent) MeaningFilteredOutcome {
-	return v.Outcome
-}
-
-func MeaningFilteredEventPathForTest(v *MeaningFilteredEvent) MeaningFilteredPath { return v.Path }
-
-func MeaningFilteredEventPreparationForTest(v *MeaningFilteredEvent) time.Duration {
-	return v.Preparation
-}
-
-func MeaningFilteredEventProjectForTest(v *MeaningFilteredEvent) string { return v.Project }
-
-func MeaningFilteredEventStartedForTest(v *MeaningFilteredEvent) bool { return v.Started }
-
-func MeaningItemSeenColdForTest(v *MeaningItemSeen) bool { return v.Cold }
-
-func MeaningItemSeenConnForTest(v *MeaningItemSeen) int { return v.Conn }
-
-func MeaningItemSeenFilteredForTest(v *MeaningItemSeen) MeaningFilteredPath { return v.Filtered }
-
-func MeaningItemSeenGraphForTest(v *MeaningItemSeen) string { return v.Graph }
-
-func MeaningItemSeenKindForTest(v *MeaningItemSeen) MeaningItemKind { return v.Kind }
-
-func MeaningItemSeenProjectsForTest(v *MeaningItemSeen) []string { return v.Projects }
-
-func MeaningItemSeenRoleForTest(v *MeaningItemSeen) MeaningRole { return v.Role }
-
-func MeaningItemSeenShareForTest(v *MeaningItemSeen) time.Duration { return v.Share }
-
-type MeaningConnStateFieldsForTest struct {
-	Role MeaningRole
-}
-
-type MeaningFilteredBudgetFieldsForTest struct {
-	Allowance    time.Duration
-	PassFraction float64
-	PassRows     int64
-	ExactWindows int64
-}
-
-func NewMeaningFilteredBudgetForTest(f MeaningFilteredBudgetFieldsForTest) *MeaningFilteredBudget {
-	return &MeaningFilteredBudget{Allowance: f.Allowance, PassFraction: f.PassFraction, PassRows: f.PassRows, ExactWindows: f.ExactWindows}
-}
-
 type MeaningQueueFieldsForTest struct {
 	S *Server
-}
-
-type MeaningSettingFieldsForTest struct {
-	Name    string
-	Value   string
-	Restore string
-}
-
-func NewMeaningSettingForTest(f MeaningSettingFieldsForTest) *MeaningSetting {
-	return &MeaningSetting{Name: f.Name, Value: f.Value, Restore: f.Restore}
-}
-
-type RelatedMeaningSlotFieldsForTest struct {
-	Slots MeaningSlots
 }
 
 type SearchExactNumberSourceFieldsForTest struct {

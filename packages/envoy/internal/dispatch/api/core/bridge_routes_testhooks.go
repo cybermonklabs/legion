@@ -21,8 +21,6 @@ func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
-var AttachEventTreesForTest = AttachEventTrees
-
 func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
 type CallerKindFactsFieldsForTest struct {
@@ -75,15 +73,11 @@ func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
-var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
-
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
 	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
 }
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
-
-type PrioritySideForTest = PrioritySide
 
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 

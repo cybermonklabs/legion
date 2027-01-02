@@ -793,15 +793,6 @@ The six share one module, which pins their dependency versions, and one image; t
   Code of one subject that other subjects call too stands in a package of its own, so that an edit of it compiles that package and its users, and not all of core and every subject.
   Where a subject lower in the order calls it, that package stands beside core: `core/documentkit`, `core/conversationkit`, `core/legionkit` and `core/checkkit`.
   Otherwise it stands below its subject: `search/searchkit`, `graph/graphkit` and `issues/issuekit`.
-  `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe; it needs no `Server`.
-  `core/sightkit` holds who the caller is and what it may see; it needs no `Server`.
-  `core/goingkit` holds what the command bar may change, and how its question runs; it needs no `Server`.
-  `core/answerkit` holds the texts of refusals that several subjects answer, and how a body of JSON is read and written; it needs no `Server`.
-  `core/callerkit` holds what a caller's credential proves, what it may do, and the refusal where it may not; it needs no `Server`.
-  `core/resultkit` holds how the results of a check are merged, compared and hidden, and what the close of an issue asks of them; it needs no `Server`.
-  `core/recoverykit` holds how a write that stopped halfway is ended or tried again, and the sweeps of maintenance; it needs no `Server`.
-  `core/speckit` holds the rules of specs and their forms; it needs no `Server`.
-  `core/eventkit` holds how a page of events is read, and what of an event its reader sees; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
@@ -814,6 +805,34 @@ The six share one module, which pins their dependency versions, and one image; t
   None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.
   `api/allroutes` imports each package that registers routes.
   The `api` and `app` packages import it before they mount routes or render the route index and OpenAPI documents.
+
+- These packages below `internal/dispatch/api/core` need no `Server`, and `core` imports them:
+
+  - `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe.
+
+  - `core/sightkit` holds who the caller is and what it may see.
+
+  - `core/goingkit` holds what the command bar may change, and how its question runs.
+
+  - `core/answerkit` holds the texts of refusals that several subjects answer, how a body of JSON is read and written, and the forms that several subjects share: the record of a plan, the settings of a new issue, a reference to a route and the files of the dashboard.
+
+  - `core/callerkit` holds what a caller's credential proves, what it may do, and the refusal where it may not.
+
+  - `core/resultkit` holds how the results of a check are merged, compared and hidden, and what the close of an issue asks of them.
+
+  - `core/recoverykit` holds how a write that stopped halfway is ended or tried again, the sweeps of maintenance, and what the merge bot reads.
+
+  - `core/speckit` holds the rules of specs and their forms.
+
+  - `core/eventkit` holds how a page of events is read, and what of an event its reader sees.
+
+  - `core/messagekit` holds the shapes of comments, messages and reviews, and who reads them.
+
+  - `core/statekit` holds the state that a server keeps for each group of routes, and what each group needs from outside.
+
+  - `core/workkit` holds the rules of issues and plans that several subjects ask.
+
+  - `core/streamkit` holds the live socket, its hub and the Legion board.
 
 - API tests compile in subject packages under `internal/dispatch/api/tests`.
   Editing a subject's tests rebuilds only that subject's test program.
@@ -5486,7 +5505,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A new attempt of a write route finds what the last one left in a variable, a pointer or a context value, though Postgres rolled that attempt back.
   So a value that the handler, a commit callback or a row callback sets is made inside the attempt.
-  Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
+  Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/workkit/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
 
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.

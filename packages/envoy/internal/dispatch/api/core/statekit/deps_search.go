@@ -1,0 +1,43 @@
+package statekit
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+)
+
+type SearchDeps struct {
+	// HedgeEmbedder is where a query embedding's second call goes (queryEmbedders): another
+	// deployment of Embedder's model and version on Embedder's endpoint and credential
+	// (cmd/dispatch: DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), whose answer is compared as Embedder's.
+	// The embedding queue never calls it. Nil, which every deployment that has not set it runs,
+	// sends the second call to Embedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the embedder's keep-warm's interval and
+	// the identity of the one deployment it calls (cmd/dispatch: DISPATCH_EMBED_KEEP_WARM_INTERVAL
+	// and DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT), both zero, the default, where it does not run. The
+	// command runs the keep-warm (embed.KeepWarm), not the API: search reads neither, but the
+	// keep-warm changes how long its query embeddings take, so its pipeline version names both
+	// (searchPipelineInputs).
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
+	MeaningVectorArms     bool
+	MeaningSlots          int
+	SearchAddedIssues     bool
+	SearchReranking       SearchReranking
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one: a search of the present ranks one
+	// keyword list over all kinds. Where it is false, the default, each kind has its own list.
+	SearchOneKeywordList bool
+	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one: with
+	// SearchOneKeywordList, a restricted member's search that names no project ranks the one list
+	// too. Where it is false, the default, that search keeps the lists of each kind.
+	SearchOneListRestricted bool
+	SearchLiveMean          bool
+	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
+	// the same database, so a write reaches search_items within about a second of its commit.
+	// Where it is false, as for every server a test builds, a search of the present drains
+	// search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every write
+	// committed before it.
+	SearchItemsWorkerRuns bool
+}

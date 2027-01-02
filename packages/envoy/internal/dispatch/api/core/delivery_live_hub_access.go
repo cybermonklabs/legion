@@ -11,9 +11,9 @@ func (h *DeliveryHub) followAccess(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-h.Server.AccessWake:
-			h.hooks.note(deliveryHubNote{what: "access check begin"})
+			h.hooks.Note(deliveryHubNote{What: "access check begin"})
 			h.recheckViews()
-			h.hooks.note(deliveryHubNote{what: "access checked"})
+			h.hooks.Note(deliveryHubNote{What: "access checked"})
 		}
 	}
 }

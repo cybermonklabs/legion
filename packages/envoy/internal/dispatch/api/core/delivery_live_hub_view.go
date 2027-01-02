@@ -20,11 +20,6 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwi
 	return spec, nil
 }
 
-func invalidLiveView(code apicode.Code, message string) *dispatchwire.LiveError {
-	refusal := LiveRefusal("", code, message)
-	return &refusal
-}
-
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
 	if view.Project == nil {
 		return invalidLiveView(apicode.InvalidFrame, "a legion view names its project")

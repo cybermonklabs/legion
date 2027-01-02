@@ -161,7 +161,7 @@ func TestSlotUseAnswersOneUsePerSlotState(t *testing.T) {
 // its repository's .legion/roles defines works, so the slot is busy (held_children) rather than
 // idle. The child's
 // phase reaches SlotUse through ChildWork, as the board route reads it for each card of the
-// root's tree but the root's own (placeCards in internal/dispatch/api/core/legion_board.go), so a
+// root's tree but the root's own (PlaceCards in internal/dispatch/api/core/streamkit/legion_board.go), so a
 // ChildWork that leaves the step out answers held_idle here.
 func TestARootInAcceptingHoldsItsSlotForAChildAtAStep(t *testing.T) {
 	t.Parallel()

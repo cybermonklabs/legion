@@ -22,6 +22,7 @@ type (
 	EditLostErrorForTest              = wirekit.EditLostErrorForTest
 	GoingAnswerItemsFieldsForTest     = wirekit.GoingAnswerItemsFieldsForTest
 	KeySettlementForTest              = wirekit.KeySettlementForTest
+	LargeBodies                       = wirekit.LargeBodies
 	LegionOutageRecordForTest         = wirekit.LegionOutageRecordForTest
 	ListAnswerBytesForTest            = wirekit.ListAnswerBytesForTest
 	ListAnswerKeyFieldsForTest        = wirekit.ListAnswerKeyFieldsForTest
@@ -33,6 +34,7 @@ type (
 	PageQueryForTest                  = wirekit.PageQueryForTest
 	QueryerForTest                    = wirekit.QueryerForTest
 	QuestionMapTagStateForTest        = wirekit.QuestionMapTagStateForTest
+	ReceivingBodies                   = wirekit.ReceivingBodies
 	ReceivingBodiesForTest            = wirekit.ReceivingBodiesForTest
 	ReceivingKeyFieldsForTest         = wirekit.ReceivingKeyFieldsForTest
 	RecoverableWriteFieldsForTest     = wirekit.RecoverableWriteFieldsForTest

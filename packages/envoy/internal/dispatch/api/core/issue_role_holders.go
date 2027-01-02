@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func LegionDaemonSessionOf(key string) string {
-	return LegionDaemonSessionPrefix + LegionProjectOf(key)
-}
-
 func (s *Server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
 	if actor.Kind != "session" {
 		return false
@@ -30,14 +26,4 @@ func (s *Server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	}
 	named, err := s.CallerProject(r)
 	return err == nil && proved && session == actor.ID && named.Tied() && named.Is(project) && s.CallerHoldsScope(r, model.ScopeLegionStatus)
-}
-
-func OwnDaemonCaller(caller model.Actor, daemon string) bool {
-	switch {
-	case caller.Credential.Holds(model.ScopePerson):
-		return false
-	case CredentialProvesSession(caller):
-		return caller.ID == daemon && caller.Credential.Holds(model.ScopeLegionStatus)
-	}
-	return caller.Owner == nil
 }

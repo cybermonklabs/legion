@@ -8,30 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type ClosedIssueFields uint8
-
-const (
-	ClosedStatus ClosedIssueFields = 1 << iota
-	ClosedSidecar
-	ClosedLabelRemoval
-	ClosedOther
-)
-
-func (fields ClosedIssueFields) Permits(reopening bool) bool {
-	if fields&ClosedLabelRemoval != 0 {
-		return fields == ClosedLabelRemoval
-	}
-	return fields != 0 && fields&ClosedOther == 0 && (fields&ClosedStatus == 0 || reopening)
-}
-
-type PatchReopenDecision uint8
-
-const (
-	reopenNoCheck PatchReopenDecision = iota
-	ReopenAsController
-	ReopenUndoKept
-)
-
 func (rule ParentStatusRule) DecidePatchReopen(ctx context.Context, q Queryer, call IssueWriteCall, before model.Issue, chain []string, fields ClosedIssueFields) (PatchReopenDecision, error) {
 	if before.Parent != nil && before.CancelledCloseSeq > 0 && !PersonOrStatusRepair(call.Writer) {
 		matches, err := ProjectStatusControllerMatches(ctx, q, call.Writer, before.Project)
@@ -107,14 +83,4 @@ func (rule ParentStatusRule) RequireChildReopenAuthority(ctx context.Context, q 
 		return nil
 	}
 	return RequireChildReopenController(ProjectStatusControllerMatches(ctx, q, writer, issue.Project))
-}
-
-func RequireChildReopenController(matches bool, err error) error {
-	if err != nil {
-		return err
-	}
-	if !matches {
-		return StatusWriteRefusal("The child stays done: only a person or the project's controller can reopen a closed child.")
-	}
-	return nil
 }

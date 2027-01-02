@@ -37,11 +37,11 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/graph_codes.go
   - packages/envoy/internal/dispatch/api/apicode/graph_conditions.go
   - packages/envoy/internal/dispatch/api/graph/deps_graph.go
-  - packages/envoy/internal/dispatch/api/core/deps_graph.go
+  - packages/envoy/internal/dispatch/api/core/statekit/deps_graph.go
   - packages/envoy/internal/dispatch/api/graph/server_questions_state.go
-  - packages/envoy/internal/dispatch/api/core/server_questions_nohooks.go
-  - packages/envoy/internal/dispatch/api/core/server_questions_state.go
-  - packages/envoy/internal/dispatch/api/core/server_questions_testhooks.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_questions_nohooks.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_questions_state.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_questions_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_graph.go
   - packages/envoy/internal/dispatch/api/apitest/module_graph.go
   - packages/envoy/internal/dispatch/api/apitest/routedrives/module_graph.go

@@ -224,7 +224,7 @@ API_SUBJECT_TESTS = {
     'issues': ('issues', 'issuelists', 'issuestate', 'closes', 'projects'),
 }
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
-    'legion', 'api', 'api/apicode', 'api/core', 'api/core/callerkit', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
+    'legion', 'api', 'api/apicode', 'api/core', 'api/core/workkit', 'api/core/statekit', 'api/core/callerkit', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'

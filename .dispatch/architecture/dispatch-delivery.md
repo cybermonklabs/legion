@@ -49,7 +49,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_merge_window_test.go
   - packages/envoy/cmd/dispatch/settings_broker_test.go
   - packages/envoy/internal/dispatch/api/delivery/deps_delivery.go
-  - packages/envoy/internal/dispatch/api/core/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/core/statekit/deps_delivery.go
   - packages/envoy/internal/dispatch/api/delivery/server_delivery_state.go
   - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go

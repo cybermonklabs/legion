@@ -81,7 +81,6 @@ type (
 	gatheredRecipient           = sightkit.GatheredRecipient
 	serviceSubjectLists         = sightkit.ServiceSubjectLists
 	sessionRecord               = sightkit.SessionRecord
-	sessionRecords              = sightkit.SessionRecords
 	writeEmptyResponse          = sightkit.WriteEmptyResponse
 	writeRecipientFields        = sightkit.WriteRecipientFields
 	writeValueResponse          = sightkit.WriteValueResponse
@@ -146,7 +145,6 @@ var (
 	ServiceCallerRefusal          = sightkit.ServiceCallerRefusal
 	SessionPositionRefusal        = sightkit.SessionPositionRefusal
 	SightRows                     = sightkit.SightRows
-	errNotPlanArchitect           = sightkit.ErrNotPlanArchitect
 	inboxRecipientPersonQuery     = sightkit.InboxRecipientPersonQuery
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
 )

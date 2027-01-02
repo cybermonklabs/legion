@@ -395,7 +395,7 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 }
 
 // TestAFailedBoardReadLeavesTheHubHearingEvents: the board's reads, its phase-work read among them
-// (legionBoardPopulation.readPhaseWork), are the board's own, and a read that fails is that view's
+// (legionBoardPopulation.ReadPhaseWork), are the board's own, and a read that fails is that view's
 // failure alone: the live hub retries the view (recompute), and the hub's own reading of the event
 // log, which every view hears (readEvents), never waits on it. Here the phase-work read cannot
 // succeed — the test's own database has its handoffs table renamed away — while a board is open. The

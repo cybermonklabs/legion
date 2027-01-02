@@ -1,0 +1,37 @@
+package statekit
+
+import (
+	"time"
+)
+
+type MeaningFilteredBudget struct {
+	Allowance    time.Duration `json:"-" dispatch:"private"`
+	PassFraction float64       `json:"-" dispatch:"private"`
+	PassRows     int64         `json:"-" dispatch:"private"`
+	ExactWindows int64         `json:"-" dispatch:"private"`
+}
+
+type MeaningFilteredPath int
+
+type MeaningFilteredOutcome int
+
+const (
+	MeaningFilteredComplete MeaningFilteredOutcome = iota + 1
+	MeaningFilteredRowBound
+	MeaningFilteredTimedOut
+	MeaningFilteredIndexesMissing
+)
+
+func (outcome MeaningFilteredOutcome) String() string {
+	switch outcome {
+	case MeaningFilteredComplete:
+		return SearchOutcomeOK
+	case MeaningFilteredRowBound:
+		return searchOutcomeRowBound
+	case MeaningFilteredTimedOut:
+		return SearchOutcomeTimedOut
+	case MeaningFilteredIndexesMissing:
+		return searchOutcomeIndexesMissing
+	}
+	return ""
+}

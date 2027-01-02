@@ -148,7 +148,7 @@ repository-default-branch|exclusive|transaction|repo=example/acme|advisory|58948
 session-tie|exclusive|transaction|session=fixture-session|advisory|2412497753|2927171115|2|ExclusiveLock
 # captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
 build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
-# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)
+# captured at 4a975a39f108 (source: internal/dispatch/api/core/workkit/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)
 deployment-issue-dependencies|shared|transaction||advisory|3008382501|0|2|ShareLock
 # captured at 4a975a39f108 (standalone SQL capture on an isolated database)
 dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ExclusiveLock

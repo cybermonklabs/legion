@@ -32,7 +32,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_github_test.go
   - packages/envoy/internal/dispatch/api/github/deps_github.go
   - packages/envoy/internal/dispatch/api/core/deps_github.go
-  - packages/envoy/internal/dispatch/api/core/server_github_state.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_github_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_github.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_github.go
   - packages/envoy/internal/dispatch/api/apitest/routedrives/module_github.go
