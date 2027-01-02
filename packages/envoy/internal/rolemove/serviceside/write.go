@@ -74,7 +74,7 @@ func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove
 	header.Set(idHeader, base64.StdEncoding.EncodeToString([]byte(m.ID)))
 	header.Set(bus.KeptSinceHeader, strconv.FormatInt(m.First.UnixMilli(), 10))
 	subject := number.Prefix() + m.Role.Project + "." + m.Role.Name + "." + m.StoredID
-	return s.stores.Write(ctx, atleader.Conditioned(&nats.Msg{Subject: subject, Header: header, Data: m.Frame}, s.condition(write.Cutoff.Store, write.Cutoff.Revision)))
+	return s.stores.Write(ctx, &nats.Msg{Subject: subject, Header: header, Data: m.Frame})
 }
 
 // WriteHolder writes the lease of a role.
