@@ -311,7 +311,7 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 		return Entry{}, fmt.Errorf("started_at %q is not RFC 3339 UTC", entry.StartedAt)
 	}
 	switch entry.Harness {
-	case "omp", "claude", "codex":
+	case "omp", "claude", "codex", "goose_acp":
 	default:
 		return Entry{}, fmt.Errorf("harness %q", entry.Harness)
 	}
