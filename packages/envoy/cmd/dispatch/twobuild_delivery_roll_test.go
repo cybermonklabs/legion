@@ -867,7 +867,7 @@ func (r *deliveryRoll) requireWrites(t *testing.T, began time.Time) {
 			r.wantAtLeast(t, kind+build, r.load.besides[kind+build], 1)
 		}
 	}
-	r.wantNone(t, "writes_refused", "each write and each repeat is answered 201", r.load.faults)
+	r.wantNone(t, "writes_refused", "each write lands, and each repeat answers the write that it repeats", r.load.faults)
 
 	var slowest time.Duration
 	var late []string
