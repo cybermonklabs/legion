@@ -1,12 +1,12 @@
-Fault: the daemon accepts a repository that GitHub hides from its credential (HTTP 404) as visible and takes the task
-Expect: implementer with hidden repository: Take answered HTTP 200
+Fault: the daemon takes a task after GitHub denies its credential access to the repository
+Expect: implementer with (denied|hidden) repository: Take answered HTTP 200|repository-(403|404) gave the hidden repository a grant
 diff --git a/packages/daemon/internal/daemon/take_task.go b/packages/daemon/internal/daemon/take_task.go
-index 73c0d4b358f5..a1946f32ce68 100644
+index 73c0d4b358f5..3003ebfd635a 100644
 --- a/packages/daemon/internal/daemon/take_task.go
 +++ b/packages/daemon/internal/daemon/take_task.go
 @@ -225,2 +225,5 @@ func takeRepositoryReadError(repo ghrepo.Repository, err error) error {
  		_, limited := answerLimit(answer)
-+		if !limited && answer.Status == http.StatusNotFound {
++		if !limited && (answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
 +			return nil
 +		}
  		if !limited && (answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound) {
