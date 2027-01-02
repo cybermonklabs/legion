@@ -203,6 +203,7 @@ issues.PatchIssueV2Input rank.before issue
 issues.PatchIssueV2Input refuse_open_foreign_children none
 issues.PatchIssueV2Input repo none decoded as null or an owner/name GitHub repository; holds no issue key
 issues.PatchIssueV2Input route none
+issues.PatchIssueV2Input search_route none
 issues.PatchIssueV2Input status none
 issues.PatchIssueV2Input title none
 issues.PatchIssueV2Input unlink_children none
@@ -326,6 +327,7 @@ core.UpdateIssueInput rank.before issue
 core.UpdateIssueInput refuse_open_foreign_children none
 core.UpdateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
 core.UpdateIssueInput route none
+core.UpdateIssueInput search_route none
 core.UpdateIssueInput status none
 core.UpdateIssueInput title none
 issues.StateInput actor.act.agent none

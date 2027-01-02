@@ -83,7 +83,10 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
     {} as ArtifactUploadResponse
   );
-  const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
+  const patchIssue = spyOn(api, "patchIssue").mockImplementation(async (key, input) => ({
+    ...issue(key),
+    route: input.search_route ? `session:${input.search_route}` : null,
+  }));
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
@@ -198,7 +201,7 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
       content: `:::check{}\n${words}\n:::\n`,
       name: "verification.md",
     });
-    expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ route: "session:sess-1" });
+    expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ search_route: "sess-1" });
     expect(bar.createSearchIntakeMessage.mock.calls[0]?.[1]).toEqual({
       body: words,
       session: "sess-1",
@@ -207,6 +210,22 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an older API that leaves the Search route unchanged gets no intake", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  try {
+    bar.patchIssue.mockResolvedValue(issue("CORE-7"));
+    await user.click(await offerFor(user));
+
+    await screen.findByText(/CORE-7 is made/);
+    expect(bar.patchIssue).toHaveBeenCalledTimes(1);
+    expect(bar.createSearchIntakeMessage).not.toHaveBeenCalled();
+    expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
   } finally {
     bar.restore();
   }
@@ -407,7 +426,7 @@ const filedAlike = {
   criteria: [
     [{ issue: "CORE-7" }, { content: `:::check{}\n${words}\n:::\n`, name: "verification.md" }],
   ],
-  routes: [["CORE-7", { route: "session:sess-1" }]],
+  routes: [["CORE-7", { search_route: "sess-1" }]],
 };
 
 test("with the answer card preview off, a new issue from the bar gets its route and the words as its Search intake message, never an ordinary message", async () => {
