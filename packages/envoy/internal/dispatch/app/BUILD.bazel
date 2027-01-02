@@ -11,6 +11,7 @@ go_library(
         "compose_testhooks.go",
         "declared.go",
         "huma.go",
+        "legion.go",
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",

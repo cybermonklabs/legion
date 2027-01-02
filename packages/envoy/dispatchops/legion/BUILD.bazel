@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "legion",
+    srcs = [
+        "legion.go",
+        "role_holders.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchops/legion",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire/legion",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
