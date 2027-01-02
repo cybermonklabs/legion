@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -69,6 +70,7 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/agents/states",
 	"/api/v2/agents/{session_id}/answers",
 	"/api/v2/agents/{session_id}/artifacts",
+	"/api/v2/agents/{session_id}/comments",
 	"/api/v2/agents/{session_id}/messages",
 	"/api/v2/agents/{session_id}/unsubscribe-requests",
 	"/api/v2/artifacts/{id}/asks",
@@ -151,7 +153,7 @@ type declaredList struct {
 
 func declaredLists(t *testing.T) map[string]declaredList {
 	t.Helper()
-	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
+	return listsOf(t, api.OpenAPIRoutesForTest(core.ApiV2ForTest, apptest.Composed(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
