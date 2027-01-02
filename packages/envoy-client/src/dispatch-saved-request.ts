@@ -291,6 +291,25 @@ function reportDoesNotCount(savedDir: string, request: SavedRequest): boolean {
   return false;
 }
 
+export function countingReports(
+  savedDir: string,
+  launch: Pick<SavedRequest, "issue" | "attempt" | "launch">
+): { path: string; request: SavedRequest }[] {
+  const counting: { path: string; request: SavedRequest }[] = [];
+  for (const item of savedRequests(savedDir)) {
+    const { request } = item;
+    if (
+      request.kind === "report" &&
+      request.issue === launch.issue &&
+      request.attempt === launch.attempt &&
+      request.launch === launch.launch &&
+      !reportDoesNotCount(savedDir, request)
+    )
+      counting.push(item);
+  }
+  return counting.sort((a, b) => compareSavedOrder(a.request, b.request));
+}
+
 function newestEarlier(
   savedDir: string,
   attempt: string,
