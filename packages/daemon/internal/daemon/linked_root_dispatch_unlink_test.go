@@ -127,6 +127,9 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 				}) {
 					t.Fatalf("Dispatch listing does not show the unlinked Todo at revision %d: %v, %v", todo.LastSeq, listed, err)
 				}
+				if err := w.readRankOrder(ctx); err != nil {
+					t.Fatal(err)
+				}
 				if err := w.reconcileTaskAdmission(ctx, listed, false); err != nil {
 					t.Fatal(err)
 				}
