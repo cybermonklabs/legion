@@ -803,8 +803,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 		answer(ask)
 	}
 	for _, ask := range []string{resolved, unstamped} {
-		apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+		apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAsSession(t, world.Handler, apitest.SessionActor()), ask, "resolved", "Settled elsewhere."))
 	}
 	reopen(late)
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")

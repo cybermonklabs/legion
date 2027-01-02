@@ -1028,8 +1028,7 @@ func TestConversationKeepsARetractedQuestionWhileWordsStandUnderIt(t *testing.T)
 	apitest.AnswerPartAsk(t, c.handler, ask("answered", "Should the export run on weekends?", 6), "alice", []string{"Yes"}, "")
 	ask("resolved", "Should the export keep a log?", 7)
 	settle := func(name, kind string) *httptest.ResponseRecorder {
-		return apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v1/asks/"+ids[name]+"/resolve",
-			map[string]any{"kind": kind, "reason": "No longer needed.", "actor": apitest.SessionActor()})
+		return apitest.CloseAsk(apitest.SendAsSession(t, c.handler, apitest.SessionActor()), ids[name], kind, "No longer needed.")
 	}
 	for name, kind := range map[string]string{"bare": "retracted", "placed": "retracted", "replied": "retracted", "resolved": "resolved"} {
 		if response := settle(name, kind); response.Code != http.StatusOK {
@@ -1564,9 +1563,7 @@ func TestConversationSaysWhoClosedAnAskWithNoAnswer(t *testing.T) {
 	answered := c.ask("Which format does the export use?", cvAt(3), "CSV", "JSON")
 	c.place(graphstore.KindAsk, answered.ID, graphstore.KindIssue, c.issue)
 	apitest.AnswerPartAsk(t, c.handler, answered, "alice", []string{"CSV"}, "CSV, one file a day.")
-	if response := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v1/asks/"+closed.ID+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "The reporting job reads them, as the log shows.", "actor": apitest.SessionActor(),
-	}); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAsSession(t, c.handler, apitest.SessionActor()), closed.ID, "resolved", "The reporting job reads them, as the log shows."); response.Code != http.StatusOK {
 		t.Fatalf("resolve the ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 	nodes := map[string]displaymodel.IssueTreeNode{}

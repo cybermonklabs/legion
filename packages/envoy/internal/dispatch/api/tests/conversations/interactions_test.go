@@ -246,9 +246,7 @@ func TestListIssueAsksFiltersByState(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolvedAsk.ID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "No longer relevant.", "actor": apitest.SessionActor(),
-	}); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), resolvedAsk.ID, "retracted", "No longer relevant."); response.Code != http.StatusOK {
 		t.Fatalf("resolve ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 
@@ -1876,9 +1874,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	}))
 	testserver.RequireWithdrawn(t, handler, issue.Key, askID, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	assertClosed("ask answer", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{}, "alice"))
-	assertClosed("ask resolution", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "Later retraction.", "actor": apitest.SessionActor(),
-	}))
+	assertClosed("ask resolution", apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), askID, "retracted", "Later retraction."))
 	if later := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Later comment", "actor": apitest.SessionActor(),
 	}); later.Code != http.StatusCreated {
@@ -2347,9 +2343,7 @@ func TestResolveAskRemovesItFromInboxAndKeepsTheThread(t *testing.T) {
 	}](t, created)
 
 	resolver := map[string]any{"kind": "session", "id": "session-handoff"}
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "A newer question supersedes this one.", "actor": resolver,
-	})
+	resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, resolver), ask.ID, "retracted", "A newer question supersedes this one.")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}

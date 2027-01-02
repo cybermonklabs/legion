@@ -70,6 +70,13 @@ func (fill writeMatrixFill) AsPerson(t *testing.T, method, path string, body any
 	return response
 }
 
+func (fill writeMatrixFill) PersonSender(t *testing.T) apitest.Sender {
+	return func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return fill.AsPerson(t, method, path, body)
+	}
+}
+
 func (fill writeMatrixFill) Exec(what, sql string, args ...any) error {
 	if _, err := fill.database.Pool.Exec(fill.ctx, sql, args...); err != nil {
 		return fmt.Errorf("write %s: %w", what, err)

@@ -310,8 +310,7 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 			t.Errorf("the ask's events record the clears %v, want one of %q", cleared, held)
 		}
 
-		rig.Post(t, "resolve the ask", "/api/v1/asks/"+written.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+		apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, rig.Handler, "alice"), written.ID, "resolved", "Decided elsewhere."))
 		peer.Edit(t, func(tree *pmdoc.Node) error {
 			index, intro, err := apitest.PeerBlock(tree, "Intro")
 			if err != nil {

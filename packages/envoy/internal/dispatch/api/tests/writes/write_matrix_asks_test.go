@@ -230,9 +230,7 @@ func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
 	open("/api/v1/issues/"+privateIssue.Key+"/asks", matrixAskOnPrivate)
 	resolveFirst := func(id string) {
 		t.Helper()
-		apitest.RequireTaken(t, "resolve the ask before its owner went", fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve", map[string]any{
-			"kind": "resolved", "reason": matrixAskResolvedReason,
-		}), http.StatusOK)
+		apitest.RequireTaken(t, "resolve the ask before its owner went", apitest.CloseAsk(fill.PersonSender(t), id, "resolved", matrixAskResolvedReason), http.StatusOK)
 	}
 	resolveFirst(open("/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue)+"/asks", matrixAskResolvedThenClosed))
 	apitest.RequireTaken(t, "open the ask near the combined wording bound", fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", map[string]any{
@@ -245,9 +243,7 @@ func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
 		"text": "The matrix answers it.", "expected_edited_at": nil,
 	}), http.StatusOK)
 	for _, question := range []string{matrixAskRepeated, matrixAskAnotherReason} {
-		apitest.RequireTaken(t, "resolve "+question, fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+asks[question]+"/resolve", map[string]any{
-			"kind": "resolved", "reason": matrixAskResolvedReason,
-		}), http.StatusOK)
+		apitest.RequireTaken(t, "resolve "+question, apitest.CloseAsk(fill.PersonSender(t), asks[question], "resolved", matrixAskResolvedReason), http.StatusOK)
 	}
 	apitest.RequireTaken(t, "follow "+matrixAskFollowed, fill.AsPerson(t, http.MethodPut, "/api/v1/asks/"+asks[matrixAskFollowed]+"/followers/"+apitest.BrokerTestSession, nil), http.StatusNoContent)
 	approved := testserver.CreateIssueDocument(t, fill.handler, matrixAskIssue(matrixAskHolder), "matrix-approval.md", "# Approval\n\nA passage the person approves.\n")

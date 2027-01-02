@@ -920,8 +920,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 				resolved := rig.Comment(t, "Resolved on "+half.quote+".", half.quote, nil)
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+resolved.ID+"/resolve", map[string]any{})
 				ask := rig.Ask(t, "Is "+half.quote+" right?", half.quote)
-				rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
-					map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+				apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, rig.Handler, "alice"), ask.ID, "resolved", "Decided elsewhere."))
 				held := *comment.Anchor.BlockID
 				requireAll := func(when string, want apitest.Placement) {
 					rig.RequireComment(t, when+" (open comment)", comment.ID, want)
@@ -1238,8 +1237,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 			{name: "an ask no longer open", table: "asks",
 				make: func(t *testing.T, rig *testserver.AnchorRig) (string, string) {
 					ask := rig.Ask(t, "Is gamma right?", "gamma")
-					rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
-						map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+					apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, rig.Handler, "alice"), ask.ID, "resolved", "Decided elsewhere."))
 					return ask.ID, *ask.Anchor.BlockID
 				},
 				read: func(t *testing.T, rig *testserver.AnchorRig, id, when string, want apitest.Placement) {
@@ -1430,8 +1428,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig := server.Rig(t, seedShort)
 		ask := rig.Ask(t, "Is beta right?", "beta")
 		held := *ask.Anchor.BlockID
-		rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+		apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, rig.Handler, "alice"), ask.ID, "resolved", "Decided elsewhere."))
 
 		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
 		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})

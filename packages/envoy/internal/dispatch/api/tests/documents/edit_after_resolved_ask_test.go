@@ -109,9 +109,7 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 	for _, closing := range []struct{ block, kind string }{{"a1", "retracted"}, {"a2", "resolved"}} {
 		block, kind := closing.block, closing.kind
 		askID := apitest.BlockAskID(t, handler, issue.Key, block)
-		if closed := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-			"kind": kind, "reason": "Settled in the thread.", "actor": apitest.SessionActor(),
-		}); closed.Code != http.StatusOK {
+		if closed := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), askID, kind, "Settled in the thread."); closed.Code != http.StatusOK {
 			t.Fatalf("close the ask of %s as %s: %d %s", block, kind, closed.Code, closed.Body.String())
 		}
 		if read := testserver.ReadBlockAsk(t, handler, askID); read.State != "resolved" {

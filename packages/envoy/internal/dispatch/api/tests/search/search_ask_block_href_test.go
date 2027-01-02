@@ -48,9 +48,7 @@ func TestSearchLinksAnAskBlockOnlyWhileTheBlockIsANode(t *testing.T) {
 	for index := range asks {
 		asks[index].id = apitest.BlockAskID(t, handler, issue.Key, asks[index].block)
 	}
-	if resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks[2].id+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "asked elsewhere", "actor": apitest.SessionActor(),
-	}); resolved.Code != http.StatusOK {
+	if resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), asks[2].id, "retracted", "asked elsewhere"); resolved.Code != http.StatusOK {
 		t.Fatalf("retract the ask of the block gone: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
 	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{

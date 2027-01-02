@@ -107,8 +107,7 @@ func (s *UnreadableRowSeeds) ApprovalRequest(title string) apitest.UnreadableRow
 func (s *UnreadableRowSeeds) resolvedAsk(words string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		id, _ := s.Question(words)(t, place)
-		apitest.RequireTaken(t, "resolve the ask "+id, s.Rig.AsPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
-			map[string]any{"kind": "resolved", "reason": apitest.UnreadableRowReason}), http.StatusOK)
+		apitest.RequireTaken(t, "resolve the ask "+id, apitest.CloseAsk(s.Rig.PersonSender(t), id, "resolved", apitest.UnreadableRowReason), http.StatusOK)
 		return id, ""
 	}
 }

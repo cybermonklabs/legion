@@ -125,8 +125,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			t.Fatalf("create the ask to resolve: status=%d body=%s", created.Code, created.Body.String())
 		}
 		ask := apitest.DecodeBody[model.Ask](t, created)
-		resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": resolveReason}, "alice")
+		resolved := apitest.CloseAsk(apitest.SendAs(t, handler, "alice"), ask.ID, "resolved", resolveReason)
 		if resolved.Code != http.StatusOK {
 			t.Fatalf("resolve the ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 		}

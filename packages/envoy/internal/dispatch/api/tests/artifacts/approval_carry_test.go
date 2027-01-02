@@ -166,9 +166,7 @@ func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *te
 		t.Fatalf("ask after the answer = state %q answer %#v, want alice's answer", first.State, first.Answer)
 	}
 	apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Five"}, "Half of them.", &first.Answer.At)
-	if resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["region"]+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Decided in the kickoff.", "actor": apitest.SessionActor(),
-	}); resolved.Code != http.StatusOK {
+	if resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), asks["region"], "resolved", "Decided in the kickoff."); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve the second block: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
 	latest := testserver.RequireStateVersionsPast(t, handler, database, artifactID, answered, 0)
@@ -212,9 +210,7 @@ func TestAnAnswerAResolveAndADeclineLeaveAnApprovalRequestWithThePerson(t *testi
 			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "Two regions first.", nil)
 		}},
 		{"a resolve", func(t *testing.T) {
-			if resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks["region"]+"/resolve", map[string]any{
-				"kind": "resolved", "reason": "Decided in the kickoff.", "actor": apitest.SessionActor(),
-			}); resolved.Code != http.StatusOK {
+			if resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), asks["region"], "resolved", "Decided in the kickoff."); resolved.Code != http.StatusOK {
 				t.Fatalf("resolve the region ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 			}
 		}},

@@ -106,9 +106,7 @@ func TestAPersonsQuestionUnderANodeAskedOfNobodyWaitsOnAgentsUntilAnAgentReplies
 		t.Errorf("alice's waiting count is %d after the agent's reply, want %d", got, before+4)
 	}
 
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+tree+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Answered in the thread.", "actor": apitest.SessionActor(),
-	})
+	resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), tree, "resolved", "Answered in the thread.")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("the agent resolves the question: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}

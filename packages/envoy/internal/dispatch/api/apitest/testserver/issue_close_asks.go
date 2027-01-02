@@ -68,9 +68,7 @@ func NewCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) apites
 		t.Fatalf("answer: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	f.RetractedAsk = apitest.CreateSessionAsk(t, handler, f.Issue, "Still needed?")
-	if retracted := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+f.RetractedAsk+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "Not needed.", "actor": apitest.SessionActor(),
-	}); retracted.Code != http.StatusOK {
+	if retracted := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), f.RetractedAsk, "retracted", "Not needed."); retracted.Code != http.StatusOK {
 		t.Fatalf("retract: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 	for ask, want := range map[string]string{f.PersonAsk: "human", f.AgentAsk: "agent", f.BlockAsk: "human", f.ApprovalAsk: "human"} {

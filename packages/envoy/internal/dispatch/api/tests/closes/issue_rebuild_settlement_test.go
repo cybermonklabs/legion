@@ -20,8 +20,7 @@ const rebuiltQuestion = "rebuilt-question"
 func resolveQuestion(t *testing.T, f testserver.RepairFixture, issue, document string) {
 	t.Helper()
 	ask := apitest.RequireBlockAsk(t, f.Handler, issue, document, rebuiltQuestion)
-	apitest.RequireTaken(t, "resolve the question", apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
-		map[string]any{"kind": "resolved", "actor": apitest.SessionActor(), "reason": "Settled elsewhere."}), http.StatusOK)
+	apitest.RequireTaken(t, "resolve the question", apitest.CloseAsk(apitest.SendAsSession(t, f.Handler, apitest.SessionActor()), ask, "resolved", "Settled elsewhere."), http.StatusOK)
 	apitest.SettleIssue(t, f.Documents, issue)
 }
 

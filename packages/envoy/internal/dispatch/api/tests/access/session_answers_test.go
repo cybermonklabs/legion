@@ -1063,9 +1063,7 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 
 	retracted := f.Ask(t, apitest.AnswersSession, "Shall we pause the rollout?")
 	f.Comment(t, map[string]any{"body": "I am on it.", "ask_id": retracted}, apitest.AnswersOther)
-	if resolved := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/asks/"+retracted+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "I asked it in the room instead.",
-	}, "alice"); resolved.Code != http.StatusOK {
+	if resolved := apitest.CloseAsk(apitest.SendAs(t, f.Handler, "alice"), retracted, "retracted", "I asked it in the room instead."); resolved.Code != http.StatusOK {
 		t.Fatalf("retract ask %s: status=%d body=%s", retracted, resolved.Code, resolved.Body.String())
 	}
 	withdrawn := f.Ask(t, apitest.AnswersSession, "Which region do we close first?")

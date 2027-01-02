@@ -236,8 +236,7 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 		"question": "Is an ask made after the cut seen at it?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	})).ID
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+later+"/answer", map[string]any{"selected": []string{"No"}}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.openQuestion+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "Settled after the cut."})
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), w.openQuestion, "resolved", "Settled after the cut."))
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.approval+"/answer", map[string]any{"selected": []string{"Approve"}}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 

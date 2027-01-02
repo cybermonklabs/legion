@@ -16,6 +16,14 @@ func (r *BrokerTokenRig) AsPerson(t *testing.T, method, path string, body any) *
 	return r.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), apitest.BrokerTestPerson))
 }
 
+// PersonSender sends as AsPerson does.
+func (r *BrokerTokenRig) PersonSender(t *testing.T) apitest.Sender {
+	return func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.AsPerson(t, method, path, body)
+	}
+}
+
 func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.ProjectFixture {
 	t.Helper()
 	return seedProjectWith(t, rig, key, name, func(string, string, string) string { return "" })

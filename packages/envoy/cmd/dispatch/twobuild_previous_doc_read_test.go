@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -54,7 +53,7 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 
 	answerThrough(t, current, first, "Ship", "Ship the first now.")
 	answerThrough(t, current, second, "Hold", "Hold the second.")
-	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
+	resolveThrough(t, current, third, "Settled in the thread.")
 	waitForSettlementOwed(t, builds.database, spec, false)
 
 	want := []decidedAsk{

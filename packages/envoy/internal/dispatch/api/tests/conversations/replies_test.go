@@ -515,9 +515,7 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	}
 	bobsAsk := apitest.DecodeBody[model.Ask](t, opened)
 	apitest.RequireThreadLogins(t, database, "ask.opened", bobsAsk.ID, "bob")
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+bobsAsk.ID+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Reviewed already.", "actor": apitest.SessionActor(),
-	}); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), bobsAsk.ID, "resolved", "Reviewed already."); response.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 	apitest.RequireThreadLogins(t, database, "ask.resolved", bobsAsk.ID, "bob")

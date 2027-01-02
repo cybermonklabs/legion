@@ -219,7 +219,7 @@ func (p *unreadableProof) seedLater(t *testing.T, browser, personal unreadableCa
 	later.resolved = p.ask(t, order, "Does the proof's resolved ask stay hidden?")
 	later.notOpen = p.ask(t, order, "Does the proof's settled ask stay hidden?")
 	for _, id := range []string{later.resolved, later.notOpen} {
-		owned(http.MethodPost, "/api/v1/asks/"+id+"/resolve", `{"kind":"resolved","reason":"The owner settles it before the proof."}`, http.StatusOK)
+		p.settleAsk(t, id)
 	}
 	closed, _ := p.issue(t, unreadableSecret, "", "An issue the owner closes", false)
 	later.closedAsk = p.ask(t, closed, "Does the proof's ask of a closed issue stay hidden?")
@@ -324,8 +324,7 @@ func (p *unreadableProof) seedShort(t *testing.T, issue, direct string) []unread
 	comment.hidden = unreadablePrefixed(t, comment.readable)
 	ask := unreadableShort{kind: "ask", labels: []string{"v1-ask-edit", "v2-ask-edit"}}
 	ask.readable = p.ask(t, issue, "Which way, named by a short id?")
-	p.send(t, p.owner, http.MethodPost, "/api/v1/asks/"+ask.readable+"/resolve", nil,
-		`{"kind":"resolved","reason":"The owner settles it before the proof."}`).require(t, http.StatusOK, "")
+	p.settleAsk(t, ask.readable)
 	ask.hidden = unreadablePrefixed(t, ask.readable)
 	if fileErr != nil {
 		comment.unmade = "the file of the owner's conversation: " + fileErr.Error()
@@ -427,6 +426,12 @@ func (p *unreadableProof) ask(t *testing.T, key, question string) string {
 	return unreadableID(t, p.create(t, "/api/v1/issues/"+key+"/asks", map[string]any{
 		"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	}))
+}
+
+func (p *unreadableProof) settleAsk(t *testing.T, id string) {
+	t.Helper()
+	p.send(t, p.owner, http.MethodPut, "/api/v2/asks/"+id+"/state", nil,
+		`{"state":"resolved","reason":"The owner settles it before the proof."}`).require(t, http.StatusOK, "")
 }
 
 func (p *unreadableProof) approval(t *testing.T, spec string) (string, string) {

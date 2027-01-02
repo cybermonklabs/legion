@@ -556,7 +556,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 
 	afterThePin := takeCut()
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), ask.ID, "resolved", "Settled elsewhere."))
 	afterTheResolves := takeCut()
 	eventBlockID(t, comment.ID, "comment.resolved", *comment.Anchor.BlockID)
 	eventBlockID(t, ask.ID, "ask.resolved", *ask.Anchor.BlockID)
@@ -584,7 +584,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	second, secondAsk := anchored(t, "Charlie passage", "Delta passage")
 	beforeTheResolves := takeCut()
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+second.ID+"/resolve", map[string]any{}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+secondAsk.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), secondAsk.ID, "resolved", "Settled elsewhere."))
 	settleSpec(t)
 	world.Settle(t)
 	makeLegacy(t, second.ID, secondAsk.ID)

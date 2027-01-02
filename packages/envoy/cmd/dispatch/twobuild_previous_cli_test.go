@@ -73,7 +73,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
-	current.call(t, http.MethodPost, "/api/v1/asks/"+fourth+"/resolve", `{"kind":"resolved","reason":"Settled in the thread."}`, http.StatusOK)
+	resolveThrough(t, current, fourth, "Settled in the thread.")
 	waitForSettlementOwed(t, builds.database, spec, false)
 
 	cli := builds.previousCLI()
@@ -148,6 +148,11 @@ func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text strin
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		jsonBody(t, map[string]any{"selected": []string{selected}, "text": text, "expected_edited_at": nil}), http.StatusOK)
+}
+
+func resolveThrough(t *testing.T, p *dispatchProcess, askID, reason string) {
+	t.Helper()
+	p.call(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", jsonBody(t, map[string]any{"state": "resolved", "reason": reason}), http.StatusOK)
 }
 
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {

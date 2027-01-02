@@ -436,7 +436,7 @@ func atCommitClaimed(eventType string) func(t *testing.T) testserver.AtCommitCas
 		case "ask.resolved":
 			ask := w.Ask(t, key, atCommitAsker)
 			since := w.Since(t)
-			w.Must(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}, "alice")
+			apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, w.Handler, "alice"), ask, "resolved", "Settled elsewhere."))
 			event = w.Written(t, eventType, since)
 			want[apitest.SessionAddressee(atCommitAsker)] = "follower"
 		case "ask.handed_back":
@@ -630,7 +630,7 @@ func atCommitAskFollower(eventType string) func(t *testing.T) testserver.AtCommi
 		case "ask.resolved":
 			ask := w.Ask(t, key, atCommitAsker)
 			since := w.Since(t)
-			w.Must(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}, "alice")
+			apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, w.Handler, "alice"), ask, "resolved", "Settled elsewhere."))
 			event = w.Written(t, eventType, since)
 		case "ask.answered":
 			ask := w.Ask(t, key, atCommitAsker)

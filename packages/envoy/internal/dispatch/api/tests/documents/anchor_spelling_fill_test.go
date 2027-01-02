@@ -36,8 +36,7 @@ func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seed)
 		ask := rig.Ask(t, "Is beta right?", "beta")
 		held := *ask.Anchor.BlockID
-		rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+		apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, rig.Handler, "alice"), ask.ID, "resolved", "Decided elsewhere."))
 		storeLegacyAnchorSpelling(t, rig, "asks", ask.ID)
 		runAnchorSpellingFill(t, rig)
 		requireCanonicalAnchorSpelling(t, rig, "after the fill", "asks", ask.ID)

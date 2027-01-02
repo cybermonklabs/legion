@@ -239,8 +239,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
 			"question": "Does the conversation draw a **closed** question?", "under": "dispatch://" + issue,
 		}, http.StatusCreated))
-	write("the placed ask's resolution with its reason", http.MethodPost, "/api/v1/asks/"+closed.ID+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "The **tree** draws it, with this reason."}, http.StatusOK)
+	apitest.Succeeded(t, "the placed ask's resolution with its reason", apitest.CloseAsk(apitest.SendAs(t, w.Rig.Handler, "alice"), closed.ID, "resolved", "The **tree** draws it, with this reason."))
 	write("a mark on the placed ask's answer, whose words and label the conversation view answers as a superseded answer", http.MethodPost,
 		"/api/v2/issues/"+issue+"/node-operations", map[string]any{"ops": []map[string]any{{
 			"op": "create", "kind": "supersession", "under": "dispatch://" + issue + "/ask/" + placed.ID, "of": "answer",
@@ -375,8 +374,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	resolved := apitest.DecodeBody[model.Ask](t, write("an ask to resolve", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Shall the drive **count** the rows twice?"}, http.StatusCreated))
-	write("the resolution with its reason", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "The count stands in the **plan** already."}, http.StatusOK)
+	apitest.Succeeded(t, "the resolution with its reason", apitest.CloseAsk(apitest.SendAs(t, w.Rig.Handler, "alice"), resolved.ID, "resolved", "The count stands in the **plan** already."))
 	w.Values["resolvedAsk"] = resolved.ID
 
 	hers := apitest.DecodeBody[model.Ask](t, write("an ask the person answers with words", http.MethodPost,
@@ -612,8 +610,7 @@ func (w *DriveWorld) seedRelatedQuestions(
 		"/api/v1/issues/"+closed.Key+"/asks", map[string]any{
 			"question": "Which **ledger** does the page draw its rows from?",
 		}, http.StatusCreated))
-	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+	apitest.Succeeded(t, "the resolution that question carries", apitest.CloseAsk(apitest.SendAs(t, w.Rig.Handler, "alice"), resolved.ID, "resolved", "The ledger the **plan** names draws them."))
 }
 
 func (w *DriveWorld) seedDecisions(t *testing.T) {

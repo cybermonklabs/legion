@@ -1078,9 +1078,7 @@ func TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced(t *testing.T) {
 func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "CLOSED")
-	if response := apitest.DispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/asks/"+fixture.asks["closed"]+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "The roster settles it.",
-	}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAs(t, fixture.handler, "alice"), fixture.asks["closed"], "resolved", "The roster settles it."); response.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 

@@ -261,9 +261,7 @@ func decisionWithCopy(t *testing.T, handler http.Handler, documents *docs.Servic
 
 func resolveAsSession(t *testing.T, handler http.Handler, ask string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{
-		"kind": "resolved", "reason": sessionResolution, "actor": apitest.SessionActor(),
-	})
+	return apitest.CloseAsk(apitest.SendAsSession(t, handler, apitest.SessionActor()), ask, "resolved", sessionResolution)
 }
 
 func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database *store.Store, spec, decision, copied string) {

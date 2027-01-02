@@ -51,8 +51,8 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	}
 	held := comment.block
 	current.call(t, http.MethodPost, "/api/v1/comments/"+comment.id+"/resolve", `{}`, http.StatusOK)
-	current.call(t, http.MethodPost, "/api/v1/asks/"+ask.id+"/resolve",
-		`{"kind":"resolved","reason":"Decided elsewhere."}`, http.StatusOK)
+	current.call(t, http.MethodPut, "/api/v2/asks/"+ask.id+"/state",
+		`{"state":"resolved","reason":"Decided elsewhere."}`, http.StatusOK)
 
 	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"delete","block":%q}]}`, held), http.StatusOK)

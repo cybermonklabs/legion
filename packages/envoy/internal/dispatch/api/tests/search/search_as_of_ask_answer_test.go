@@ -59,8 +59,7 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 	if !slices.Equal(chosen.Selected, []string{"Harrison"}) || chosen.Text == nil || !strings.Contains(*chosen.Text, asks[1].later) {
 		t.Fatalf("ask B's answer is %+v, want the option Harrison and the text that holds %s", chosen, asks[1].later)
 	}
-	apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+asks[2].id+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "Settled by the hygrometer survey."}, "alice")
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, w.handler, "alice"), asks[2].id, "resolved", "Settled by the hygrometer survey."))
 	w.Settle(t)
 
 	for _, ask := range asks {

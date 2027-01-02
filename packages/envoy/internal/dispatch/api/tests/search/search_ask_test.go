@@ -101,9 +101,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	apitest.AnswerSearchAsk(t, handler, optionOnly, map[string]any{"selected": []string{"Gold"}})
 
 	resolved := apitest.CreateSearchAsk(t, handler, issue.Key, "Repaint the orrery base?", "Yes", "No")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "The base stays original.",
-	}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAs(t, handler, "alice"), resolved, "resolved", "The base stays original."); response.Code != http.StatusOK {
 		t.Fatalf("resolve ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 

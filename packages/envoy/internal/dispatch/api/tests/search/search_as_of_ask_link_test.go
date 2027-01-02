@@ -60,9 +60,7 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 
-	if resolved := apitest.SessionRequest(t, w.handler, http.MethodPost, "/api/v1/asks/"+kept+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "asked elsewhere", "actor": apitest.SessionActor(),
-	}); resolved.Code != http.StatusOK {
+	if resolved := apitest.CloseAsk(apitest.SendAsSession(t, w.handler, apitest.SessionActor()), kept, "retracted", "asked elsewhere"); resolved.Code != http.StatusOK {
 		t.Fatalf("retract the ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
 	if deleted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{

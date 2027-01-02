@@ -2118,9 +2118,7 @@ func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "This way."}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("answer ask %s: %d %s", answered, response.Code, response.Body.String())
 	}
-	if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Settled in the thread.", "actor": apitest.SessionActor(),
-	}); response.Code != http.StatusOK {
+	if response := apitest.CloseAsk(apitest.SendAsSession(t, rig.Handler, apitest.SessionActor()), resolved, "resolved", "Settled in the thread."); response.Code != http.StatusOK {
 		t.Fatalf("resolve ask %s: %d %s", resolved, response.Code, response.Body.String())
 	}
 	refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseAskOpen, ask)

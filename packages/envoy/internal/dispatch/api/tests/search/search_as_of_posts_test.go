@@ -181,8 +181,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut"].id,
 		map[string]any{"question": question("seawall")}, "alice")
 	apitest.AnswerSearchAsk(t, w.handler, named["the ask answered after the cut"].id, map[string]any{"text": "Chart it at slack water."})
-	apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+named["the ask resolved after the cut"].id+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "Charted by the survey."}, "alice")
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, w.handler, "alice"), named["the ask resolved after the cut"].id, "resolved", "Charted by the survey."))
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
 		map[string]any{"question": question("reefward")}, "alice")
 	w.Settle(t)

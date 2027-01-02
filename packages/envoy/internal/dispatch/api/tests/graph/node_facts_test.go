@@ -334,9 +334,7 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	}, "bob"))
 	apitest.RequireFacts(t, "the answered ask", apitest.ReadNode(t, handler, askRef(answered)), afterEdit)
 	resolved, _, afterEdit := editedAsk("Which transport?")
-	apitest.Succeeded(t, "resolve the ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Decided.",
-	}, "bob"))
+	apitest.Succeeded(t, "resolve the ask", apitest.CloseAsk(apitest.SendAs(t, handler, "bob"), resolved, "resolved", "Decided."))
 	apitest.RequireFacts(t, "the resolved ask", apitest.ReadNode(t, handler, askRef(resolved)), afterEdit)
 
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment.")

@@ -444,9 +444,7 @@ func TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk(t *testing.T) 
 		t.Fatalf("session B open asks = %#v, want []", adviceB.YourOpenAsks)
 	}
 
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askResponse.ID+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Decided elsewhere", "actor": actorA,
-	})
+	resolved := apitest.CloseAsk(apitest.SendAsSession(t, handler, actorA), askResponse.ID, "resolved", "Decided elsewhere")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
