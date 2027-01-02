@@ -5,9 +5,13 @@ go_library(
     srcs = [
         "comment_reads.go",
         "comment_writes.go",
+        "follow.go",
         "posts.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/posts",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/dispatchwire/issues"],
+    deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/recipients",
+    ],
 )
