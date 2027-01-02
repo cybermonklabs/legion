@@ -830,6 +830,10 @@ const SCOPED_QUERY = [
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
   },
+  {
+    match: routes([["DELETE", "/api/v2/comments/{id}"]]),
+    fields: exclusions(["words_revision", "delete precondition, not a person's text"]),
+  },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;
 const V2_UPLOAD_QUERY = exclusions([
