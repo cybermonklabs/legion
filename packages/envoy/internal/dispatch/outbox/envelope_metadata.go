@@ -68,7 +68,6 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 		message, _ := messageOf(event)
 		item.InReplyTo = textOf(message.InReplyTo)
 	}
-	item.Wake = new(model.DeliveryWake(event))
 	return item, nil
 }
 

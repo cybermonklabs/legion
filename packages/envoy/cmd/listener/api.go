@@ -358,7 +358,6 @@ func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.Expec
 		Urgency:       optionalString(body.Urgency),
 		ExpectsReply:  expectsReply,
 		ExpiresAt:     body.ExpiresAt,
-		Wake:          body.Wake,
 	}
 }
 
