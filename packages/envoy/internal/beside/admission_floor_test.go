@@ -53,6 +53,9 @@ func TestEnvoysProgramConfirmsNothingWhileAdmissionIsClosed(t *testing.T) {
 		info, err := js.ConsumerInfo(bus.Stream, name)
 		return err == nil && info.Delivered.Stream >= message
 	})
+	if first, err := js.ConsumerInfo(bus.Stream, name); err == nil {
+		t.Logf("DIAG message %d delivered:\n%s", message, consumerState(js, first))
+	}
 	testwait.Eventually(t, "the program to offer the message to the closed launcher", func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -67,6 +70,7 @@ func TestEnvoysProgramConfirmsNothingWhileAdmissionIsClosed(t *testing.T) {
 				info.AckFloor.Stream, message, consumerState(js, info))
 		}
 	}
+	t.Logf("DIAG after the closed wait:\n%s", consumerState(js, info))
 	p.mu.Lock()
 	asked := p.asked
 	p.mu.Unlock()
