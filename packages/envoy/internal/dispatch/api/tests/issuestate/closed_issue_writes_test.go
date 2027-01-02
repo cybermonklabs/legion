@@ -241,7 +241,7 @@ func TestClosedIssueStillRefusesEveryOtherWriteUntilReopened(t *testing.T) {
 	apitest.AssertRefusedOnClosedIssue(t, "a document edit", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 	}))
-	apitest.AssertRefusedOnClosedIssue(t, "an upload", apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	apitest.AssertRefusedOnClosedIssue(t, "an upload", apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "later.md",
 	}, "later.md", "text/markdown", []byte("later"), "alice"))
 	apitest.AssertRefusedOnClosedIssue(t, "a claim", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{

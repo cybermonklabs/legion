@@ -1323,7 +1323,7 @@ func TestTheFenceRead(t *testing.T) {
 	} {
 		requireFenceAnswer(t, name+" reading the private project's fence", response, fencePrivateProject, 0)
 	}
-	documents := "/api/v2/projects/" + fencePrivateProject + "/artifacts"
+	documents := "/api/v2/artifacts?project=" + fencePrivateProject
 	for name, as := range map[string]func(path string) *httptest.ResponseRecorder{
 		"another person at a browser": func(path string) *httptest.ResponseRecorder {
 			return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), "bob"))
@@ -2643,7 +2643,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	notes := apitest.UploadDocument(t, rig.Handler, issuePath, "notes.md", "Written before the refusal.\n").Artifact.ID
 	upload := func(t *testing.T, epoch int64, content string) *http.Request {
 		t.Helper()
-		return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, epoch, map[string]any{
 			"name": "notes.md", "content": content, "actor": apitest.DaemonSessionOf(fenceTestProject),
 			"precondition": apitest.UploadBase(t, rig.Handler, notes),
 		})

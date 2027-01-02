@@ -50,12 +50,12 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	image := apitest.PngBytes(strings.Repeat("pixels", 4096))
 	sha := files.SHA256(image)
 
-	first := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+	first := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", first.Code, first.Body.String())
 	}
-	version := apitest.DecodeBody[apitest.Uploaded](t, first)
-	if version.Version.SHA256 != sha || version.Version.Size != len(image) {
+	version := apitest.DecodeBody[apitest.UploadedArtifact](t, first)
+	if *version.Version.SHA256 != sha || *version.Version.Size != len(image) {
 		t.Fatalf("version = %+v, want sha %s and size %d", version.Version, sha, len(image))
 	}
 	if row := versionRow(t, database, version.Artifact.ID, version.Version.Number); row != nil {
@@ -65,7 +65,9 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("store holds %d objects (mime %q), want the one image as image/png", memory.Len(), memory.MIME(sha))
 	}
 
-	second := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+	second := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{
+		"name": "shot.png", "precondition": apitest.EncodeUploadBase(t, map[string]string{"document": *version.Version.Token}),
+	}, "shot.png", "image/png", image, "alice")
 	if second.Code != http.StatusCreated {
 		t.Fatalf("second upload: status=%d body=%s", second.Code, second.Body.String())
 	}
@@ -85,9 +87,9 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	if headers.Get("Content-Type") != "image/png" || headers.Get("ETag") != sha || headers.Get("Content-Disposition") != `attachment; filename="shot-v1.png"; filename*=UTF-8''shot-v1.png` || headers.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("serve version headers = %v", headers)
 	}
-	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/shot-png/versions/2", nil, "alice")
-	if bySlug.Code != http.StatusOK || !bytes.Equal(bySlug.Body.Bytes(), image) {
-		t.Fatalf("serve version by slug: status=%d, %d body bytes", bySlug.Code, bySlug.Body.Len())
+	replaced := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+version.Artifact.ID+"/versions/2", nil, "alice")
+	if replaced.Code != http.StatusOK || !bytes.Equal(replaced.Body.Bytes(), image) {
+		t.Fatalf("serve version 2: status=%d, %d body bytes", replaced.Code, replaced.Body.Len())
 	}
 }
 
@@ -95,12 +97,13 @@ func TestAFileVersionAndADocumentVersionArePrivateAndRevalidated(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
-	if upload := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png bytes"), "alice"); upload.Code != http.StatusCreated {
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "shot.png"}, "shot.png", "image/png", []byte("png bytes"), "alice")
+	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	for target, want := range map[string]string{
-		"/api/v1/issues/" + issue + "/artifacts/shot-png/versions/1": api.TaggedAnswerCacheControlForTest,
-		"/api/v1/issues/" + issue + "/artifacts/spec/versions/1":     api.TaggedAnswerCacheControlForTest,
+		"/api/v2/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, upload).Artifact.ID + "/versions/1": api.TaggedAnswerCacheControlForTest,
+		"/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue, "spec") + "/versions/1":          api.TaggedAnswerCacheControlForTest,
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
@@ -119,7 +122,7 @@ func TestAnUploadTheStoreRefusesLeavesNoVersionBehind(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
 	issue := testserver.FileIssue(t, handler)
 
-	response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.bin"}, "notes.bin", "application/octet-stream", []byte("payload"), "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "notes.bin"}, "notes.bin", "application/octet-stream", []byte("payload"), "alice")
 	if response.Code != http.StatusBadGateway {
 		t.Fatalf("upload against a failing store: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -139,7 +142,7 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.FileIssue(t, handler)
-	legacy := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "old.bin"}, "old.bin", "application/octet-stream", []byte("legacy bytes"), "alice")
+	legacy := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "old.bin"}, "old.bin", "application/octet-stream", []byte("legacy bytes"), "alice")
 	if legacy.Code != http.StatusCreated {
 		t.Fatalf("legacy upload: status=%d body=%s", legacy.Code, legacy.Body.String())
 	}
@@ -172,7 +175,7 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	memory := filestest.NewMemory()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
 	issue := testserver.FileIssue(t, handler)
-	response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "gone.bin"}, "gone.bin", "application/octet-stream", []byte("gone bytes"), "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "gone.bin"}, "gone.bin", "application/octet-stream", []byte("gone bytes"), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -249,7 +252,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 			}
 			issue := testserver.FileIssue(t, handler)
 			image := apitest.PngBytes("both places")
-			response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
+			response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
 			if response.Code != http.StatusCreated {
 				t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -400,7 +403,7 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatalf("finish multipart body: %v", err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", &body)
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?issue="+issue, &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	request.Header.Set("X-Dispatch-User", "alice")
 	uploaded := make(chan *httptest.ResponseRecorder, 1)
@@ -460,7 +463,7 @@ func TestATamperedObjectIsNotDeliveredWhole(t *testing.T) {
 	store := tampered{Store: filestest.NewMemory(), sha: files.SHA256(original), bytes: replaced}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: store})
 	issue := testserver.FileIssue(t, handler)
-	response := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "shot.bin"}, "shot.bin", "application/octet-stream", original, "alice")
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "shot.bin"}, "shot.bin", "application/octet-stream", original, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 	}

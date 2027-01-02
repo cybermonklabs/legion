@@ -62,10 +62,10 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindAsk, approval, graphstore.SupertagAsk, "ASKN", nil,
 		eventNaming(t, database, "ask.opened", approval))
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md",
 		"content":      "Before\n\n:::ask{#node-ask urgency=\"high\" multiple=\"false\"}\nShip the decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n",
-		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "spec.md"),
+		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v2/artifacts?issue="+issue.Key, "spec.md"),
 	})
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload a spec holding an ask block: status=%d body=%s", uploaded.Code, uploaded.Body.String())

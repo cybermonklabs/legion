@@ -125,7 +125,7 @@ func (rig seenRig) issue(t *testing.T, project string) string {
 func (rig seenRig) document(t *testing.T, project string) string {
 	t.Helper()
 	name := "The " + seenWords[project] + " runbook"
-	if standing := apitest.ArtifactIDNamed(t, rig.handler, "/api/v1/projects/"+project+"/artifacts", name); standing != "" {
+	if standing := apitest.ArtifactIDNamed(t, rig.handler, "/api/v2/artifacts?project="+project, name); standing != "" {
 		return standing
 	}
 	return testserver.CreateProjectDocument(t, rig.handler, project, name, "# Runbook\n\nStep one.\n").ID

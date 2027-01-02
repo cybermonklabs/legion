@@ -115,7 +115,7 @@ func addressedWrites() []addressedWrite {
 		{
 			kind: "project key", method: http.MethodPost,
 			path: func(p apitest.ProjectFixture, _ func(string) string) string {
-				return "/api/v1/projects/" + p.Key + "/artifacts"
+				return "/api/v2/artifacts?project=" + p.Key
 			},
 			body:          map[string]any{"name": "scoped.md", "content": "# Written by a scoped token"},
 			handlerAnswer: http.StatusCreated,
@@ -245,7 +245,7 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 		"an issue nobody has":   {http.MethodPatch, "/api/v1/issues/NONE-1", map[string]any{"title": "x"}},
 		"an ask nobody has":     {http.MethodPost, "/api/v1/asks/" + unknownUUID + "/resolve", map[string]any{"kind": "resolved", "reason": "x"}},
 		"an id that is no uuid": {http.MethodPost, "/api/v1/comments/not-a-uuid/resolve", map[string]any{}},
-		"a project nobody has":  {http.MethodPost, "/api/v1/projects/NONE/artifacts", map[string]any{"name": "n.md", "content": "# N"}},
+		"a project nobody has":  {http.MethodPost, "/api/v2/artifacts?project=NONE", map[string]any{"name": "n.md", "content": "# N"}},
 		"a document nobody has": {http.MethodPost, "/api/v1/artifacts/" + unknownUUID + "/asks", map[string]any{"question": "?"}},
 		"a message nobody has":  {http.MethodPost, "/api/v1/messages/" + unknownUUID + "/deliveries", map[string]any{"delivery": "btw"}},
 		"a comment nobody has, spelled with hyphens every four digits": {
