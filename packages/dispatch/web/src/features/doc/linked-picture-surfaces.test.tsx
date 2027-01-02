@@ -6,7 +6,6 @@ import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
 import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";

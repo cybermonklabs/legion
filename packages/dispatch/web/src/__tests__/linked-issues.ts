@@ -8,8 +8,6 @@ export interface IssueWithDocuments extends Omit<LinkedIssue, "primary_artifact_
   readonly documents: readonly (LinkedDocument & Pick<ArtifactV2, "retired">)[];
 }
 
-/** The issues a test's links name, each with its documents: `spyOn(linkedIssues, "read")` answers
- *  the list read of the issues' rows and the read of each linked document, gathered or alone. */
 export const linkedIssues = {
   read(key: string): Promise<IssueWithDocuments> {
     return Promise.reject(new Error(`the test answers no issue ${key}`));

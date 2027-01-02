@@ -7,7 +7,6 @@ import type { ReactNode } from "react";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { seedChunk } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { namesValues } from "../refs/agent-registry";

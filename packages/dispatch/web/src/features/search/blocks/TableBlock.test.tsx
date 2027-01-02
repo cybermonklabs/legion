@@ -5,7 +5,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { linkedIssues } from "../../../__tests__/linked-issues";
 import { renderWithQueries } from "../../../__tests__/query-provider";
-import { api } from "../../../api/client";
 import { PriorityEditor } from "../../../components/list/priority";
 import { issuePriority } from "../../issue/issue-priority";
 import type { BlockOf } from "./block-cells";

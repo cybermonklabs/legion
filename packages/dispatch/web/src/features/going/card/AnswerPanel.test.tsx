@@ -20,7 +20,6 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { linkedIssues } from "../../../__tests__/linked-issues";
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
-import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { artifactVersionUrl } from "../../artifacts/version-address";
 import { LinkClickHost } from "../../refs/link-open";

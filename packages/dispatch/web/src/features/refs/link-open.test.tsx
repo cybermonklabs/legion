@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
-import { api } from "../../api/client";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost, useLinkOpener } from "./link-open";
 

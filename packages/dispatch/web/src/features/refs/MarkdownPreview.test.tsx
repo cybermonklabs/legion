@@ -8,7 +8,6 @@ import { displayTree, snippetSource, snippetTree } from "../../__tests__/display
 import { pictureDocument } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
-import { api } from "../../api/client";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";

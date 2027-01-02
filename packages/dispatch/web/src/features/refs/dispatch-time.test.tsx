@@ -3,7 +3,6 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 
 import { linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
 import { TimedWords, timeWords } from "./dispatch-time";
 import { instantOf, isTimeAddress } from "./time-link";
 
