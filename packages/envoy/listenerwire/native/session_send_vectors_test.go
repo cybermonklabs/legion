@@ -5,8 +5,10 @@ package native_test
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -113,11 +115,11 @@ func readSendVectors(t *testing.T) sendVectors {
 	t.Helper()
 	var vectors sendVectors
 	readVectors(t, "session-send", &vectors)
-	atLeast(t, "session sends to an agent", len(vectors.Agent), 51)
+	atLeast(t, "session sends to an agent", len(vectors.Agent), 67)
 	atLeast(t, "session sends to a role", len(vectors.Role), 14)
-	atLeast(t, "session sends to a team", len(vectors.Team), 20)
-	atLeast(t, "answers of the stream", len(vectors.AgentReplies), 24)
-	atLeast(t, "answers of the role service", len(vectors.RoleReplies), 17)
+	atLeast(t, "session sends to a team", len(vectors.Team), 26)
+	atLeast(t, "answers of the stream", len(vectors.AgentReplies), 28)
+	atLeast(t, "answers of the role service", len(vectors.RoleReplies), 18)
 	atLeast(t, "session send sizes", len(vectors.Sizes), 6)
 	atLeast(t, "session send pauses", len(vectors.Pauses), 11)
 	atLeast(t, "session send rooms", len(vectors.Fits), 6)
@@ -211,7 +213,8 @@ func TestTheLargestSessionSendVectors(t *testing.T) {
 	vectors := readSendVectors(t)
 	sender := vectors.sender(t, "of one project, with an id alone")
 	names := native.SessionSendNames(vectors.Agent[0].Names)
-	send := func(kind, text string) (int, error) {
+	send := func(t *testing.T, kind, text string) (int, error) {
+		t.Helper()
 		said := native.SessionSendText{Text: text}
 		if kind == "role" {
 			sent, err := native.RoleSend(sender, native.RoleSendTarget{Project: "INFRA", Role: "reviewer"}, said, names)
@@ -225,10 +228,10 @@ func TestTheLargestSessionSendVectors(t *testing.T) {
 	for _, row := range vectors.Sizes {
 		t.Run(row.Kind+" "+row.Unit, func(t *testing.T) {
 			t.Parallel()
-			size, err := send(row.Kind, strings.Repeat(row.Unit, row.Most))
+			size, err := send(t, row.Kind, strings.Repeat(row.Unit, row.Most))
 			require.NoError(t, err)
 			require.Equal(t, row.Bytes, size)
-			_, err = send(row.Kind, strings.Repeat(row.Unit, row.Most+1))
+			_, err = send(t, row.Kind, strings.Repeat(row.Unit, row.Most+1))
 			var refused *native.SessionSendRefused
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, native.SessionSendRefusalTooLarge, refused.Reason)
@@ -292,6 +295,7 @@ func TestSessionSendKeepingVectors(t *testing.T) {
 	for _, row := range vectors.Pauses {
 		require.Equal(t, row.PauseMs, native.SessionSendPause(row.Tries, row.AfterMs).Milliseconds(), "%+v", row)
 	}
+	require.Greater(t, native.SessionSendPause(1, math.MaxUint64), 24*time.Hour)
 	for _, row := range vectors.Fits {
 		require.Equal(t, row.Fits, native.SessionSendFits(row.Kept, row.KeptBytes, row.Bytes), "%+v", row)
 	}

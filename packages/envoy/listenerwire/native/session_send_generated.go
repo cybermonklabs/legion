@@ -70,7 +70,6 @@ var sessionSendRefusals = []string{SessionSendRefusalSender, SessionSendRefusalN
 const (
 	SessionSendWaitUnavailable       = "unavailable"
 	SessionSendWaitStreamFull        = "stream_full"
-	SessionSendWaitNoLeader          = "no_leader"
 	SessionSendWaitUnconfirmed       = "unconfirmed"
 	SessionSendWaitInProcess         = "in_process"
 	SessionSendWaitStreamError       = "stream_error"
@@ -79,4 +78,4 @@ const (
 )
 
 // sessionSendWaits is every wait, in SESSION_SEND_WAITS's order.
-var sessionSendWaits = []string{SessionSendWaitUnavailable, SessionSendWaitStreamFull, SessionSendWaitNoLeader, SessionSendWaitUnconfirmed, SessionSendWaitInProcess, SessionSendWaitStreamError, SessionSendWaitNoAcknowledgement, SessionSendWaitServiceError}
+var sessionSendWaits = []string{SessionSendWaitUnavailable, SessionSendWaitStreamFull, SessionSendWaitUnconfirmed, SessionSendWaitInProcess, SessionSendWaitStreamError, SessionSendWaitNoAcknowledgement, SessionSendWaitServiceError}
