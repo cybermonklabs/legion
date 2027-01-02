@@ -1,0 +1,5 @@
+merge: legion/INFRA-10563.editor-reader into legion/INFRA-10563.editor-lists
+
+Both sides add a dependency of proof-editor and both stay. The head rows of
+`hard-break-before-html.test.ts` lose `read`, which editor-reader took away, and
+`live`, which page-writer took away. The fixtures are generated again.

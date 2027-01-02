@@ -20,3 +20,6 @@ The changed contract is the Markdown that the editor and the headless engine wri
 - **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Fifteen documents of `pmdoc/testdata/fixtures.json` hold the new spelling.
 - **Rollout:** no order. An older page goes on writing as before, and every reader takes both spellings.
 
+## Left out, by the architect's decision
+
+Two kinds of lost spacing stand in no cause that this pull request carries. They are causes 40 and 41 of the plan, for its last pull request: dispatch://INFRA-10563/comment/b7c11d0b-0253-49ef-966f-520d560d4bf6

@@ -9,7 +9,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "@legion/contracts";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { buildActivityItems, dayLabel } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
@@ -247,11 +247,13 @@ function historyLines(
         artifacts: [],
         asks: [{ id: QUESTION.id, kind: "question" }],
         blocks: new Map(),
-        comments: [comment("c1", minute(0), PERSON)],
+        comments: [
+          comment("c1", minute(0), PERSON),
+          ...movedThreads([{ message: message("m1", minute(0), PERSON), replies: [] }]),
+        ],
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [{ message: message("m1", minute(0), PERSON), replies: [] }],
         today: "2026-11-15",
         ...input,
       })
@@ -356,13 +358,12 @@ test("a document's saved version and a person's edit of it are lines, an upload 
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 0,
-    messages: [],
     today: "2026-11-15",
   });
 
-  expect([
-    ...historyLines(events, { artifacts: [spec, shot], comments: [], messages: [] }),
-  ]).toEqual([edited, saved].map((one) => [one.id, listedIn(activity, one.id)]));
+  expect([...historyLines(events, { artifacts: [spec, shot], comments: [] })]).toEqual(
+    [edited, saved].map((one) => [one.id, listedIn(activity, one.id)])
+  );
   expect(
     flat(days).flatMap((entry) =>
       entry.kind === "uploads" ? entry.files.map((one) => one.id) : []
@@ -386,7 +387,6 @@ test("the history draws no line for a row that stands for an event its reader ma
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -439,7 +439,6 @@ test("one author's uploads within a minute are one entry that opens each file", 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [],
         today: "2026-11-15",
       })
     );
@@ -476,7 +475,6 @@ function uploadRuns(events: readonly DispatchEvent[]): { files: number[]; id: st
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) =>
@@ -581,11 +579,10 @@ test("a thread agents wrote among themselves is one entry with its replies, unti
         artifacts: [],
         asks,
         blocks: new Map(),
-        comments,
+        comments: [...comments, ...movedThreads([daemon])],
         events: [],
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [daemon],
         today: "2026-11-15",
       })
     ).flatMap((entry) =>
@@ -628,7 +625,7 @@ test("a thread the Legion daemon began is one entry, and stays one when a person
   );
 });
 
-test("an agent's note, a thread between agents and an agents' comment thread tied to text are no entry", () => {
+test("carried agent-only threads join history, while threads tied to text stay in the margin", () => {
   seq = 0;
   const note = message("note", "2026-11-15T09:00:00Z", AGENT);
   const between = message("asked", "2026-11-15T09:01:00Z", AGENT, {
@@ -656,10 +653,14 @@ test("an agent's note, a thread between agents and an agents' comment thread tie
         )
       )
     )
-  ).toEqual([{ replies: [], root: "post" }]);
+  ).toEqual([
+    { replies: [], root: "post" },
+    { replies: ["answered"], root: "asked" },
+    { replies: [], root: "note" },
+  ]);
 });
 
-test("no event that creates, edits, deletes or answers a post is a line, whichever thread it is of", () => {
+test("no event that creates, edits, deletes, answers, takes or withdraws a post is a line, whichever thread it is of", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const daemonReply = message("daemon-reply", "2026-11-15T09:01:00Z", PERSON, {
@@ -670,16 +671,19 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
   const mine = comment("mine", "2026-11-15T09:04:00Z", PERSON);
   const at = "2026-11-15T09:10:00Z";
   const events = [
-    ...["post", "mine"].flatMap((id) =>
-      ["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
+    ...["post", "mine"].flatMap((id) => [
+      ...["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
         event(type, at, { id })
-      )
-    ),
+      ),
+      event("comment.accepted", at, { comment_id: id }),
+      event("comment.withdrawn", at, { comment_id: id }),
+    ]),
     ...["daemon", "daemon-reply", "note"].flatMap((id) => [
       ...["message.created", "message.edited", "message.deleted", "message.answered"].map((type) =>
         event(type, at, { id })
       ),
       event("message.accepted", at, { message_id: id }),
+      event("message.withdrawn", at, { message_id: id }),
     ]),
     event("issue.closed", at, {}),
   ];
@@ -752,7 +756,6 @@ test("each day is headed, newest first, and the read mark falls between read and
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 2,
-    messages: [],
     today: "2026-11-15",
   });
 
@@ -784,7 +787,6 @@ test("the read mark falls inside a day where that day holds read and unread entr
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 1,
-    messages: [],
     today: "2026-11-15",
   });
   expect(days[0]?.entries.map((entry) => entry.kind)).toEqual(["event", "unread", "event"]);
@@ -806,7 +808,6 @@ test("a thread that began before the oldest event read so far waits for its page
         ...NO_RUNS_READ,
         lastReadSeq: 0,
         ...(loadedFrom === undefined ? {} : { loadedFrom }),
-        messages: [],
         today: "2026-11-15",
       })
     ).flatMap((entry) => (entry.kind === "thread" ? [entry.root.id] : []));
@@ -830,11 +831,10 @@ function daysOf(
     artifacts: [],
     asks: [],
     blocks: new Map(),
-    comments,
+    comments: [...comments, ...movedThreads(messages)],
     events,
     ...NO_RUNS_READ,
     lastReadSeq,
-    messages,
     today: "2026-11-15",
   });
 }
@@ -861,7 +861,6 @@ test("the history is drawn 20 entries at a time, a thread and a run of uploads o
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 32,
-    messages: [],
     today: "2026-11-15",
     unreadFrom: "2026-11-15T11:50:00Z",
   });
@@ -969,7 +968,6 @@ test("a delivery and a resolution are lines of the history, whoever began the th
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -1009,7 +1007,6 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
@@ -1089,7 +1086,6 @@ test("an approval request's line keeps its question as one part the renderer dra
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
@@ -1151,7 +1147,6 @@ function blockLines(
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => {
@@ -1350,7 +1345,6 @@ test("a thread is new where it began at or after the first unread event", () => 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 1,
-        messages: [],
         today: "2026-11-15",
         ...(unreadFrom === undefined ? {} : { unreadFrom }),
       })
@@ -1419,7 +1413,6 @@ function timelineDays(input: {
     issueCreatedAt: ISSUE_MADE,
     lastReadSeq: 0,
     ...(input.loadedFrom === undefined ? {} : { loadedFrom: input.loadedFrom }),
-    messages: [],
     runs: input.runs,
     today: "2026-11-15",
   });

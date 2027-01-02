@@ -65,7 +65,7 @@ func (f HeldFinding) RelayCheckedPast(t *testing.T, bound time.Duration) {
 		with aged as (
 			update delivery_intents set created_at = now() - make_interval(secs => $2) where id = $1 returning post_id
 		)
-		update message_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.message_id = aged.post_id
+		update comment_deliveries d set created_at = now() - make_interval(secs => $2) from aged where d.comment_id = aged.post_id
 	`, f.Intent.ID, (bound - left).Seconds()); err != nil {
 		t.Fatalf("age the finding to its bound less %s: %v", left, err)
 	}
