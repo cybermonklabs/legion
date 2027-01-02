@@ -181,8 +181,8 @@ test("Codex shows one missed GitHub warning to the affected thread on its next p
   )
   refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
   await waitFor(
-    async () => withheld >= 3,
-    "three refused registrations with GitHub topics withheld",
+    async () => withheld >= 3 && (await waiting()).includes("Envoy GitHub topics withheld"),
+    "three refused registrations, and the note that GitHub topics are withheld",
     state,
   )
   expect(await queued()).toBe("")

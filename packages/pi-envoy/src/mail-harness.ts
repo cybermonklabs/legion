@@ -219,6 +219,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       async () => "seen"
     );
 
+  const typedUnder = new Map<string, { isBack: boolean }>();
   const typeInput = (
     message: PersonMessage,
     mode: AcceptedUserTurn["mode"],
@@ -226,9 +227,16 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   ): Placed<PersonEnd> => {
     const { delivery, identity, lines } = message;
     const { id, body } = delivery;
+    let queue = { isBack: false };
+    const leaveQueue = (): void => {
+      if (typedUnder.get(id) === queue) typedUnder.delete(id);
+    };
     return place<PersonEnd>(
       async (work) => {
-        const claim = lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail);
+        const claim = lineClaim((effect) => {
+          leaveQueue();
+          work.end({ kind: "conversation", effect });
+        }, work.fail);
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
         const isCommand = host.commandKind(body) !== undefined;
@@ -239,6 +247,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         }
         host.requireHere();
         records.took(identity);
+        queue = typedUnder.get(id) ?? queue;
+        typedUnder.set(id, queue);
         unwritten.awaitTurn(id, {
           sessionID: sessionId,
           identity,
@@ -259,12 +269,20 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           if (reply !== undefined) await host.sendBeside(delivery, reply);
           return;
         }
+        leaveQueue();
         unwritten.forgetTurn(id);
         if (reply === undefined)
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      async (forStop) => unwritten.takeBackTagged(id, forStop)
+      async (forStop) => {
+        if (queue.isBack) return "taken";
+        const word = unwritten.takeBackTagged(id, forStop);
+        if (word !== "taken") return word;
+        queue.isBack = true;
+        leaveQueue();
+        return word;
+      }
     );
   };
 
