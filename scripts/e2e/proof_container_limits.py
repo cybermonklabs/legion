@@ -255,6 +255,8 @@ def skew_arm(args, env, arm, positive):
     limits = dict(line.split("=", 1) for line in (evidence / "postgres-limits.txt").read_text().splitlines() if "=" in line)
     check_limits("skew", {"NanoCpus": int(limits["NanoCpus"]), "Memory": int(limits["Memory"]),
                          "ShmSize": int(limits["ShmSize"]), "Mounts": json.loads(limits["Mounts"])})
+    require(limits.get("data_mount_resolution") == "ok" and limits.get("shm_mount_resolution") == "ok",
+            "skew did not resolve the running server's data and shared memory mounts")
     require(limits.get("max_connections") == "1039", "skew did not read 1039 active max_connections")
     require(re.fullmatch(DIGEST, limits.get("image_id", "")), "skew PostgreSQL image ID missing")
     require(re.fullmatch(r"select count\(\*\) from pg_database returned [1-9][0-9]*", limits.get("real_query", "")),
@@ -282,7 +284,9 @@ def skew_arm(args, env, arm, positive):
             "skew PostgreSQL container was not removed")
     report(test=SKEW if positive else None, postgres_removed=True, credential_file_removed=True,
            wal_bytes=int(wal[0]) if positive else None)
-    return {key: limits[key] for key in ("image_pin", "image_id", "NanoCpus", "Memory", "ShmSize", "Mounts", "max_connections", "real_query")}
+    fields = ("image_pin", "image_id", "NanoCpus", "Memory", "ShmSize", "Mounts", "cpu.max", "memory.max",
+              "data_mount", "shm_mount", "max_connections", "real_query")
+    return {key: limits[key] for key in fields}
 
 
 def run_controls(env):
@@ -377,6 +381,8 @@ def run(args):
             require(f"\tbuild\tvcs.revision={args.commit}" in build.splitlines() and
                     "\tbuild\tvcs.modified=false" in build.splitlines(), "the skew helper was not built from the proof commit")
             if args.skew_test_binary:
+                require((args.skew_test_binary.parent / "daemon.commit").read_text().strip() == args.daemon_ref,
+                        "the daemon test binary's build record does not name the pinned revision")
                 dispatch_binary = args.skew_dispatch_dir / "dispatch"
                 build = output(["go", "version", "-m", dispatch_binary], "read Dispatch build identity", env)
                 require(f"\tbuild\tvcs.revision={args.dispatch_ref}" in build.splitlines() and

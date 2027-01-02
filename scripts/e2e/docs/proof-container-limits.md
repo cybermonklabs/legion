@@ -24,7 +24,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/e2e/proof_container_limits.py \
 Use `--phase skew` to run the PostgreSQL arms without a worker image, `--phase preflight` for the image reads, or `--phase first-message` for the kind arms.
 For a split build, pass `--skew-helper` for `skew-postgres` built at the proof commit, and pass the pinned artifacts together via `--skew-test-binary` and `--skew-dispatch-dir`.
 The latter directory holds `dispatch` built with `-tags testhooks` from the selected Dispatch commit.
-Keep the daemon test binary's build record with the run.
+Keep `daemon.commit`, a file containing the full daemon commit from the binary's build, beside the daemon test binary.
 
 The Docker observer inspects the short-lived containers between creation and start, then checks that their IDs disappeared.
 The first-message arms plant a file with a different owner, check that the cleanup container changes its owner, and check that the enclosing script removes the scratch directory and its credential files.

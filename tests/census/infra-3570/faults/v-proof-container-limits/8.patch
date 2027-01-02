@@ -1,5 +1,5 @@
 Fault: Omit Mounts from the skew PostgreSQL create request.
-Expect: the request.s host configuration is
+Expect: Docker records the mounts null, not
 diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
 --- a/packages/envoy/internal/skewpostgres/start.go
 +++ b/packages/envoy/internal/skewpostgres/start.go

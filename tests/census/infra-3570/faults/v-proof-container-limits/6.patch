@@ -1,5 +1,5 @@
 Fault: Omit Memory from the skew PostgreSQL create request.
-Expect: the request.s host configuration is
+Expect: Docker records Memory=0, not 2147483648
 diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
 --- a/packages/envoy/internal/skewpostgres/start.go
 +++ b/packages/envoy/internal/skewpostgres/start.go

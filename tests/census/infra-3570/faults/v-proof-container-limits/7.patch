@@ -1,5 +1,5 @@
 Fault: Omit ShmSize from the skew PostgreSQL create request.
-Expect: the request.s host configuration is
+Expect: Docker records ShmSize=0, not 1073741824
 diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
 --- a/packages/envoy/internal/skewpostgres/start.go
 +++ b/packages/envoy/internal/skewpostgres/start.go
