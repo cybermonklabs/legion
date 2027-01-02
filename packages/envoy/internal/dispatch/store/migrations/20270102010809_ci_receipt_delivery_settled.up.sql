@@ -43,11 +43,11 @@ begin
             or (old.answered_status_created_at is not null and (d.status_created_at < old.answered_status_created_at
                 or (d.status_created_at = old.answered_status_created_at
                     and (d.status_id is null or old.answered_status_id is null or d.status_id <= old.answered_status_id)))));
-    return null;
+    return old;
 end $$;
 revoke execute on function ci_receipt_debts_settle() from public;
 
-create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
+create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
     for each row when (old.raw_seq <= old.answered_through)
     execute function ci_receipt_debts_settle();
 
@@ -78,7 +78,7 @@ end $$;
 revoke execute on function ci_receipt_debts_unsettle() from public;
 
 create trigger ci_receipt_debts_unsettle after update of status_created_at on ci_receipt_debts
-    for each row when (old.status_created_at is null and new.status_created_at is not null and new.delivery_settled_at is not null)
+    for each row when (false and old.status_created_at is null and new.status_created_at is not null and new.delivery_settled_at is not null)
     execute function ci_receipt_debts_unsettle();
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts,

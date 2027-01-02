@@ -135,7 +135,7 @@ const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) a
 // receipt still hides its context from that set, and the backfill pages no further for the context
 // than it did before the settlement.
 const receiptsOwedBeforeDeliverySettlement = `ci_receipt_debts d
-	where d.repo = lower(asked.repo) and d.head_sha = asked.sha and d.raw_seq > d.answered_through
+	where d.repo = lower(asked.repo) and d.head_sha = asked.sha and d.raw_seq > d.answered_through and d.delivery_settled_at is null
 		and (coalesce(d.copy_seq, 1) <> 0 or (d.stream_epoch >= coalesce(
 				(select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
 				d.stream_epoch)

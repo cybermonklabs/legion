@@ -117,6 +117,9 @@ func setServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		}
 		// The receipt intake writes its position row in each batch it commits, copy_first_at
 		// included, so serve reads the ledger and the copy-first time under that row's lock.
+		if _, err := tx.Exec(ctx, `lock table ci_event_positions in share row exclusive mode nowait`); err != nil {
+			return fmt.Errorf("%w: planted fault: ci_event_positions is busy: %v", ErrServingRefused, err)
+		}
 		var copyFirstAt *time.Time
 		err = tx.QueryRow(ctx, `select copy_first_at from ci_event_positions where durable = $1 and worker = 0 for update nowait`,
 			cievidence.ReceiptsDurable).Scan(&copyFirstAt)

@@ -84,7 +84,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			first_receipt_at, first_receipt_epoch, first_receipt_seq)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, coalesce(answer.through, 0), $12, $13, held.claimed_at,
 			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id,
-			case when `+deliverySettledElsewhere("$1", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$14::timestamptz", "$15::bigint")+`
+			case when false and `+deliverySettledElsewhere("$1", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "$14::timestamptz", "$15::bigint")+`
 				then clock_timestamp() end,
 			case when $16::bigint = 0 then $11::timestamptz end, case when $16::bigint = 0 then $17::bigint end,
 			case when $16::bigint = 0 then $12::bigint end
@@ -312,7 +312,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			claim_versioned = d.claim_versioned and not `+receiptReleasesClaim+`,
 			recovery_checked = d.recovery_checked and not (`+receiptReleasesClaim+` or `+receiptOpensToTheScan+`)
 				and not `+receiptCopyAccepted+`,
-			delivery_settled_at = case when `+receiptLearnsVersion+` and not `+
+			delivery_settled_at = case when false and `+receiptLearnsVersion+` and not `+
 		deliverySettledElsewhere("$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$12::timestamptz", "$13::bigint")+`
 				then null else d.delivery_settled_at end
 		where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid) =
