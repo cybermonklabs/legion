@@ -109,7 +109,6 @@ const OWNER_LOCK_DUTY_LEASES = [
   "block-index",
   "object-nodes",
   "refs-forms-one-source",
-  "reference-excerpts",
   "edit-notices",
   "issue-ask-repair",
 ] as const;
