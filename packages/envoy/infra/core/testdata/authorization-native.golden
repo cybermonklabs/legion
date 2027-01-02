@@ -173,6 +173,7 @@ accounts {
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["SESSION"], "service": "notifications.agent.*.*"}
+      {"accounts": ["PROGRAMS"], "service": "notifications.team.program.>"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "_INBOX.notifications.wake-advisories.>"}
@@ -486,7 +487,7 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
     ]
   }
-  # Every session. No store sits here, and a session may send no call that the server itself answers, so no answer of the server can be aimed at another session.
+  # Every session. No store sits here. Of the calls that the server itself answers, a session may send those alone that store its own message in the log. It can aim that answer at another session, which then gets the store's name and a number, no word of the sender's and no address to answer.
   SESSION {
     exports: [
       {"accounts": ["CLIENTS"], "service": "envoy.live.session.*.*"}
@@ -507,13 +508,14 @@ accounts {
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.down.*"}}
     ]
   }
-  # Every program that follows topics under its own name, with the read service's half of what crosses for a session. It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.
+  # Every program that follows topics under its own name, with the read service's half of what crosses for a session. It is apart from the sessions, so its way into the log, for the topics of programs, is none of theirs.
   PROGRAMS {
     exports: [
       {"accounts": ["CLIENTS"], "service": "_INBOX_envoy.session.*.*.catchup.>"}
       {"accounts": ["CLIENTS"], "stream": "envoy.catchup.v1.*.session.>"}
     ]
     imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.team.program.>"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
     ]
   }
