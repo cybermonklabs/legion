@@ -228,7 +228,7 @@ func blockEditRefusal(err error) error {
 	if refused := (*apicode.Refused)(nil); errors.As(err, &refused) {
 		answered := *refused
 		switch refused.Code {
-		case apicode.InvalidMarkdown, apicode.InvalidAskBlock, apicode.InvalidCICheck, apicode.InvalidCheckBranches, apicode.InvalidOp, apicode.DeleteCountNotRead:
+		case apicode.InvalidMarkdown, apicode.InvalidAskBlock, apicode.InvalidCICheck, apicode.InvalidCheckBranches, apicode.InvalidOp:
 			answered.Code = apicode.InvalidInput
 		case apicode.DocumentDeletedSinceRead:
 			answered.Code = apicode.PreconditionFailed
@@ -241,12 +241,9 @@ func blockEditRefusal(err error) error {
 	var ciCheck *docs.ErrInvalidCICheck
 	var branches *docs.ErrInvalidCheckBranches
 	var op *docs.ErrInvalidOp
-	var notRead *docs.DeleteCountNotReadError
 	switch {
 	case errors.Is(err, docs.ErrDocumentDeletedSinceRead):
 		return core.Errorf(apicode.PreconditionFailed, "%s", docs.DocumentDeletedSinceReadMessage)
-	case errors.As(err, &notRead):
-		return core.Errorf(apicode.InvalidInput, "%s", notRead.Message())
 	case errors.As(err, &askBlock):
 		return core.Errorf(apicode.InvalidInput, "%s", askBlock.Error())
 	case errors.As(err, &ciCheck):
