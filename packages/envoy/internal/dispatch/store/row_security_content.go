@@ -83,7 +83,7 @@ var contentRelations = []string{
 	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
 	"artifact_version_pass_owed", "artifact_version_pass_sweep", "dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
-	"github_read_claims", "github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_reader_proofs", "github_repository_generations", "github_repository_visibility",
 	"github_snippet_files", "github_snippet_refs", "server_process_session_recording",
 	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
 	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",

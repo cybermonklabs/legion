@@ -1240,7 +1240,6 @@
 ["TestTheAdapterReportsEachUpdateAsStoredOrNot"]	300
 ["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
 ["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]	300
-["TestTheAsksArmsAnswerEachRowOnce"]	300
 ["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]	300
 ["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300
 ["TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent"]	300

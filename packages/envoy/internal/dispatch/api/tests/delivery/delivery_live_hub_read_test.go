@@ -122,7 +122,7 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	rig.PassQuiet(t)
 	point.Wait(t, "recompute read")
 	apitest.SeedLegionObservation(t, rig.Database, "HUB", "HUB-5", legion.FieldPhase, `"implementing"`, rig.Clock.Now())
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "HUB")
+	apitest.AnnounceLegionRead(t, rig.Database, "HUB")
 	rig.WaitFor(t, start, "the hub to take the notice of the new phase while the read is held", func(note core.DeliveryHubNoteForTest) bool {
 		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
 	})

@@ -80,7 +80,7 @@ func requireNoRunsSignal(t *testing.T, pool *store.Pool, conn *pgx.Conn, after s
 	}
 }
 
-func TestASignalStandsForItsIssueInEitherForm(t *testing.T) {
+func TestASignalStandsForItsIssue(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	conn := listenForRuns(t, pool)
@@ -91,8 +91,7 @@ func TestASignalStandsForItsIssueInEitherForm(t *testing.T) {
 		payloads, want []string
 	}{
 		{"a number", []string{signal.Payload}, []string{"LEG-1"}},
-		{"the key that an older server sends", []string{"LEG-2"}, []string{"LEG-2"}},
-		{"both", []string{signal.Payload, "LEG-2"}, []string{"LEG-2", "LEG-1"}},
+		{"a payload that is no number", []string{"LEG-2"}, nil},
 		{"a number that no tuple has", []string{"9000000000000"}, nil},
 		{"nothing", nil, nil},
 	} {

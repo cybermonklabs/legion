@@ -151,7 +151,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
-		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
 	t.Run("every dependency edge is stored with the plan's kind", func(t *testing.T) {
@@ -1655,7 +1654,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 30
+const graphArmCount = 27
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -1732,89 +1731,6 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}
 	}
-}
-
-// kept for one release: asks-arms
-func leaveAsksUnmarked(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	var cleared, followerAsks, followerSessions []string
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			with legacy as (
-				(select k.id from asks k
-				   join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				  order by k.id limit 1)
-				union
-				(select k.id from asks k
-				   join artifacts a on a.id = k.artifact_id
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				  order by k.id limit 1)
-				union
-				(select k.id from asks k
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				    and exists (select 1 from ask_followers f
-				                where f.ask_id = k.id and f.node_kind = $1 and f.node_address = f.ask_id::text)
-				  order by k.id limit 1)
-			)
-			update asks k set node_kind = null, node_address = null
-			from legacy where k.id = legacy.id
-			returning k.id::text`, graphstore.KindAsk)
-		if err != nil {
-			return err
-		}
-		if cleared, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, `
-			update ask_followers set node_kind = null, node_address = null
-			where ask_id = any($1::uuid[]) and node_kind = $2 and node_address = ask_id::text
-			returning ask_id::text, session_id`, cleared, graphstore.KindAsk)
-		if err != nil {
-			return err
-		}
-		var askID, session string
-		_, err = pgx.ForEachRow(rows, []any{&askID, &session}, func() error {
-			followerAsks = append(followerAsks, askID)
-			followerSessions = append(followerSessions, session)
-			return nil
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("clear the node columns of the asks graph_edges' old arms read, and of their followers: %v", err)
-	}
-	t.Cleanup(func() {
-		var asksBack, followersBack int64
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `
-				update asks set node_kind = $2, node_address = id::text
-				where id = any($1::uuid[]) and node_kind is null`, cleared, graphstore.KindAsk)
-			if err != nil {
-				return err
-			}
-			asksBack = tag.RowsAffected()
-			tag, err = tx.Exec(ctx, `
-				update ask_followers f set node_kind = $3, node_address = p.ask_id
-				from unnest($1::text[], $2::text[]) as p (ask_id, session_id)
-				where f.ask_id = p.ask_id::uuid and f.session_id = p.session_id and f.node_kind is null`,
-				followerAsks, followerSessions, graphstore.KindAsk)
-			if err != nil {
-				return err
-			}
-			followersBack = tag.RowsAffected()
-			return nil
-		}); err != nil {
-			t.Errorf("put back the node columns of asks %v and of their followers: %v", cleared, err)
-			return
-		}
-		if asksBack != int64(len(cleared)) || followersBack != int64(len(followerAsks)) {
-			t.Errorf("put back the node columns of %d of the %d asks and %d of the %d follower rows cleared",
-				asksBack, len(cleared), followersBack, len(followerAsks))
-		}
-	})
-	t.Logf("cleared the node columns of asks %v and of their %d follower rows until this subtest ends",
-		cleared, len(followerAsks))
 }
 
 func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *seedRun) {

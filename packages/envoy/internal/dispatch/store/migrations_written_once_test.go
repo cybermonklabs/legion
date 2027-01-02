@@ -111,6 +111,7 @@ var writtenAgain = map[string]string{
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
+	"view graph_edges":                                               "a view holds no row, so nothing keeps what the first ones answered",
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
 	"view workflow_task_issue_lifecycle":                             "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",

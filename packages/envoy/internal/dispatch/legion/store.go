@@ -69,29 +69,22 @@ func NotifySettings(ctx context.Context, db Execer) error {
 
 // ProjectsOfSignals answers the projects that payloads of StateChannel stand for, and whether one
 // of them stands for every project, as the empty payload of a changed setting does. A number whose
-// legion_reads row is gone stands for none. A server of an older build sends the project's key,
-// which stands for itself.
+// legion_reads row is gone stands for none.
 func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) (projects []string, every bool, err error) {
 	every = slices.Contains(payloads, "")
-	reads, rest := pglisten.Numbers(payloads)
-	// kept for one release: keyed-notifications
-	for _, key := range rest {
-		if key != "" {
-			projects = append(projects, key)
-		}
-	}
+	reads := pglisten.Numbers(payloads)
 	if len(reads) == 0 {
-		return projects, every, nil
+		return nil, every, nil
 	}
 	rows, err := q.Query(ctx, `select distinct project from legion_reads where id = any($1)`, reads)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
 	}
-	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	projects, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
 	}
-	return append(projects, read...), every, nil
+	return projects, every, nil
 }
 
 // QueueLockObservations queues the observations' lock, the transaction advisory lock

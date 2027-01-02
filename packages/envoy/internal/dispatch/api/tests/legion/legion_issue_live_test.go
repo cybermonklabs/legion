@@ -480,41 +480,26 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 const noLegionRow = "9000000000000"
 
-func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T) {
+func TestTheHubPassesOverANumberWithNoRow(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "OTHER")
 	for _, project := range []string{"LIVE", "OTHER"} {
 		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 	}
-	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue two builds write", "a", nil, "")
-	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
-	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue whose numbers have no row", "a", nil, "")
+	readAt := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
+	for _, project := range []string{"LIVE", "OTHER"} {
+		apitest.SeedLegionRead(t, rig.Database, project, readAt, "")
+	}
 	page := openLegionIssuePage(t, "A", rig, key)
 	settleLegionHub(t, rig)
 
-	phased := read.At.Add(time.Minute)
-	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
-	from := rig.Mark()
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "LIVE")
-	stored := time.Now()
-	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
-	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
-		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
-	}}, "state")
-
-	from = page.Mark(t)
-	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, key)
-	passLegionQuietWindow(t, rig, "the hub", from, workflowstore.RunsChannel, key)
-	rig.WaitFor(t, from, "the reread that the key of the issue asks for", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == page.view
-	})
-
-	from = page.Mark(t)
+	from := page.Mark(t)
 	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
 	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noLegionRow)
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "OTHER")
-	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
+	apitest.AnnounceLegionRead(t, rig.Database, "OTHER")
+	page.unread(t, from, "two numbers with no row, then the state of another project", legion.StateChannel, "OTHER")
 }
 
 // TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages leaves the page only one reason for a

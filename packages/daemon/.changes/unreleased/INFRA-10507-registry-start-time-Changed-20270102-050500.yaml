@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A registry entry that holds no process start time no longer counts as a running daemon. For such an entry whose process exists, `legion stop`, `legion restart` and `legion status` say that they cannot check the process, signal nothing and keep the entry; its supervisor stops it. `legion start` does not count it as a running daemon either, so on a machine where a daemon older than legion-v35.0.0 runs, stop that daemon through its supervisor before you start this release.
+time: 2027-01-02T05:05:00Z
+custom:
+  Issue: INFRA-10507

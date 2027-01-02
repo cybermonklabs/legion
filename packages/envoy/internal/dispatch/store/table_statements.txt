@@ -197,7 +197,6 @@ github_connections actor | the GitHub account that a person linked, with its tok
 github_pending_links duty | each linking of a GitHub account that a person began and has not finished
 github_rate_limits observation | until when GitHub wants no more requests from the app, from one of its installations or from one person
 github_read_attempts duty | when each kind of reading at GitHub was last tried, and whether it worked
-github_read_claims duty | which reading of a quoted piece of a file at GitHub runs now, so that no second one asks for the same | until duty_holds holds its rows, then INFRA-10507 deletes it | into duty_holds
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
 github_repository_visibility observation | whether a repository is public or private
@@ -285,7 +284,6 @@ merge_bot_staging_pushes event | each push of a test commit to GitHub
 merge_bot_stagings event | each commit that the merge bot built from a group to test it, and how the test ended
 merge_bot_target_report_chunks observation | the parts of the report that the build service sends on the tests of a test commit | nearest merge_bot_build_journal: it keeps only the digest of the accepted report, not its content
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
-merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
 merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
