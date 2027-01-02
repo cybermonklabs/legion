@@ -56,7 +56,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	runner.startJob(jobKeptCounts, func() {
 		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
 	})
-	state.startVerificationWriter()
+	// FAULT writer-not-started: the verification writer's job never starts.
 	if !boot.MigrateStep {
 		state.startEventStoreMigrations()
 	}
