@@ -134,7 +134,7 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				require.NoError(t, err)
 				meta, err := delivered.Metadata()
 				require.NoError(t, err)
-				require.Equal(t, []any{"to ses_b", last, bus.Stream, reader}, []any{string(delivered.Data), meta.Sequence.Stream, meta.Stream, meta.Consumer})
+				require.Equal(t, []any{"to ses_b", last, bus.Stream, reader, mark}, []any{string(delivered.Data), meta.Sequence.Stream, meta.Stream, meta.Consumer, delivered.Subject})
 			})
 			t.Run("login", func(t *testing.T) {
 				msg, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))
