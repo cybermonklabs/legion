@@ -2,14 +2,19 @@ package signinlist
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/signinends"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
 
@@ -71,5 +76,150 @@ func TestNothingOfTheListRunsWithoutASource(t *testing.T) {
 	list.Close()
 	if text := string(registry.Text("broker_nats_signin_list_breaks_total")); strings.Contains(text, "broker_nats_signin_list") {
 		t.Errorf("a program without a list shows its series:\n%s", text)
+	}
+}
+
+// openList is the list of a program whose cut begins at once.
+func openList(t *testing.T, client signinends.Client) (*List, *metrics.Registry) {
+	t.Helper()
+	registry := metrics.New()
+	list, err := Open(Settings{Client: client, Source: "example-signin", Database: loginDatabase(t), Registry: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(list.Close)
+	list.begun = func(context.Context) error { return nil }
+	return list, registry
+}
+
+func requireSeries(t *testing.T, registry *metrics.Registry, when string, want map[string]string) {
+	t.Helper()
+	got := map[string]string{}
+	for line := range strings.Lines(string(registry.Text("broker_nats_signin_list_unknown_ends_total", "broker_nats_signin_list_breaks_total"))) {
+		if series, value, sample := strings.Cut(strings.TrimSpace(line), " "); sample && !strings.HasPrefix(line, "#") {
+			got[strings.TrimPrefix(series, "broker_nats_signin_list_")] = value
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("%s the counters are %v, want %v", when, got, want)
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	service := signinendstest.New("h1")
+	list, registry := openList(t, service)
+	rounds := func(times int) {
+		t.Helper()
+		for range times {
+			_, err := list.read(t.Context())
+			list.log(err)
+		}
+	}
+	lines := func(want map[string]int) {
+		t.Helper()
+		for text, times := range want {
+			if got := strings.Count(logged.String(), text); got != times {
+				t.Errorf("the log has %d lines with %q, want %d:\n%s", got, text, times, logged.String())
+			}
+		}
+	}
+	rounds(4)
+	lines(map[string]int{CountsMessage: 1, "level=ERROR": 0})
+	if list.metrics.confirmed.Load() == 0 {
+		t.Error("the time of the last confirmation is not shown")
+	}
+	requireSeries(t, registry, "while the list is read", map[string]string{"unknown_ends_total": "0", "breaks_total": "0"})
+
+	service.End(signinendstest.UnknownKind, "room-1")
+	rounds(3)
+	service.End(signinendstest.UnknownKind, "room-2")
+	rounds(3)
+	requireSeries(t, registry, "after two ends of an unknown kind", map[string]string{"unknown_ends_total": "2", "breaks_total": "0"})
+	lines(map[string]int{unknownKindMessage: 2, "level=ERROR": 2})
+
+	service.Learn("person")
+	service.Fail(errors.New("the service is away"))
+	rounds(3)
+	service.Fail(nil)
+	rounds(2)
+	lines(map[string]int{"cannot be read or applied": 1, "is read again": 1})
+
+	lines(map[string]int{CountsMessage: 2})
+
+	service.Rewind(1)
+	rounds(3)
+	lines(map[string]int{doubtedMessage: 1, "has gone back from entry 2 to entry 1": 1})
+	list.broken = ""
+	rounds(3)
+	lines(map[string]int{doubtedMessage: 2})
+	service.Restore("h2")
+	rounds(2)
+	lines(map[string]int{"is read again": 1, CountsMessage: 3, brokenMessage: 0, "level=ERROR": 5})
+	requireSeries(t, registry, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
+
+	service.End("token", "token-4")
+	service.Forget(service.Position().Number)
+	rounds(2)
+	lines(map[string]int{brokenMessage: 1, CountsMessage: 4})
+	requireSeries(t, registry, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
+}
+
+// overtaken is a service whose list another copy applies just before each of its answers.
+type overtaken struct {
+	signinends.Client
+	before func()
+}
+
+func (o overtaken) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
+	o.before()
+	return o.Client.Changes(ctx, after)
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestAFaultAtAPositionThatAnotherCopyHasLeftRaisesNoAlarm(t *testing.T) {
+	for name, fault := range map[string]func(*signinendstest.Service){
+		"a-restart":          func(s *signinendstest.Service) { s.Forget(1) },
+		"a-malformed-answer": func(s *signinendstest.Service) { s.Fail(signinends.ErrMalformed) },
+		"an-unknown-kind":    func(s *signinendstest.Service) { s.End(signinendstest.UnknownKind, "room-2") },
+		"no-answer":          func(s *signinendstest.Service) { s.Fail(errors.New("the service is away")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			service := signinendstest.New("h1")
+			list, registry := openList(t, service)
+			store := list.store
+			for range 2 {
+				if _, err := list.read(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list.reader.Client = overtaken{service, func() {
+				service.End("token", "token-1")
+				start, _, err := store.Start(t.Context())
+				if err == nil {
+					_, err = signinends.Reader{Client: service}.Read(t.Context(), start, store.Apply)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				fault(service)
+			}}
+			_, err := list.read(t.Context())
+			if !errors.Is(err, ErrSuperseded) {
+				t.Errorf("the read ended with %v, want %v", err, ErrSuperseded)
+			}
+			list.log(err)
+			if strings.Contains(logged.String(), "level=ERROR") {
+				t.Errorf("the copy raised an alarm:\n%s", logged.String())
+			}
+			requireSeries(t, registry, "after the fault", map[string]string{"unknown_ends_total": "0", "breaks_total": "0"})
+			if got, _, err := store.Start(t.Context()); err != nil || got.Broken {
+				t.Errorf("the list is stopped: %v (%v)", got.Broken, err)
+			}
+		})
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 )
 
-const clearSignInDoubtCommand = "clear-signin-doubt"
+const clearSignInDoubtCommand = signinlist.ClearDoubtCommand
 
 func clearSignInDoubt(ctx context.Context, source string, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(os.Getenv)

@@ -74,7 +74,7 @@ func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
 	service, address := startSignInService(t)
 	s := newRightsStandWith(t, signInListBuild(), func(s *rightsStand) { s.env = append(s.env, signInListSettings(address)...) })
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, signInListCounts, nil)
+		broker.AwaitRecord(t, signinlist.CountsMessage, nil)
 	}
 	for _, kind := range signinlist.Kinds() {
 		t.Run("a-"+string(kind), func(t *testing.T) {

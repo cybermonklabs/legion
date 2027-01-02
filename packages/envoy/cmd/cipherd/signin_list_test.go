@@ -3,23 +3,22 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
-	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/closer"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/signinends"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
+
+const signInSource = "example-signin"
 
 // signInRig is one copy of the login whose hub and whose sign-in service note what it asks them, in its
 // order: "hub <label>" for each row of a look that reaches the hub, and the requests of signinendstest.
@@ -27,6 +26,7 @@ type signInRig struct {
 	*looksRig
 	service *signinendstest.Service
 	cut     *connectionCut
+	deps    natscallout.Deps
 
 	mu    sync.Mutex
 	away  bool
@@ -84,12 +84,15 @@ func newSignInRig(t *testing.T, service *signinendstest.Service) *signInRig {
 	login := &loginDatabase{ready: make(chan struct{})}
 	login.label.Store(&r.label)
 	close(login.ready)
-	waits := newLookWaits()
-	r.cut = &connectionCut{looks: r.cutLooks, login: login, waits: waits, list: &signInList{
-		store:  signinlist.Store{Pool: r.ends.Pool, Schema: r.ends.Schema, Source: "example-signin"},
-		reader: signinends.Reader{Client: notedSignInClient{service, r}}, begun: waits.wait,
-		clock: clock.Real(), metrics: newSignInListMetrics(r.registry),
-	}}
+	list, err := signinlist.Open(signinlist.Settings{
+		Client: notedSignInClient{service, r}, Source: signInSource, Database: &logindb.Database{Pool: r.ends.Pool, Schema: r.ends.Schema}, Registry: r.registry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(list.Close)
+	r.cut = &connectionCut{looks: r.cutLooks, login: login, waits: newLookWaits()}
+	r.cut.follow(list, &r.deps)
 	return r
 }
 
@@ -117,19 +120,6 @@ func (r *signInRig) requireBefore(t *testing.T, first, second string) {
 	}
 }
 
-func (r *signInRig) requireListSeries(t *testing.T, when string, want map[string]string) {
-	t.Helper()
-	got := map[string]string{}
-	for line := range strings.Lines(string(r.registry.Text("broker_nats_signin_list_unknown_ends_total", "broker_nats_signin_list_breaks_total"))) {
-		if series, value, sample := strings.Cut(strings.TrimSpace(line), " "); sample && !strings.HasPrefix(line, "#") {
-			got[strings.TrimPrefix(series, "broker_nats_signin_list_")] = value
-		}
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("%s the counters are %v, want %v", when, got, want)
-	}
-}
-
 func TestTheNextRequestWaitsUntilTheCutOfTheLastEndsHasBegun(t *testing.T) {
 	t.Parallel()
 	service := signinendstest.New("h1")
@@ -151,6 +141,9 @@ func TestTheNextRequestWaitsUntilTheCutOfTheLastEndsHasBegun(t *testing.T) {
 	r.hubIsAway(false)
 	r.await(t, "changes from h1-2")
 	r.requireBefore(t, "hub label-of-credential-credential-2", "changes from h1-2")
+	if standing, err := r.deps.SignInList(t.Context(), []signinlist.Record{{Kind: "credential", ID: "credential-2"}}); err != nil || !standing.Ended {
+		t.Errorf("a sign-in by the ended credential finds %+v (%v), want its end", standing, err)
+	}
 }
 
 func TestACopyConfirmsTheEndsOfAnotherOneOnlyAfterALookOfItsOwn(t *testing.T) {
@@ -158,7 +151,7 @@ func TestACopyConfirmsTheEndsOfAnotherOneOnlyAfterALookOfItsOwn(t *testing.T) {
 	service := signinendstest.New("h1")
 	service.End("token", "token-1")
 	r := newSignInRig(t, service)
-	store := r.cut.list.store
+	store := signinlist.Store{Pool: r.ends.Pool, Schema: r.ends.Schema, Source: signInSource}
 	start, _, err := store.Start(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -169,128 +162,6 @@ func TestACopyConfirmsTheEndsOfAnotherOneOnlyAfterALookOfItsOwn(t *testing.T) {
 	r.run(t)
 	r.await(t, "changes from h1-1")
 	r.requireBefore(t, "hub label-of-token-token-1", "changes from h1-1")
-}
-
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	service := signinendstest.New("h1")
-	r := newSignInRig(t, service)
-	list := r.cut.list
-	list.begun = func(context.Context) error { return nil }
-	rounds := func(times int) {
-		t.Helper()
-		for range times {
-			_, err := list.read(t.Context())
-			list.log(err)
-		}
-	}
-	lines := func(want map[string]int) {
-		t.Helper()
-		for text, times := range want {
-			if got := strings.Count(logged.String(), text); got != times {
-				t.Errorf("the log has %d lines with %q, want %d:\n%s", got, text, times, logged.String())
-			}
-		}
-	}
-	rounds(4)
-	lines(map[string]int{signInListCounts: 1, "level=ERROR": 0})
-	if list.metrics.confirmed.Load() == 0 {
-		t.Error("the time of the last confirmation is not shown")
-	}
-	r.requireListSeries(t, "while the list is read", map[string]string{"unknown_ends_total": "0", "breaks_total": "0"})
-
-	service.End(signinendstest.UnknownKind, "room-1")
-	rounds(3)
-	service.End(signinendstest.UnknownKind, "room-2")
-	rounds(3)
-	r.requireListSeries(t, "after two ends of an unknown kind", map[string]string{"unknown_ends_total": "2", "breaks_total": "0"})
-	lines(map[string]int{signInListUnknownKind: 2, "level=ERROR": 2})
-
-	service.Learn("person")
-	service.Fail(errors.New("the service is away"))
-	rounds(3)
-	service.Fail(nil)
-	rounds(2)
-	lines(map[string]int{"cannot be read or applied": 1, "is read again": 1})
-
-	lines(map[string]int{signInListCounts: 2})
-
-	service.Rewind(1)
-	rounds(3)
-	lines(map[string]int{signInListDoubted: 1, "has gone back from entry 2 to entry 1": 1})
-	list.broken = ""
-	rounds(3)
-	lines(map[string]int{signInListDoubted: 2})
-	service.Restore("h2")
-	rounds(2)
-	lines(map[string]int{"is read again": 1, signInListCounts: 3, signInListBroken: 0, "level=ERROR": 5})
-	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
-
-	service.End("token", "token-4")
-	service.Forget(service.Position().Number)
-	rounds(2)
-	lines(map[string]int{signInListBroken: 1, signInListCounts: 4})
-	r.requireListSeries(t, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
-}
-
-// overtaken is a service whose list another copy applies just before each of its answers.
-type overtaken struct {
-	signinends.Client
-	before func()
-}
-
-func (o overtaken) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
-	o.before()
-	return o.Client.Changes(ctx, after)
-}
-
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestAFaultAtAPositionThatAnotherCopyHasLeftRaisesNoAlarm(t *testing.T) {
-	for name, fault := range map[string]func(*signinendstest.Service){
-		"a-restart":          func(s *signinendstest.Service) { s.Forget(1) },
-		"a-malformed-answer": func(s *signinendstest.Service) { s.Fail(signinends.ErrMalformed) },
-		"an-unknown-kind":    func(s *signinendstest.Service) { s.End(signinendstest.UnknownKind, "room-2") },
-		"no-answer":          func(s *signinendstest.Service) { s.Fail(errors.New("the service is away")) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			var logged logtest.Buffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-			service := signinendstest.New("h1")
-			r := newSignInRig(t, service)
-			list, store := r.cut.list, r.cut.list.store
-			list.begun = func(context.Context) error { return nil }
-			for range 2 {
-				if _, err := list.read(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			list.reader.Client = overtaken{service, func() {
-				service.End("token", "token-1")
-				start, _, err := store.Start(t.Context())
-				if err == nil {
-					_, err = signinends.Reader{Client: service}.Read(t.Context(), start, store.Apply)
-				}
-				if err != nil {
-					t.Error(err)
-				}
-				fault(service)
-			}}
-			_, err := list.read(t.Context())
-			if !errors.Is(err, signinlist.ErrSuperseded) {
-				t.Errorf("the read ended with %v, want %v", err, signinlist.ErrSuperseded)
-			}
-			list.log(err)
-			if strings.Contains(logged.String(), "level=ERROR") {
-				t.Errorf("the copy raised an alarm:\n%s", logged.String())
-			}
-			r.requireListSeries(t, "after the fault", map[string]string{"unknown_ends_total": "0", "breaks_total": "0"})
-			if got, _, err := store.Start(t.Context()); err != nil || got.Broken {
-				t.Errorf("the list is stopped: %v (%v)", got.Broken, err)
-			}
-		})
-	}
 }
 
 func TestAReleaseWithoutAClientTakesNoSignInList(t *testing.T) {

@@ -175,19 +175,18 @@ func (p sessionPaths) log() {
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	cuts, listed := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, signinlist.Store{Pool: p.store.Pool, Schema: p.store.Schema}
-	failing := false
+	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping), listed.Sweep(sweeping))
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping), signinlist.Store{Pool: p.store.Pool, Schema: p.store.Schema}.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends whose connections were cut a day ago and that are needed no more", "error", err)
+			slog.Warn("broker: delete the mail paths and the lists of projects that count as none, and the ends of paths whose connections were cut a day ago", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths, the lists of projects and the ends that count no more are deleted again")
+			slog.Info("broker: the mail paths, the lists of projects and the ends of paths that count no more are deleted again")
 		}
 		failing = err != nil
 		select {

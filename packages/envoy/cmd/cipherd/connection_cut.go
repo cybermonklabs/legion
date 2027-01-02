@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -394,7 +395,7 @@ type connectionCut struct {
 	closers []*closer.Closer
 	login   *loginDatabase
 	waits   *lookWaits
-	list    *signInList
+	list    *signinlist.List
 }
 
 func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, rights *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
@@ -446,7 +447,7 @@ func (c *connectionCut) run(ctx context.Context) {
 	}
 	c.looks.label, _ = c.login.connectionLabel()
 	if c.list != nil {
-		holding.Go(func() { c.list.run(ctx) })
+		holding.Go(func() { c.list.Run(ctx, c.waits.wait) })
 	}
 	on, failing := c.looks.clock, false
 	for {
