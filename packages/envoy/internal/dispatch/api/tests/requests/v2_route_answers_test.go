@@ -57,9 +57,12 @@ func assertAnswersItsOwnRecordAlone(t *testing.T, method, pattern string) {
 		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, apitest.TourLoginRecord(other, "pending"))
 		status, code, body := approve(t, own)
 		if method == http.MethodPatch {
-			// It answers from the decision, which names no record, so the other one can't be in it.
-			if status != http.StatusOK || !strings.Contains(body, own) || strings.Contains(body, other) {
-				t.Fatalf("an approval whose code reads another record answered %d %s, want 200 with its own record alone", status, body)
+			// It answers from the decision, which names no record, so no word of the other one can be in it.
+			// The server itself adds write_recipients to the answer of each write.
+			want := `{"record_id":"` + own + `","state":"approved","decided_at":null,"credential_id":"tour-credential",` +
+				`"write_recipients":{"known":true,"items":[],"event_ids":[]}}`
+			if status != http.StatusOK || strings.TrimSpace(body) != want {
+				t.Fatalf("an approval whose code reads another record answered %d %s, want 200 %s", status, body, want)
 			}
 			return
 		}
