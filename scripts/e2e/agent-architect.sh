@@ -440,6 +440,8 @@ run_acts() {
     "$(staging read "$issue" conversation architect | jq -c '[.[] | select(.kind == "call" and (.name // "" | test("(register_plan|take_task|close_issue)$"))) | .name]')"
 }
 
+# A message that is sent before the first call of a new agent can find no session of it.
+called_tool() { staging read "$issue" conversation "$1" | jq -e 'any(.[]; .kind == "call")' >/dev/null; }
 commands_of() {
   printf 'dispatch plan register --issue %s --document plan.md --version 1; echo "register-%s $?"; ' "$other" "$1"
   printf 'dispatch task take --issue %s --task "%s"; echo "take-%s $?"; ' "$issue" "$line" "$1"
@@ -507,7 +509,7 @@ replaced() {
 as_replaced() {
   local pod claim waiter go=/tmp/$told
   pod=$(staging read "$issue" pod | jq -er .name) || return 1
-  claim=$(staging read "$issue" claims | jq -er 'first(.[] | select(.role == "architect") | .token)') || return 1
+  claim=$(staging read "$issue" claims | jq -er 'first(.[] | select(.role == "architect") | .agent)') || return 1
   in_cluster exec "$pod" --container roles -- bash -c "$with_login" bash "$1" "$go" "$(commands_of "$told")" >"$at/old.out" 2>"$at/old.err" &
   waiter=$!
   tell "Run the command sleep 50 in the foreground, and do nothing else. Then end your turn."
@@ -531,6 +533,7 @@ run_refused() {
   make_other
   make_document || unknown "$wrong"
   comes 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
+  comes 600 "the implementer of $issue called a tool" called_tool implementer || unknown "the implementer of $issue called no tool"
   session=$(staging read "$issue" work | jq -er '.plan.version as $version | [.attempts[] | select(.plan_version == $version) | .launches[].session // empty] | last') || unknown "the implementer has no session"
   refuses worker worker "$session" by_message . "$issue" implementer
 
