@@ -1011,7 +1011,21 @@ export function typeChecks(root: string): TypeCheck[] {
   return checks.sort((a, b) => a.label.localeCompare(b.label));
 }
 
+const DIAG_T0 = performance.now();
+function diag(text: string): void {
+  process.stderr.write(`DIAG +${((performance.now() - DIAG_T0) / 1000).toFixed(3)}s ${text}\n`);
+}
+
 async function tsgo(root: string, run: Run, flag: string): Promise<string> {
+  const began = performance.now();
+  try {
+    return await tsgoTimed(root, run, flag);
+  } finally {
+    diag(`tsgo ${flag} ${run.cwd} ${run.args.join(" ")} took ${((performance.now() - began) / 1000).toFixed(3)}s`);
+  }
+}
+
+async function tsgoTimed(root: string, run: Run, flag: string): Promise<string> {
   const spawned = Bun.spawn(["bun", "x", "--no-install", "tsgo", ...run.args, flag], {
     cwd: join(root, run.cwd),
     stdout: "pipe",
@@ -1124,7 +1138,9 @@ export async function readers(
   list: Lister<string[]> = compiledFiles,
   refer: Lister<Run[]> = references
 ): Promise<Record<string, string[]>> {
+  diag(`readers begins, ${availableParallelism()} processors`);
   const checks = typeChecks(root);
+  diag(`typeChecks found ${checks.length} checks`);
   if (checks.length === 0) throw new Error("found no bun_script_test that runs tsgo");
   // A check's run and a reference's run of one config are listed once.
   const key = (run: Run) => {
@@ -1137,6 +1153,7 @@ export async function readers(
     ...new Map(checks.flatMap((check) => check.runs.map((run) => [key(run), run]))).values(),
   ];
   while (wave.length > 0) {
+    diag(`wave of ${wave.length} runs begins`);
     const read = await inParallel(
       wave,
       async (run) => [await list(root, run), await refer(root, run)] as const
@@ -1149,11 +1166,13 @@ export async function readers(
     }
     wave = [...next.values()].filter((run) => !files.has(key(run)));
   }
+  diag("waves done; packages walk begins");
   const packages = new Set(
     sources(root)
       .filter((file) => /(?:^|\/)BUILD(?:\.bazel)?$/.test(file))
       .map((file) => (dirname(file) === "." ? "" : dirname(file)))
   );
+  diag("packages walk done");
   const found = new Map<string, Set<string>>();
   for (const check of checks) {
     const own = check.label.slice(2, check.label.indexOf(":"));
@@ -1215,5 +1234,6 @@ if (import.meta.main) {
       process.exit(1);
     }
     console.log(`${LIST} matches tsgo`);
+    diag("check done");
   }
 }
