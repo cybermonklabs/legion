@@ -43,6 +43,8 @@ type tableShape struct {
 	LaterSteps      []shapeRunKind    `json:"later_steps,omitempty"`
 	LastRestart     string            `json:"second_run_last_restart,omitempty"`
 	OnWord          bool              `json:"on_word,omitempty"`
+	FleetArgs       []string          `json:"fleet_args,omitempty"`
+	MaxConnections  int64             `json:"max_connections,omitempty"`
 	tableDiskLimits
 }
 
@@ -380,6 +382,8 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		return s, fmt.Errorf("%s's rate_multiple %g is below 0", who, s.RateMultiple)
 	case s.RunLife < 0:
 		return s, fmt.Errorf("%s's run_life %s is below 0", who, time.Duration(s.RunLife))
+	case s.MaxConnections < 0:
+		return s, fmt.Errorf("%s's max_connections %d is below 0", who, s.MaxConnections)
 	case s.SearchWarmBytes < 0:
 		return s, fmt.Errorf("%s's search_pages_warm_bytes %d is below 0", who, s.SearchWarmBytes)
 	case fields["later_steps"] != nil && (len(s.LaterSteps) == 0 || slices.ContainsFunc(s.LaterSteps, func(k shapeRunKind) bool { return k != shapeKindFirst && k != shapeKindSecond })):
@@ -388,6 +392,9 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		return s, fmt.Errorf("%s's data_cache_gb %d is below 0", who, s.DataCacheGB)
 	case s.DataCacheGB > 0 && s.Edition != tableEditionEnterprisePlus:
 		return s, fmt.Errorf("%s's data_cache_gb %d: a data cache is Enterprise Plus's alone, not %s's", who, s.DataCacheGB, s.Edition)
+	}
+	if err := checkFleetArgs(who+"'s fleet_args", s.FleetArgs); err != nil {
+		return s, err
 	}
 	if s.DispatchEnv == nil {
 		return s, fmt.Errorf("%s's dispatch_env is not an object of settings ({} for none)", who)
@@ -473,6 +480,18 @@ func checkTableDisk(who, disk string, iops, throughput int64, fields map[string]
 	return nil
 }
 
+func checkFleetArgs(what string, args []string) error {
+	if len(args)%2 != 0 {
+		return fmt.Errorf("%s are not flag and value pairs", what)
+	}
+	for i := 0; i < len(args); i += 2 {
+		if !slices.Contains(tableFleetFlags, args[i]) {
+			return fmt.Errorf("%s give %s, which is not one of the fleet's flags (%s)", what, args[i], strings.Join(tableFleetFlags, ", "))
+		}
+	}
+	return nil
+}
+
 func readTableFleet(raw json.RawMessage, who string, outer bool) (tableFleet, error) {
 	var f tableFleet
 	var fields map[string]json.RawMessage
@@ -498,13 +517,9 @@ func readTableFleet(raw json.RawMessage, who string, outer bool) (tableFleet, er
 		return f, fmt.Errorf("the shape table's %s has an empty name", who)
 	case f.Places < 1 || f.Places > campaignMaxPlaces:
 		return f, fmt.Errorf("the shape table's %s's places %d is not 1 to %d", who, f.Places, campaignMaxPlaces)
-	case len(f.Args)%2 != 0:
-		return f, fmt.Errorf("the shape table's %s's args are not flag and value pairs", who)
 	}
-	for i := 0; i < len(f.Args); i += 2 {
-		if !slices.Contains(tableFleetFlags, f.Args[i]) {
-			return f, fmt.Errorf("the shape table's %s's args give %s, which is not one of the fleet's flags (%s)", who, f.Args[i], strings.Join(tableFleetFlags, ", "))
-		}
+	if err := checkFleetArgs("the shape table's "+who+"'s args", f.Args); err != nil {
+		return f, err
 	}
 	if outer {
 		larger, err := readTableFleet(fields["larger"], who+"'s larger", false)
@@ -543,13 +558,41 @@ func (s tableShape) replayArgs(args []string) []string {
 	if s.RateMultiple == 0 {
 		return args
 	}
-	rate := strconv.FormatFloat(s.RateMultiple, 'f', -1, 64)
-	args = slices.Clone(args)
-	if i := slices.Index(args, "--rate-multiple"); i >= 0 && i+1 < len(args) {
-		args[i+1] = rate
+	return withArg(args, "--rate-multiple", strconv.FormatFloat(s.RateMultiple, 'f', -1, 64))
+}
+
+// fleetOf is the fleet f as it serves the shape's runs: the shape's fleet_args take the place of the same flags.
+func (s tableShape) fleetOf(f tableFleet) tableFleet {
+	for i := 0; i+1 < len(s.FleetArgs); i += 2 {
+		f.Args = withArg(f.Args, s.FleetArgs[i], s.FleetArgs[i+1])
+	}
+	return f
+}
+
+// upArgs is the campaign's up arguments with the shape's own max_connections, where the table gives one.
+func (s tableShape) upArgs(args []string) []string {
+	if s.MaxConnections == 0 {
 		return args
 	}
-	return append(args, "--rate-multiple", rate)
+	const name = "max_connections="
+	value := name + strconv.FormatInt(s.MaxConnections, 10)
+	for i := 1; i < len(args); i++ {
+		if args[i-1] == "--flag" && strings.HasPrefix(args[i], name) {
+			args = slices.Clone(args)
+			args[i] = value
+			return args
+		}
+	}
+	return append(slices.Clone(args), "--flag", value)
+}
+
+func withArg(args []string, flag, value string) []string {
+	args = slices.Clone(args)
+	if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
+		args[i+1] = value
+		return args
+	}
+	return append(args, flag, value)
 }
 
 func (t shapeTable) holds(c shapeCase) bool {
