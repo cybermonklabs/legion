@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -250,12 +249,16 @@ func TestEachReplicasNewestTupleIsItsSources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cites, err := graphstore.AsOfOut(ctx, mp.db.Pool, "issue", issue, time.Now(), []string{"cites"})
-		if err != nil {
+		var cites int
+		if err := mp.db.Pool.QueryRow(ctx, `select count(*) from (
+				select distinct on (to_kind, to_id) asserted from graph_tuples
+				where from_kind = 'issue' and from_id = $1 and kind = 'cites' and at <= now()
+				order by to_kind, to_id, at desc, seq desc) newest
+			where asserted`, issue).Scan(&cites); err != nil {
 			t.Fatal(err)
 		}
-		if state != "newer" || len(mentions) != 0 || len(cites) != 0 {
-			t.Errorf("%s answers the state %q, %d mentions and %d cites, want its newer state and neither relation", issue, state, len(mentions), len(cites))
+		if state != "newer" || len(mentions) != 0 || cites != 0 {
+			t.Errorf("%s answers the state %q, %d mentions and %d cites, want its newer state and neither relation", issue, state, len(mentions), cites)
 		}
 	}
 	wantReplicas(t, mp, `select concat_ws(' ', count(*) filter (where s.seq is null), max(t.seq) = 3 * min(n.span), max(t.seq) < nextval('graph_tuples_seq_seq'))

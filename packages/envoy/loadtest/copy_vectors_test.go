@@ -186,7 +186,7 @@ func writeMeaningGraphsSource(t *testing.T, ctx context.Context, database *store
 	if err := buildCopyMeaningGraphs(ctx, database); err != nil {
 		t.Fatalf("make the source's partitions and graphs: %v", err)
 	}
-	indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, keys)
+	indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 	writeMeaningGraphsSource(t, ctx, database, "MVP")
 	resident := func() (graphs, warm int) {
 		t.Helper()
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, []string{"MVP"})
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,7 +232,7 @@ func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, []string{"MVP"})
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}

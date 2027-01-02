@@ -121,8 +121,8 @@ func listenerRouteEvents(t *testing.T) []string {
 			ast.Inspect(file, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.FuncDecl:
-					// Its event is the one that started a workflow run, not a delivery's.
-					return n.Name.Name != "CountedWorkflowEvent"
+					// Their event is the one that started a workflow run, not a delivery's.
+					return n.Name.Name != "CountedWorkflowEvent" && n.Name.Name != "githubWorkflowRunEnvelopes"
 				case *ast.BinaryExpr:
 					switch {
 					case n.Op != token.EQL && n.Op != token.NEQ:
@@ -298,7 +298,7 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	})
 	bodies := &webhookBodyCounts{}
 	poster := webhookPoster{client: &http.Client{Transport: keepHeader}, listener: srv.URL, secret: secret, bodies: bodies}
-	carriesBody := []string{"pull_request", "pull_request_review", "push"}
+	carriesBody := []string{"issue_comment", "issues", "pull_request", "pull_request_review", "pull_request_review_comment", "push"}
 	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
 		want, ok := webhookActions[event]
 		if !ok {

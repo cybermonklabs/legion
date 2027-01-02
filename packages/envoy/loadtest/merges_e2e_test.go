@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -36,13 +34,7 @@ const (
 	mergesE2EProject  = "ACME"
 	mergesE2EViews    = 3
 	mergesE2EMerges   = 5
-	mergesE2ERest     = 4 * time.Second
 )
-
-func hubRecomputes(base string) (float64, error) {
-	page, err := scrapeEnvoyMetrics(base)
-	return page.series[core.DeliveryViewRecomputeMetric+"_count"], err
-}
 
 func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {
 	t.Helper()
@@ -224,28 +216,5 @@ func TestTheMergesCompleteAndTheirViewersReadTheirIssues(t *testing.T) {
 			where repo = $1 and number between 1 and $2 and not partial and author = $3 and merged_at is not null`,
 			mergesE2ERepo, mergesE2EMerges, mergesE2EAuthor).Scan(&complete)
 		return err == nil && complete == mergesE2EMerges
-	})
-
-	var before float64
-	restedSince := time.Now()
-	testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to rest, past the recompute of each view that the hub's first LISTEN owes", core.DeliveryViewRecomputeMetric), func() bool {
-		recomputes, err := hubRecomputes(base)
-		if err != nil || recomputes != before {
-			before, restedSince = recomputes, time.Now()
-		}
-		return time.Since(restedSince) > mergesE2ERest
-	})
-	if err := legion.NotifyRead(t.Context(), database.Pool, mergesE2EProject); err != nil {
-		t.Fatal(err)
-	}
-	want := before + float64(len(viewed))
-	testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to reach %g, a recompute of each of the %d issues' views after a report of %s's Legion daemon", core.DeliveryViewRecomputeMetric, want, len(viewed), mergesE2EProject), func() bool {
-		select {
-		case <-process.Exited:
-			t.Fatal("envoy-dispatch exited")
-		default:
-		}
-		recomputes, err := hubRecomputes(base)
-		return err == nil && recomputes >= want
 	})
 }

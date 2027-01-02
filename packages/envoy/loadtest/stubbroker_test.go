@@ -65,12 +65,13 @@ func brokerRoute(method, path string) string {
 func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	pkg := readGoPackage(t, filepath.Join("..", "internal", "dispatch", "cipher"))
+	senders := []string{"do", "send", "exchange"}
 	direct, calls := map[string]map[string]bool{}, map[string][]string{}
 	for _, file := range pkg.files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv == nil || len(fn.Recv.List[0].Names) != 1 || exprName(fn.Recv.List[0].Type) != "Client" || fn.Body == nil ||
-				fn.Name.Name == "do" || fn.Name.Name == "send" {
+				slices.Contains(senders, fn.Name.Name) {
 				continue
 			}
 			recv := fn.Recv.List[0].Names[0].Name
@@ -81,10 +82,29 @@ func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 					return true
 				}
 				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || !isIdent(sel.X, recv) {
+				if !ok {
 					return true
 				}
-				if (sel.Sel.Name == "do" || sel.Sel.Name == "send") && len(call.Args) >= 3 {
+				if isIdent(sel.X, "http") && sel.Sel.Name == "NewRequestWithContext" {
+					method, okM := httpMethod(call.Args[1])
+					url, okU := call.Args[2].(*ast.BinaryExpr)
+					if !okM || !okU {
+						t.Errorf("%s builds a request at %s with a method or a URL this test does not read", fn.Name.Name, pkg.fset.Position(call.Pos()))
+						return true
+					}
+					path, okP := pkg.brokerPath(url.Y)
+					if !okP {
+						t.Errorf("%s builds a request at %s to a path this test does not read", fn.Name.Name, pkg.fset.Position(call.Pos()))
+						return true
+					}
+					direct[fn.Name.Name][brokerRoute(method, path)] = true
+					return true
+				}
+				sends := slices.Contains(senders, sel.Sel.Name) && len(call.Args) >= 3
+				if !sends && !isIdent(sel.X, recv) {
+					return true
+				}
+				if sends {
 					method, okM := httpMethod(call.Args[1])
 					path, okP := pkg.brokerPath(call.Args[2])
 					if !okM || !okP {

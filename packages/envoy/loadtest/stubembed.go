@@ -78,6 +78,7 @@ type stubEmbedder struct {
 	draws            *stubDraws[time.Duration]
 	documentsLatency time.Duration
 	queries          *stubEmbedQueryDelays
+	documents        bool
 	batches          atomic.Int64
 	lg               *log.Logger
 }
@@ -92,8 +93,8 @@ type stubEmbedAnswer struct {
 	texts     int
 	bytes     int
 	inputType string
-	waits     bool
-	query     string
+	waits     string
+	text      string
 }
 
 type stubEmbedDraw struct {
@@ -186,6 +187,14 @@ func (q *stubEmbedQueryDelays) wait(ctx context.Context, text string) (role stri
 	return role, delay
 }
 
+func (q *stubEmbedQueryDelays) waitDocument(ctx context.Context, text string) time.Duration {
+	q.mu.Lock()
+	delay := q.first(sha256.Sum256([]byte(text)))
+	q.mu.Unlock()
+	_ = q.clock.Sleep(ctx, delay)
+	return delay
+}
+
 func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 	var body stubEmbedRefusal
 	body.Error.Code = code
@@ -220,9 +229,12 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		payload, _ = json.Marshal(answer.body)
 	}
 	drawn := ""
-	if answer.waits {
-		role, delay := s.queries.wait(r.Context(), answer.query)
+	switch answer.waits {
+	case "query":
+		role, delay := s.queries.wait(r.Context(), answer.text)
 		drawn = fmt.Sprintf(", query role %s, query delay %dus", role, delay.Microseconds())
+	case "document":
+		drawn = fmt.Sprintf(", document delay %dus", s.queries.waitDocument(r.Context(), answer.text).Microseconds())
 	}
 	model := ""
 	if answer.model != "" {
@@ -286,8 +298,8 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 		data[i] = stubEmbedVector{Index: i, Embedding: stubEmbedVectorOf(text)}
 	}
 	answer := batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})
-	if request.InputType == "query" && s.queries != nil {
-		answer.waits, answer.query = true, strings.Join(request.Input, "\n")
+	if s.queries != nil && (request.InputType == "query" || s.documents) {
+		answer.waits, answer.text = request.InputType, strings.Join(request.Input, "\n")
 	}
 	return answer
 }
@@ -335,6 +347,7 @@ type stubEmbedOptions struct {
 	queryDelays         []time.Duration
 	queryPairs          bool
 	queryDelayDraw      string
+	delayDocuments      bool
 	clock               clock.Clock
 	documentsAnswerTime standIn
 	describe            bool
@@ -360,7 +373,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		return nil, err
 	}
 	embedder := &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, latency: opts.latency, draws: opts.draws,
-		documentsLatency: opts.documentsLatency, lg: opts.lg}
+		documentsLatency: opts.documentsLatency, documents: opts.delayDocuments, lg: opts.lg}
 	if len(opts.queryDelays) > 0 {
 		embedder.queries = &stubEmbedQueryDelays{
 			times: slices.Clone(opts.queryDelays), draw: opts.queryDelayDraw, pairs: opts.queryPairs,
@@ -429,8 +442,9 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		stubEmbedDrawSecondApart+": as "+stubEmbedDrawByText+", but a search's second call takes another time its text fixes\n"+
 		stubEmbedDrawBySearch+": both calls of one search share one time, drawn at random for each search\n")
 
+	delayDocuments := fs.Bool("delay-documents", false, "answer each document call after a draw of -query-delays too, for a measurement whose requests wait for one, as a comparison of a new question with the stored ones does")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every <n>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-documents-latency <duration>] [-query-delays <file> [-query-delay-draw each-call]] [-describe]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen <addr>] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every <n>] [-sample <file> | [-no-record <why>] [-latency <duration>]] [-documents-latency <duration>] [-query-delays <file> [-query-delay-draw each-call] [-delay-documents]] [-describe]")
 
 		_, _ = fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
 		_, _ = fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
@@ -459,6 +473,8 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		return stubEmbedOptions{}, fmt.Errorf("-query-delay-draw must be one of %s, not %q", strings.Join(stubEmbedDraws, ", "), *queryDelayDraw)
 	case drawGiven && *queryDelays == "":
 		return stubEmbedOptions{}, fmt.Errorf("-query-delay-draw needs -query-delays, the file of times it draws from")
+	case *delayDocuments && *queryDelays == "":
+		return stubEmbedOptions{}, fmt.Errorf("-delay-documents needs -query-delays, the file of times it draws from")
 	}
 	var delays []time.Duration
 	pairs := false
@@ -483,7 +499,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	}
 	opts := stubEmbedOptions{listen: *listen, certOut: *certOut, pair: *pair, key: key, hosts: hosts, throttleEvery: *throttleEvery, latency: *answer.latency,
 		documentsLatency: *documentsLatency, documentsAnswerTime: standInFallbackOf(*documentsLatency, stubEmbedDocumentsWhy),
-		queryDelays: delays, queryPairs: pairs, queryDelayDraw: *queryDelayDraw, describe: *describe}
+		queryDelays: delays, queryPairs: pairs, queryDelayDraw: *queryDelayDraw, delayDocuments: *delayDocuments, describe: *describe}
 	var err error
 	opts.answerTime, err = answer.resolve(fs, "no sample of Dispatch's meaning searches was given (-sample), so each query's embeddings call waits the stated -latency",
 		func(sample stubSample) (standIn, error) {

@@ -110,6 +110,11 @@ func (d webhookDraw) pullRequest() map[string]any {
 	}
 }
 
+func (d webhookDraw) title() string {
+	_, _, title := d.head.identity()
+	return title
+}
+
 func finished(action string) bool { return action == "completed" }
 
 func ciStatus(action string) (status string, conclusion any) {
@@ -152,7 +157,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(),
 			"workflow": map[string]any{"id": 1, "name": "ci", "path": ".github/workflows/ci.yaml"},
 			"workflow_run": map[string]any{
-				"id": d.id(2), "check_suite_id": d.id(1), "name": "ci", "path": ".github/workflows/ci.yaml", "head_sha": d.head.SHA, "head_branch": d.branch(),
+				"id": d.id(2), "check_suite_id": d.id(1), "name": "ci", "display_title": d.title(), "path": ".github/workflows/ci.yaml", "head_sha": d.head.SHA, "head_branch": d.branch(),
 				"event": "pull_request", "status": status, "conclusion": conclusion, "run_attempt": 1,
 				"run_started_at": d.when(), "updated_at": d.when(), "pull_requests": d.pullRequests(),
 				"html_url":        fmt.Sprintf("https://github.com/%s/actions/runs/%d", d.head.Repo, d.id(2)),
@@ -244,6 +249,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 }
 
 var webhookLeftOut = map[string]string{
+	"ping":                      "GitHub sends one when a webhook is made or its settings change, and the listener publishes nothing of it; the day's rates hold none for the sender to space",
 	"repository":                "an authority event ends what Dispatch's GitHub snippet cache serves for the repository its numeric id names (contracts.DecodeGitHubAuthorityEvent); the day's rates name no repository, and one picked for them would end the cache of a repository the day ended nothing of",
 	"installation":              "an authority event ends what Dispatch's GitHub snippet cache serves for each repository of the installation it names deleted or suspended (contracts.DecodeGitHubAuthorityEvent); one made up would end the copy's installations, which the day did not",
 	"installation_repositories": "an authority event ends what Dispatch's GitHub snippet cache serves for each repository it names removed from the App (contracts.DecodeGitHubAuthorityEvent); one made up would end repositories of the copy the day kept",

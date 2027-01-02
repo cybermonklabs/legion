@@ -73,12 +73,13 @@ func rosterFrontPadIDs(n int) []string {
 	return ids
 }
 
-func newRosterPadFront(upstream *url.URL, pad int, fixture []listenerwire.SessionInfo, now time.Time, lg *log.Logger) (*rosterFront, error) {
+func newRosterPadFront(upstream *url.URL, pad int, fixture []listenerwire.SessionInfo, now func() time.Time, lg *log.Logger) (*rosterFront, error) {
 	if len(fixture) == 0 {
 		return nil, errors.New("roster-front: the fixture holds no session to clone")
 	}
 	f := newRosterFront(upstream, rosterFrontPadIDs(pad), pad, lg)
-	f.synthetic, f.behind = syntheticSessions(fixture, f.ids, now)
+	f.now = now
+	f.synthetic, f.behind = syntheticSessions(fixture, f.ids, now())
 	_, _, err := f.rows()
 	return f, err
 }
@@ -396,7 +397,7 @@ func runRosterFront(args []string) error {
 		if err := json.Unmarshal(rosterFrontFixture, &fixture); err != nil {
 			return fmt.Errorf("the embedded fixture testdata/rosterfront/sessions.json: %w", err)
 		}
-		if front, err = newRosterPadFront(opts.upstream, opts.total, fixture, time.Now(), lg); err != nil {
+		if front, err = newRosterPadFront(opts.upstream, opts.total, fixture, time.Now, lg); err != nil {
 			return err
 		}
 	}

@@ -169,7 +169,7 @@ func (c cgroupResources) mark() string {
 
 func cgroupNotes(md *markdown, present, failed, unmeasured bool) {
 	if present {
-		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch (the sum of its pods, with no peak and no working set, where several ran at once), Postgres, listener, dispatch-listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
+		md.line("\nA step whose directory holds cgroup.json (loadgen cgroup-merge of the cluster sampler's cgroup v2 reads) takes its Dispatch (the sum of its pods, with no peak and no working set where several ran at once and each has an entry of its own), Postgres, listener, dispatch-listener, NATS (the sum of the nats-* pods) and loadgen (the runner pod) cores, its %s (memory.current less inactive_file, of the highest pod) and, when summary.json has none, its Dispatch CPU-s per operation from cgroup.json.", cgroupWorkingSetH)
 	}
 	if failed {
 		md.line("\n%s: cgroup.json marks the step failed (`failed`, `failures`: a role went over %s without a good sample in the window, or had none), so every cell taken from cgroup.json shows `-`, not a measured number.", cgroupFailedMark, seconds(cgroupMaxGap))

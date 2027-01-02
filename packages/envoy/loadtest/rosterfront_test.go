@@ -230,8 +230,9 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 	defer listener.Close()
 	upstream, _ := url.Parse(listener.URL)
 	now := time.Now()
+	atNow := func() time.Time { return now }
 	const pad = 22890
-	front, err := newRosterPadFront(upstream, pad, fixture, now, newLogger("test", io.Discard))
+	front, err := newRosterPadFront(upstream, pad, fixture, atNow, newLogger("test", io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +327,7 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 	}
 	refilling.Store(false)
 
-	small, err := newRosterPadFront(upstream, 2, fixture, now, newLogger("test", io.Discard))
+	small, err := newRosterPadFront(upstream, 2, fixture, atNow, newLogger("test", io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,11 +351,10 @@ func TestTheRosterFrontsSyntheticSessionsHeartbeatOnceEachCycle(t *testing.T) {
 	upstream, _ := url.Parse(listener.URL)
 	clk := clocktest.New(time.Date(2026, 12, 19, 10, 0, 0, 123_000_000, time.UTC))
 	const pad = 22890
-	front, err := newRosterPadFront(upstream, pad, fixture, clk.Now(), newLogger("test", io.Discard))
+	front, err := newRosterPadFront(upstream, pad, fixture, clk.Now, newLogger("test", io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
-	front.now = clk.Now
 	var newest int64
 	for _, row := range fixture {
 		newest = max(newest, row.LastSeen)

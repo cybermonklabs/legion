@@ -6,6 +6,7 @@ go_library(
     name = "embed",
     srcs = [
         "azure.go",
+        "azure_testhooks.go",
         "azuretoken.go",
         "bedrock.go",
         "calls.go",

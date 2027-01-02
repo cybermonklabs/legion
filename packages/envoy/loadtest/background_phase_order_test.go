@@ -12,34 +12,34 @@ import (
 	"time"
 )
 
-//nolint:paralleltest // The coverage bound must pass while the compaction read is blocked.
-func TestStepOneMarksCoverageBeforeBlockedCompactionReads(t *testing.T) {
+//nolint:paralleltest // The upkeep bound must pass while the compaction read is blocked.
+func TestStepOneMarksTheUpkeepBeforeBlockedCompactionReads(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	document := c.documents(t, "CMP", 1)[0]
 	c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1)`, document)
-	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
-		select 'issue', 'm', true, false, 1 from generate_series(1, 3)`)
+	c.exec(t, `insert into search_upkeep_marks (source, kind, key, items)
+		select 'count', 'issue', 'm', 1 from generate_series(1, 3)`)
 	var mark int64
-	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_coverage_deltas`).Scan(&mark); err != nil {
+	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_upkeep_marks`).Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
-	const coverageBound = time.Second
-	defs := withBound([]backgroundLoopDef{loopDef(t, "compaction sweep"), loopDef(t, "search coverage counts")}, "search coverage counts", coverageBound)
+	const upkeepBound = time.Second
+	defs := withBound([]backgroundLoopDef{loopDef(t, "compaction sweep"), loopDef(t, "search upkeep")}, "search upkeep", upkeepBound)
 	defs = withBound(defs, "compaction sweep", 5*time.Second)
 	var reading atomic.Bool
 	var polledWhileReading atomic.Bool
 	reader := func(ctx context.Context, id string) (int, error) {
 		reading.Store(true)
 		defer reading.Store(false)
-		if _, err := c.database.Pool.Exec(ctx, `insert into search_coverage_deltas (kind, model, matched, dead, items)
-			select 'issue', 'm', true, false, 1 from generate_series(1, 2)`); err != nil {
+		if _, err := c.database.Pool.Exec(ctx, `insert into search_upkeep_marks (source, kind, key, items)
+			select 'count', 'issue', 'm', 1 from generate_series(1, 2)`); err != nil {
 			return 0, err
 		}
-		if _, err := c.database.Pool.Exec(ctx, `delete from search_coverage_deltas where id <= $1`, mark); err != nil {
+		if _, err := c.database.Pool.Exec(ctx, `delete from search_upkeep_marks where id <= $1`, mark); err != nil {
 			return 0, err
 		}
-		if !sleepUntil(ctx, time.Now().Add(2*coverageBound)) {
+		if !sleepUntil(ctx, time.Now().Add(2*upkeepBound)) {
 			return 0, ctx.Err()
 		}
 		_, err := c.database.Pool.Exec(ctx, `delete from doc_compaction_owed where artifact_id = $1`, id)
@@ -53,23 +53,23 @@ func TestStepOneMarksCoverageBeforeBlockedCompactionReads(t *testing.T) {
 	}
 	drained, err := drainPhaseLoops(ctx, openBackgroundConn(t, c), c.js, defs, 10*time.Second, 10*time.Millisecond, reader, seesAllBut(new(atomic.Int64)), wait)
 	if err != nil {
-		t.Fatalf("step 1 drained its original coverage while compaction reads were blocked: %v", err)
+		t.Fatalf("step 1 drained its original marks while compaction reads were blocked: %v", err)
 	}
 	if !polledWhileReading.Load() {
 		t.Error("step 1 did not poll its drains beside the blocked compaction read")
 	}
 	if len(drained) != 2 {
-		t.Fatalf("step 1 recorded %+v, want the compaction and coverage drains", drained)
+		t.Fatalf("step 1 recorded %+v, want the compaction and upkeep drains", drained)
 	}
 	if d := drained[1]; d.OwedAtStart != 3 || d.Left != 0 || d.Mark == nil || *d.Mark != mark || d.WrittenDuring == nil || *d.WrittenDuring != 2 {
-		t.Errorf("coverage drain = %+v, want 3 original rows, mark %d, 0 left and 2 newer rows kept outside its population", d, mark)
+		t.Errorf("upkeep drain = %+v, want 3 original rows, mark %d, 0 left and 2 newer rows kept outside its population", d, mark)
 	}
 	var newer int64
-	if err := c.database.Pool.QueryRow(ctx, `select count(*) from search_coverage_deltas where id > $1`, mark).Scan(&newer); err != nil {
+	if err := c.database.Pool.QueryRow(ctx, `select count(*) from search_upkeep_marks where id > $1`, mark).Scan(&newer); err != nil {
 		t.Fatal(err)
 	}
 	if newer != 2 {
-		t.Errorf("the drain left %d newer coverage rows, want both untouched", newer)
+		t.Errorf("the drain left %d newer marks, want both untouched", newer)
 	}
 }
 

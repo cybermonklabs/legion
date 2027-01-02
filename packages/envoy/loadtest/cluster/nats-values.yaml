@@ -20,7 +20,7 @@ config:
             labels:
               app.kubernetes.io/part-of: dispatch-loadtest
               dispatch-loadtest/run: __RUN_ID__
-      maxSize: 1514Gi
+      maxSize: 1646Gi
     memoryStore:
       enabled: false
   monitor:

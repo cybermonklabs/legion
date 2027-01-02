@@ -393,7 +393,9 @@ func TestTheDeliveryIntakesCountEachConsumerTheServerBindsAndNoOther(t *testing.
 	for _, c := range loopDef(t, "delivery intakes").consumers {
 		counted = append(counted, delivery.DurableDuties(c.durable)...)
 	}
-	if bound := delivery.IntakeDuties(); len(bound) == 0 || !slices.Equal(counted, bound) {
+	// The record watch holds a duty and reads a key-value bucket, so it has no durable to count.
+	bound := slices.DeleteFunc(delivery.IntakeDuties(), func(duty string) bool { return duty == "dispatch-ci-record-watch" })
+	if len(bound) == 0 || !slices.Equal(counted, bound) {
 		t.Errorf("the delivery intakes count the consumers of the duties %q, and the server's delivery intakes hold %q", counted, bound)
 	}
 }
@@ -531,46 +533,46 @@ func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
 	}
 }
 
-// Step 1 drains the coverage counts' rows at or below the largest id at its start: rows the
+// Step 1 drains the search upkeep's marks at or below the largest id at its start: rows the
 // embedder writes during the step are its standing work, not the step's, so a table it keeps
 // writing to still drains, and the drain records its mark and the rows written past it.
 //
 //nolint:paralleltest // its drains' 300 ms bounds are time the load of tests running beside it could use up.
-func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
+func TestStepOneDrainsTheUpkeepMarksAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
 	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; commit`)
-	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
-		select 'issue', 'm', true, false, 1 from generate_series(1, 3)`)
+	c.exec(t, `insert into search_upkeep_marks (source, kind, key, items)
+		select 'count', 'issue', 'm', 1 from generate_series(1, 3)`)
 	var mark int64
-	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_coverage_deltas`).Scan(&mark); err != nil {
+	if err := c.database.Pool.QueryRow(ctx, `select max(id) from search_upkeep_marks`).Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
 	conn := openBackgroundConn(t, c)
-	foldAndWrite := func(ctx context.Context, _ time.Duration) bool {
-		if _, err := c.database.Pool.Exec(ctx, `delete from search_coverage_deltas`); err != nil {
+	applyAndWrite := func(ctx context.Context, _ time.Duration) bool {
+		if _, err := c.database.Pool.Exec(ctx, `delete from search_upkeep_marks`); err != nil {
 			t.Error(err)
 		}
-		if _, err := c.database.Pool.Exec(ctx, `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', 'm', true, false, 1)`); err != nil {
+		if _, err := c.database.Pool.Exec(ctx, `insert into search_upkeep_marks (source, kind, key, items) values ('count', 'issue', 'm', 1)`); err != nil {
 			t.Error(err)
 		}
 		return true
 	}
-	drained, err := drainPhaseLoops(ctx, conn, c.js, drainDefs(300*time.Millisecond), time.Minute, 50*time.Millisecond, func(context.Context, string) (int, error) { return http.StatusOK, nil }, seesAllBut(new(atomic.Int64)), foldAndWrite)
+	drained, err := drainPhaseLoops(ctx, conn, c.js, drainDefs(300*time.Millisecond), time.Minute, 50*time.Millisecond, func(context.Context, string) (int, error) { return http.StatusOK, nil }, seesAllBut(new(atomic.Int64)), applyAndWrite)
 	if err != nil {
-		t.Fatalf("step 1 with the embedder writing a delta row at each poll answered %v, want the rows of its start drained", err)
+		t.Fatalf("step 1 with the embedder writing a mark at each poll answered %v, want the rows of its start drained", err)
 	}
 	for _, d := range drained {
-		if d.Loop != "search coverage counts" {
+		if d.Loop != "search upkeep" {
 			continue
 		}
 		if d.OwedAtStart != 3 || d.Left != 0 || d.Mark == nil || *d.Mark != mark || d.WrittenDuring == nil || *d.WrittenDuring != 1 {
-			t.Errorf("step 1's drain of the coverage counts is %+v (mark %v, written %v), want 3 owed at its start, 0 left, mark %d and 1 row written past it", d, d.Mark, d.WrittenDuring, mark)
+			t.Errorf("step 1's drain of the search upkeep is %+v (mark %v, written %v), want 3 owed at its start, 0 left, mark %d and 1 row written past it", d, d.Mark, d.WrittenDuring, mark)
 		}
 		return
 	}
-	t.Error("step 1 recorded no drain of the search coverage counts")
+	t.Error("step 1 recorded no drain of the search upkeep")
 }
 
 // Step 1 drains the check states settler after every other drain, since their writes mark issues
@@ -733,7 +735,7 @@ func TestTheSettlementResumptionIsCoveredWithItsRatioNotGated(t *testing.T) {
 	if def.class != classUngated || !def.class.covered() || !def.class.drained() {
 		t.Fatalf("the settlement resumption is classed %q, want %q: covered, drained by the phase, its ratio not gated", def.class, classUngated)
 	}
-	for _, words := range []string{"internal/dispatch/docs/service.go's ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
+	for _, words := range []string{"internal/dispatch/docs/shutdown.go's ShutdownDrainBudget", "not M times anything", `"at a chosen multiple of today's"`} {
 		if !strings.Contains(def.why, words) {
 			t.Errorf("the settlement resumption's reason does not say %s: %q", words, def.why)
 		}

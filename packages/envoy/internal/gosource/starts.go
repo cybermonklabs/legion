@@ -187,6 +187,8 @@ func literalCall(lit *ast.FuncLit) *ast.CallExpr {
 		switch stmt := stmt.(type) {
 		case *ast.ForStmt:
 			inside = stmt.Body.List
+		case *ast.RangeStmt:
+			inside = stmt.Body.List
 		case *ast.SelectStmt:
 			for _, clause := range stmt.Body.List {
 				if clause, ok := clause.(*ast.CommClause); ok {

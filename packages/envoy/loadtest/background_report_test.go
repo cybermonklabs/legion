@@ -63,7 +63,7 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 2270, Read: 2270, ReadFailed: 1, Refused: []string{"00000000-0000-4000-a000-000000000007: answered 503"},
 			OwedDeleted: &deletedAtSetup, OwedNoRow: &noRowAtSetup, SetApartCount: 1, SetApart: []setApartRead{{ID: "00000000-0000-4000-a000-00000000000a", Answer: 404, Project: "SEED"}},
 			DrainStartSeconds: 125, AfterMinute: 2110, RatePerSecond: 2.7, BoundSeconds: 1808, WaitedSeconds: 980},
-		{Loop: "search coverage counts", Unit: "delta rows", OwedAtStart: 40, Mark: &setupMark, AfterMinute: 0, RatePerSecond: 4, BoundSeconds: 120, WaitedSeconds: 10},
+		{Loop: "search upkeep", Unit: "marks", OwedAtStart: 40, Mark: &setupMark, AfterMinute: 0, RatePerSecond: 4, BoundSeconds: 120, WaitedSeconds: 10},
 	}}
 	writeStepJSON(t, filepath.Join(step, backgroundBeforeFile), before)
 	mark, written := int64(5150), int64(130)
@@ -80,7 +80,7 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
 			{Loop: "compaction sweep", How: "one read of each live owed document", BoundSeconds: 300, WaitedSeconds: 140, OwedAtStart: 40, Read: 40, ReadFailed: 12, Unread: 2,
 				Refused: refusedAtDrain, OwedDeleted: &deletedAtDrain, OwedNoRow: &noRowAtDrain, SetApartCount: 12, SetApart: setApartAtDrain},
-			{Loop: "search coverage counts", How: "a fold takes every delta row", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
+			{Loop: "search upkeep", How: "the worker applies every mark", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
 	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
 	base := loops(backgroundPhaseStart, 1, 1650, 200)
 	base.Prewindow = &backgroundPrewindow{Duration: "10m", LastWrite: writesEnd.Add(-time.Hour), Pods: []reportPrewindowPod{{Pod: "dispatch-c", Deployment: "dispatch"}}}
@@ -137,8 +137,8 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 			"2 owed documents were set apart as deleted and 0 as having no document row, left to the hourly sweep. " +
 			"1 owed documents were set apart by their reads, left to the hourly sweep: 00000000-0000-4000-a000-00000000000a (404 in project SEED, which the reader does not see). " +
 			"Of its reads, 1 refused: 00000000-0000-4000-a000-000000000007: answered 503.",
-		"- search coverage counts: 40 delta rows owed at its start, at or below id 4900, began draining after 0 s, 0 left a minute later, 4.00 a second, 0 after 10 s of its 120 s bound.",
-		"search coverage counts drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
+		"- search upkeep: 40 marks owed at its start, at or below id 4900, began draining after 0 s, 0 left a minute later, 4.00 a second, 0 after 10 s of its 120 s bound.",
+		"search upkeep drained the 2 rows at or below id 5150, the largest at step 1's start; 130 rows were written past it during step 1.",
 		"| compaction sweep | 40 | 0 | 140 s | 300 s | one read of each live owed document |",
 		"compaction sweep at step 1's start: 0 owed documents were set apart as deleted and 3 as having no document row, left to the hourly sweep.",
 		"compaction sweep at step 1: 12 owed documents were set apart by their reads, left to the hourly sweep, the first 10: 00000000-0000-4000-a000-000000000201 (410 in project CMP: deleted), " +

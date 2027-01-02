@@ -336,10 +336,10 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{event_head}`: the event log's newest id when the run began, which `loadgen run` reads from
     Postgres once, before the warm-up, and only for a mix that uses it: a recent id, from which a
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
-
-  - `{roster_middle}` and `{roster_end}`: time-only `after` positions for `GET /api/v2/agents`, written as `<RFC3339 time>,` and computed at each request.
-    They are 45 s and 90 s before the request: half and all of the heartbeat cycle over which the roster front spreads its sessions.
-    The latter selects a terminal band that can be empty, not an exact final page.
+  - `{later_page}`: the offset of a random page after the first, of 200 rows, over the lists of
+    the issues in use. `loadgen run` reads each list's total before the warm-up, and only for a mix
+    that uses it. The draw names the issue too, so its row names `{key}` or `{key_ref}` and pages by
+    `limit=200&offset={later_page}`. Where no list has a second page, the row reads offset 0.
 
   - Only the loop's own seed fills six more, the first four from the proposal the request landed
     on (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
@@ -484,35 +484,31 @@ No existing route answers those, which is what a run on this mix is for.
 ### The INFRA-7293 mix
 
 `routes-INFRA-7293.txt` drives every route of [INFRA-7293](dispatch://INFRA-7293)'s read limits
-(R3), each line's weight its rate a second, so a step run with `--requests 297.4`, the sum of the
+(R3), each line's weight its rate a second, so a step run with `--requests 508.8`, the sum of the
 weights, drives each route at the larger of ten times its mean over production's baseline day and
 1 a second (decision D3). A route's lines add up to its rate; `TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate`
 holds the file to the plan's table, the identities it names and the list seed's keys.
 
 | Route | Rate a second | Lines |
 | --- | ---: | --- |
-| `GET /api/v1/issues/{key}/comments` | 184.0 | unpaged, `artifact={artifact_id}` (the issue's spec) and `order=activity&limit=20`, 61 each on `{key}`; the big issue `LS-1` at 1 a second over the same three |
-| `GET /api/v1/issues/{key}/events` | 44.5 | `after=0&limit=200` and `order=desc&limit=1`, 21.75 each on `{key}` and 0.5 each on `LS-1` |
-| `GET /api/v1/whoami` | 33.3 | the shared token and a personal token, half each |
-| `GET /api/v1/agents` | 12.6 | a person: the roster of 22,890 sessions the front answers |
+| `GET /api/v2/issues/{key}/comments` | 153.8 | `limit=200` and `artifact={artifact_id}&limit=200` (the issue's spec), 61 each on `{key}`; on the big issue `LS-1`, the first, the middle and the last page of 200 of its comments (20 in all) and of its anchor document's (10.8 in all), and `offset=0`, `offset=5000` and `offset=9950` with no limit (1 in all) |
+| `GET /api/v2/agents` | 152.2 | a person: `limit=200&sort=session_id` from the head, the middle and the last page of the roster of 22,890 sessions the front answers, 50.4 each; `limit=200` in the default order at the head, `offset=11400` and `offset=22800`, 1 in all |
+| `GET /api/v2/issues/{key}/comment-threads` | 61.3 | `limit=20`: 61 on `{key}`, 0.3 on `LS-1` |
+| `GET /api/v2/issues/{key}/events` | 45.5 | `after=0&limit=200` and `sort=-seq&limit=1`, 21.75 each on `{key}` and 0.5 each on `LS-1`; 1 on `LS-1` with no query |
+| `GET /api/v2/me` | 34.3 | the shared token and a personal token, 16.98 each; a person, 0.34 |
+| `GET /api/v2/artifacts/{id}/comments` | 26.5 | the big document: the first, the middle and the last page of 200 (25 in all), and `offset=0` and `offset=5000` with no limit, 0.5 each; the list seed's small one, 0.5 |
+| `GET /api/v2/me/marks` | 21.8 | `kind=agent` and `kind=issue` at `limit=200`: a first page for `person-0` to `person-6` (1.6 and 1), and the first, the middle and the last page for `person-1` (11.2) and `person-0` (7); no kind, `kind=agent` and `kind=issue` with no limit, 1 in all |
 | `GET /auth/whoami` | 10.4 | a person |
-| `GET /api/v1/events/log` | 2.0 | `after={event_head}&limit=1000` |
-| `GET /api/v1/me/agents/state`, `GET /api/v1/me/state` | 1.6, 1.0 | a person, `person-0` to `person-6` |
-| `GET /api/v1/artifacts/{id}/comments` | 1.0 | the big document and the list seed's small one, half each |
-| `GET /api/v2/agents` | 1.0 | `limit=200` at the head of the list and after `{roster_middle}` and `{roster_end}`, a third each; a build that does not page by position answers those two 400 |
-| `GET /api/v2/me/marks` | 1.0 | no kind, `kind=agent` and `kind=issue` |
-| `GET /api/v2/issues/{key}/comments` | 1.0 | `LS-1` at `offset=0`, `offset=5000` and `offset=9950` |
-| `GET /api/v2/artifacts/{id}/comments`, `GET /api/v2/issues/{key}/events`, `GET /api/v2/events` | 1.0 each | the big document at `offset=0` and `offset=5000`; `LS-1`; `limit=200` |
-| `GET /api/v2/me` | 1.0 | a person, the shared token and a personal token, a third each |
+| `GET /api/v2/events` | 3.0 | `after={event_head}&limit=1000`, 2; `limit=200`, 1 |
 
-The four comment lists, the two issue event lists, `GET /api/v1/events/log` and `GET /api/v2/events` ask for display trees at half their rate.
+The two issue comment lists, the document comment list, the issue event list and `GET /api/v2/events` ask for display trees at half their rate.
 The lines that ask use caller labels `pod-trees` or `cli-trees`; the other half sends no trees header.
 
 The table of the plan names each route's shapes and not their shares, so the split is this
 file's: even over the shapes of `{key}`, and the big issue and the big document at 1 a second of
 their route, the floor D3 gives a read of its own. The comment filter is the spec's id
 (`{artifact_id}`), since the list filters on the anchor's artifact id, and a document's comment
-list reads unlinked documents, since `GET /api/v1/artifacts/{id}/comments` refuses one linked to
+list reads unlinked documents, since `GET /api/v2/artifacts/{id}/comments` refuses one linked to
 an issue, which every spec of the stack's own seed is. The big issue, its anchor document and the
 two documents are named by the ids the list seed gives them (`listseed.BigIssue`,
 `listseed.ID("anchor-document", 1)`, `listseed.ID("document", 1)` and `("document", 2)`).
@@ -1293,7 +1289,7 @@ Run the lists load on the build cluster, not in an issue pod.
 
 3. Starts the roster front, checks its 22,890-session answer and points Dispatch's `ENVOY_URL` at it.
 
-4. Runs `run-step.sh lists --probe` with `routes-INFRA-7293.txt`: 297.4 requests/s, 20.6 writes/s, 1,000 registered sessions, a 5-minute warm-up and a 30-minute window.
+4. Runs `run-step.sh lists --probe` with `routes-INFRA-7293.txt`: 508.8 requests/s, 20.6 writes/s, 1,000 registered sessions, a 5-minute warm-up and a 30-minute window.
    The normal quiet-box gate stays in force unless the run sets `LOADTEST_MAX_BUSY_BEFORE` or `LOADTEST_QUIET_WAIT` (Environment, above).
 
 5. Reads the stored roster from `route_roster` to check its size and that its answer was sent since the window began, then judges the window's access log with the step's `summary.json`.

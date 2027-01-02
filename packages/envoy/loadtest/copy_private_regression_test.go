@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -157,7 +156,7 @@ func TestTheCopyKeepsAPrivateIssuesRelationshipsAtACut(t *testing.T) {
 // private project whose first version holds QuokkaLedgerSentinel and a spec of a public project
 // whose first version holds astrolabe, edits each after a cut, and stores each first version as
 // the delta its second builds (storeVersionAsDelta). After the copy at multiple 2 and the later
-// fills a served copy runs (store.FillDocumentSearch, textversions.FillToHorizon past the cut), a
+// fills a served copy runs (store.FillDocumentSearch, filltest.ToHorizon past the cut), a
 // keyword search of documents at the cut, where each first version is its document's newest, finds
 // the private spec and its replica by a word of the private first version's copied text, and the
 // public spec and its replica by astrolabe. Neither the search nor any version's vector finds

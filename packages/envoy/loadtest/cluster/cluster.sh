@@ -11,7 +11,7 @@
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
-#                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
+#                 [--listener-image REF] [--nats-image REF] [--nats-volume 37Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
 #                 [--listener-cpu 2] [--listener-memory 3Gi] [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
@@ -86,7 +86,7 @@
 #       Postgres, Dispatch, the two listeners, the issuer, three NATS pods, nats-box and the runner.
 #       up creates 13 Services, stub-chat, stub-broker, stub-identity and storage among them.
 #       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 4 claims request
-#       193Gi on --storage-class by default: three NATS claims at 31Gi each (--nats-volume), one
+#       211Gi on --storage-class by default: three NATS claims at 37Gi each (--nats-volume), one
 #       run's writes, and Postgres at 100Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
 #       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
@@ -884,7 +884,7 @@
 #       embedding_at_raise.pending less its background-held.json's embedding.pending, given by
 #       hand since the base file holds the queue at step 5 and not at step 2; and reads each loop's count B
 #       (loadgen background -phase before); step 1 drains each loop the phase feeds by the server's
-#       own path, each within its bound, 15 minutes in all, the coverage counts' rows at or below
+#       own path, each within its bound, 15 minutes in all, the search upkeep's marks at or below
 #       the largest id at its start and the compaction sweep's live documents (-phase drain), then,
 #       after every other drain, the check states settler until no issue holds a mark of it due now,
 #       read at 0 twice, since every Dispatch pod settles and the other drains feed it; step 2
@@ -2417,10 +2417,10 @@
 # and threshold_pct; a read that failed is a sample with error and no number.
 #
 # The hub's data volumes: each hub pod's claim holds the run's own writes into its replica, the
-# topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 364,140 B/s) at
+# topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 435,913 B/s) at
 # --background-multiple M over the pre-window phase T and at --rate-multiple R over the window's
 # --warmup w (default 30 s) and its --duration W, under the store watch's 80% stop line:
-# ⌈364,140 × (R × (w + W) + M × T) / 0.8⌉ bytes in whole GiB. up alone makes the 31Gi default
+# ⌈435,913 × (R × (w + W) + M × T) / 0.8⌉ bytes in whole GiB. up alone makes the 37Gi default
 # (R = M = 10, T = W = 1 h); tenfold sizes the claims from its own inputs, never below 20Gi for
 # NATS's own state, the KV buckets and the Raft logs, before up, which refuses claims the
 # namespace's quota cannot hold beside the Postgres claim, naming the inputs. --nats-volume makes
@@ -2432,7 +2432,7 @@
 # window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
 # waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
 # sum of claims, since a quota that other claims took after up read it refuses them and
-# the hub's rollout would wait its whole time. JetStream's max_file_store (1514Gi, production's rule
+# the hub's rollout would wait its whole time. JetStream's max_file_store (1646Gi, production's rule
 # applied to the topology's streams) is above the claim, so a pod's disk can fill before any
 # stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
 # /data in its nats container, a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run
@@ -2884,10 +2884,10 @@ HUB_STORE_CUT_STEP=hub-store-cut-step.txt HUB_STORE_CUT=hub-store-cut.txt
 HUB_STORE_FILE=hub-store.json
 HUB_STORE_STOPPED=""
 HUB_STREAM_EVERY_POLLS=3 HUB_STREAM_READINGS=hub-streams.jsonl
-HUB_WRITE_BYTES_PER_SECOND=364140
+HUB_WRITE_BYTES_PER_SECOND=435913
 REPLAY_WARMUP_SECONDS=30
 REPLAY_WARMUP_MAX_SECONDS=1800
-HUB_CLAIM_DEFAULT_GI=31
+HUB_CLAIM_DEFAULT_GI=37
 LISTENERS_JSON='["listener","dispatch-listener"]'
 HUB_CLAIM_FLOOR_GI=20
 HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY="" HUB_CLAIM_BYTES=""

@@ -413,7 +413,7 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		}
 		out.Pools[p] = pm
 	}
-	if c, has := checkouts["requests"]; has && answered > 0 {
+	if c, has := checkouts["shared"]; has && answered > 0 {
 		v := (c + checkouts["request-role"]) / float64(answered)
 		out.CheckoutsPerRequest = &v
 	}

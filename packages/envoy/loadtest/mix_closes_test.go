@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 const closesCopyIssues = 20
@@ -24,7 +25,7 @@ type closesCopy struct{ targetCopy }
 func writeClosesCopy(t *testing.T) closesCopy {
 	t.Helper()
 	c := closesCopy{writeTargetCopy(t)}
-	rule, err := dispatchapi.NewParentStatusRule(context.Background(), c.database.Pool, []string{"ED"})
+	rule, err := issues.NewParentStatusRule(context.Background(), c.database.Pool, []string{"ED"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -99,11 +98,11 @@ func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
 	}
 }
 
-// TestTheCopyLeavesTheServersBootFillNoVersionCount finds in the copy's artifact_version_counts
+// TestTheCopyStoresTheVersionCountOfEveryArtifact finds in the copy's artifact_version_counts
 // one row for every artifact of the multiplied tables, replicas among them, holding that
-// artifact's count of versions, so the fill a server's boot runs (store.FillVersionCounts) before
-// it listens stores none.
-func TestTheCopyLeavesTheServersBootFillNoVersionCount(t *testing.T) {
+// artifact's count of versions: the server's triggers keep a count as versions come and go, and no
+// pass of the server makes one that is missing.
+func TestTheCopyStoresTheVersionCountOfEveryArtifact(t *testing.T) {
 	t.Parallel()
 	database, _ := openCopiedFixture(t)
 	ctx := context.Background()
@@ -119,9 +118,6 @@ func TestTheCopyLeavesTheServersBootFillNoVersionCount(t *testing.T) {
 	}
 	if replicas == 0 || wrong != 0 {
 		t.Errorf("%d artifacts' stored counts differ from their versions (%d replicas of replica number 1 read); want none, over at least one replica", wrong, replicas)
-	}
-	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil || filled != 0 {
-		t.Errorf("the server's boot fill stored %d counts over the copy, %v; want none left to store", filled, err)
 	}
 }
 

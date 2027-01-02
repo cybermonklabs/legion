@@ -109,14 +109,14 @@ func TestEachReplicaReadsItsOwnWorkflowPlanAndRatedRun(t *testing.T) {
 		if plan == nil || plan.ID != idOf(planID, replica) || plan.Issue != key || plan.Document == nil || plan.Document.ArtifactID != idOf(artifactID, replica) || plan.Document.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].ID != "default" {
 			t.Fatalf("replica %d's plan = %+v, want its own node, issue, document and source tasks", replica, plan)
 		}
-		runs, err := workflowstore.IssuesSteps(ctx, database.Pool, []string{key})
+		runs, err := workflowstore.IssuesStepReads(ctx, database.Pool, []string{key})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(runs[key].Steps) != 1 {
-			t.Fatalf("replica %d reads %d runs, want its one rated retro", replica, len(runs[key].Steps))
+		if len(runs[key]) != 1 {
+			t.Fatalf("replica %d reads %d runs, want its one rated retro", replica, len(runs[key]))
 		}
-		run := runs[key].Steps[0]
+		run := runs[key][0]
 		if run.ID != idOf(stepID, replica) || run.Issue != key || run.Report != idOf(reportID, replica) || run.Rating == nil || run.Rating.Rating != 4 || run.Rating.Reason != "Verified dispatch://"+key {
 			t.Errorf("replica %d's run = %+v, want its own issue, report and rating", replica, run)
 		}

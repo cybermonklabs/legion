@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -2011,11 +2009,11 @@ func TestTheDeployOpenChecksBelowTheMultipleFailTheRun(t *testing.T) {
 }
 
 func dirtyAges(delta map[string]float64, seconds ...float64) {
-	histObsAt(delta, hubDirtyAgeMetric, nil, core.DeliveryViewDirtyAgeBuckets, seconds...)
+	histObsAt(delta, hubDirtyAgeMetric, nil, []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 30}, seconds...)
 }
 
 func recomputeTimes(delta map[string]float64, seconds ...float64) {
-	histObsAt(delta, hubRecomputeMetric, nil, core.DeliveryViewRecomputeBuckets, seconds...)
+	histObsAt(delta, hubRecomputeMetric, nil, []float64{0.01, 0.025, 0.05, 0.1, 0.3, 0.5, 1, 2.5, 5}, seconds...)
 }
 
 // The hub's measures are reported against their limits and decide no exit: the dirty age's p99
@@ -2115,49 +2113,6 @@ func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservatio
 	for _, id := range hubLines {
 		if hasMeasure(runJudgeMeasures(noMerges), id) {
 			t.Errorf("a run that published no merge has a %s line", id)
-		}
-	}
-}
-
-// Every limit the judge holds the hub to is a bound of the server's own histogram, so a verdict
-// counts the observations at or below it exactly.
-func TestEveryHubLimitIsABoundOfItsSeries(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(core.DeliveryViewDirtyAgeBuckets, hubDirtyAgeLimit) {
-		t.Errorf("the dirty age limit %g is not a bound of %s", hubDirtyAgeLimit, hubDirtyAgeMetric)
-	}
-	for _, limit := range []float64{hubRecomputeP95Limit, hubRecomputeP99Limit} {
-		if !slices.Contains(core.DeliveryViewRecomputeBuckets, limit) {
-			t.Errorf("the recompute limit %g is not a bound of %s", limit, hubRecomputeMetric)
-		}
-	}
-}
-
-// The judge reads the hub's two series by the names the server registers them under, so a
-// renamed series fails here rather than leaving the hub's measures unmeasured on every run.
-func TestTheHubSeriesAreTheServers(t *testing.T) {
-	t.Parallel()
-	for _, series := range []struct{ judged, server string }{
-		{hubDirtyAgeMetric, core.DeliveryViewDirtyAgeMetric},
-		{hubRecomputeMetric, core.DeliveryViewRecomputeMetric},
-	} {
-		if series.judged != series.server {
-			t.Errorf("the judge reads the series %q, and the server registers %q", series.judged, series.server)
-		}
-	}
-}
-
-// The per-read judge reads the server's count of its GitHub calls, and the caller kind its results
-// read tags them with, by the names the server gives them, so a renamed counter or kind fails here
-// rather than leaving results.github_requests_per_read unmeasured, or at 0, on every run.
-func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
-	t.Parallel()
-	for _, name := range []struct{ judged, server string }{
-		{githubRequestsMetric, dispatchapi.GitHubRequestsMetric},
-		{githubResultsCaller, core.ResultsCaller},
-	} {
-		if name.judged != name.server {
-			t.Errorf("the judge reads %q, and the server names it %q", name.judged, name.server)
 		}
 	}
 }

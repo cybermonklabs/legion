@@ -95,9 +95,27 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "search index compaction", unit: "segments", tables: []string{"search_items"},
 		segments: countSearchIndexSegments,
 		class:    classRecorded, why: "writes that spill leave segments in the bm25 indexes of search_items, and the loop joins them a step at a time " +
-			"(internal/dispatch/api/search_index_compaction.go's RunSearchIndexCompaction), so the run's own writes make its work, and some segments stand in an index that owes no join: " +
+			"(internal/dispatch/api/search/search_index_compaction.go's RunSearchIndexCompaction), so the run's own writes make its work, and some segments stand in an index that owes no join: " +
 			"no count of them is a debt to raise, to drain or to hold to a limit, and the report gives each index's segments at each level " +
 			"(internal/dispatch/store/search_index_compaction.go's SearchIndexLevelsQuery)",
+	},
+	{
+		name: "search index write-out", unit: "saved rows", tables: []string{"search_items_unwritten"},
+		count: `select count(*) from search_items_unwritten`,
+		class: classRecorded, why: "each saved row of search_items leaves a note, and the loop, which works only where DISPATCH_SEARCH_INDEX_JOINS has the joins in steps, writes the bm25 indexes out of their memory " +
+			"and clears the notes once enough of them stand or ten minutes after it first saw one (internal/dispatch/api/search/search_index_write_out.go's searchIndexWriteOut.writeOut), " +
+			"so the run's own writes make its work, and notes stand between two write-outs of a server that owes nothing: no count of them is a debt to raise, to drain or to hold to a limit",
+	},
+	{
+		name: "version words", unit: "document versions", tables: []string{"artifact_versions", "document_search"},
+		count: `select count(*) from artifact_versions where search is null and mime is null`,
+		class: classUngated, why: "a save leaves the search words of its version to the loop only while less than 3 MiB of such text waits and none of it for 5 seconds " +
+			"(migration 20270101120000's document_version_words_may_wait), and makes them itself otherwise, so what the loop owes at a start stays under that bound at every multiple, " +
+			"and is not M times anything: the report gives its count in both runs with this reason. Step 1 drains it as a phase loop, and step 3's edits leave versions to it up to the bound " +
+			"(internal/dispatch/store/version_words.go's Store.FillVersionWords)",
+		drain: &phaseDrain{bound: 5 * time.Minute,
+			how: "two builders in each worker process, woken at each commit that appends an event, make the words of the version that waits longest until none waits " +
+				"(internal/dispatch/api/search/version_words.go's RunVersionWords)"},
 	},
 	{
 		name: "reference excerpt reconciliation", unit: "documents", tables: []string{"refs", "reference_excerpt_owed", "reference_excerpt_freshness", "artifact_retirements"},
@@ -124,7 +142,7 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classReMark, raise: raiseSuggestionSweep,
 		unmeasuredWhen: `select coalesce((select event_id is null from suggestion_outcome_cursor), true)`,
 		unmeasuredWhy: "its cursor is null, so its next pass judges every pending suggestion once against all its events and then " +
-			"sets the cursor to the newest event (internal/dispatch/api/suggestion_outcomes.go's runSuggestionOutcomeSweep): no count of events past a cursor measures that",
+			"sets the cursor to the newest event (internal/dispatch/api/asks/suggestion_outcomes.go's runSuggestionOutcomeSweep): no count of events past a cursor measures that",
 	},
 	{
 		name: "outbox publisher", unit: "events", tables: []string{"events"},
@@ -167,7 +185,7 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "settlement resumption", unit: "documents", tables: []string{"doc_settlements_pending"},
 		count: `select count(*) from doc_settlements_pending`,
 		class: classUngated, why: "a pod's graceful stop settles each document it holds within its drain " +
-			"(internal/dispatch/docs/service.go's ShutdownDrainBudget), so what the resumption owes at a start is what that drain could not finish, " +
+			"(internal/dispatch/docs/shutdown.go's ShutdownDrainBudget), so what the resumption owes at a start is what that drain could not finish, " +
 			"near 0 and not M times anything: the report gives its count in both runs with this reason, and no run of c-copy-background " +
 			"shows R20's \"at a chosen multiple of today's\" for it. Step 1 drains it as a phase loop, and step 3's edits owe their " +
 			"documents settlements (internal/dispatch/docs/pending_authors.go's markSettlementPending)",
@@ -187,8 +205,8 @@ var backgroundLoops = []backgroundLoopDef{
 		count: `select count(*) from search_term_queue`,
 		class: classPhase, why: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
 			"changes through the server's triggers, and a change queued again would take its old text out twice",
-		drain: &phaseDrain{bound: 11 * time.Minute, period: "internal/dispatch/api/core.SearchTermStatsInterval",
-			how: "the leased refresh takes every queued change every 10 minutes (core.SearchTermStatsInterval)"},
+		drain: &phaseDrain{bound: 11 * time.Minute, period: "internal/dispatch/api/search.SearchTermStatsInterval",
+			how: "the leased refresh takes every queued change every 10 minutes (search.SearchTermStatsInterval)"},
 	},
 	{
 		name: "deploy fan-out", unit: "deploys", tables: []string{"deploys"},
@@ -251,18 +269,6 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the evaluator journals and decides each row at least every 5 minutes (mergewindow.PassInterval)"},
 	},
 	{
-		name: "search coverage counts", unit: "delta rows", tables: []string{"search_coverage_deltas"},
-		count: `select count(*) from search_coverage_deltas`,
-		class: classPhase, why: "step 1 waits for a fold to take every delta row; step 3's writes to counted tables add delta " +
-			"rows through their triggers (embedqueue/counts.go), which no fold can give back",
-		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/embedqueue.coverageFoldInterval",
-			how: "a fold takes every delta row every 10 s (embedqueue's coverage fold); step 1 drains the rows at or below the largest id at its start, " +
-				"since the embedder's standing backlog keeps writing rows, which step 2's stop of the worker ends",
-			mark:   `select coalesce(max(id), 0) from search_coverage_deltas`,
-			marked: `select count(*) from search_coverage_deltas where id <= $1`,
-			since:  `select count(*) from search_coverage_deltas where id > $1`},
-	},
-	{
 		name: "search upkeep", unit: "marks", tables: []string{"search_upkeep_marks"},
 		count: `select count(*) from search_upkeep_marks`,
 		class: classPhase, why: "step 1 waits for the worker to apply every mark; step 3's writes to issues, documents, components, handoffs, " +
@@ -301,8 +307,8 @@ var backgroundLoops = []backgroundLoopDef{
 			"owed only past their hour or after the pod answering them died (api/going.go:640-666); search records, " +
 			"owed 90 days after their search (api/search_records_sweep.go:12); and the deliveries a dead process left: " +
 			"the phase's time makes none of these",
-		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/api.MaintenanceSweepInterval",
-			how: "the sweep runs every minute (api.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
+		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/api/usecases.MaintenanceSweepInterval",
+			how: "the sweep runs every minute (usecases.MaintenanceSweepInterval) and a spent DPoP proof's record is owed about two minutes after it"},
 	},
 	{
 		name: "delivery intakes", unit: "messages", consumers: boundConsumers(delivery.IntakeDuties()),
@@ -434,14 +440,15 @@ var backgroundOutLoops = []backgroundOut{
 	{"readiness gate", "polls the release prerequisites of a step-on process until its gate opens, then stops (cmd/dispatch/startup_database.go's openDatabase); per-process"},
 	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go's openStepDatabase); per-process"},
 	{"owed index build", "builds each index that a release declared and no migration step built, one at a time, a round each minute once a worker process serves, and defers to a search index build " +
-		"(internal/dispatch/api/owed_indexes.go's RunOwedIndexBuild); prepare and the copy wait until each declared index is built (cluster/readiness-owed-indexes.sql), and no write of the load declares one"},
-	{"index build overdue check", "reads the declared and owed indexes at boot and each hour, in every process, and logs each one owed for more than six hours (internal/dispatch/api/owed_indexes.go's RunIndexBuildOverdueCheck); no write owes it an item"},
+		"(internal/dispatch/api/platform/owed_indexes.go's RunOwedIndexBuild); prepare and the copy wait until each declared index is built (cluster/readiness-owed-indexes.sql), and no write of the load declares one"},
+	{"index build overdue check", "reads the declared and owed indexes at boot and each hour, in every process, and logs each one owed for more than six hours (internal/dispatch/api/platform/owed_indexes.go's RunIndexBuildOverdueCheck); no write owes it an item"},
 	{"boot repairs", "a boot pass with retries over the one-shot repairs, each of which counts finished on this process once done (cmd/dispatch/boot_repairs.go's startBootRepairs); this build's writes owe them nothing"},
 	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go's Writer.Run); its work is the project list, not the load"},
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go's closeNATSOnExit, shutdown and closePool) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/cireconcile.go's endCIVerifyWatch)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go's healthzHandler)"},
 	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_http.go's prepareServer); it owes no stored work"},
 	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, which comes over the bus and over PostgreSQL, and every ten seconds reads the stored state of all the rooms it holds in one statement, in memory (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/docs/room_reread.go's roomReread.pass); no owed work stands"},
+	{"event wakes", "reads the newest event's id and whether the search items queue holds a row, several times a second on one connection, and wakes this process's readers of both (internal/dispatch/events/wakes.go's LogWaker.Run); per-process state, which no write owes work"},
 	{"schema installer", "reads the stored block schema again at each supertag write's announce (cmd/dispatch/startup_store_loops.go's startStoreLoops), one read however many announces; no owed work stands"},
 	{"schema admission", "checks this process's open document sockets against the live processes' schema numbers (cmd/dispatch/startup_store_loops.go's startStoreLoops); per-process state"},
 	{"startup announcer", "announces this process's build once the registry admits it (cmd/dispatch/startup_http.go's startAnnouncer); per-process"},
@@ -449,16 +456,25 @@ var backgroundOutLoops = []backgroundOut{
 	{"registry heartbeat", "beats this process's own registry row while it serves (internal/dispatch/processes/processes.go's Registration.heartbeat); per-process state"},
 	{"NATS connection upkeep", "follows each NATS connection this process opens: its status listeners (internal/bus/conn_lives.go's followStatusWithin), the credential keeper that reconnects it with a later token (internal/bus/credential.go's keepAlongside), the first open of the bucket of role claims, bounded in time (internal/roles/buckets.go's WatchControllerClaims) and its first connect in the background (internal/bus/connect.go's connectFirstInBackground); per-process state, which no write owes work"},
 	{"NATS stream presence", "follows this process's NATS connection and the stream it reads (cmd/dispatch/startup_message_bus.go's connectMessageBus); per-process state"},
+	{"NATS access", "looks at an interval whether the NATS server has refused this process a right that it needs, and logs each one it has (cmd/dispatch/nats_access.go's natsAccesses.follow); per-process state, which no write owes work"},
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"database time shares", "logs each caller's share of this process's database time once a minute has ended, from counters in memory (internal/dispatch/accesslog/shares.go's Shares.Run); per-process state, which no write owes work"},
 	{"embedding keep-warm", "sends one short query after this process's embedding host has been idle for its configured interval, which any call to that host restarts " +
 		"(internal/dispatch/embed/keepwarm.go's KeepWarm, cmd/dispatch/startup_http.go's prepareServer); it owes no stored work and its calls do not grow with the data or load. " +
 		"The copy leaves its interval unset because stub-embed's answer times do not depend on host idle time"},
-	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/settings_push.go's collectPushSettings), as production's settings and the copy's do, " +
+	{"recipients' catch-up", "writes the recipients of each published event that a process of an older build published without them: a pass at an interval in each api process " +
+		"(cmd/dispatch/startup_database.go's runRecipientsCatchUp) reads each event once as its cursor passes it (internal/dispatch/store/event_recipients_catch_up.go's Store.CatchUpRecipients). " +
+		"This build stores an event's recipients at its commit or in the outbox's record of its batch (internal/dispatch/outbox/publisher.go's recordBatch), so the load owes the loop no row"},
+	{"access losses", "tells the secrets broker of each person who lost access, a look each second, and deletes each note the broker said yes to (internal/dispatch/access/lossnotes/lossnotes.go's Run). " +
+		"Only a write that takes a person's access away owes it a note (internal/dispatch/access/loss_notes.go's noteLostProject, noteLimited and noteTurnedPrivate), and the replay sends none"},
+	{"tester wait notices", "tells an issue's architect once of each tester report that has waited more than ten minutes for its decision, a pass each minute in each worker process " +
+		"(internal/dispatch/api/task_tester_wait_notices.go's RunTesterWaitNotices). The replay writes no report, so the load owes it none. " +
+		"The copy holds production's reports and none of its notices (copyRules' delivery_intents), so the first passes over a copy send one for each report that still waits"},
+	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/boot_config_push.go's collectPushSettings), as production's settings and the copy's do, " +
 		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go's Sender.reconcile); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
-	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/core/artifacts.go's Server.storeArtifact), so the load owes it nothing. " +
-		"It has two lanes (internal/dispatch/api/file_text.go's RunFileTextExtractor), split at its start: the fresh lane reads the files owed since then, which only a process of an older release leaves, " +
+	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/documents/artifact_uploads.go's Server.storeArtifact), so the load owes it nothing. " +
+		"It has two lanes (internal/dispatch/api/documents/file_text.go's RunFileTextExtractor), split at its start: the fresh lane reads the files owed since then, which only a process of an older release leaves, " +
 		"and the backlog lane those owed before, one at a time with a pause that all processes share (file_text_backlog_turn), and the search items of the files that have a text and no item (file_text_search_owed). " +
 		"The copy carries no file text (copyRules' file_text), so neither lane finds a file"},
 	{"GitHub reads copy", "this process's copy of the GitHub read attempts, loaded again at each record (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state"},
@@ -467,48 +483,58 @@ var backgroundOutLoops = []backgroundOut{
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"ClickHouse event store", "applies the event store's ClickHouse migrations, retrying until they apply, and then keeps the store's copy of each project's visibility and repositories current at each project change and every minute " +
 		"(cmd/dispatch/startup_late_background.go's startEventStoreMigrations, cmd/dispatch/startup_event_store.go's runEventStore), only where ClickHouse is configured, as production's stack does and the copy does not: the read of every project that each production worker sends PostgreSQL for it is not in the load"},
-	{"search index build", "builds the search indexes the boot did not build, where no session holds the owed or the meaning vector build's advisory lock, and stops once every one is built (cmd/dispatch/startup_search_indexes.go's startSearchIndexBuild)"},
-	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/index_retirement.go's RunIndexRetirement): only a release that retires an index owes it work"},
-	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild), a pass each minute that defers to an owed or a search index build: only a new project owes it a build"},
+	{"search index build", "builds the search indexes the boot did not build, where no session holds the owed or the meaning vector build's advisory lock, and stops once every one is built (cmd/dispatch/startup_search_indexes.go's startSearchIndexBuildOnceReady)"},
+	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/indexretirement/index_retirement.go's Run): only a release that retires an index owes it work"},
+	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/search/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild), a pass each minute that defers to an owed or a search index build: only a new project owes it a build"},
 	{"meaning vector prewarm", "reads into shared buffers each meaning graph the database does not record warm, with the relations and rows its scope names, a pass each minute once the meaning_vectors fill is done, in each process with an embedder " +
-		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/core/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
+		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search/searchkit/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"search counts", "one loop that fills the BM25 counts of the long items with none or with counts of another fingerprint, until that fill's own record says done, and then looks every minute for a project on the word counts' list, " +
-		"where the migration that made the counts puts each project once (internal/dispatch/api/search_items.go's RunSearchCounts); the triggers on search_items write both counts of each item a write stores"},
+		"where the migration that made the counts puts each project once (internal/dispatch/api/search/search_items.go's RunSearchCounts); the triggers on search_items write both counts of each item a write stores"},
 	{"anchor artifact spelling fill", "a boot fill that reads the anchor of each comment and ask once, rewrites the ones that name their document in an older spelling, and stops once its record says done " +
-		"(internal/dispatch/api/anchor_artifact_spelling_fill.go's RunAnchorArtifactSpellingFill); a write of this build stores the canonical spelling, so the load owes it none, and seed-finish waits for its end"},
+		"(internal/dispatch/api/documents/anchor_artifact_spelling_fill.go's RunAnchorArtifactSpellingFill); a write of this build stores the canonical spelling, so the load owes it none, and seed-finish waits for its end"},
 	{"key fill", "gives each row stored before row security its project's keys, in batches at a set share of the database's time, and stops once every step of key_fills has its end " +
-		"(internal/dispatch/api/key_fill.go's RunKeyFill, internal/dispatch/store/key_fill_background.go's Store.FillKeysInBackground); a write of this build stores its row's keys, so the load owes it none"},
+		"(internal/dispatch/api/search/key_fill.go's RunKeyFill, internal/dispatch/store/key_fill_background.go's Store.FillKeysInBackground); a write of this build stores its row's keys, so the load owes it none"},
+	{"object nodes", "gives the rows that a process of another build wrote with no graph node their nodes, and states gone the nodes of the documents it removed: a leased pass over the whole of four tables while another build serves, " +
+		"when a tick of the block index asks for one, and ten minutes after this build's last pass (internal/dispatch/docs/object_nodes.go's Service.ReconcileObjectNodes); this build's writes store their nodes, so the load owes it none"},
+	{"search pages warm-up", "reads the pages of search_items that a search with quotes reads into memory, once after each start of the database server, by one process of all, only where the one keyword list is on " +
+		"(internal/dispatch/api/search/search_pages_warm.go's RunSearchPagesWarm); a start of the database owes it work, not the load"},
+	{"search index report", "writes each search index's segments, the saved rows the indexes have not written out and the head of the search items queue to the log every five minutes, in each worker process " +
+		"(internal/dispatch/api/search/search_index_report.go's RunSearchIndexReport); no write owes it an item"},
+	{"search item lengths", "counts a sample of the search items' lengths at most once a minute, only where DISPATCH_SEARCH_KEYWORD_MEAN is live (internal/dispatch/api/search/search_item_lengths.go's RunSearchItemLengths); " +
+		"it reads by the size of the data, and no write owes it an item"},
 	{"session tuples", "writes the keys of the graph's tuples of a session that more than 200 of them name, a step at a time, once a change of that session's own keys marks it " +
 		"(internal/dispatch/store/session_tuples_background.go's Store.RunSessionTuplesInBackground); a copy has no mark, since the copy omits the marks (copyRules' session_tuple_marks), and no phase raises one: a mark that a write of the window leaves is not counted"},
-	{"change planner", "claims each command-bar run that asks for a change as its request writes it, and works up to four at once (internal/dispatch/api/core/going_change_planner.go's Server.RunChangePlanner); " +
+	{"change planner", "claims each command-bar run that asks for a change as its request writes it, and works up to four at once (internal/dispatch/api/going/going_change_planner.go's Server.RunChangePlanner); " +
 		"such a run is its request's own work, which the replay sends at its rate multiple, and none is stored for a later pass"},
 	{"socket access refresh", "asks every five seconds, while this process holds a document socket or a live socket, whether any person or project is restricted, " +
-		"and if so has each socket read its reader's access again (internal/dispatch/api/socket_access_refresh.go's server.keepSocketAccessFresh); one read for each process, which no write owes work"},
+		"and if so has each socket read its reader's access again (internal/dispatch/api/access/socket_access_refresh.go's Server.keepSocketAccessFresh); one read for each process, which no write owes work"},
 	{"database sampler", "reads the database's state for the process's own series at an interval (internal/dispatch/store/db_sampler.go's DBSampler.Run); no write owes it an item"},
 	{"table sizes", "reads each table's and index's size for the process's own series at an interval (internal/dispatch/store/db_sizes.go's DBSizes.RunOn); no write owes it an item"},
 	{"search coverage report", "writes the search coverage counts to the log each interval, from one worker (internal/dispatch/embedqueue/report.go's RunReport); no write owes it an item"},
 	{"search upkeep recount", "counts the search upkeep's whole input tables again once a day in each worker process, first at a moment drawn over its first 24 hours " +
-		"(internal/dispatch/embedqueue/upkeep_recount.go's RunUpkeepRecount), so a run may hold none, one or several; it reads by the size of the data and no write owes it an item"},
-	{"delivery resume", "settles the deliveries that a stopped process left, a leased pass each interval (internal/dispatch/api/maintenance.go's RunDeliveryResume)"},
+		"(internal/dispatch/embedqueue/upkeep_recount.go's RunUpkeepRecount), so a run may hold none, one or several; it reads by the size of the data and no write owes it an item. " +
+		"The same job folds the queued changes of the older search upkeep's counts (search_coverage_deltas) every ten seconds while that upkeep's triggers stand (internal/dispatch/embedqueue/counts.go's CountsDeps.fold). " +
+		"Once the search upkeep is activated, which seed-finish waits for as boot work (bootwork.Works), a worker drops those triggers (internal/dispatch/store/retired_upkeep.go's Store.RetireSearchUpkeep), " +
+		"and no write queues a change after that"},
+	{"delivery resume", "settles the deliveries that a stopped process left, a leased pass each interval (internal/dispatch/api/conversations/maintenance.go's RunDeliveryResume)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go's startTextTreeFill); a write of this build stores its tree"},
-	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go's startStoreLoops); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
 	{"version pass", "packs the stored versions of the documents that a version's write marks, a pass each interval, only where DISPATCH_VERSION_PASS is not off (cmd/dispatch/startup_version_pass.go's startVersionPass): " +
 		"production's processes run with it off, and the copy's take production's value"},
-	{"comment list warm-up", "builds the answers of up to 200 issues' comment lists once, in the 30 seconds after this process starts and at half of its time (internal/dispatch/api/comment_list_warm.go's server.warmCommentLists), and then stops; per-process memory"},
-	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/metrics_horizon.go's server.observeHorizon); no write owes it an item"},
+	{"comment list warm-up", "builds the answers of up to 200 issues' comment lists once, in the 30 seconds after this process starts and at half of its time (internal/dispatch/api/conversations/comment_list_warm.go's Server.WarmCommentLists), and then stops; per-process memory"},
+	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/platform/metrics_horizon.go's Server.observeHorizon); no write owes it an item"},
 	{"CI record revisions", "watches the CI records' bucket and keeps each record's revision in memory for the merge bot (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored, " +
 		"and in print, the copy's mode (cluster/standins.sh's MERGE_BOT_MODES_COPY), it takes no staging step"},
 	{"merge window GitHub readiness sweep", "the merge window reconcile starts it for each merge window repository, whatever the repository's merge bot mode " +
 		"(cmd/dispatch/startup_github_loops.go's startGitHubLoops, internal/dispatch/delivery/window_reconcile.go's WindowReconcile.WithGitHubReadiness and WindowReconcile.Run); " +
 		"it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},
-	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
+	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's startupState.runCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
 	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
-		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},
+		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's startupState.runCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},
 	{"webhook redelivery sweep", "asks GitHub to redeliver the App webhook's failed deliveries each interval (cmd/dispatch/startup_github_loops.go's startGitHubLoops); GitHub's list of failures owes it work, not the data or the load"},
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go's startGitHubLoops); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go's startGitHubLoops), a fixed count of reads"},

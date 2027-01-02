@@ -15,8 +15,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const defaultRouteMixName = "routes-2026-10-26-1719Z.txt"
@@ -150,12 +148,8 @@ var routePlaceholders = func() []string {
 }()
 
 const (
-	eventHeadHole    = "event_head"
-	laterPageHole    = "later_page"
-	rosterMiddleHole = "roster_middle"
-	rosterEndHole    = "roster_end"
-	rosterMiddleBack = contracts.SessionHeartbeat / 2
-	rosterEndBack    = contracts.SessionHeartbeat
+	eventHeadHole = "event_head"
+	laterPageHole = "later_page"
 )
 
 var laterPageQuery = fmt.Sprintf("limit=%d&offset={%s}", listPageRows, laterPageHole)

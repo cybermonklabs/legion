@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -206,7 +207,7 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 }
 
 // TestTheServersFillsRunOnTheCopy copies a small source at multiple 2 and runs on the copy the
-// boot's passes that read what the copy keeps before the server serves (cmd/dispatch's
+// boot's pass that reads what the copy keeps before the server serves (cmd/dispatch's
 // startup_database.go), then, for each Work of the server's boot work (bootwork.Works), the server's
 // own code that does it (copyBootWork), failing naming a Work it neither runs nor says why it does
 // not. Each fill reads the record a migration inserted: a copy that empties one stops the boot, or
@@ -223,11 +224,8 @@ func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	if _, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
-		t.Errorf("the server's artifact_version_counts fill (store.FillVersionCounts) fails on the copy: %v", err)
-	}
-	if err := docs.NewDecisionStep(database, "copy-test", nil).Boot(ctx); err != nil {
-		t.Errorf("the server's decisions step backfill (DecisionStep.Boot) fails on the copy: %v", err)
+	if _, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL); err != nil {
+		t.Errorf("the server's catch-up of events' recipients (Store.CatchUpRecipients) fails on the copy: %v", err)
 	}
 	ran := map[string]bool{}
 	for _, work := range bootwork.Works {

@@ -78,7 +78,7 @@ func wordsApart(server map[string][]string, listed map[string][]string) []string
 // TestSearchExtractListsHoldEachWordOfTheServersSource: the control takes each word out of its list in turn.
 func TestSearchExtractListsHoldEachWordOfTheServersSource(t *testing.T) {
 	t.Parallel()
-	const search, record = "internal/dispatch/api/core/search.go", "internal/dispatch/api/core/search_record.go"
+	const search, record = "internal/dispatch/api/search/searchkit/search.go", "internal/dispatch/api/search/searchkit/search_record.go"
 	shapes := serverWords(t, search, "searchShape", "searchShapeVectors")
 	vectors := serverWords(t, search, "searchShapeVectors")[0]
 	for _, shape := range slices.Clone(shapes) {

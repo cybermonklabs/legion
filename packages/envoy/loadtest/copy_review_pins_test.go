@@ -165,8 +165,7 @@ func inJSON(t *testing.T, v any) string {
 // pins a new review is paused at both, and fires after the copy in the mode it had: a review made
 // through the server then pins the newest version. The document's own read answers each review now,
 // and at a cut before that new review, as it answers its source's, with no pin at the cut for one
-// that a backfill wrote. The server's backfill finds the replicas of the empty pins it finds in the
-// source, and no other.
+// that a backfill wrote.
 func TestAReplicasReviewPinsItsOwnText(t *testing.T) {
 	t.Parallel()
 	const multiple = 3
@@ -359,30 +358,6 @@ func TestAReplicasReviewPinsItsOwnText(t *testing.T) {
 				t.Errorf("%s: the document reads the approval %s at the cut, want %s", at, inJSON(t, then), inJSON(t, expected))
 			}
 		})
-	})
-
-	empty := 0
-	for _, p := range pinnedReviews {
-		if p.pin == "" && !p.unreadable() {
-			empty++
-		}
-	}
-	filled, err := docs.FillReviewContentHashes(ctx, pool)
-	if wanted := (docs.ReviewHashFill{Filled: multiple * empty, Unhashable: multiple}); err != nil || filled != wanted {
-		t.Errorf("the server's backfill of the copy = %+v, %v, want %+v: each empty pin of the source and of its replicas", filled, err, wanted)
-	}
-	backfilled := reviews()
-	each(func(p pinnedReview, r int, id, at string) {
-		if p.pin != "" || p.unreadable() {
-			return
-		}
-		stored, err := versions.Text(ctx, pool, id, p.version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := backfilled[at]; pinWord(got.ContentSHA256) != textSum(stored.Text) || pinWord(got.ContentSHA256Source) != "backfill" {
-			t.Errorf("%s: after the server's backfill the pin is %q by %q, want its text's digest by backfill", at, pinWord(got.ContentSHA256), pinWord(got.ContentSHA256Source))
-		}
 	})
 }
 

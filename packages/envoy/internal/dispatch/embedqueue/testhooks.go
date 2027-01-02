@@ -4,6 +4,7 @@ package embedqueue
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,6 +49,9 @@ func (h countsHooks) runAfterRecountInputsLocked() {
 func DevDepsForTest(database *store.Store) Deps {
 	return Deps{Store: database, Embedder: embed.NewDev(), Holder: uuid.New()}
 }
+
+// WindowCoverageKindsForTest lists the kinds of window that the coverage report counts.
+func WindowCoverageKindsForTest() []string { return slices.Clone(windowCoverageKinds) }
 
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout

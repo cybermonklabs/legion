@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const apiPackageDir = "../internal/dispatch/api/core"
+const (
+	apiPackageDir   = "../internal/dispatch/api/search/searchkit"
+	graphPackageDir = "../internal/dispatch/api/graph/graphkit"
+)
 
 func TestEachSearchStatementOfTheServerHasItsKind(t *testing.T) {
 	t.Parallel()
@@ -31,7 +34,7 @@ func TestEachSearchStatementOfTheServerHasItsKind(t *testing.T) {
 			return true
 		})
 	}
-	for _, file := range pkg.files {
+	for _, file := range slices.Concat(pkg.files, readGoPackage(t, graphPackageDir).files) {
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:

@@ -29,9 +29,9 @@ const copyStepScrubRules = "scrub-rules"
 // reads from the database and keeps too, nor what the scrub calls in Dispatch's own packages, nor the
 // triggers that the multiply pauses.
 //
-//go:embed copy_checkpoint.go copy_empty_columns.go copy_owed_marks.go copy_private_ids.go copy_private_paths.go
+//go:embed copy_checkpoint.go copy_code_owners.go copy_empty_columns.go copy_owed_marks.go copy_private_ids.go copy_private_paths.go
 //go:embed copy_private_text.go copy_references.go copy_rename.go copy_rules.go copy_scrub.go
-//go:embed copy_typed_json.go copy_version_forms.go copy_version_text.go copy_vocabulary.go copy_workflow.go
+//go:embed copy_typed_json.go copy_version_chain.go copy_version_forms.go copy_version_text.go copy_vocabulary.go copy_workflow.go
 var copyScrubSources embed.FS
 
 var copyScrubRules = sync.OnceValues(digestScrubRules)

@@ -585,7 +585,7 @@ func TestAHeadKeepsItsIssueWhenDispatchReadsItFromTheFake(t *testing.T) {
 	}
 	window := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, repos, slog.New(slog.DiscardHandler)).
 		WithHeads(delivery.NewAttributor(), nil).WithEveryPullRequest(repos)
-	if err := window.Pass(ctx); err != nil {
+	if _, err := window.Sweep(ctx); err != nil {
 		t.Fatalf("the merge window's pass over the fake: %v", err)
 	}
 	var open, read int

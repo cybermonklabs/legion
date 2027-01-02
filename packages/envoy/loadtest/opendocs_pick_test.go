@@ -26,13 +26,13 @@ func TestTheOpenDocumentsPickFallsBackToTheListedDocumentsWhereTheSizeMatchRunsS
 	t.Parallel()
 	sizes := map[string]int64{"small-a": 1000, "small-b": 1010, "big-near": 90000, "mention-1": 4321, "mention-2": 77, "mention-3": 50}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/versions")
 		size, ok := sizes[id]
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(openDocsArtifactResponse{ID: id, Versions: []openDocsArtifactVersion{{Number: 1, CreatedAt: "2026-12-01T00:00:00Z", Size: size}}})
+		_ = json.NewEncoder(w).Encode(listPage[openDocsArtifactVersion]{Items: []openDocsArtifactVersion{{Number: 1, CreatedAt: "2026-12-01T00:00:00Z", Size: size}}, Total: new(1)})
 	}))
 	t.Cleanup(server.Close)
 	drive := func(fallback ...string) (*openDocsDrive, error) {
@@ -122,13 +122,13 @@ func TestTheOpenDocumentsDriveDialsARestoredDocumentAtItsCountOfDeletes(t *testi
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"delete_count": count, "markdown": "# A document\n", "token": "t", "unsettled": false, "version": 1})
 		default:
-			id := strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/versions")
 			size, ok := sizes[id]
 			if !ok {
 				http.NotFound(w, r)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(openDocsArtifactResponse{ID: id, Versions: []openDocsArtifactVersion{{Number: 1, CreatedAt: "2026-12-01T00:00:00Z", Size: size}}})
+			_ = json.NewEncoder(w).Encode(listPage[openDocsArtifactVersion]{Items: []openDocsArtifactVersion{{Number: 1, CreatedAt: "2026-12-01T00:00:00Z", Size: size}}, Total: new(1)})
 		}
 	}))
 	t.Cleanup(server.Close)

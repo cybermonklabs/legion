@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,7 +161,7 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 
 // TestDerivedTablesRebuildAfterTheCopy proves the keyword-search tables hold rows again after the
 // copy has written them: search_text_versions is replicated with each replica's keys and search
-// vectors (textversions.FillToHorizon over the copied event log) for the source issue and for its
+// vectors (filltest.ToHorizon over the copied event log) for the source issue and for its
 // replica, and the single search_text_versions_fill cursor row survives the copy.
 func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	t.Parallel()

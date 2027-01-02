@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -20,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheRecountsAreReadAsTheServerRunsThem: on a Postgres that keeps pg_stat_statements, the server's
-// first count of the search upkeep leaves no statement that the lists of its two recounts name. Then the
-// server's own recounts run: each text of the lists names a statement that Postgres kept of them, and the
-// lines that the daily one logs give one recount with its start and its end.
-func TestTheRecountsAreReadAsTheServerRunsThem(t *testing.T) {
+// TestTheDailyRecountIsReadAsTheServerRunsIt: on a Postgres that keeps pg_stat_statements, the server's
+// first count of the search upkeep leaves no statement that the lists of the recounts name. Then the
+// server's own daily recount runs: each text of its list names a statement that Postgres kept of it, and
+// the lines that it logs give one recount with its start and its end.
+func TestTheDailyRecountIsReadAsTheServerRunsIt(t *testing.T) {
 	database := storetest.Open(t)
 	ctx, stop := context.WithCancel(testwait.Context(t))
 	var running sync.WaitGroup
@@ -62,35 +61,25 @@ func TestTheRecountsAreReadAsTheServerRunsThem(t *testing.T) {
 		return requireUpkeepCounted(ctx, database.Pool) == nil
 	})
 	if r := recountStatementsIn(nil, kept()); len(r.Coverage)+len(r.Upkeep) != 0 {
-		t.Errorf("before either recount ran, its list names %+v", r)
+		t.Errorf("before the recount ran, the lists name %+v", r)
 	}
 
-	exec(`delete from search_coverage_issues`)
 	var logged logtest.Buffer
 	serving := make(chan struct{})
 	close(serving)
 	logger := slog.New(slog.NewTextHandler(&logged, nil))
-	coverageClock, upkeepClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	running.Go(func() {
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving, Clock: coverageClock, Logger: logger})
-	})
+	upkeepClock := clocktest.New(time.Now())
 	running.Go(func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving, Clock: upkeepClock, Logger: logger})
 	})
 	upkeepClock.AwaitArmed(t, "the daily recount to wait for its first time", 1)
 	upkeepClock.Advance(24 * time.Hour)
-	logtest.AwaitLogged(t, &logged, "both recounts to end", "coverage counts recounted", "upkeep recounted")
+	logtest.AwaitLogged(t, &logged, "the daily recount to end", "upkeep recounted")
 
 	r := recountStatementsIn(nil, kept())
-	for _, recount := range []struct {
-		name       string
-		texts      []*regexp.Regexp
-		statements []rankedStatement
-	}{{"the coverage counts", coverageRecountTexts, r.Coverage}, {"the search upkeep", upkeepRecountTexts, r.Upkeep}} {
-		for _, text := range recount.texts {
-			if !slices.ContainsFunc(recount.statements, func(s rankedStatement) bool { return text.MatchString(s.Query) && s.CallsIncrease > 0 }) {
-				t.Errorf("the recount of %s ran no statement that begins as %s; it kept %+v", recount.name, text, recount.statements)
-			}
+	for _, text := range upkeepRecountTexts {
+		if !slices.ContainsFunc(r.Upkeep, func(s rankedStatement) bool { return text.MatchString(s.Query) && s.CallsIncrease > 0 }) {
+			t.Errorf("the search upkeep's recount ran no statement that begins as %s; it kept %+v", text, r.Upkeep)
 		}
 	}
 

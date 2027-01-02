@@ -65,8 +65,7 @@ const askComparisonUsage = "usage: loadgen ask-comparison " + askComparisonSynop
 
 func runAskComparisonCommand(args []string) error {
 	if len(args) > 0 && slices.Contains([]string{"-h", "-help", "--h", "--help"}, args[0]) {
-		fmt.Print(askComparisonUsage)
-		return nil
+		return commandHelp{newCommandFlagSet("ask-comparison", askComparisonSynopsis, askComparisonHelp)}
 	}
 	if code := runAskComparison(args, os.Stdout, os.Stderr); code != 0 {
 		return exitStatusError{status: code, err: errors.New("ask-comparison ended without a pass")}
@@ -149,7 +148,7 @@ func (opts *askComparisonOptions) checkDatabaseFlags(fs *flag.FlagSet) error {
 func askComparisonReadyArgs(args []string, stdout, stderr io.Writer) (opts askComparisonOptions, code int) {
 	fs := flag.NewFlagSet("ask-comparison ready", flag.ContinueOnError)
 	pgFile := opts.databaseFlags(fs, stderr)
-	err := parseArgs(fs, args)
+	err := parseCommandFlags(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
 		return opts, showAskComparisonHelp(fs, stdout)
 	}
@@ -183,7 +182,7 @@ func askComparisonBlockArgs(args []string, stdout, stderr io.Writer) (opts askCo
 		_, _ = fmt.Fprintf(stderr, "loadgen ask-comparison block: %v\n", err)
 		return opts, 2
 	}
-	if err := parseArgs(fs, args); errors.Is(err, flag.ErrHelp) {
+	if err := parseCommandFlags(fs, args); errors.Is(err, flag.ErrHelp) {
 		return opts, showAskComparisonHelp(fs, stdout)
 	} else if err != nil {
 		return refuse(err)

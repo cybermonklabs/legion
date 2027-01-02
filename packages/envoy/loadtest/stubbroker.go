@@ -29,6 +29,7 @@ const (
 	stubBrokerRevokeLauncher    = "POST /v1/launcher-credentials/{id}/revoke-by-approver"
 	stubBrokerRevokeSignIn      = "POST /v1/person-signins/{id}/revoke"
 	stubBrokerIntrospect        = "POST /v1/oauth/introspect"
+	stubBrokerLosses            = "POST /v1/access-losses"
 	stubBrokerMetadata          = "GET /.well-known/oauth-authorization-server"
 	stubBrokerDeviceCodeGrant   = "urn:ietf:params:oauth:grant-type:device_code"
 	stubBrokerRequestLimit      = 1 << 20
@@ -53,6 +54,7 @@ var stubBrokerRoutes = map[string]func(s *stubBroker, r *http.Request) (int, any
 	stubBrokerRevokeLauncher: stubBrokerNoRecord,
 	stubBrokerRevokeSignIn:   stubBrokerNoRecord,
 	stubBrokerIntrospect:     (*stubBroker).introspect,
+	stubBrokerLosses:         func(*stubBroker, *http.Request) (int, any) { return http.StatusNoContent, nil },
 	stubBrokerMetadata: func(*stubBroker, *http.Request) (int, any) {
 		return http.StatusOK, map[string][]string{"grant_types_supported": {stubBrokerDeviceCodeGrant}, "scopes_supported": {}}
 	},
@@ -125,6 +127,9 @@ func (s *stubBroker) handler() http.Handler {
 			s.lg.Printf("%s %s: HTTP %d after %s", r.Method, r.URL.Path, status, wait)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
+			if status == http.StatusNoContent {
+				return
+			}
 			if err := json.NewEncoder(w).Encode(body); err != nil {
 				s.lg.Printf("write the answer: %v", err)
 			}

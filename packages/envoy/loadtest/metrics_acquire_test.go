@@ -42,7 +42,7 @@ func TestTheServedPoolWaitsReachTheReport(t *testing.T) {
 		}
 		return *value
 	}
-	requests := got.Pools["requests"]
+	requests := got.Pools["shared"]
 	if requests.WaitingMax == nil || *requests.WaitingMax != 2 {
 		t.Fatalf("the pool gauge beside the waits reads %v, want 2", requests.WaitingMax)
 	}

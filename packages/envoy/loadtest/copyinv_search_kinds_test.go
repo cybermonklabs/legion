@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -15,7 +17,7 @@ import (
 // server no longer has, fails by name.
 func TestTheCensusCountsEverySearchCoverageKind(t *testing.T) {
 	t.Parallel()
-	sameKinds(t, "copySearchWindowKinds", copySearchWindowKinds, "embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds())
+	sameKinds(t, "copySearchWindowKinds", copySearchWindowKinds, "embedqueue's window kinds", embedqueue.WindowCoverageKindsForTest())
 	var report []string
 	body := reflect.TypeFor[model.SearchCoverageKinds]()
 	for i := range body.NumField() {

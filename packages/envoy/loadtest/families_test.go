@@ -128,34 +128,7 @@ var notWorkload = map[string]bool{
 }
 
 func isWorkload(route dispatchapi.MountedRoute) bool {
-	return !route.TestHook() && !notWorkload[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})]
-}
-
-// A mount is a test hook where the server declares it one, whatever its path: each mount the
-// server declares a hook is no workload, and a mount whose path holds /_test that the server
-// declares no hook is one.
-func TestATestHookIsTheServersDeclarationNotItsPath(t *testing.T) {
-	t.Parallel()
-	hooks := 0
-	for _, route := range dispatchapi.DeclaredRoutes() {
-		if !route.TestHook() {
-			continue
-		}
-		hooks++
-		if isWorkload(route) {
-			t.Errorf("%s %s is a test hook the server declares, and isWorkload takes it for a workload route", route.Method, route.Pattern)
-		}
-	}
-	if hooks == 0 {
-		t.Fatal("UNKNOWN: the server declares no test hook")
-	}
-	unhooked := dispatchapi.MountedRoute{Method: http.MethodGet, Pattern: "/api/v2/projects/{key}/_test-plans"}
-	if unhooked.TestHook() {
-		t.Fatalf("UNKNOWN: the server declares %s a test hook", unhooked.Pattern)
-	}
-	if !isWorkload(unhooked) {
-		t.Errorf("isWorkload(GET %s) is false, and the server declares no hook of it", unhooked.Pattern)
-	}
+	return !testHookMounts()[route] && !notWorkload[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})]
 }
 
 func serverMounts(t *testing.T) []dispatchapi.MountedRoute {

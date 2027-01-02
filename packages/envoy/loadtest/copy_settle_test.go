@@ -80,13 +80,10 @@ func TestTheCopySettlesWhatTheServersPassesWouldWrite(t *testing.T) {
 	}
 
 	const counts = `select string_agg(artifact_id || ' ' || version_count, e'\n' order by artifact_id) from artifact_version_counts`
-	wrote = text(counts)
-	exec(`truncate artifact_version_counts`)
-	if _, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
-		t.Fatalf("the server's version count fill: %v", err)
-	}
-	if filled := text(counts); wrote == "" || wrote != filled {
-		t.Errorf("the copy's version counts are\n%s\nthe server's fill writes\n%s", wrote, filled)
+	held := text(`select string_agg(id || ' ' || versions, e'\n' order by id)
+		from (select a.id, count(v.artifact_id) as versions from artifacts a left join artifact_versions v on v.artifact_id = a.id group by a.id) n`)
+	if wrote = text(counts); wrote == "" || wrote != held {
+		t.Errorf("the copy's version counts are\n%s\nits artifacts hold\n%s", wrote, held)
 	}
 
 	if got, want := text(`select count(*) filter (where spec_vector = 'version')::text || ' of ' || count(distinct id) from search_text_versions_spec`), text(`select ($1::integer * 3)::text || ' of ' || 3`, marked); got != want {

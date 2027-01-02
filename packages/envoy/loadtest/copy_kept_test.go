@@ -166,11 +166,11 @@ func TestTheServerRefusesAPersonsWordInAServerWrittenKeptField(t *testing.T) {
 }
 
 // TestTheCopysDocumentRolesAreTheServers holds the document roles a private payload keeps
-// (copyDocumentRoles) to the roles the server writes (model.ArtifactRoles), so a role the server
+// (copyDocumentRoles) to the roles the server writes (model.RoleDocumentSlugs), so a role the server
 // adds fails here rather than reading as a made-up word in the copy.
 func TestTheCopysDocumentRolesAreTheServers(t *testing.T) {
 	t.Parallel()
-	if got, want := slices.Sorted(slices.Values(copyDocumentRoles)), slices.Sorted(slices.Values(model.ArtifactRoles)); !slices.Equal(got, want) {
+	if got, want := slices.Sorted(slices.Values(copyDocumentRoles)), slices.Sorted(maps.Keys(model.RoleDocumentSlugs)); !slices.Equal(got, want) {
 		t.Errorf("the copy keeps the document roles %v, want the server's %v", got, want)
 	}
 }

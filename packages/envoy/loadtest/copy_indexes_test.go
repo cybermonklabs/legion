@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -166,7 +167,9 @@ func writeVectorSource(t *testing.T, ctx context.Context, database *store.Store,
 
 func requireServerFindsEachVectorIndex(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	settled, err := database.MeaningVectorWorkSettled(ctx)
+	settled, err := meaningwork.Settled(ctx, database.Pool, meaningwork.Conditions{
+		PartitionOwed: store.MeaningPartitionOwedSQL, PartitionMustGo: store.MeaningPartitionMustGoSQL, AwaitsGraph: store.MeaningPartitionAwaitsGraphSQL,
+	})
 	if err != nil || !settled {
 		t.Errorf("the server's read finds each partition's index valid: %t, %v", settled, err)
 	}

@@ -252,7 +252,7 @@ func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askC
 		_, _ = fmt.Fprintf(stderr, "loadgen ask-comparison report: %v\n", err)
 		return opts, 2
 	}
-	if err := parseArgs(fs, args); errors.Is(err, flag.ErrHelp) {
+	if err := parseCommandFlags(fs, args); errors.Is(err, flag.ErrHelp) {
 		return opts, showAskComparisonHelp(fs, stdout)
 	} else if err != nil {
 		return opts, 2

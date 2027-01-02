@@ -71,7 +71,8 @@ func (s *rfServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.page(w, r, s.versions[part[1]])
 	case len(part) == 4 && part[2] == "versions":
-		_ = json.NewEncoder(w).Encode(map[string]any{"number": part[3], "markdown": s.texts[part[1]]})
+		number, _ := strconv.Atoi(part[3])
+		_ = json.NewEncoder(w).Encode(map[string]any{"number": number, "markdown": s.texts[part[1]]})
 	case len(part) == 2 && part[0] == "artifacts" && r.URL.RawQuery == "include=blocks":
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": part[1], "kind": "doc", "latest_version": len(s.versions[part[1]]), "blocks": s.blocks[part[1]]})
 	default:

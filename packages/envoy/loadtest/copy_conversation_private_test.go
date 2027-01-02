@@ -142,7 +142,7 @@ func TestTheScrubReplacesAConversationThatProductionHides(t *testing.T) {
 		commentNode, _ := graphstore.CommentFacts(nil, c.commentID, author, time.Now(), graphstore.NoEvent, "", "", "", parties)
 		for _, node := range []graphstore.Node{graphstore.AskNode(c.askID, "", parties, author, time.Now()), commentNode} {
 			exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-				node.Kind, node.ID, node.Supertag, node.Visibility, node.State, node.MadeAt, node.MadeBy, node.SourceEvent, node.Parties)
+				node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, node.MadeAt, node.MadeBy, node.SourceEvent, node.Parties)
 		}
 	}
 	exec(`insert into session_projects_filled default values on conflict do nothing`)

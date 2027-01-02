@@ -213,18 +213,18 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	if shared.InUseMax == nil || *shared.InUseMax != 25 || shared.AcquireP99Ms == nil || *shared.AcquireP99Ms != 5 || shared.Checkouts == nil || *shared.Checkouts != 1000 {
 		t.Errorf("current gauge and legacy histogram split one pool: %+v", mixed.Pools)
 	}
-	if _, legacy := mixed.Pools["requests"]; legacy || mixed.CheckoutsPerRequest == nil || *mixed.CheckoutsPerRequest != 2 {
+	if _, legacy := mixed.Pools["requests"]; legacy || mixed.CheckoutsPerRequest == nil || *mixed.CheckoutsPerRequest != 3 {
 		t.Errorf("legacy alias duplicated shared checkouts: %+v", mixed)
 	}
 	for _, le := range []string{"0.001", "0.005", "30", "+Inf"} {
 		current[bucket("shared", le)] = current[bucket("requests", le)]
 		delete(current, bucket("requests", le))
 	}
-	current[pool("dispatch_db_pool_acquire_seconds_count", "shared")] = 1100
-	delete(current, pool("dispatch_db_pool_acquire_seconds_count", "requests"))
+	current[pool("envoy_dispatch_db_pool_acquire_seconds_count", "shared")] = 1100
+	delete(current, pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"))
 	renamed := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(10, current)}, 500)
 	canonical := renamed.Pools["shared"]
-	if canonical.Checkouts == nil || *canonical.Checkouts != 1000 || canonical.AcquireP99Ms == nil || *canonical.AcquireP99Ms != 5 || renamed.CheckoutsPerRequest == nil || *renamed.CheckoutsPerRequest != 2 {
+	if canonical.Checkouts == nil || *canonical.Checkouts != 1000 || canonical.AcquireP99Ms == nil || *canonical.AcquireP99Ms != 5 || renamed.CheckoutsPerRequest == nil || *renamed.CheckoutsPerRequest != 3 {
 		t.Errorf("a legacy-to-current pool label change counted old checkouts again: %+v", renamed)
 	}
 }
@@ -234,8 +234,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 // maxima stay. Reads of one named process are what they were.
 func TestSummarizeMetricsLeavesOutDeltasOfSeveralPods(t *testing.T) {
 	read := func(at int, process string, acquires, inUse float64) sample {
-		count := metricKey("dispatch_db_pool_acquire_seconds_count", map[string]string{"pool": "shared"})
-		bucket := metricKey("dispatch_db_pool_acquire_seconds_bucket", map[string]string{"pool": "shared", "le": "0.001"})
+		count := metricKey("envoy_dispatch_db_pool_acquire_seconds_count", map[string]string{"pool": "shared"})
+		bucket := metricKey("envoy_dispatch_db_pool_acquire_seconds_bucket", map[string]string{"pool": "shared", "le": "0.001"})
 		b, err := json.Marshal(map[string]any{"at": time.Date(2026, 10, 28, 9, 0, at, 0, time.UTC), "in_window": true, "metrics_process": process,
 			"metrics": map[string]float64{count: acquires, bucket: acquires, "dispatch_log_dropped_total": acquires,
 				metricKey("dispatch_db_pool_in_use_conns", map[string]string{"pool": "shared"}): inUse}})

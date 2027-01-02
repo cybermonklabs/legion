@@ -2544,8 +2544,8 @@ var copyRules = map[string]copyTableRule{
 	"artifact_version_counts": {
 		Table: copyRuleOmit,
 		Why: "each document's kept count of its versions (migration 20261203071000), which artifact_versions' triggers (20261203071001) keep and the " +
-			"multiply pauses; emptied after the multiply and counted again in one statement (settleDocuments), where the server's boot fill " +
-			"(store.FillVersionCounts) would read each document by itself before it listens",
+			"multiply pauses; emptied after the multiply and counted again in one statement (settleDocuments), since the server counts the versions of a document " +
+			"with no row again at each read of it",
 	},
 	"person_answers": {
 		Table: copyRuleOmit,

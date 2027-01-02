@@ -96,9 +96,15 @@ func jsonFields(line, message string) (map[string]string, error) {
 	return fieldsOf(read), nil
 }
 
+// fieldsOf leaves out an object, a list and a null: no reader here takes one, and a refusal that
+// quoted it could name a person.
 func fieldsOf(read dispatchlog.Line) map[string]string {
 	fields := make(map[string]string, len(read.Attrs)+1)
-	for name := range read.Attrs {
+	for name, value := range read.Attrs {
+		switch value.(type) {
+		case map[string]any, []any, nil:
+			continue
+		}
 		fields[name], _ = read.Field(name)
 	}
 	if read.Message != "" {
