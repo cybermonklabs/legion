@@ -14,6 +14,9 @@ import (
 func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	// INFRA-12's implementer holds session-1, so the wake's retry is naked: a failed wake report that
+	// no claim holds is dropped at once.
+	seedClaimOf(t, pool, "INFRA-12", "implementer", "session-1")
 	at := strconv.FormatInt(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC).UnixMilli(), 10)
 	for _, tc := range []struct {
 		name    string

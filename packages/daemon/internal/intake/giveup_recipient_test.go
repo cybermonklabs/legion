@@ -1,7 +1,9 @@
 package intake
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -203,5 +206,25 @@ func requireRetried(t *testing.T, pool *pgxpool.Pool, logs *lockedBuffer, tc fai
 	}
 	if rows := outboxRows(t, pool); rows != queued {
 		t.Errorf("the failure queued %d outbox rows, want none before a give-up", rows-queued)
+	}
+}
+
+// seedClaimOf adds a working claim of issue as role, in session, under the token the daemon gives it:
+// legion-<project token>-<issue>-<role>. The claim holds that role and that session, so a failed wake
+// report, hand-off or stored notice for either keeps its record (failedEventClaim). It records no
+// issue.
+func seedClaimOf(t testing.TB, pool *pgxpool.Pool, issue, role, session string) {
+	t.Helper()
+	project, err := claim.ProjectToken(claim.ProjectOfKey(issue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
+	if _, err := pool.Exec(context.Background(), `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $3, $4, 1, $5, $6, 'working', 1, 0, 0, 0, 0)`,
+		token, project, issue, role, session, "/sessions/"+token+".jsonl"); err != nil {
+		t.Fatalf("seed the claim %s in session %s: %v", token, session, err)
 	}
 }

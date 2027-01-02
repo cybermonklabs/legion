@@ -251,9 +251,9 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 	return err == nil, err
 }
 
-// dropFailedEvent drops a failed event that no Legion issue owns. It deletes the event's open failure,
-// where open says the event can have one, and logs the dropped warning: no record is kept and nobody
-// is told.
+// dropFailedEvent drops a failed event that no one owns: no Legion issue, and for an agent's event no
+// claim (ownerOfFailedEvent). It deletes the event's open failure, where open says the event can have
+// one, and logs the dropped warning: no record is kept and nobody is told.
 func (r consumerRun) dropFailedEvent(ctx context.Context, tx pgx.Tx, message jetstream.Msg, metadata *jetstream.MsgMetadata, failing record.IntakeMessage, open bool, why string, attributes ...any) error {
 	if open {
 		if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, failing.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
@@ -357,7 +357,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		if err != nil {
 			return err
 		}
-		if unowned && (outcome.dropUnowned || gitHubEvent(failing)) {
+		if unowned && (outcome.dropUnowned || droppedAtOnce(failing)) {
 			dropping = true
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, r.mayHaveFailed(metadata), lastError)
 		}
@@ -408,7 +408,7 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 	return r.recordGiveUp(ctx, tx, metadata, given, owner, now, lastError)
 }
 
-// dropAtGiveUp drops, at its give-up, a failed event that no Legion issue owns. Its open failure is
+// dropAtGiveUp drops, at its give-up, a failed event that no one owns. Its open failure is
 // deleted, so no record is kept and nobody is told, and the dropped warning names the give-up's
 // reason. The message is terminated as a given-up one is: its stream position is recorded, and the
 // give-up of a Dispatch issue event still has the daemon read the issue from Dispatch, since the lost
@@ -656,7 +656,7 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		}
 		kept := given[:0]
 		for _, failure := range given {
-			if failure.Subject == legionWakeSubject || failure.Consumer == handoffConsumerName(project) {
+			if intakeSubject(failure.Project, failure.Subject) == legionWakeSubject || failure.Consumer == handoffConsumerName(project) {
 				failure.Payload, err = record.ReadIntakeFailurePayload(ctx, tx, failure)
 				if err != nil {
 					return err
@@ -724,8 +724,11 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMes
 	if err != nil {
 		return failedEventOwner{}, false, err
 	}
-	owner, err = failedEventClaim(ctx, tx, message, decoded, project)
-	return owner, false, err
+	if !agentEvent(message, project) {
+		return failedEventOwner{}, false, nil
+	}
+	owner, found, err := failedEventClaim(ctx, tx, message, decoded, project)
+	return owner, err == nil && !found, err
 }
 
 // gitHubEvent says the failed message is a GitHub notification. No Legion issue owns one: no intake
@@ -737,10 +740,31 @@ func gitHubEvent(message record.IntakeMessage) bool {
 	return strings.HasPrefix(intakeSubject(message.Project, message.Subject), subjectforms.GithubTopicPrefix)
 }
 
-func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, error) {
+// agentEvent says the failed message is for one agent: a wake report, on the shared wake subject or
+// one of the project's own, a hand-off, or a stored notice about a message for a role. The claim that
+// holds the role or the session it names owns it (failedEventClaim), and where no claim holds it,
+// nobody does. Every other event that names no issue, such as a project event, is the project's own:
+// its failure keeps its record and is retried.
+func agentEvent(message record.IntakeMessage, project string) bool {
+	return intakeSubject(message.Project, message.Subject) == legionWakeSubject || message.Consumer == handoffConsumerName(project) ||
+		strings.HasPrefix(message.Subject, keptNoticePrefix)
+}
+
+// droppedAtOnce says a failed event that no one owns is dropped at its first failure, whatever failed:
+// a GitHub event, or a wake report, hand-off or stored notice that no claim holds. A Dispatch issue
+// event that no Legion issue owns waits until the intake read it back from Dispatch, since until then a
+// later delivery can still bring its issue into a Legion tree (messageOutcome.droppingUnowned).
+func droppedAtOnce(message record.IntakeMessage) bool {
+	return !strings.HasPrefix(intakeSubject(message.Project, message.Subject), subjectforms.IssueTopicPrefix)
+}
+
+// failedEventClaim finds the claim that holds the role or the session an agent's event names, and
+// whether one does. The owner it returns names no issue where the claim holds none of the project's,
+// as the project's controller does: nobody is told of that event's give-up.
+func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, bool, error) {
 	var session, role string
 	switch {
-	case message.Subject == legionWakeSubject:
+	case intakeSubject(message.Project, message.Subject) == legionWakeSubject:
 		wake, ok := decoded.Fact.(ListenerWake)
 		if !ok {
 			var envelope envoyEnvelope
@@ -759,13 +783,15 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 		if handoff, err := handoffOn(message.Subject, project, message.Payload); err == nil {
 			session = handoff.TargetSession
 		}
+	case strings.HasPrefix(message.Subject, keptNoticePrefix):
+		role = keptNoticeRole(message.Subject, message.Project)
 	}
 	if role == "" && session == "" {
-		return failedEventOwner{}, nil
+		return failedEventOwner{}, false, nil
 	}
 	pods, err := new(store.Store).PodRecordsOf(message.Project)
 	if err != nil {
-		return failedEventOwner{}, err
+		return failedEventOwner{}, false, err
 	}
 	var recipient supervise.Claim
 	var found bool
@@ -774,10 +800,28 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 	} else {
 		recipient, found, err = pods.ClaimBySession(ctx, tx, session)
 	}
-	if err != nil || !found || !claim.KeyOfProject(message.Project, recipient.Issue) {
-		return failedEventOwner{}, err
+	if err != nil || !found {
+		return failedEventOwner{}, false, err
 	}
-	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, nil
+	if !claim.KeyOfProject(message.Project, recipient.Issue) {
+		return failedEventOwner{}, true, nil
+	}
+	return failedEventOwner{issue: recipient.Issue, claim: recipient.Token, role: recipient.Role}, true, nil
+}
+
+// keptNoticeRole reads, from the subject of a stored notice to project's daemon,
+// notifications.envoy.kept.daemon.<project>.<role>, the role of the project that the notice's message
+// was for. It is empty where the subject names no role of the project.
+func keptNoticeRole(subject, project string) string {
+	lane, found := strings.CutPrefix(subject, keptNoticePrefix+project+".")
+	if !found {
+		return ""
+	}
+	role, ours := roleOfProject(lane, project)
+	if !ours {
+		return ""
+	}
+	return role
 }
 
 func mayEnterWorkflow(fact Fact) bool {

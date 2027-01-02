@@ -166,6 +166,8 @@ func TestALostReaderOfOwnWakesTakesAnOlderWakeThatWaitsForItsRetry(t *testing.T)
 				ctx := testwait.Context(t)
 				pool := migratedPool(t)
 				createWrites(t, pool)
+				// A claim holds the older wake's session, so its failure keeps its record and waits for a retry.
+				seedClaimOf(t, pool, "CAPTURE-3", "architect", "older")
 				js, stream := ownWakeStream(t)
 				spec := consumerSpec(&lockedBuffer{})
 				spec.AckWait, spec.NakDelay = testwait.Remaining(t), time.Hour
@@ -253,6 +255,8 @@ func TestEndedWakesWriteTheirPlaceOnceASecond(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	createWrites(t, pool)
+	// A claim holds the session of the wake whose handler fails, so its failure keeps its record.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "fails")
 	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
 	run := productionRun(t, pool, &lockedBuffer{}, clock)
 	run.spec.KnowsSession = func(_ context.Context, _ pgx.Tx, session string) (bool, error) {
@@ -352,6 +356,8 @@ func TestADiscardedWakeStaysDiscarded(t *testing.T) {
 			ctx := testwait.Context(t)
 			pool := migratedPool(t)
 			createWrites(t, pool)
+			// A claim holds the wake's session, so its failure is given up and kept for the operator.
+			seedClaimOf(t, pool, "CAPTURE-3", "architect", "discarded")
 			js, stream := ownWakeStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
@@ -401,6 +407,8 @@ func TestAGivenUpWakeIsTriedOnceWhereItsReaderIsLost(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
+	// A claim holds the wake's session, so its failure is given up and kept.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "given up")
 	js, stream := ownWakeStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait, spec.NakDelay, spec.NakDelayCap = testwait.Remaining(t), 10*time.Millisecond, 10*time.Millisecond
@@ -574,6 +582,8 @@ func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
 			ctx := testwait.Context(t)
 			pool := migratedPool(t)
 			createWrites(t, pool)
+			// The implementer's claim holds the wake's role, so a failed delivery of it keeps its record.
+			seedClaimOf(t, pool, "CAPTURE-208", "implementer", "ses_implementer")
 			js, stream := ownWakeStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
@@ -706,6 +716,8 @@ func TestADiscardedWakeStaysDiscardedWhereTheReadOfItsDiscardFailsFirst(t *testi
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	createWrites(t, pool)
+	// A claim holds the wake's session, so the failed read of its discard keeps its record and retries.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "discarded")
 	js, stream := ownWakeStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)

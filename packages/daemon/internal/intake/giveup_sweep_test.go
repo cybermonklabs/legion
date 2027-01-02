@@ -181,6 +181,9 @@ func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
 	ctx := context.Background()
 	pool := migratedPool(t)
 	recordCaptureIssue(t, pool, "CAPTURE-3")
+	// The architect's claim holds the wake report's session and the stored notice's role: a failed
+	// event for an agent that no claim holds is dropped at once, with no record to sweep.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "session-sweep")
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
@@ -190,7 +193,7 @@ func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
 		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
-		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
+		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticePrefix+spec.Project+"."+architectClaim, notice.id, []byte(notice.body)).Sequence,
 	}
 	for name, seq := range failing {
 		waitOpenFailures(t, pool, name, seq)

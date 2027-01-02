@@ -2653,9 +2653,18 @@ event either, because no intake consumer reads a GitHub subject, so a failed Git
 dropped at once, whatever failed, with the same warning. An open failure that an earlier release
 left under its GitHub consumer, `legion-go-<project>-github`, is dropped by the next pass of the
 failure sweep, within a few minutes, with the same warning and `retired=true`; a record that
-consumer gave up stays for an operator to discard. Any other give-up (a wake report, a
-handoff, or a message whose subject names no issue) keeps its record for an operator, and nobody is
-told. The controller is not told of give-ups.
+consumer gave up stays for an operator to discard.
+
+A wake report, a hand-off and a stored notice about a message for a role are each for one agent:
+the claim that holds the role or the session it names. Where a claim of an issue holds it, its
+give-up keeps its record and that agent is told with an `event-given-up` notice. Where no claim
+holds it, no agent can act on it, so the daemon drops it at its first failure, whatever failed,
+with the same warning; a hand-off the daemon cannot trust names no session it can use, so it is
+dropped too. Where the claim that holds it is of no issue, as the project's controller's is, its
+give-up keeps its record and nobody is told. A project event (`project.updated`,
+`project.access_changed`) and the rank event of a watched issue of another project name no agent
+and no issue: the project owns them, so their give-up keeps its record for an operator, and nobody
+is told. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,

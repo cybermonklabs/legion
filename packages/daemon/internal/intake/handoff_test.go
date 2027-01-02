@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -43,6 +44,7 @@ func deliverHandoff(ctx context.Context, d *fakeDelivery, run consumerRun, handl
 func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
@@ -91,11 +93,13 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 	}
 }
 
-func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
+// A hand-off the daemon cannot trust names no session it can use, so no claim owns it, though the
+// tester's claim holds ses_tester: the daemon drops it at its first delivery, with no record.
+func TestAHandoffTheDaemonCannotTrustIsDroppedAtOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	consumer := handoffConsumerName(captureToken)
 	for i, row := range []struct {
 		name, session string
@@ -108,8 +112,11 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 			[]byte(`{"original_topic":"t","target_session":"ses_tester","role_token":"r","project":"capture","envelope":{"source":"agent"}}`)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			logs := &lockedBuffer{}
+			run := productionRun(t, pool, logs, clocktest.New(now))
 			seq := uint64(60 + i)
-			delivery := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, row.session), row.data, seq, now)
+			subject := listenerwire.LegionHandoffSubject(captureToken, row.session)
+			delivery := newDelivery(t, consumer, subject, row.data, seq, now)
 			left := deliverHandoff(context.Background(), delivery, run, func(context.Context, Handoff, []byte) (bool, error) {
 				t.Fatal("the poison hand-off reached the loop")
 				return false, nil
@@ -117,10 +124,25 @@ func TestAHandoffTheDaemonCannotTrustIsGivenUpAsUndecodable(t *testing.T) {
 			if acks, terms, naks := delivery.asked(); !left || acks != 0 || terms != 1 || len(naks) != 0 {
 				t.Fatalf("asked %d acks, %d terms and naks %v of JetStream (left %t), want the hand-off terminated", acks, terms, naks, left)
 			}
-			if given, found := intakeRecordOf(t, pool, consumer, seq); !found || given.GiveUpReason != record.GiveUpUndecodable || given.Deliveries != 1 {
-				t.Fatalf("the record = %+v (found %t), want the hand-off given up at its first delivery as undecodable", given, found)
+			if given, found := intakeRecordOf(t, pool, consumer, seq); found {
+				t.Fatalf("the record = %+v, want none: no claim owns a hand-off the daemon cannot trust", given)
 			}
+			requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "subject="+subject)
 		})
+	}
+}
+
+// seedTester records CAPTURE-3 with a tester working in ses_tester, the session the hand-offs here are
+// for. The tester's claim owns a hand-off to it, so its failure keeps its record.
+func seedTester(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedGiveUpIssue(t, pool)
+	if _, err := pool.Exec(t.Context(), `insert into claims
+		(token, project, tree, issue, role, generation, session, session_file, state, serving_generation,
+		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-capture-capture-3-tester', 'capture', 'CAPTURE-3', 'CAPTURE-3', 'tester', 1,
+		        'ses_tester', '/sessions/tester.jsonl', 'working', 1, 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -283,6 +305,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedTester(t, pool)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))

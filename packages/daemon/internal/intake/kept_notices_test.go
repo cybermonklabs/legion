@@ -207,6 +207,9 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 	file := daemonGrantTokenFile(t)
 	pool := migratedPool(t)
+	// The architect of INFRA-12 holds the notice's role, so its failed first delivery is naked for a
+	// retry: a stored notice for a role that no claim holds is dropped at once.
+	seedClaimOf(t, pool, "INFRA-12", "architect", "ses_infra_architect")
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
 		t.Helper()
@@ -280,6 +283,9 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	// The architect of INFRA-12 holds the notice's role: a failed stored notice for a role that no
+	// claim holds is dropped at once, with no record to sweep.
+	seedClaimOf(t, pool, "INFRA-12", "architect", "ses_infra_architect")
 	js, stream := testJetStream(t)
 	clock := newSweepClock()
 	notice := expiredKeptNotice()

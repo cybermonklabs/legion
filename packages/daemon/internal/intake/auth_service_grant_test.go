@@ -143,6 +143,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	spec := consumerSpec(logs)
 	spec.Clock = clocktest.New(time.Now())
 	pool := migratedPool(t)
+	// Whichever fact fails first is naked for a retry, since someone owns each: a Legion issue owns
+	// the Dispatch event, and CAPTURE-3's architect holds the wakes' session and the stored notice's
+	// role. A failed event that no one owns is dropped at once.
+	recordCaptureIssue(t, pool, "CAPTURE-3")
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "session-grant")
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
 		t.Helper()
@@ -178,7 +183,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	notice := expiredKeptNotice()
-	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
+	keptSent := publishKeptNotice(t, admin, keptNoticePrefix+spec.Project+"."+architectClaim, notice.id, []byte(notice.body))
 	wake := func(subject string) *jetstream.PubAck {
 		return publish(t, admin, subject, envelopeJSON(t, "wake-on-"+subject, "envoy",
 			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))

@@ -39,6 +39,9 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	recordCaptureIssue(t, pool, "CAPTURE-3")
+	// The architect's claim holds the wake report's session and the stored notices' role: a failed
+	// event for an agent that no claim holds is dropped, with no record to replay.
+	seedClaimOf(t, pool, "CAPTURE-3", "architect", "session-inventory")
 	dispatch, wake, kept := dispatchConsumerName("CAPTURE"), wakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
@@ -82,7 +85,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		rows = append(rows, inventoryRow{inventoryEnvelope: envelope, name: "a message that does not decode"})
 	}
 	notice := expiredKeptNotice()
-	stored := keptNoticeOn(t, notice, "CAPTURE")
+	stored := keptNoticePrefix + "CAPTURE." + architectClaim
 	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
 	rows = append(rows,
 		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), "intake.KeptNotice"}, "", withID},
