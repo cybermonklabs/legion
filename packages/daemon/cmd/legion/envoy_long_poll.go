@@ -147,23 +147,21 @@ func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
 }
 
 // ghWaitFull reads whether response is a refusal that full names, and returns its Retry-After, at least 1 s, and its
-// text. It reads at most 4 KiB of the body and stops once it holds the body's first JSON value, so it does not wait for
-// the end of a reply the listener has sent but not yet ended. It gives any other reply its body back unchanged.
+// text. It reads at most 4 KiB of the body, and gives any other reply its body back unchanged.
 func ghWaitFull(response *http.Response, full map[int]string) (time.Duration, string, bool) {
 	want := full[response.StatusCode]
 	if want == "" {
 		return 0, "", false
 	}
 	stalled := time.AfterFunc(ghWaitRefusalRead, func() { response.Body.Close() })
-	var read bytes.Buffer
-	var problem listenerwire.APIError
-	decoded := json.NewDecoder(io.TeeReader(io.LimitReader(response.Body, 4<<10), &read)).Decode(&problem)
+	head, err := io.ReadAll(io.LimitReader(response.Body, 4<<10))
 	stalled.Stop()
 	response.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(&read, response.Body), response.Body}
-	if decoded != nil || problem.Code != want {
+	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	var problem listenerwire.APIError
+	if err != nil || json.NewDecoder(bytes.NewReader(head)).Decode(&problem) != nil || problem.Code != want {
 		return 0, "", false
 	}
 	seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After")))

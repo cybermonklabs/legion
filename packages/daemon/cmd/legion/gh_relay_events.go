@@ -32,7 +32,7 @@ var ghKeyedEventWait = func(ctx context.Context, subject string, since time.Time
 func ghEventsWait(ctx context.Context, legion, subject string, since time.Time, rest time.Duration, fields []string) (listenerwire.Envelope, bool, error) {
 	var envelope listenerwire.Envelope
 	rest = (rest + time.Millisecond - 1).Truncate(time.Millisecond)
-	args := append([]string{"events", "wait", "--subject", subject, "--since", since.UTC().Format(time.RFC3339Nano)}, fields...)
+	args := append([]string{"events", "wait", "--subject", subject, "--from", since.UTC().Format(time.RFC3339Nano)}, fields...)
 	command := exec.CommandContext(ctx, legion, append(args, "--deadline", rest.String())...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr

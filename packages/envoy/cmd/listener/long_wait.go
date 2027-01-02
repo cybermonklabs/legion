@@ -56,11 +56,13 @@ func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *list
 		writeJSONError(w, http.StatusRequestTimeout, route.deadline)
 		return
 	}
-	release := slot.admit(w, r)
-	if release == nil {
-		return
+	if slot != nil {
+		release := slot.admit(w, r)
+		if release == nil {
+			return
+		}
+		defer release()
 	}
-	defer release()
 	ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 	defer cancel()
 	if d.checkWaitShutdown != nil {
