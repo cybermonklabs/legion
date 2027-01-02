@@ -20,6 +20,7 @@ type processSlots struct {
 	pool   *slotPool
 	mu     sync.Mutex
 	byTest map[string]*testSlots
+	made   sync.Map
 }
 
 type testSlots struct{ reserved, inUse, held int }
@@ -140,10 +141,12 @@ func (s *processSlots) reserve(t testing.TB, n int) (release func()) {
 
 func (s *processSlots) openTemplate(t testing.TB, built storetest.Built) *store.Store {
 	t.Helper()
-	if s.heldBy(t.Name()) == 0 {
+	if _, made := s.made.Load(built.Key); !made && s.heldBy(t.Name()) == 0 {
 		defer s.reserve(t, 1)()
 	}
-	return storetest.OpenBuilt(t, built)
+	database := storetest.OpenBuilt(t, built)
+	s.made.Store(built.Key, true)
+	return database
 }
 
 func (s *processSlots) heldBy(name string) int {
@@ -238,4 +241,13 @@ func TestATestTakesItsProcessSlotBeforeItMakesATemplate(t *testing.T) {
 		slots.reserve(t, 2)
 		slots.openTemplate(t, storetest.Built{Key: "process slots", From: storetest.Template1})
 	})
+}
+
+func TestATestThatOpensAMadeTemplateWaitsForNoProcessSlot(t *testing.T) {
+	t.Parallel()
+	slots := newProcessSlots(1)
+	template := storetest.Built{Key: "process slots, made", From: storetest.Template1, Build: func(context.Context, string) error { return nil }}
+	slots.openTemplate(t, template)
+	slots.pool = &slotPool{}
+	slots.openTemplate(t, template)
 }
