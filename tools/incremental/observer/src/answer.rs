@@ -1129,6 +1129,11 @@ pub(crate) mod tests {
         if unsafe { geteuid() } == 0 {
             return println!("NOT CHECKED: root may read everything");
         }
+        // Each look has to give an answer, and the other tests here can have all the files open that one process may have.
+        if !mem::tests::is_alone_in("answer", "what_may_not_be_read_is_another_answer_once_it_or_the_way_to_it_changes")
+        {
+            return;
+        }
         let d = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-unread-{}", std::process::id()));
         let (way, other) = (d.join("way"), d.join("other"));
         [&d, &way].into_iter().for_each(|dir| create_dir(dir).unwrap());
