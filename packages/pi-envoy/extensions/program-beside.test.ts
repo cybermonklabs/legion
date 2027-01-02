@@ -79,7 +79,11 @@ function programAt(name: string, answers: readonly Response[] = []) {
   return { asked, serve };
 }
 
-function programGivenTheRoleAfter(name: string, looks: number) {
+const UNHEARD = "Envoy does not answer: status 404";
+
+// As the program answers: before its first registration it names the role Legion gave it though it
+// holds none, with `registration_error`; registered, it names the role only once it holds it.
+function programGivenTheRoleAfter(name: string, looks: number, unregisteredLooks = 1) {
   const socket = path.join(directory, `${name}.sock`);
   process.env.ENVOY_INBOUND = "off";
   process.env.ENVOY_AGENT_SOCKET = socket;
@@ -91,8 +95,12 @@ function programGivenTheRoleAfter(name: string, looks: number) {
       const { pathname } = new URL(request.url);
       asked.push(`${request.method} ${pathname} ${await request.text()}`.trim());
       if (pathname === "/session") {
+        const row = { ...SESSION_ROW, topics: [] };
+        if (asked.length <= unregisteredLooks) {
+          return Response.json({ ...row, role: ROLE, registration_error: UNHEARD });
+        }
         holds ||= asked.length > looks;
-        return Response.json({ ...SESSION_ROW, topics: [], ...(holds ? { role: ROLE } : {}) });
+        return Response.json({ ...row, ...(holds ? { role: ROLE } : {}) });
       }
       if (pathname === "/subscribe") {
         const refused = holds ? [] : [{ topic: NOTICE, reason: "not registered" }];
@@ -559,7 +567,7 @@ describe("beside Envoy's own program", () => {
     "a program that does not hold the role by the bound gets no notice subscription, and Legion hears why",
     inRow(async () => {
       listenerOfProgram();
-      const asked = programGivenTheRoleAfter("notice-bound", Number.POSITIVE_INFINITY);
+      const asked = programGivenTheRoleAfter("notice-bound", Number.POSITIVE_INFINITY, 0);
       const agent = await startAgent("notice-bound");
       await claimEnvoyRole(SESSION, ROLE, agent.context);
 
@@ -572,6 +580,28 @@ describe("beside Envoy's own program", () => {
 
       expect(await refused).toBe(
         `Envoy's program beside the agent does not hold role ${ROLE} after 90 s (it holds no role), and only the role's holder may follow its notice lane`
+      );
+      expect(asked.every((each) => each === "GET /session")).toBe(true);
+    })
+  );
+
+  test(
+    "a role that the program only names, having not heard from Envoy, does not count",
+    inRow(async () => {
+      listenerOfProgram();
+      const asked = programGivenTheRoleAfter("notice-unheard", 0, Number.POSITIVE_INFINITY);
+      const agent = await startAgent("notice-unheard");
+      await claimEnvoyRole(SESSION, ROLE, agent.context);
+
+      const refused = subscribeLegionNotice(SESSION, NOTICE, agent.context, ROLE).then(
+        () => "subscribed",
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      await until("the first look at the program's role", () => asked.length >= 1);
+      setSystemTime(new Date(Date.now() + ROLE_HELD_WAIT_MS));
+
+      expect(await refused).toBe(
+        `Envoy's program beside the agent does not hold role ${ROLE} after 90 s (${UNHEARD}), and only the role's holder may follow its notice lane`
       );
       expect(asked.every((each) => each === "GET /session")).toBe(true);
     })
