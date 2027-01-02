@@ -108,7 +108,7 @@ comment_block_state duty | which text of a comment its blocks were last made fro
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
-comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
+comment_deliveries delivery | each sending of a comment to a session or role, with its tries, how it ended, and the copies that Envoy kept for a role until their time ran out
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
@@ -131,7 +131,7 @@ decision_keeps judgement | that a person keeps a decision, and the digest of the
 definitions text | each explanation of words that a person asked the model for
 delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
+delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it | into comment_deliveries
 delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
 delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
@@ -246,7 +246,7 @@ issue_task_progress_rules duty | the version of an issue's main document from wh
 issues node | the issues: title, status, labels, order and place under another issue
 issues_never_appended view | the issues that have no event yet | from issues
 item_person_mentions link | the people whom a comment, question or message names
-kept_delivery_expiries delivery | each copy of a comment or message that Envoy kept for a role until its time ran out | until one table holds every delivery of a post, then INFRA-10505 deletes it
+kept_delivery_expiries delivery | each copy of a comment or message that Envoy kept for a role until its time ran out | until one table holds every delivery of a post, then INFRA-10505 deletes it | into comment_deliveries
 key_fill_control setting | whether the filling that key_fills follows is paused, and how fast it may go
 key_fills duty | how far each table is in getting the project of each of its rows
 legion_current view | the present value of a daemon's state for an issue | from legion_observations

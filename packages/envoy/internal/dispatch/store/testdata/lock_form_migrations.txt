@@ -79,3 +79,4 @@
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
 20270101222820_search_tables_closed.up.sql
 20270102002800_comment_act_tables.up.sql
+20270102045010_attempt_in_one_row.up.sql
