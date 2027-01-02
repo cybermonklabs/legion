@@ -1372,25 +1372,32 @@ test("the test's held clock, moved past a store's wait, leaves that wait to real
   expect(refusals).toEqual([])
 })
 
-test("the test's held clock, once it follows real time, reads it in whole milliseconds at every call and wakes a due wait on its own", async () => {
-  const { clock, follows, passes } = heldClock()
+test("the test's held clock, once it follows real time, reads it in whole milliseconds at every call and ends each wait and look at its time", async () => {
+  const { clock, follows, passes, timers } = heldClock({ holdsLooks: true })
   passes(A_MINUTE_MS)
   const held = Date.now()
+  const lateness = new Map<string, number>()
+  const ends = (what: string, ms: number) => (): void => {
+    lateness.set(what, Date.now() - held - ms)
+  }
+  const shortMs = 250
+  void clock.sleep(A_SECOND_MS).then(ends("a held wait", A_SECOND_MS))
+  void clock.sleep(shortMs).then(ends("a short sleep", shortMs))
+  const before = performance.now()
   follows()
   const switched = Date.now() - held
+  const real = performance.now() - before
+  timers.setTimeout(ends("a link look", MOD_APART_READ_MS), MOD_APART_READ_MS)
   const started = performance.now()
   while (performance.now() - started < 5) {}
-  const read = Date.now()
-  const woke: boolean[] = []
-  void clock.sleep(A_SECOND_MS).then(() => void woke.push(true))
-  passes(A_SECOND_MS - 100)
-  await Bun.sleep(300)
+  const read = Date.now() - held
+  await until("each wait and look to end as real time passes its end", () => lateness.size === 3)
   expect({
-    isSmooth: switched >= 0 && switched < A_SECOND_MS,
-    isRead: read - held >= 5,
+    isSmooth: switched >= 0 && switched <= real + 1,
+    isRead: read >= 5,
     isWhole: Number.isInteger(read),
-    woke,
-  }).toEqual({ isSmooth: true, isRead: true, isWhole: true, woke: [true] })
+    early: [...lateness].filter(([, ms]) => ms < -1).map(([what]) => what),
+  }).toEqual({ isSmooth: true, isRead: true, isWhole: true, early: [] })
 })
 
 test("a batch that the link took is not refused where its repeat comes after the link gave its mod up", async () => {

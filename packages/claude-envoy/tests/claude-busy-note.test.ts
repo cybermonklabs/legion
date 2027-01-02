@@ -44,7 +44,15 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { A_SECOND_MS, heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
+import {
+  A_MINUTE_MS,
+  A_SECOND_MS,
+  heldClock,
+  holdsRequest,
+  isAnswerLimit,
+  startMod,
+  untilItComes,
+} from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -1441,7 +1449,6 @@ test("an entered message whose UUID the store cannot save becomes a row once the
 })
 
 const RECONNECT_MS = 1_000
-const A_MINUTE_MS = 60_000
 const A_LONG_WAIT_MS = 90_000
 
 async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}) {
@@ -1838,9 +1845,9 @@ test.each([
       if (jumpsAMinute && !isGivenUp) {
         queueMicrotask(() => {
           const isConnected = server.connected()
-          const at = Date.now()
+          const before = Date.now()
           passes(A_MINUTE_MS)
-          jumps.push({ isConnected, jumpedMs: Date.now() - at })
+          jumps.push({ isConnected, jumpedMs: Date.now() - before })
         })
       }
       isGivenUp = true
@@ -1857,6 +1864,7 @@ test.each([
       version,
       clock: {
         async sleep(ms, options) {
+          if (isAnswerLimit(ms)) return await clock.sleep(ms, options)
           sleeping += 1
           try {
             await clock.sleep(ms, options)

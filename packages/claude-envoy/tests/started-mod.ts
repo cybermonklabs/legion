@@ -191,8 +191,12 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
         setTimeout(resolve, ms)
       } else {
         setImmediate(() => {
-          if (offset === undefined) now = Math.max(now, due)
-          resolve()
+          if (offset === undefined) {
+            now = Math.max(now, due)
+            resolve()
+          } else {
+            setTimeout(resolve, due - current())
+          }
         })
       }
       return promise
