@@ -359,6 +359,23 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
+A conflict result that keeps a staged member out (`CONFLICTING`, or no answer)
+counts only where Dispatch's worker finds the conflict too. At a staging's end,
+and before a landing merges, the worker merges that member's head on the target
+branch's commit and pushes nothing. A conflict makes the member leave as
+`not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
+head in place of the checks of GitHub's test merge. The window gives no
+admission to a pull request whose conflict result keeps it out. After a clean
+merge, the member's window verdict at its head then stands for the admission,
+where that conflict result is the only reason that the window gave none: Free,
+Held, or a wait for the queue cap or a lower layer as the window gives it, and
+Not judged as Free where the one fact the window has not read is that conflict
+result. With no such verdict, an unanswered result keeps the member as a fact not
+read, so a landing waits for the next step, and a `CONFLICTING` one makes the
+member leave with no window admission. The bot merges one head on one base once
+and keeps the answer. Where the worker does not answer, the member neither leaves nor
+lands, and a later step merges again.
+
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
