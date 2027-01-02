@@ -19,6 +19,10 @@ internal/dispatch/api/inbox.(*Server).writeMarksIn
 internal/dispatch/api/issues.(*Server).appendTestEvent
 internal/dispatch/api/issues.(*Server).commitRunReport
 internal/dispatch/api/issues.(*Server).putIssuePlanUnderSchema
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
+=======
+internal/dispatch/api/issues.(*issueStateRun).attempt
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 internal/dispatch/api/legion.(*Server).joinExistingOutage
 internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait

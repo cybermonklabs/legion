@@ -299,6 +299,8 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 	return sql.String(), nil
 }
 
+var functionStart = regexp.MustCompile(`(?m)^(?:create|alter) (?:or replace )?function `)
+
 // functionsOf splits rendered SQL into its functions, each with the statements about its rights that follow it.
 func functionsOf(sql string) []string {
 	starts := functionStart.FindAllStringIndex(sql, -1)

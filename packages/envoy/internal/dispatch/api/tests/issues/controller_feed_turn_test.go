@@ -250,6 +250,7 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 		name, method, path string
 		body               map[string]any
 	}{
@@ -257,6 +258,13 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 		{"a close", http.MethodPatch, "/api/v1/issues/TEAM-1", map[string]any{"status": "done"}},
 		{"a state of done", http.MethodPut, apitest.IssueStatePath("TEAM-1"), map[string]any{"state": "done"}},
 		{"a state of done for an issue and its child", http.MethodPut, apitest.IssueStatePath("ABOVE-3"), map[string]any{"state": "done", "include_children": true}},
+=======
+		name string
+		body map[string]any
+	}{
+		{"a priority and a blocker", map[string]any{"priority": 1, "blocked_by": []string{"ABOVE-1", "ABOVE-2"}}},
+		{"a close", map[string]any{"status": "done"}},
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
@@ -266,8 +274,12 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 			for _, planted := range []map[string]any{
 				{"project": "ABOVE", "title": "An issue", "priority": 2},
 				{"project": "ABOVE", "title": "A second issue", "priority": 2},
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 				{"project": "ABOVE", "title": "A parent", "priority": 2},
 				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}, "parent": "ABOVE-3"},
+=======
+				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}},
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 			} {
 				apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted, "alice"), http.StatusCreated)
 			}
@@ -275,7 +287,11 @@ func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
 			other := beginFeed(t, database)
 			takeFreeProjectRow(t, other, "ABOVE", "before the write")
 
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 			answered := apitest.ServeRequest(t, handler, write.method, write.path, write.body, "alice")
+=======
+			answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEAM-1", write.body, "alice")
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 			awaitWaiting(t, database, write.name+" to wait for the row of ABOVE", 1)
 			takeFreeProjectRow(t, other, "TEAM", "while the write waits for the row of ABOVE")
 			if err := other.Commit(t.Context()); err != nil {

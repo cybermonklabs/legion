@@ -301,7 +301,11 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		if asked.Add(1) != askedByAnAttempt {
 			return
 		}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 		timers.Advance(issuekit.CloseSampleAge + time.Second)
+=======
+		timers.Advance(core.CloseSampleAge + time.Second)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 		only, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
 		if err != nil {
 			t.Errorf("take the server's only connection: %v", err)
@@ -313,7 +317,11 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 	rig.Github.Mu.Unlock()
 	answered := rig.startClose(t, t.Context(), handler)
 	testwait.Receive(t, "the close to wait for a connection", waits)
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 	timers.Advance(issuekit.CloseSampleAge)
+=======
+	timers.Advance(core.CloseSampleAge)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	release()
 	var response *httptest.ResponseRecorder
 	testwait.Eventually(t, "the close to pause before its next try, or to answer", func() bool {
@@ -323,7 +331,11 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		default:
 		}
 		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 			next := now.Add(issuekit.CloseConnectionRetryDelay)
+=======
+			next := now.Add(core.CloseConnectionRetryDelay)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 			return next, slices.ContainsFunc(armed, next.Equal)
 		})
 		return paused
@@ -419,7 +431,18 @@ func TestAnExactCloseWhoseBranchLosesItsCommitDuringTheWaitIsRefused(t *testing.
 func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {
 	t.Parallel()
 	rig := newCloseDeployRig(t, "", true, false)
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 	release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Key))
+=======
+	held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Key))
+	})
+	if err != nil {
+		t.Fatalf("hold the issue: %v", err)
+	}
+	release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+	testcleanup.Add(t, release)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	answered := rig.startClose(t, t.Context(), rig.Handler)
 	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the close", answered); early {
 		t.Fatalf("the close answered while its issue was busy: %d %s", response.Code, response.Body)

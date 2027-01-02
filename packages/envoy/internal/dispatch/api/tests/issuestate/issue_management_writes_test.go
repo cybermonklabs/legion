@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -682,7 +683,18 @@ func TestAWriteThatWaitedIsJudgedByTheProvenSessionsSettingThatItFindsThen(t *te
 			if test.before {
 				apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, setting, map[string]any{}), http.StatusOK)
 			}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 			release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(tree.Child))
+=======
+			held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwner(ctx, tx, store.IssueOwner(tree.Child))
+			})
+			if err != nil {
+				t.Fatalf("hold the issue: %v", err)
+			}
+			release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+			testcleanup.Add(t, release)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				answered <- shared.Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"parent": nil})

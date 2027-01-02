@@ -392,15 +392,23 @@ func (s *Server) writeIssueTransaction(
 		if err != nil {
 			return err
 		}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 		if err := w.open(ctx); err != nil {
 			return err
 		}
 		return w.lockAlone(ctx)
+=======
+		return w.open(ctx)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	}
 	var tx pgx.Tx
 	var err error
 	if verifiedRead.readsExactBranches() {
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 		tx, err = s.openWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+=======
+		tx, err = s.OpenWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	} else {
 		tx, err = s.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
@@ -546,6 +554,7 @@ func (s *Server) PrepareIssueWrite(
 	return w.prepare(ctx, prepared)
 }
 
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 func (w *issueWrite) open(ctx context.Context) (err error) {
 	if err := w.planLocks(ctx); err != nil {
 		return err
@@ -555,6 +564,15 @@ func (w *issueWrite) open(ctx context.Context) (err error) {
 	}
 	w.found.before, err = w.server.LoadIssue(ctx, w.opened.Tx, w.call.Key)
 	return err
+=======
+func (w *issueWrite) open(ctx context.Context) error {
+	for _, step := range []func(context.Context) error{w.planLocks, w.lockOwners, w.lockRest} {
+		if err := step(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 }
 
 func (w *issueWrite) prepare(ctx context.Context, prepared func(PreparedIssueWrite) (IssueWriteResult, error)) (IssueWriteResult, error) {
@@ -766,8 +784,20 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 	return nil
 }
 
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
+=======
+func (w *issueWrite) lockRest(ctx context.Context) error {
+	call, read, input, key, tx := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx
+	var err error
+	if w.found.before, err = w.server.LoadIssue(ctx, tx, key); err != nil || !w.scope.commits() {
+		return err
+	}
+	before := w.found.before
+	statusChanged := input.Status != nil && before.Status != read.Status
+	parentChanged := read.ParentProvided && !core.StringPointersEqual(before.Parent, read.Parent)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	reopens := input.Status != nil && !read.Closes && (before.ClosedAt != nil || before.Status == "done")
 	var changesAsks []string
 	if read.Closes || reopens {
@@ -779,7 +809,11 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 	if w.movesDeliveryOrder() {
+=======
+	if statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, w.owners.chain...)
@@ -795,7 +829,11 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	if read.Closes {
 		feed.Closed = []string{key}
 	}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 	if read.PriorityProvided || input.Advances != nil || w.movesParent() {
+=======
+	if read.PriorityProvided || input.Advances != nil || parentChanged {
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 		feed.Changed = []string{key}
 	}
 	if read.Closes || reopens || call.Comment != nil {
@@ -812,6 +850,7 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	return nil
 }
 
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 func (w *issueWrite) movesParent() bool {
 	return w.read.ParentProvided && !core.StringPointersEqual(w.found.before.Parent, w.read.Parent)
 }
@@ -821,6 +860,8 @@ func (w *issueWrite) movesDeliveryOrder() bool {
 		w.read.PriorityProvided || w.read.Waits.Provided || w.read.ChangesBlockers || w.movesParent()
 }
 
+=======
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 func (w *issueWrite) endOutage(ctx context.Context) (*IssueWriteResult, error) {
 	if w.call.OutageEnd == nil {
 		return nil, nil
@@ -1110,7 +1151,12 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 			return nil, err
 		}
 	}
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 	if w.movesDeliveryOrder() {
+=======
+	if w.decided.statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided ||
+		w.decided.parentChanged || read.Waits.Provided || w.columns.linksMoved || len(w.prepared.above.moves) > 0 {
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.prepared.above.keys())
 		for _, position := range w.columns.rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)

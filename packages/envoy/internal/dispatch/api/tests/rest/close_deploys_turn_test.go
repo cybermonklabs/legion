@@ -91,10 +91,14 @@ func TestClosesThatWaitForOneRepositorysDeploysHoldOneConnection(t *testing.T) {
 	done := map[string]any{"status": "done"}
 	waiting := process.sendAll(t, turnRequests(len(rig.keys), func(i int) turnRequest {
 		key := rig.keys[i]
+<<<<<<< 61c6a7d51cdbfd49bcff0a13d241a4f82b327cae
 		if i%2 == 0 {
 			return turnPatch(key, "the PATCH that closes "+key, done)
 		}
 		return turnState(key, "the state write that closes "+key, done)
+=======
+		return turnPatch(key, "the PATCH that closes "+key, done)
+>>>>>>> 9f814f820cc30fe27817c9fcb79bb6be42e9d7c8
 	}))
 	count := process.awaitPlaces(t, "each close to wait somewhere", waiting...)
 	if count.AtLock > 1 || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
