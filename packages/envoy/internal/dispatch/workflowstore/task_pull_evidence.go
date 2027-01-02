@@ -106,10 +106,9 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.provedReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &latestIdentity,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &p.MergedAt, &facts.latest, &facts.namedObservationOnly); err != nil {
 			return err
 		}
-		p.MergedAt = facts.mergedAt
 		if facts.namedObservationOnly {
 			w.addPull(p, facts)
 			continue
@@ -186,10 +185,9 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 		var facts taskPullState
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin, &facts.joinedReceipts, &facts.landedReceipts,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &p.MergedAt); err != nil {
 			return err
 		}
-		p.MergedAt = facts.mergedAt
 		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
 		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
@@ -373,6 +371,7 @@ var taskPullEvidenceQuery = `
 	       end, false),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
+	       case when h.state = 'merged' then h.merged_at end,
 	       h.repo = (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
 	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
 	       observation.named_only
@@ -446,7 +445,8 @@ var taskPullOtherObservationsQuery = `
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and c.landed_sha = h.merge_commit_sha),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
-	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
+	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
+	       case when h.state = 'merged' then h.merged_at end
 	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
 	cross join lateral (
 		select (` + store.PullRequestRepositoryProof + `) is true and not exists (
