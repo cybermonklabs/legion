@@ -151,11 +151,20 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		}
 		return found
 	}
+	withoutLinks := func(found any) []map[string]any {
+		var items []map[string]any
+		for _, item := range found.([]any) {
+			item := maps.Clone(item.(map[string]any))
+			delete(item, "href")
+			items = append(items, item)
+		}
+		return items
+	}
 	before, all := answers(), []string{stands, changed, kept, w.spec, both, apart, hyphen}
 	if found := documents("with every word stored"); !slices.Equal(found, all) {
 		t.Fatalf("with every word stored, the search at the cut finds the documents %v, want %v", found, all)
 	}
-	if !reflect.DeepEqual(before["a word and a mark"], before["a word"]) || len(before["a word's beginning"].([]any)) != 0 {
+	if !reflect.DeepEqual(withoutLinks(before["a word and a mark"]), withoutLinks(before["a word"])) || len(before["a word's beginning"].([]any)) != 0 {
 		t.Fatalf("the search at the cut for marlinspike:* answers\n%v\nand for marlinsp:*\n%v\nwant the answers of marlinspike, and none, because a search matches whole words", before["a word and a mark"], before["a word's beginning"])
 	}
 	for name, want := range map[string]int{"a word and a phrase to leave out": 6, "a word and a hyphen to leave out": 6, "a phrase around a word not stored": 1, "a phrase of one word two times": 1,

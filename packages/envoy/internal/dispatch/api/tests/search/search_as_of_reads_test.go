@@ -735,8 +735,12 @@ func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing
 			}
 			return ""
 		})
+	const oneProject = "::tsquery, $2, "
+	if strings.Count(sent.SQL, oneProject) != 1 {
+		t.Fatalf("the statement does not hold %q one time, so it cannot ask for every project:\n%s", oneProject, sent.SQL)
+	}
 	everywhere := sent
-	everywhere.SQL = strings.ReplaceAll(sent.SQL, "end from q), $2, ", "end from q), '', ")
+	everywhere.SQL = strings.Replace(sent.SQL, oneProject, "::tsquery, '', ", 1)
 	inOne, inAll := documentsAnswered(t, w.database, sent), documentsAnswered(t, w.database, everywhere)
 	if inOne != 1 || inAll != 1+others {
 		t.Errorf("a search of ASPH for a phrase takes the words of %.0f documents, want 1, and of %.0f where it asks for every project, want %d", inOne, inAll, 1+others)
