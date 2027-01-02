@@ -82,6 +82,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "todountaken", stands: "todountaken", plan: owner},
 		{name: "parkedicebox", stands: "verify", plan: owner},
 		{name: "parkedbacklog", stands: "verify", plan: owner},
+		{name: "releasedicebox", stands: "verify", plan: owner},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -109,8 +110,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		proof.cfg.Linger = 2 * time.Hour
 	}
 	parkedAs, parked := strings.CutPrefix(name, "parked")
-	paused := strings.HasSuffix(name, "paused") || parked
-	if paused {
+	paused := strings.HasSuffix(name, "paused")
+	if as, released := strings.CutPrefix(name, "released"); released {
+		parkedAs, parked, paused = as, true, true
+	}
+	if paused || parked {
 		proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 			Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 			Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
@@ -137,7 +141,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		r = two.ownerStepsRig
 	} else {
 		r = newOwnerStepsRig(t, proof, board, 1, project, func(r *ownerStepsRig) {
-			if paused {
+			if paused || parked {
 				r.tune = func(o *overrides) { o.clock, o.podLoadSettle = nil, tasksRigLoadSettle }
 			}
 		})
@@ -483,14 +487,16 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if paused {
 		pausesTheProject(t, r, name)
 	}
-	if parked {
-		stands = "parked"
+	if parked && paused {
 		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
 		if status != http.StatusOK {
 			t.Fatalf("resume the project = %d %s", status, body)
 		}
 		fmt.Printf("OLD %s RESUMED: %s\n", name, body)
 		time.Sleep(5 * time.Second)
+	}
+	if parked {
+		stands = "parked"
 		controllerMoves(r, name, parkedAs)
 	}
 	if two != nil {
@@ -692,7 +698,7 @@ func controllerMoves(r *ownerStepsRig, name, status string) {
 	testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the old daemon to hold the controller's "+status, func() bool {
 		return string(r.d.state().Issues[r.key].Status) == status
 	})
-	time.Sleep(10 * time.Second)
+	time.Sleep(30 * time.Second)
 	issue := r.d.state().Issues[r.key]
 	fmt.Printf("OLD %s PARKED by the controller from %s at sequence %d: Dispatch shows %s at sequence %d, the daemon holds status %s in phase %s\n", name, before.Status, before.LastSeq, after.Status, after.LastSeq, issue.Status, issue.Phase)
 	if issue.Phase != phase.Verifying {
