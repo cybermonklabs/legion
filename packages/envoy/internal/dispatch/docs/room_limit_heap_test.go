@@ -297,8 +297,10 @@ func chargeCoversOpenDocuments(t *testing.T, shapes []openShape) {
 			}
 			if read := chargeCoversHeap(t, service, id, "after an agent's read", before); read-edited > 2*(edited-loaded) {
 				editOnServer(t, service, id)
-				if charge := chargeCoversHeap(t, service, id, "after an edit that drops the read", before); charge >= read {
-					t.Errorf("an edit that drops an agent's read leaves the charge at %d, want less than the %d with the read", charge, read)
+				chargeCoversHeap(t, service, id, "after an edit that drops the read's answer, with the tree charged for five minutes more", before)
+				service.dropUnusedTree(id, service.roomIdleClock.Now().Add(keptTreeAfterUse))
+				if charge := chargeCoversHeap(t, service, id, "five minutes later, without the tree", before); charge >= read {
+					t.Errorf("five minutes after an edit that dropped an agent's read, the charge is %d, want less than the %d with the read and the tree", charge, read)
 				}
 			}
 			if shape.clients != "" {
@@ -736,5 +738,5 @@ func writeAsPage(t *testing.T, service *Service, serverURL, id string, write fun
 	waitForRoomToHold(t, service, id, page.Doc)
 	page.Close()
 	<-page.Ended
-	page.Doc = nil
+	page.Doc, page.Answers = nil, nil
 }

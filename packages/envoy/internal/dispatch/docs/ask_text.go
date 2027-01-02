@@ -149,7 +149,7 @@ func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBloc
 			held.stored, held.token = &version, versionToken
 		}
 	}
-	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRenderedWithAsks)
+	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readCommitted)
 	held.read, held.tree, held.err, held.cold = read, tree, err, err == nil && !isHeld
 	return held
 }
@@ -169,7 +169,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	switch {
 	case read != nil:
 		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}
-		if tree == nil {
+		if tree == nil && read.holdsAsk {
 			tree = read.tree
 		}
 	case tree == nil:

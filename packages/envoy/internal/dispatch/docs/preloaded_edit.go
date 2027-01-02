@@ -168,8 +168,10 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	var seq uint64
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
 	var laid *layoutRendering
+	var kept keptBlocks
 	live.View(func(view *crdt.ApplyView) {
 		seq, laid = rendering.seq, rendering.withSettledReading()
+		kept = rendering.keptTree()
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {
@@ -180,7 +182,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	}
 	context.AfterFunc(ctx, commits.stop)
 	edit.loaded, edit.room, edit.seq, edit.commits = loaded, room, seq, commits
-	read, err := s.readMarkedTree(loaded.Doc)
+	read, err := s.readKeepingTree(loaded.Doc, kept)
 	if err != nil {
 		return true
 	}

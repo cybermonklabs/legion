@@ -176,10 +176,15 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	for name, doc := range placementDocuments(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			paths, _, err := BlockPathsAndTableRows(doc)
+			paths, walked, err := BlockPathsAndTableRows(doc)
 			if err != nil {
 				t.Fatal(err)
 			}
+			index, listed, err := BlockIndexAndTableRows(doc)
+			if err != nil || !reflect.DeepEqual(listed, walked) {
+				t.Fatalf("BlockIndexAndTableRows lists other rows than BlockPathsAndTableRows (err=%v)", err)
+			}
+			crowded := &BlockIndex{places: index.places, hashed: slices.Clone(index.hashed), headers: index.headers}
 			ids := map[string]bool{}
 			Walk(doc, func(node *Node) bool {
 				if id, ok := node.Attrs.BlockID.Get(); ok && node.Type != "doc" && !isInlineNodeType(node.Type) {
@@ -203,6 +208,14 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 						if got, ok := paths[id]; !ok || !reflect.DeepEqual(got, want) {
 							t.Fatalf("paths[%q] = %#v (present %t), want BlockPathOf's %#v", id, got, ok, want)
 						}
+						tree, hash := onlyThePath(doc, want), hashOfBlockName(id)
+						first := slices.IndexFunc(index.hashed, func(name hashedBlock) bool { return name.hash == hash })
+						if first+1 < len(index.hashed) && index.hashed[first+1].hash == hash {
+							tree = doc
+						}
+						if got, err := index.PathOf(tree, id); err != nil || !reflect.DeepEqual(got, want) {
+							t.Fatalf("PathOf(%q) in a tree of the nodes on the path = %#v (%v), want BlockPathOf's %#v", id, got, err, want)
+						}
 					}
 				})
 			}
@@ -214,8 +227,47 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 			if _, err := BlockPathOf(doc, "missing"); !errors.Is(err, ErrTargetNotFound) {
 				t.Fatalf("BlockPathOf of an id no block carries: %v, want ErrTargetNotFound", err)
 			}
+			if _, err := index.PathOf(doc, "missing"); !errors.Is(err, ErrTargetNotFound) {
+				t.Fatalf("PathOf of an id no block carries: %v, want ErrTargetNotFound", err)
+			}
+			last := slices.Max(slices.Collect(maps.Keys(ids)))
+			slices.SortFunc(crowded.hashed, func(a, b hashedBlock) int { return int(a.place) - int(b.place) })
+			for at := range crowded.hashed {
+				crowded.hashed[at].hash = hashOfBlockName(last)
+			}
+			want, err := BlockPathOf(doc, last)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := crowded.PathOf(doc, last); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("PathOf(%q) where every id has one hash = %#v (%v), want %#v", last, got, err, want)
+			}
 		})
 	}
+}
+
+func onlyThePath(doc *Node, path BlockPath) *Node {
+	pruned := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: make([]*Node, len(doc.Children))}
+	from, to := doc, pruned
+	for depth, entry := range path.Path {
+		from = from.Children[entry.Index]
+		node := *from
+		to.Children[entry.Index] = &node
+		switch {
+		case from.Type == "table":
+			node.Children = make([]*Node, len(from.Children))
+			node.Children[0] = from.Children[0]
+			if depth+1 < len(path.Path) {
+				row := path.Path[depth+1].Index
+				node.Children[row] = from.Children[row]
+			}
+			return pruned
+		case depth+1 < len(path.Path):
+			node.Children = make([]*Node, len(from.Children))
+		}
+		to = to.Children[entry.Index]
+	}
+	return pruned
 }
 
 func placementDocuments(t *testing.T) map[string]*Node {
@@ -307,7 +359,8 @@ func TestTableRowsPlacesEveryRowAndCellWhereItsPathDoes(t *testing.T) {
 							}
 							entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
 						} else {
-							entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
+							header, _ := headerAbove(spansBefore(doc, node), node, rowIndex, column)
+							entry.Header = openingWords(header)
 						}
 						want[rowIndex].Cells[column] = entry
 					}
@@ -419,6 +472,10 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(walked, listed) {
 				t.Fatalf("BlockPathsAndTableRows lists other rows than TableRows (err=%v)", err)
 			}
+			index, indexed, err := BlockIndexAndTableRows(doc)
+			if err != nil || !reflect.DeepEqual(indexed, listed) {
+				t.Fatalf("BlockIndexAndTableRows lists other rows than TableRows (err=%v)", err)
+			}
 			for _, check := range []struct {
 				name   string
 				table  *Node
@@ -429,6 +486,9 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 				path, err := BlockPathOf(doc, id)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if found, err := index.PathOf(doc, id); err != nil || !reflect.DeepEqual(found, path) {
+					t.Errorf("%s: the index places Oct 1 at %#v (%v), want %#v", check.name, found, err, path)
 				}
 				if *path.Table.Header != check.header || *paths[id].Table.Header != check.header {
 					t.Errorf("%s: Oct 1 placed under %q, and under %q by the walk, want %q as the renderer draws it", check.name, *path.Table.Header, *paths[id].Table.Header, check.header)

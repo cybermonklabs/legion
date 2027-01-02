@@ -117,6 +117,7 @@ type serviceSeams struct {
 	afterForkRead               func(room string)
 	afterAnchorRefresh          func(artifactID string, refreshed int)
 	checkRendering              func(at string, write *liveWrite)
+	checkKeptTree               func(doc *crdt.Doc, kept keptBlocks, read pmdoc.ValidDocument)
 	beforePublish               func(write *liveWrite)
 	afterSettleAuthorsTake      func(room string)
 	afterSettleRead             func(room string)
@@ -379,6 +380,12 @@ func (h *serviceSeams) runAfterAnchorRefresh(artifactID string, refreshed int) {
 func (h *serviceSeams) runCheckRendering(at string, write *liveWrite) {
 	if h.checkRendering != nil {
 		h.checkRendering(at, write)
+	}
+}
+
+func (h *serviceSeams) runCheckKeptTree(doc *crdt.Doc, kept keptBlocks, read pmdoc.ValidDocument) {
+	if h.checkKeptTree != nil {
+		h.checkKeptTree(doc, kept, read)
 	}
 }
 
