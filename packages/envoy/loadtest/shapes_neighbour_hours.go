@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -12,16 +13,18 @@ const voidNeighbourHour = "neighbour_hour"
 
 // shapeNeighbourHours is a shared run's two readings of the hours of the other databases' load: Gate from
 // just before its Job was made, and Record as of its replay's start, by which the run is judged. GapS is
-// the time between their moments.
+// the time between their moments. CPU is the run's with the busiest hour of the 7 days, AgainCPU with the
+// busiest hour of the window.
 type shapeNeighbourHours struct {
-	Gate   *neighbourHoursFile     `json:"gate"`
-	Record *neighbourHoursFile     `json:"record"`
-	GapS   *float64                `json:"gap_s"`
-	CPU    *shapeNeighbourHoursCPU `json:"cpu,omitempty"`
+	Gate     *neighbourHoursFile     `json:"gate"`
+	Record   *neighbourHoursFile     `json:"record"`
+	GapS     *float64                `json:"gap_s"`
+	CPU      *shapeNeighbourHoursCPU `json:"cpu,omitempty"`
+	AgainCPU *shapeNeighbourHoursCPU `json:"again_cpu,omitempty"`
 }
 
 // shapeNeighbourHoursCPU is the run's instance CPU, as a share of its vCPUs, beside what it would be with
-// the other databases at the busiest hour of the 7 days in place of the load that ran, minute for minute.
+// the other databases at another hour in place of the load that ran, minute for minute.
 type shapeNeighbourHoursCPU struct {
 	VCPUs      int     `json:"vcpus"`
 	P95        float64 `json:"p95"`
@@ -45,6 +48,42 @@ func (n shapeNeighbourHours) void(replayStart *time.Time, profileSHA256 string) 
 	return ""
 }
 
+// undecided says why a run under the heavier load has no verdict by rule. A machine that carries the heavier
+// load carries the lighter one, but the lighter hour can still hold a higher minute, and a miss can be the
+// heavier load's own doing.
+func (n shapeNeighbourHours) undecided(run shapeRun, missedOther bool) string {
+	if n.Record == nil || !n.Record.Heavier {
+		return ""
+	}
+	c := n.AgainCPU
+	arithmetic := ""
+	switch {
+	case c != nil:
+		arithmetic = fmt.Sprintf("with the hour taken again its CPU would be %.3f in its p95 minute and %.3f in its highest, against %.2f and %.2f", c.BusiestP95, c.BusiestMax, cpuP95Limit, cpuMaxLimit)
+	case n.Record.AgainCPU == nil:
+		arithmetic = fmt.Sprintf("its CPU with the hour taken again is not worked out (%s): loadgen neighbour-hours -at %s reads that hour again", cmp.Or(n.Record.AgainCPUWhy, "the reading has none"), stampUTC(n.Record.At))
+	default:
+		arithmetic = "its CPU with the hour taken again is not worked out, since " + neighbourCPUFileName + " is not there: loadgen neighbour-cpu makes it from the run's " + shapeNeighbourFile + " while Cloud Monitoring keeps the window, for 6 weeks"
+	}
+	var why []string
+	switch {
+	case !run.Passes:
+		why = append(why, "it missed a limit ("+strings.Join(run.Reasons, "; ")+")")
+		if !run.CPU {
+			why = append(why, arithmetic)
+		}
+		if missedOther {
+			why = append(why, "no arithmetic decides a miss on a time or on failed requests")
+		}
+	case c == nil || c.BusiestP95 > cpuP95Limit || c.BusiestMax > cpuMaxLimit:
+		why = append(why, "it passed, but "+arithmetic)
+	default:
+		return ""
+	}
+	return fmt.Sprintf("undecided: INFRA-7170's architect decides. The run carried a heavier load of the other databases than the hour taken again, %s, against the calibrated %s: %s",
+		n.Record.Busiest, n.Record.Calibrated, strings.Join(why, "; "))
+}
+
 func readShapeNeighbourHours(dir string, n *neighbourCPUFile) (*shapeNeighbourHours, error) {
 	read := func(name string) (*neighbourHoursFile, error) {
 		f, found, err := readWrittenFile[neighbourHoursFile](filepath.Join(dir, name), "a neighbour-hours output")
@@ -64,8 +103,13 @@ func readShapeNeighbourHours(dir string, n *neighbourCPUFile) (*shapeNeighbourHo
 	if h.Gate != nil && h.Record != nil {
 		h.GapS = new(h.Record.At.Sub(h.Gate.At).Seconds())
 	}
-	if h.Record != nil && h.Record.CPU != nil && n != nil && n.VCPUs > 0 {
-		h.CPU = shapeNeighbourHoursCPUOf(*h.Record.CPU, *n)
+	if h.Record != nil && n != nil && n.VCPUs > 0 {
+		if h.Record.CPU != nil {
+			h.CPU = shapeNeighbourHoursCPUOf(*h.Record.CPU, *n)
+		}
+		if h.Record.AgainCPU != nil {
+			h.AgainCPU = shapeNeighbourHoursCPUOf(*h.Record.AgainCPU, *n)
+		}
 	}
 	return h, nil
 }
@@ -97,30 +141,43 @@ func writeShapeNeighbourHours(b *strings.Builder, shapes []shapeResult) {
 		}
 	}
 	b.WriteString("\n## The hour of the other databases' load\n\n" +
-		"A shared run carries the load of one calibrated hour of the other databases. It counts only where that hour's work was less than a fifth from the busiest hour's in production " +
-		"as of its replay's start, in a window that a release may shorten, with the calibration at most 7 days old. The first reading, just before the run's Job was made, decided whether it was made.\n\n" +
-		"| Shape | Run | Reading | As of | Window from | Whole hours | Busiest hour | Its work, s | Calibrated hour | Its work, s | Ratio | Calibration's age | Holds |\n" +
-		"| --- | --- | --- | --- | --- | ---: | --- | ---: | --- | ---: | ---: | --- | --- |\n")
+		"A shared run carries the load of one calibrated hour of the other databases. It counts only where the hour taken again had less than a fifth more work: the busiest in production " +
+		"as of its replay's start, in a window that a release may shorten, with the calibration at most 7 days old. The first reading, just before the run's Job was made, decided whether it was made. " +
+		"Where the hour taken again had a fifth less work or even less, the run carried the heavier load: a pass counts unless, by arithmetic, the CPU would miss a limit with that hour, and a miss is undecided; " +
+		"INFRA-7170's architect decides both. The hours are compared by the sum of the databases' work, so an hour with less work can hold more of one database's.\n\n" +
+		"| Shape | Run | Reading | As of | Window from | Whole hours | Hour taken again | Its work, s | Calibrated hour | Its work, s | Ratio | Busiest hour of the 7 days | Its work, s | Calibration's age | Holds |\n" +
+		"| --- | --- | --- | --- | --- | ---: | --- | ---: | --- | ---: | ---: | --- | ---: | --- | --- |\n")
 	for _, p := range all {
 		for _, reading := range []struct {
 			what string
 			f    *neighbourHoursFile
 		}{{"before its Job", p.Gate}, {"at its replay's start", p.Record}} {
 			if reading.f == nil {
-				fmt.Fprintf(b, "| %s | %s | %s | none | - | - | - | - | - | - | - | - | - |\n", p.name, p.dir, reading.what)
+				fmt.Fprintf(b, "| %s | %s | %s | none | - | - | - | - | - | - | - | - | - | - | - |\n", p.name, p.dir, reading.what)
 				continue
 			}
 			f := *reading.f
-			busiest, work := "none whole", "-"
-			if f.Busiest != nil {
-				busiest, work = stampUTC(f.Busiest.Start), fmt.Sprintf("%.1f", f.Busiest.WorkS)
+			cells := func(h *neighbourHour) (string, string) {
+				if h == nil {
+					return "none whole", "-"
+				}
+				return stampUTC(h.Start), fmt.Sprintf("%.1f", h.WorkS)
 			}
+			again, work := cells(f.Busiest)
+			var busiest *neighbourHour
+			if i := busiestOfTheWeek(f.Hours); i >= 0 {
+				busiest = &f.Hours[i]
+			}
+			week, weekWork := cells(busiest)
 			holds := "yes"
-			if !f.Holds {
+			switch {
+			case !f.Holds:
 				holds = "**no**: " + f.Why
+			case f.Heavier:
+				holds = "yes, as the heavier load"
 			}
-			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s | %.1f | %.3f | %s | %s |\n", p.name, p.dir, reading.what, stampUTC(f.At), stampUTC(f.WindowStart), f.WholeHours,
-				busiest, work, stampUTC(f.Calibrated.Start), f.Calibrated.WorkS, f.Ratio, time.Duration(f.AgeS*float64(time.Second)).Round(time.Minute), holds)
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %d | %s | %s | %s | %.1f | %.3f | %s | %s | %s | %s |\n", p.name, p.dir, reading.what, stampUTC(f.At), stampUTC(f.WindowStart), f.WholeHours,
+				again, work, stampUTC(f.Calibrated.Start), f.Calibrated.WorkS, f.Ratio, week, weekWork, time.Duration(f.AgeS*float64(time.Second)).Round(time.Minute), holds)
 		}
 	}
 	for _, p := range all {

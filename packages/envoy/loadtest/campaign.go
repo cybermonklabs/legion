@@ -6326,7 +6326,7 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 			"-instance", inst.Name, "-out", filepath.Join(j.Dir, neighbourCPUFileName)}
 		code, err := c.tools.Loadgen(ctx, read)
 		if err := commandFailed("neighbour-cpu of "+j.Name, code, err); err != nil {
-			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Monitoring keeps the window for 6 weeks: loadgen %s", j.Name, neighbourCPUFileName, err, strings.Join(read, " "))
+			c.say("the run %s has no %s, which a verdict reads only where the calibrated load was the heavier one: %v. Cloud Monitoring keeps the window for 6 weeks: loadgen %s", j.Name, neighbourCPUFileName, err, strings.Join(read, " "))
 		}
 	}
 	c.readConnectionMemory(ctx, j, inst.Name)
@@ -7711,6 +7711,7 @@ type campaignResultRun struct {
 	Late        bool               `json:"late"`
 	Void        bool               `json:"void"`
 	Passes      bool               `json:"passes"`
+	Undecided   string             `json:"undecided"`
 	VoidReasons []string           `json:"void_reasons"`
 	Reasons     []string           `json:"reasons"`
 	Lines       []campaignLine     `json:"lines"`
@@ -7730,6 +7731,8 @@ func (r campaignResultRun) verdict() string {
 		return "late"
 	case r.Void:
 		return "void: " + strings.Join(r.VoidReasons, "; ")
+	case r.Undecided != "":
+		return r.Undecided
 	case r.Passes:
 		return "passes"
 	}
@@ -8511,7 +8514,10 @@ In order:
      neighbour-hours-gate.json. Where the calibrated hour no longer stands for that load, the run is not
      made and stays queued while the other runs go on. Once the run is judged, the hours are read again
      as of its replay's start, in neighbour-hours.json: shapes-report voids a shared run without that
-     reading, or one it does not hold for. A run whose shape is alone needs neither. A rehearsal may go
+     reading, or one it does not hold for. Where the hour now has a fifth less work than the calibrated
+     one, or even less, the run is made and carries the heavier load: its miss, and its pass where the
+     CPU would miss a limit by arithmetic with that hour, are undecided, and its shape is held for
+     INFRA-7170's architect (-held-ruling). A run whose shape is alone needs neither. A rehearsal may go
      without -neighbour-releases, and then reads no hour.
      Each run is a shape Job: a clone of its copy set to its table shape, its case's neighbour load,
      its table settings (--dispatch-env), --wave and --run-kind, the dump's bounds as --graph-bound
