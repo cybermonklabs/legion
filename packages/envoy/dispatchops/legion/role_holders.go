@@ -24,6 +24,7 @@ var RoleHolders = routing.Declare(Operations, routing.Operation[RoleHoldersInput
 		FullMembersOnly: true,
 		Resource:        "role-holder-session-set", Kind: routing.KindSingleton,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		SharedKeysOf: "PUT /api/v2/issues/{key}/role-holder-session-set",
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
