@@ -271,7 +271,7 @@ export function HeaderLabels({
     sizes.current = observer;
     observer.observe(element);
     const fonts = "fonts" in document ? document.fonts : undefined;
-    const readAgain = () => setFit(null);
+    const readAgain = () => flushSync(() => setFit(null));
     fonts?.addEventListener("loadingdone", readAgain);
     return () => {
       sizes.current = null;

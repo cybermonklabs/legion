@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  When the line of an issue's header gets narrower, the labels' box is hidden in the same frame until
-  the labels are measured again. Before, for a moment, the line could draw the labels at the new width
-  with the count of the old width, so the count did not name each label left out.
+  When the line of an issue's header gets narrower, or its typeface loads late, the labels' box is
+  hidden in the same frame until the labels are measured again. Before, for a moment, the line could
+  draw the labels as they now fall with the count of the earlier measure, so the count did not name
+  each label left out.
 time: 2027-01-02T13:26:47Z
 custom:
   Issue: labels-count-frame

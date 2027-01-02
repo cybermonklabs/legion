@@ -3597,13 +3597,17 @@ const LINE = {
   row: 30,
 } as const;
 
-function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
+function labelsLaidOut(
+  room: number,
+  narrowWhenDrawn = 0,
+  character: number = LINE.character
+): Map<Element, DOMRect> {
   const laid = new Map<Element, DOMRect>();
   const line = document.querySelector('[data-testid="issue-state-actions"]');
   const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
   if (line === null || box === null) return laid;
   const count = document.querySelector<HTMLElement>('[data-testid="issue-labels-left"]');
-  const { across, character, chipGap, chipPadding, itemGap, padding, row } = LINE;
+  const { across, chipGap, chipPadding, itemGap, padding, row } = LINE;
   const words = (element: Element) => (element.textContent ?? "").length * character;
   const least = (element: HTMLElement) => {
     const capped = /^min\(([\d.]+)px, 100%\)$/u.exec(element.style.minWidth);
@@ -3644,7 +3648,7 @@ function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect>
   return laid;
 }
 
-function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
+function layOutLabels(room: { width: number; narrowWhenDrawn?: number; character?: number }): {
   readonly chipReads: () => number;
   readonly restore: () => void;
 } {
@@ -3653,7 +3657,9 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
     this: Element
   ) {
     if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+    return (
+      labelsLaidOut(room.width, room.narrowWhenDrawn, room.character).get(this) ?? new DOMRect()
+    );
   });
   const computed = window.getComputedStyle;
   const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
@@ -3686,8 +3692,8 @@ interface DrawnLabels {
   readonly shown: readonly string[];
 }
 
-function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
-  const laid = labelsLaidOut(room, narrowWhenDrawn);
+function labelsDrawn(room: number, narrowWhenDrawn = 0, character?: number): DrawnLabels {
+  const laid = labelsLaidOut(room, narrowWhenDrawn, character);
   const box = screen.getByTestId("issue-header-labels");
   const outer = laid.get(box) ?? new DOMRect();
   const chips = [...box.querySelectorAll("[data-header-label]")];
@@ -3789,6 +3795,56 @@ test("a narrower line hides the labels in the frame that tells the width, so no 
     host.unmount();
     layout.restore();
     sizes.restore();
+  }
+});
+
+test("a typeface that loads hides the labels in the frame of its loadingdone, so no drawn frame shows the old count", async () => {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const sizes = installLabelResizeObserver();
+  const room: { width: number; character: number } = { width: 480, character: LINE.character };
+  const layout = layOutLabels(room);
+  const host = labelLine();
+  const errors = spyOn(console, "error");
+  try {
+    const box = host.draw(TWENTY_LABELS);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width, 0, room.character), "in the fallback").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    await act(nextFrame);
+
+    room.character = 2 * LINE.character;
+    let drawnInThatFrame = "";
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+      const drawn = labelsDrawn(room.width, 0, room.character);
+      drawnInThatFrame = box.classList.contains("invisible")
+        ? "hidden while the labels are read"
+        : `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+    });
+    expect(drawnInThatFrame, "the frame of the typeface's loadingdone").toBe(
+      "hidden while the labels are read"
+    );
+    sizes.resize(box);
+    const inTheFace = labelsDrawn(room.width, 0, room.character);
+    const left = TWENTY_LABELS.length - inTheFace.shown.length;
+    expect(inTheFace.shown.length, "the wider face fits fewer labels").toBeLessThan(5);
+    expect({ count: inTheFace.count, hidden: inTheFace.hidden }, "in the loaded face").toEqual({
+      count: `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`,
+      hidden: [],
+    });
+    expect(errors.mock.calls.flat().map(String).join("\n")).not.toContain("flushSync");
+  } finally {
+    errors.mockRestore();
+    host.unmount();
+    layout.restore();
+    sizes.restore();
+    if (own === undefined) Reflect.deleteProperty(document, "fonts");
+    else Object.defineProperty(document, "fonts", own);
   }
 });
 
