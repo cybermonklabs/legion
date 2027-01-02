@@ -96,7 +96,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.cursor = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "read the first cursor", first, http.StatusOK)).Cursor
 
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
-		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
+		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v2/artifacts?agent="+agent,
 			map[string]string{"name": word + ".txt"}, word+".txt", "text/plain", []byte(word+" text"), "alice")
 		f.files[agent] = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": word + " message", "delivery": "btw"}, "alice")
@@ -259,17 +259,17 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		{"/api/v2/agents/%s/answers", publicAgent, "", append(slices.Clone(private), `"total":18`), publicAnswers, `"total":8`},
 		{"/api/v1/agents/%s/answers?after=" + f.cursor, publicAgent, "", private, publicAnswers, `"removed":[]`},
 		{"/api/v1/agents/%s/artifacts", privateAgent, unknownAgent, []string{plantedWord + ".txt"}, nil, ""},
-		{"/api/v2/agents/%s/artifacts", privateAgent, unknownAgent, []string{plantedWord + ".txt", `"total":1`}, nil, `"total":0`},
+		{"/api/v2/artifacts?agent=%s", privateAgent, unknownAgent, []string{plantedWord + ".txt", `"total":1`}, nil, `"total":0`},
 		{"/api/v1/agents/%s" + privateSlug, privateAgent, unknownAgent, []string{plantedWord + ".txt"}, nil, ""},
-		{"/api/v2/agents/%s/artifacts?slug=" + plantedWord + "-txt", privateAgent, unknownAgent, []string{plantedWord + ".txt"}, nil, ""},
+		{"/api/v2/artifacts?agent=%s&slug=" + plantedWord + "-txt", privateAgent, unknownAgent, []string{plantedWord + ".txt"}, nil, ""},
 		{"/api/v2/artifacts/%s", f.files[privateAgent], uuid.NewString(), []string{plantedWord + ".txt"}, nil, ""},
 		{"/api/v2/artifacts/%s/versions", f.files[privateAgent], uuid.NewString(), []string{`"number":1`}, nil, ""},
 		{"/api/v1/agents/%s" + privateSlug + "/versions/1", privateAgent, unknownAgent, []string{plantedWord + " text"}, nil, ""},
 		{"/api/v2/artifacts/%s/versions/1", f.files[privateAgent], uuid.NewString(), []string{plantedWord + " text"}, nil, ""},
 		{"/api/v1/agents/%s/artifacts", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
-		{"/api/v2/agents/%s/artifacts", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, `"total":1`},
+		{"/api/v2/artifacts?agent=%s", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, `"total":1`},
 		{"/api/v1/agents/%s" + publicSlug, publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
-		{"/api/v2/agents/%s/artifacts?slug=" + openWord + "-txt", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
+		{"/api/v2/artifacts?agent=%s&slug=" + openWord + "-txt", publicAgent, "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s", f.files[publicAgent], "", []string{privateAgent}, []string{openWord + ".txt"}, ""},
 		{"/api/v2/artifacts/%s/versions", f.files[publicAgent], "", []string{privateAgent}, []string{`"number":1`}, ""},
 		{"/api/v1/agents/%s" + publicSlug + "/versions/1", publicAgent, "", nil, []string{openWord + " text"}, ""},
@@ -343,9 +343,9 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 
 	t.Run("the agent reads its own", func(t *testing.T) {
 		for path, words := range map[string][]string{
-			"/api/v2/agents/" + privateAgent + "/answers":                                privateAnswers,
-			"/api/v2/agents/" + privateAgent + "/artifacts?slug=" + plantedWord + "-txt": {plantedWord + ".txt"},
-			"/api/v1/agents/" + privateAgent + privateSlug:                               {plantedWord + ".txt"},
+			"/api/v2/agents/" + privateAgent + "/answers":                               privateAnswers,
+			"/api/v2/artifacts?agent=" + privateAgent + "&slug=" + plantedWord + "-txt": {plantedWord + ".txt"},
+			"/api/v1/agents/" + privateAgent + privateSlug:                              {plantedWord + ".txt"},
 		} {
 			requireHolds(t, "the agent on "+path, presenting(t, privateAgentsToken, path), words)
 		}

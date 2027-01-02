@@ -22,7 +22,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	t.Parallel()
 	f := newRepairFixture(t)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's document", "Context\n")
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "notes.md",
 		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n",
 	})
@@ -77,7 +77,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 	apitest.AwaitIndexedAskBlock(t, f.Handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	source := apitest.RequireBlockAsk(t, f.Handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	apitest.AnswerDecisionBlock(t, f.Handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "notes.md",
 		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 			strings.TrimPrefix(apitest.CloseDecision, "Context\n\n"),

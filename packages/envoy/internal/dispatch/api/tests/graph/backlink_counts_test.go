@@ -624,7 +624,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	runbook := testserver.CreateProjectDocument(t, handler, "CORE", "Runbook", "# Runbook\n")
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+target.Key, map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {

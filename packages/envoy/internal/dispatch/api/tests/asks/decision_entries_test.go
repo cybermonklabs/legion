@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -741,7 +742,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 
 	asksVersion := apitest.LatestVersion(t, database, asks.Id).Number
-	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "asks.md", "actor": apitest.SessionActor(), "precondition": apitest.UploadBase(t, handler, asks.Id),
 		"content": "::::" + readingA1 + "\n:::reading{#g3}\nThe agent reads the answer as REST for every service.\n:::\n::::\n\n" +
 			"::::ask{#a2 urgency=\"med\" multiple=\"false\"}\nShip on Friday?\n\n- Yes: Ship it\n- No: Wait a week\n\n:::reading{#g4}\nThe agent reads it as shipping.\n:::\n::::\n",
@@ -755,9 +756,8 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the refused reading wrote version %d of asks.md, which stood at version %d", after, asksVersion)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, "/api/v2/artifacts?issue="+issue.Key).Items {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)
@@ -1108,7 +1108,7 @@ func TestTheTextOfADocumentWithNoAskBlockAnswersNoAsksMember(t *testing.T) {
 	}
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
-	if _, held := members("asks.md", "/api/v1/issues/"+issue.Key+"/artifacts/asks-md/text")["asks"]; !held {
+	if _, held := members("asks.md", "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue.Key, "asks-md")+"?include=text")["asks"]; !held {
 		t.Errorf("the text of asks.md, which holds the ask block a1, answers no asks member, want one")
 	}
 }

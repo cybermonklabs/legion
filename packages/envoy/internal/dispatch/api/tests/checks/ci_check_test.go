@@ -91,7 +91,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 		apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 			"project": "CIC", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 		}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 		apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),
@@ -152,7 +152,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIOK", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),
@@ -414,7 +414,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 			apitest.RequireRefused(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIP", "title": "Refused", "spec": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", test.markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, added),

@@ -400,7 +400,7 @@ func newRestoredCommentList(t *testing.T, project string, document bool) (*tests
 	}
 	id := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	}](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts?project="+project,
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
 	return world, restoredCommentList{
 		target: "/api/v1/artifacts/" + id + "/comments", owner: core.OwnerForTest{ArtifactID: &id}, column: "artifact_id", columnType: "uuid", value: id,

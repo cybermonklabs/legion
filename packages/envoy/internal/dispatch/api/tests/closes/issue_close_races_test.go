@@ -243,7 +243,7 @@ func decisionWithCopy(t *testing.T, handler http.Handler, documents *docs.Servic
 		t.Fatalf("settle the spec: %v", err)
 	}
 	decision = apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": apitest.CloseDecision,
 	})
 	if uploaded.Code != http.StatusCreated {
