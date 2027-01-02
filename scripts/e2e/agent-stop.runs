@@ -4,4 +4,9 @@ agent-stop.sh --program omp --case one-task --spec-file agent-stop-texts/work.md
 agent-stop.sh --program omp --case one-task-control --spec-file agent-stop-texts/work.md
 agent-stop.sh --program claude-code --case control --spec-file agent-stop-texts/work.md
 agent-stop.sh --program claude-code --case backlog --spec-file agent-stop-texts/work.md
+<<<<<<< 153176dcac8d2b5224c57813e859ad30d2684bcb
 agent-stop.sh --program claude-code --case one-task --spec-file agent-stop-texts/work.md
+=======
+agent-stop.sh --program codex --case control --spec-file agent-stop-texts/work.md
+agent-stop.sh --program codex --case backlog --spec-file agent-stop-texts/work.md
+>>>>>>> 6b2d3014eb03

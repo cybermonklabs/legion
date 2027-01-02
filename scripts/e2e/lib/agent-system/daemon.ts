@@ -36,6 +36,8 @@ export type DaemonSettings = {
   image: string;
   model: Model;
   github: { config: Kube; secret: Record<string, string> };
+  /** What the sign-in of the NATS servers adds to legion.yaml, and for whom the daemon's own token is. */
+  hub?: { config: Kube; audience: string };
 };
 type ModelSettings = ReturnType<typeof modelSettings>;
 const modelsName = "legion-models";
@@ -81,7 +83,8 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
   };
   const secrets = structuredClone(broker.daemonConfig) as Kube;
   secrets.runtime.kubernetes.agent_secrets.token_file = "/var/run/legion-broker/login";
-  return [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
+  const hub = own.hub?.config ?? {};
+  return [hub, secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
 }
 
 /** Runs the daemon as a Deployment, as a cluster does. */
@@ -203,7 +206,11 @@ export async function startDaemon(own: DaemonSettings) {
             {
               name: "broker",
               projected: {
-                sources: [token("login", "cipher"), token("exchange", "legion-broker-exchange")],
+                sources: [
+                  token("login", "cipher"),
+                  token("exchange", "legion-broker-exchange"),
+                  ...(own.hub ? [token("hub", own.hub.audience)] : []),
+                ],
               },
             },
             { name: "state", emptyDir: {} },

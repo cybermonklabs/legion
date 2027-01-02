@@ -32,3 +32,20 @@ agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-
 alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program claude-code --case killed-daemon-down --spec-file agent-report-texts/work.md
+first agent-report.sh --program codex --case through --spec-file agent-report-texts/work.md
+first agent-report.sh --program codex --case other --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case lost-answer --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case killed --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case killed --control unsaved --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case killed --control daemon-sends --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case killed-launcher --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case late-report --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case refused --spec-file agent-report-texts/refused.md
+agent-report.sh --program codex --case replaced --spec-file agent-report-texts/replaced.md
+agent-report.sh --program codex --case lost-disk-counted --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case lost-disk --spec-file agent-report-texts/work.md
+agent-report.sh --program codex --case lost-disk-unread --spec-file agent-report-texts/work.md
+alone agent-report.sh --program codex --case no-answer --spec-file agent-report-texts/work.md
+alone agent-report.sh --program codex --case no-answer-pull --spec-file agent-report-texts/no-answer.md
+alone agent-report.sh --program codex --case killed-daemon-down --spec-file agent-report-texts/work.md

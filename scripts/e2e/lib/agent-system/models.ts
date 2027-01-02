@@ -6,9 +6,10 @@ const agentDirectory = "/home/legion/.omp/profiles/legion/agent";
 const overlay = "/etc/legion-operator/overlay.yml";
 
 export type Model = {
-  /** The base URL of Anthropic's messages API: a gateway, or a scripted model. */
+  /** The base URL of Anthropic's messages API: a gateway, or a scripted model. Codex asks OpenAI's responses API at its /v1. */
   url: string;
   name: string;
+  codex: string;
   /** Prints the key of that API; without it the key is a word that no real API takes. */
   tokenCommand?: string;
 };
@@ -17,7 +18,7 @@ export const tokenOf = async ({ tokenCommand }: Model) =>
   tokenCommand ? (await run(["sh", "-c", tokenCommand])).trim() : "no-key";
 
 /** The files and settings by which every agent reaches the model, as a piece of legion.yaml. */
-export function modelSettings({ url, name }: Model, configMap: string, secret: string) {
+export function modelSettings({ url, name, codex }: Model, configMap: string, secret: string) {
   const models = {
     providers: {
       anthropic: {
@@ -66,7 +67,12 @@ export function modelSettings({ url, name }: Model, configMap: string, secret: s
     runtime: {
       kubernetes: {
         pod: {
-          env: { PI_CONFIG_FILES: overlay, ANTHROPIC_BASE_URL: url },
+          env: {
+            PI_CONFIG_FILES: overlay,
+            ANTHROPIC_BASE_URL: url,
+            LEGION_CODEX_BASE_URL: `${url.replace(/\/+$/, "")}/v1`,
+            LEGION_CODEX_MODEL: codex,
+          },
           volumes: [
             { name: "models", config_map: { name: configMap } },
             { name: "model-key", secret: { name: secret } },
