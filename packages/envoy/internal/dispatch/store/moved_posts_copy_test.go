@@ -76,7 +76,7 @@ const copiedDifferences = `
 			or exists (select from comment_mentions n where n.comment_id = m.id and n.target = m.target and n.added_at is null)),
 		('attempts', (select jsonb_agg(to_jsonb(d) - ('{message_id}'::text[] || ` + projectKeysOfAttempts + `) || jsonb_build_object('session_id', nullif(d.session_id, '')) order by d.attempt)
 				from message_deliveries d where d.message_id = m.id)
-			is not distinct from (select jsonb_agg(to_jsonb(d) - ('{comment_id,target,resolve_error,queues_unknown_session}'::text[] || ` + projectKeysOfAttempts + `) order by d.attempt)
+			is not distinct from (select jsonb_agg(to_jsonb(d) - ('{comment_id,target,resolve_error,queues_unknown_session,send_event_id,send_event_owner,send_event_seq,send_key,send_queued_at,send_tries,send_first_tried_at,send_next_try_at,send_last_error,send_holder,send_holder_epoch,send_ended_at,send_outcome,send_receipt_event_id,send_ended_envelopes}'::text[] || ` + projectKeysOfAttempts + `) order by d.attempt)
 				from comment_deliveries d where d.comment_id = m.id and d.target = m.target)),
 		('take', exists (select from message_deliveries d where d.message_id = m.id and d.accepted_at is not null)
 			= exists (select from comment_acceptances a where a.comment_id = m.id)),
@@ -500,6 +500,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {
