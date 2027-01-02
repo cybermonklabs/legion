@@ -1366,6 +1366,18 @@ export function putStepExperiment(
   );
 }
 
+export function putStepCommitSet(
+  issue: string,
+  id: string,
+  input: Body<"/api/v1/issues/{key}/steps/{id}/commit-set", "put">
+) {
+  return put(
+    "/api/v1/issues/{key}/steps/{id}/commit-set",
+    { body: input, params: { id, key: issue } },
+    { actor: legionDaemonOf(issue), as: "daemon" }
+  );
+}
+
 export function putIssuePlanRecord(
   key: string,
   id: string,
