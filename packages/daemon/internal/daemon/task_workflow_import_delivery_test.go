@@ -57,7 +57,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/3" ||
+		if req.Method != http.MethodGet || req.URL.Path != "/api/internal/issues/"+issue+"/runs/"+attempt+"/launches/3" ||
 			req.URL.Query().Get("task") != "default/build" || req.Header.Get("X-Dispatch-Task-Session") != session ||
 			req.Header.Get("X-Dispatch-Task-Team") != team || req.Header.Get("X-Dispatch-Task-Binding") != binding {
 			w.WriteHeader(http.StatusForbidden)
@@ -262,7 +262,7 @@ func TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask(t *testing.T) {
 			var asked int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				asked++
-				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+reconcileRoot+"/runs/"+attempt+"/launches/3" ||
+				if req.Method != http.MethodGet || req.URL.Path != "/api/internal/issues/"+reconcileRoot+"/runs/"+attempt+"/launches/3" ||
 					req.Header.Get("X-Dispatch-Task-Session") != session {
 					w.WriteHeader(http.StatusForbidden)
 					return
