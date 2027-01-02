@@ -111,7 +111,16 @@ The topology grant covers the stores listed by `envoy-infra topology list --json
 This job sets no `ENVOY_COPIED_BUCKET_REPAIR`, so on a hub that holds no store of the role service it makes neither `KV_envoy_role_groups` nor `KV_envoy_role_groups_copy`, and with these two in its list none of the other seven ([The stores of the role service](docs/nats-hub.md#the-stores-of-the-role-service)).
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The broker compares the whole ARN, and you know it before the role exists: `arn:aws:iam::<account>:role<iamPath><namePrefix><component name>-task-role`.
+Without the input `iamPath`, the path is `/<component name>/`, so the role of a Dispatch called `dispatch` is `arn:aws:iam::<account>:role/dispatch/dispatch-task-role`.
+The output `taskRoleArn` holds it.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account, and the broker needs `BROKER_AWS_OIDC_ISSUER` and `BROKER_NATS_AWS_AUDIENCE`.
+Write no user and password into `natsUrl` or `nativeNatsUrls` then: the component refuses them, since Dispatch would sign in with them and never with its role.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
