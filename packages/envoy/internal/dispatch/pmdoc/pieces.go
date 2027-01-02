@@ -445,6 +445,9 @@ func withUnwritten(doc *Node, markdown string, offsets []BlockOffset) []BlockOff
 // before it, such as /2.0.1. The numbers are those of SourceBlock.Path.
 func UnderPaths(blocks []*Node) []*Node { return underPaths(blocks, "/") }
 
+// IsPath says whether id is a path that UnderPaths gave to a block without an id.
+func IsPath(id string) bool { return strings.HasPrefix(id, "/") }
+
 func underPaths(blocks []*Node, above string) []*Node {
 	named := make([]*Node, len(blocks))
 	for index, block := range blocks {

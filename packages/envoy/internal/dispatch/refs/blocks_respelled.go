@@ -33,7 +33,8 @@ type outlined struct {
 
 // KeptVersions answers the version of each block of ids that the next indexing of markdown, a
 // rendering this build made with these blocks, leaves at its version because only its spelling
-// differs (BlockIndexing.KeepRespelledWith).
+// differs (BlockIndexing.KeepRespelledWith). A block whose id is not known stands in blocks under its
+// path (pmdoc.UnderPaths), for the block of its type that the index holds in its place.
 func KeptVersions(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID, markdown string, blocks []pmdoc.BlockOffset, ids []string) (map[string]int, error) {
 	stored, err := storedBlocks(ctx, q, artifactID)
 	if err != nil || len(stored) == 0 {
@@ -106,7 +107,11 @@ func respellings(index BlockIndex, markdown string, nodes versionNodes, candidat
 		open.now = append(open.now, outlined{id: block.ID, typ: block.Type, depth: depths[block.ID], empty: block.From == block.To})
 		if candidate, changed := moved[block.ID]; changed {
 			if len(open.changed) == 0 {
-				order, blocks[open.now[0].id] = append(order, open), open
+				top := open.now[0].id
+				if pmdoc.IsPath(top) {
+					top, _ = index.top(candidate.id)
+				}
+				order, blocks[top] = append(order, open), open
 			}
 			open.changed = append(open.changed, candidate)
 		}
@@ -121,12 +126,17 @@ func respellings(index BlockIndex, markdown string, nodes versionNodes, candidat
 	return found
 }
 
+func (i BlockIndex) top(id string) (top string, depth int) {
+	top = id
+	for parent := i.blocks[id].parent; parent != "" && depth < len(i.blocks); parent = i.blocks[parent].parent {
+		top, depth = parent, depth+1
+	}
+	return top, depth
+}
+
 func (i BlockIndex) outline(blocks map[string]*respelling) {
 	for id, row := range i.blocks {
-		top, depth := id, 0
-		for parent := row.parent; parent != "" && depth < len(i.blocks); parent = i.blocks[parent].parent {
-			top, depth = parent, depth+1
-		}
+		top, depth := i.top(id)
 		if block, moved := blocks[top]; moved {
 			block.was = append(block.was, outlined{id: id, typ: row.typ, depth: depth, empty: row.sum == emptyTextSum, number: row.number, changed: row.changed})
 		}
@@ -136,7 +146,7 @@ func (i BlockIndex) outline(blocks map[string]*respelling) {
 var emptyTextSum = BlockTextSum("")
 
 func (r *respelling) choose(latestIndexed int) bool {
-	if !inTextOrder(r.was) || r.was[0].id != r.now[0].id || r.was[0].changed > latestIndexed {
+	if !inTextOrder(r.was) || !r.was[0].standsFor(r.now[0]) || r.was[0].changed > latestIndexed {
 		return false
 	}
 	was, now := placesOf(r.was), placesOf(r.now)
@@ -188,7 +198,13 @@ func within(outline []outlined, at int) []outlined {
 	return inside
 }
 
-func sameOutline(a, b outlined) bool { return a.id == b.id && a.typ == b.typ && a.depth == b.depth }
+func (was outlined) standsFor(now outlined) bool {
+	return was.id == now.id || pmdoc.IsPath(now.id) && was.typ == now.typ
+}
+
+func sameOutline(was, now outlined) bool {
+	return was.standsFor(now) && was.typ == now.typ && was.depth == now.depth
+}
 
 func respelledBlocks(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, blocks []respelling, footnotes []string) ([]respellCandidate, error) {
 	recorded, err := recordedTexts(ctx, q, artifactID, blocks)
@@ -198,7 +214,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, codec doctext.Codec, 
 	compared := blocks[:0]
 	var pieces []doctext.Piece
 	for _, block := range blocks {
-		text, held := recorded[block.now[0].id]
+		text, held := recorded[block.was[0].id]
 		if !held {
 			continue
 		}

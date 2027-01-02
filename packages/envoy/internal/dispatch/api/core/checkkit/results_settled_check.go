@@ -225,7 +225,7 @@ func ProjectedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Cod
 	if indexed && projection.Version == 0 {
 		return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
 	}
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	markdown, offsets, err := renderedByPlace(tree)
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +237,12 @@ func ProjectedCheckBlocks(ctx context.Context, q core.Queryer, codec doctext.Cod
 	default:
 		return checks, stampPreparedVersion(ctx, q, codec, projection, markdown, offsets, checks)
 	}
+}
+
+func renderedByPlace(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
+	named := *tree
+	named.Children = pmdoc.UnderPaths(tree.Children)
+	return pmdoc.RenderWithBlockOffsets(&named)
 }
 
 func stampIndexedVersion(
@@ -407,7 +413,7 @@ func LiveCheckBlocks(ctx context.Context, q core.Queryer, documents docs.API, ar
 	}
 	// The rows can still be of the words before the newest version, and a result recorded for those
 	// words must not count for these.
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	rendered, offsets, err := renderedByPlace(tree)
 	if err != nil {
 		return nil, err
 	}

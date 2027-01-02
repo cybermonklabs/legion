@@ -11,13 +11,10 @@
 		]
 	},
 	"internal/dispatch/api/core/checkkit/results_settled_check.go": {
-		"LiveCheckBlocks": [
-			"pmdoc.RenderWithBlockOffsets"
-		],
-		"ProjectedCheckBlocks": [
-			"pmdoc.RenderWithBlockOffsets"
-		],
 		"SeedPreparedCheckWords": [
+			"pmdoc.RenderWithBlockOffsets"
+		],
+		"renderedByPlace": [
 			"pmdoc.RenderWithBlockOffsets"
 		],
 		"stampChecksFromStoredVersion": [

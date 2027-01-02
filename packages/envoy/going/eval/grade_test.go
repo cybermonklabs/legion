@@ -510,7 +510,7 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 
 	after := *before
 	after.Comments = maps.Clone(before.Comments)
-	after.Comments["a"] = StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blockOf("so a reader who opens a spec"), Suggestion: &Suggested{ReplaceWith: "ticket"}}
+	after.Comments["a"] = StoredComment{ID: "a", Artifact: spec.ID, Author: Actor{Kind: "user", ID: evalPerson}, Quote: "issue", Block: blockOf("so a reader who opens a spec"), Suggestion: &Suggested{ReplaceWith: "ticket"}}
 	silent := doctexttest.Failing(doctext.ErrNoAnswer)
 	if verdict, err := GradeEnd(t.Context(), silent, seed, taskByID(t, tasks, "document-01"), before, &after, evalPerson); !errors.Is(err, doctext.ErrNoAnswer) {
 		t.Errorf("without an answer of the codec the grade is %+v, %v; want none", verdict, err)
