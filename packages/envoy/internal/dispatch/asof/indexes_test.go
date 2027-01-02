@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,11 +24,13 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	seedIndexedReads(t, w)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
 	keys := explaintest.NewIndexKeys(w.database.Pool)
+	request := storetest.Request(t, w.database).Pool
+	asCaller, sent := storetest.WithOwnRequestStatements(store.WithViewer(asof.WithCut(t.Context(), cut), store.Viewer{Open: true}))
 
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
-		index           string
+		index, function string
 		whole           bool
 	}{
 		{
@@ -41,7 +44,13 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			name:      "the open asks",
 			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-			index:     "events_ask_state",
+			function:  "dispatch_ask_state_event_keys",
+		},
+		{
+			name:      "the document whose block an ask marks",
+			statement: `select ba.slug from ` + askrows.Judged(askrows.ID, askrows.BlockDocumentSlug) + ` ba(id, slug) where ba.id = $1::uuid`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			function:  "dispatch_ask_state_event_keys",
 		},
 		{
 			name:      "the claim of each issue",
@@ -59,24 +68,36 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			name:      "the comments of an issue",
 			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
 			arguments: []any{"IDX-7"},
-			index:     "events_comment_state",
+			function:  "dispatch_comment_state_event_keys",
+		},
+		{
+			name:      "the delivery attempts of a comment",
+			statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
+			arguments: []any{"00000000-0000-4000-8000-000000000007"},
+			function:  "dispatch_comment_receipt_event_keys",
+		},
+		{
+			name:      "the edits of asks",
+			statement: `select e.payload->'previous' from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + ` where e.type = 'ask.edited'`,
+			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}},
+			function:  "dispatch_ask_state_event_keys",
 		},
 		{
 			name:      "the followers of an ask",
 			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
-			index:     "events_ask_follower",
+			function:  "dispatch_ask_follower_event_keys",
 		},
 		{
 			name:      "the names of an issue's documents",
 			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
-			index:     "events_artifact_renamed",
+			function:  "dispatch_artifact_renamed_event_keys",
 		},
 		{
 			name:      "the deleted marks of an issue's documents",
 			statement: `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
 			arguments: []any{"IDX-7"},
-			index:     "events_artifact_deleted",
+			function:  "dispatch_artifact_deleted_event_keys",
 		},
 		{
 			name:      "the default assignee of each project",
@@ -93,55 +114,55 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			name:      "the asks whose wording no record gives, read alone",
 			statement: asof.AsksWordingUnknownStatement,
 			arguments: []any{[]string{"ask-7"}, cut.Time()},
-			index:     "events_ask_state",
+			function:  "dispatch_ask_state_event_keys",
 		},
 		{
 			name:      "the historical approval candidates",
 			statement: asof.ApprovalAsksNamingDocuments("$1::text[]"),
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}},
-			index:     "events_approval_documents",
+			function:  "dispatch_approval_document_event_keys",
 		},
 		{
 			name:      "the comment anchors orphaned with no event",
 			statement: asof.CommentAnchorsOrphanedNotGivenStatement,
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_comment_state",
+			function:  "dispatch_comment_state_event_keys",
 		},
 		{
 			name:      "the comment anchor blocks pinned with no event",
 			statement: asof.CommentAnchorBlocksNotGivenStatement,
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_comment_state",
+			function:  "dispatch_comment_state_event_keys",
 		},
 		{
 			name:      "the ask anchor blocks pinned with no event",
 			statement: asof.AskAnchorBlocksNotGivenStatement,
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_ask_state",
+			function:  "dispatch_ask_state_event_keys",
 		},
 		{
 			name:      "the anchors of comments",
 			statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_comment_state",
+			function:  "dispatch_comment_state_event_keys",
 		},
 		{
 			name:      "the anchors of asks",
 			statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_ask_state",
+			function:  "dispatch_ask_state_event_keys",
 		},
 		{
 			name:      "the children of an issue",
 			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
 			arguments: []any{"IDX-1"},
-			index:     "events_issue_parent",
+			function:  "dispatch_issue_parent_event_keys",
 		},
 		{
 			name:      "the issues an issue blocks",
 			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
 			arguments: []any{"IDX-6"},
-			index:     "events_issue_blocked_by",
+			function:  "dispatch_issue_blocker_event_keys",
 		},
 		{
 			name:      "the role of an issue's document retired after the cut",
@@ -160,7 +181,19 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", read.statement, err)
 			}
+			rows, err := request.Query(asCaller, read.statement, read.arguments...)
+			if err == nil {
+				rows.Close()
+				err = rows.Err()
+			}
+			if err != nil {
+				t.Fatalf("read %s at a cut as a caller: %v", read.name, err)
+			}
 			plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
+			if read.function != "" {
+				requireKeyFunctions(t, plan, read.name+" at a cut", read.function)
+				return
+			}
 			rule := explaintest.CondRequired
 			if read.whole {
 				rule = explaintest.CondOptional
@@ -170,6 +203,13 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
 			}
 		})
+	}
+
+	for _, fault := range sent.LostIndexes(t) {
+		provedByTheCatalogue := fault.Function != ""
+		if !provedByTheCatalogue {
+			t.Errorf("a caller's read at a cut: %s", fault)
+		}
 	}
 
 	eventIndexes := indexesOf(t, w, "events")
@@ -278,97 +318,97 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			for _, read := range []struct {
 				name, statement string
 				arguments       []any
-				indexes         []string
+				functions       []string
 			}{
 				{
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state", "events_message_state"},
+					functions: []string{"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state", "events_message_state"},
+					functions: []string{"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys"},
 				},
 				{
 					name:      "a comment's delivery attempts",
 					statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_receipts", "events_message_copy", "events_comment_state"},
+					functions: []string{"dispatch_comment_receipt_event_keys", "dispatch_message_copy_event_keys", "dispatch_comment_state_event_keys"},
 				},
 				{
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					functions: []string{"dispatch_comment_state_event_keys"},
 				},
 				{
 					name:      "the comment anchors orphaned with no event",
 					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					functions: []string{"dispatch_comment_state_event_keys"},
 				},
 				{
 					name:      "the anchors of comments and asks",
 					statement: asof.AnchorsAtCut("$1::text[]", "$2::timestamptz"),
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state", "events_ask_state"},
+					functions: []string{"dispatch_comment_state_event_keys", "dispatch_ask_state_event_keys"},
 				},
 				{
 					name:      "the comment anchor blocks pinned with no event",
 					statement: asof.CommentAnchorBlocksNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					functions: []string{"dispatch_comment_state_event_keys"},
 				},
 				{
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state", "events_message_state"},
+					functions: []string{"dispatch_comment_state_event_keys", "dispatch_message_state_event_keys"},
 				},
 				{
 					name:      "an ask",
 					statement: `select a.question, a.state from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name:      "an ask's hand-back reply",
 					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state"},
+					functions: []string{"dispatch_ask_state_event_keys", "dispatch_comment_state_event_keys"},
 				},
 				{
 					name:      "the asks whose wording no record gives",
 					statement: asof.AsksWordingUnknownStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name:      "the ask anchor blocks pinned with no event",
 					statement: asof.AskAnchorBlocksNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name:      "an ask's followers",
 					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
+					functions: []string{"dispatch_ask_state_event_keys", "dispatch_comment_state_event_keys", "dispatch_ask_follower_event_keys"},
 				},
 				{
 					name:      "an ask's edits",
 					statement: askEdits,
 					arguments: []any{[]string{post}},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name:      "the inbox's ask edits",
 					statement: askEdits,
 					arguments: []any{[]string{post, otherAsk}},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name: "an ask's answers",
@@ -378,7 +418,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						  and e.actor->>'id' = e.payload->'answer'->>'user' and true
 						order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`,
 					arguments: []any{[]string{post}},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name: "the asks' opening events",
@@ -387,7 +427,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
 						group by e.payload->>'id'`,
 					arguments: []any{[]string{post, otherAsk}},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name: "the copied asks' histories",
@@ -395,7 +435,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						from ` + askEvents + `
 						where e.type in ('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`,
 					arguments: []any{[]string{post, otherAsk}},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 				{
 					name: "a session's answers' events",
@@ -408,7 +448,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					)
 					select id, actor, answer from answer_events`,
 					arguments: []any{[]string{post, otherAsk}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					functions: []string{"dispatch_ask_state_event_keys"},
 				},
 			} {
 				t.Run(read.name, func(t *testing.T) {
@@ -417,46 +457,33 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						t.Fatalf("Bind(%q): %v", read.statement, err)
 					}
 					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
+					requireEventsFoundByKeyFunctions(t, keys, plan, read.name+" at "+at, read.functions...)
 				})
 			}
 		})
 	}
 }
 
-func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
+func requireKeyFunctions(t *testing.T, plan json.RawMessage, subject string, functions ...string) {
 	t.Helper()
-	read := map[string]bool{}
-	keyed := func(scan explaintest.Node) bool {
-		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
-			return false
-		}
-		read[scan.Index] = true
-		return true
-	}
-	want := strings.Join(indexes, " or ")
+	called := map[string]bool{}
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
-			continue
-		}
-		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+		called[node.FunctionName] = true
+	}
+	for _, function := range functions {
+		if !called[function] {
+			t.Errorf("%s finds no events by %s:\n%s", subject, function, plan)
 		}
 	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
-			}
-		}
-	}
-	for _, index := range indexes {
-		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+}
+
+func requireEventsFoundByKeyFunctions(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, functions ...string) {
+	t.Helper()
+	requireKeyFunctions(t, plan, subject, functions...)
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "events" && (node.Index != "events_pkey" || !explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, node.Index))) {
+			t.Errorf("%s reads events by %s on `%s`, not by the ids that %s gives:\n%s",
+				subject, node, node.IndexCond, strings.Join(functions, " or "), plan)
 		}
 	}
 }
@@ -474,6 +501,9 @@ var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_comment_state',
 	       'relpages', greatest(pg_relation_size('public.events_comment_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 54730::real, 'relallvisible', 0::integer)`, `
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_comment_receipts',
+	       'relpages', greatest(pg_relation_size('public.events_comment_receipts') / current_setting('block_size')::bigint, 2)::integer,
+	       'reltuples', 69250::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_message_state',
 	       'relpages', greatest(pg_relation_size('public.events_message_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 39520::real, 'relallvisible', 0::integer)`, `
@@ -485,32 +515,44 @@ var postEditStatistics = []string{`
 	       'reltuples', 13000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'events', 'attname', 'type', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
-	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
-	       'most_common_freqs', '{0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
+	       'most_common_vals', '{comment.delivery,issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
+	       'most_common_freqs', '{0.053,0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
 }
 
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	database := storetest.Open(t)
 	for _, index := range []struct {
-		name  string
-		types []string
+		name, function string
+		types          []string
 	}{
-		{"events_issue_claim", asof.IssueClaimTypes()},
-		{"events_issue_state", asof.IssueStateTypes()},
-		{"events_issue_parent", asof.IssueStateTypes()},
-		{"events_issue_blocked_by", asof.IssueStateTypes()},
-		{"events_ask_state", asof.AskStateTypes()},
-		{"events_approval_documents", asof.AskStateTypes()},
-		{"events_issue_activity", asof.IssueStateTypes()},
-		{"events_project_setting", asof.ProjectSettingTypes()},
-		{"events_comment_state", asof.CommentStateTypes()},
-		{"events_message_state", asof.MessageStateTypes()},
-		{"events_comment_receipts", asof.CommentReceiptTypes()},
-		{"events_ask_follower", asof.AskFollowerTypes()},
-		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
+		{"events_issue_claim", "", asof.IssueClaimTypes()},
+		{"events_issue_state", "", asof.IssueStateTypes()},
+		{"events_issue_parent", "dispatch_issue_parent_event_keys", asof.IssueStateTypes()},
+		{"events_issue_blocked_by", "dispatch_issue_blocker_event_keys", asof.IssueStateTypes()},
+		{"events_ask_state", "dispatch_ask_state_event_keys", asof.AskStateTypes()},
+		{"events_approval_documents", "dispatch_approval_document_event_keys", asof.AskStateTypes()},
+		{"events_issue_activity", "", asof.IssueStateTypes()},
+		{"events_project_setting", "", asof.ProjectSettingTypes()},
+		{"events_comment_state", "dispatch_comment_state_event_keys", asof.CommentStateTypes()},
+		{"events_message_state", "dispatch_message_state_event_keys", asof.MessageStateTypes()},
+		{"events_comment_receipts", "dispatch_comment_receipt_event_keys", asof.CommentReceiptTypes()},
+		{"events_ask_follower", "dispatch_ask_follower_event_keys", asof.AskFollowerTypes()},
+		{"events_artifact_deleted", "dispatch_artifact_deleted_event_keys", asof.ArtifactDeletedTypes()},
 	} {
 		if types := indexedTypes(t, database, index.name); !slices.Equal(types, index.types) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
+		}
+		if index.function == "" {
+			continue
+		}
+		var body string
+		if err := database.Pool.QueryRow(t.Context(), `select prosrc from pg_proc where proname = $1`, index.function).Scan(&body); err != nil {
+			t.Fatalf("read the function %s: %v", index.function, err)
+		}
+		for _, kind := range index.types {
+			if !strings.Contains(body, "'"+kind+"'") {
+				t.Errorf("%s does not find the type %s, which its shadow reads", index.function, kind)
+			}
 		}
 	}
 }
@@ -595,6 +637,13 @@ func seedIndexedReads(t *testing.T, w world) {
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
 		from generate_series(1, 400) n, generate_series(26, 33) s`)
+	w.exec(`
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'IDX-' || n, 1000 + s, 'comment.delivery', '{"kind":"session","id":"session-1"}',
+			jsonb_build_object('comment_id', md5('comment-' || n || '-' || s)::uuid, 'target', 'session-1', 'attempt', 1, 'state', 'delivered'),
+			false,
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s + 1)
+		from generate_series(1, 400) n, generate_series(3, 20) s`)
 	w.exec(`
 		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select md5('handbook-' || n)::uuid, 'IDX', 'handbook-' || n, 'handbook-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}',
