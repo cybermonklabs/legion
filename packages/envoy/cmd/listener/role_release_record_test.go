@@ -39,20 +39,11 @@ type handBackWay struct {
 
 var handBackWays = []handBackWay{
 	{"the session gives the role back", func(rig *crashRig) *httptest.ResponseRecorder {
-		return rig.givesBack(freedHolder, freedRole, freedProcess)
+		return postRoleRelease(rig.mux, freedHolder, freedRole, freedProcess)
 	}, http.StatusOK},
 	{"the session's interests are removed", func(rig *crashRig) *httptest.ResponseRecorder {
 		return rig.send(rig.mux, http.MethodDelete, "/v1/interests/"+freedHolder, "")
 	}, http.StatusNoContent},
-}
-
-func (rig *crashRig) givesBack(sessionID, role, process string) *httptest.ResponseRecorder {
-	rig.t.Helper()
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": []string{contracts.RoleTopicPrefix + role}, "client_instance_id": process})
-	if err != nil {
-		rig.t.Fatal(err)
-	}
-	return rig.send(rig.mux, http.MethodPost, "/v1/interests/unsubscribe", string(body))
 }
 
 func (rig *crashRig) freedHolds(answer func(relayedFrame) []string) *sessionStandIn {
@@ -158,7 +149,7 @@ func TestTheNextHolderGetsWhatTheFormerHolderOfAFreedRoleDidNotRead(t *testing.T
 			rig.reapsFreedRole()
 		}},
 		{"the reaper frees the role of a live session, which gave it back and named no process", func(t *testing.T, rig *crashRig, holder *sessionStandIn) {
-			requireStatus(t, rig.givesBack(freedHolder, freedRole, ""), http.StatusOK, "the hand-back that names no process")
+			requireStatus(t, postRoleRelease(rig.mux, freedHolder, freedRole, ""), http.StatusOK, "the hand-back that names no process")
 			rig.requireHeldBy(freedHolder, "after a hand-back that names no process")
 			rig.reapsFreedRole()
 			rig.freedStops(holder)
@@ -265,7 +256,7 @@ func TestASessionThatClaimsItsRoleAgainAfterItsHandBackKeepsItsOwnMessage(t *tes
 	holder := rig.freedHolds(crashAnswerReceived)
 	sent := rig.sendTo(freedHolder, freedRole, 1, "read after the second claim")
 	frames := crashAwaitEvents(t, holder, sent, nil, "the holder, before it reads it")
-	requireStatus(t, rig.givesBack(freedHolder, freedRole, freedProcess), http.StatusOK, "the hand-back")
+	requireStatus(t, postRoleRelease(rig.mux, freedHolder, freedRole, freedProcess), http.StatusOK, "the hand-back")
 	rig.requireHeldBy("", "after its hand-back")
 	requireStatus(t, rig.claimThrough(rig.mux, freedHolder, freedRole, freedProcess), http.StatusOK, "the session's second claim")
 	rig.sweep(rig.cfg(), freedRole)
@@ -288,7 +279,7 @@ func TestAHandBackThatFreesNothingWritesNoTakeoverRecord(t *testing.T) {
 		{"a session that does not hold the role", other, freedRole, freedProcess},
 		{"a role that nobody holds", freedHolder, "freed-by-nobody", freedProcess},
 	} {
-		requireStatus(t, rig.givesBack(row.session, row.role, row.process), http.StatusOK, row.name)
+		requireStatus(t, postRoleRelease(rig.mux, row.session, row.role, row.process), http.StatusOK, row.name)
 		rig.requireHeldBy(freedHolder, "after a hand-back by "+row.name)
 		if records := rig.records(row.role, row.session); len(records) != 0 {
 			t.Errorf("a hand-back by %s left the takeover records %+v, want none", row.name, records)
@@ -693,7 +684,7 @@ func TestARoleWhoseNameIsTooLongForARecordIsFreedWithoutOne(t *testing.T) {
 		free func()
 	}{
 		{"a release", func() {
-			requireStatus(t, rig.givesBack(holder, role, freedProcess), http.StatusOK, "the release")
+			requireStatus(t, postRoleRelease(rig.mux, holder, role, freedProcess), http.StatusOK, "the release")
 		}},
 		{"the reaper", func() {
 			ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
