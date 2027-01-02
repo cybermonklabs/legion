@@ -485,16 +485,13 @@ export function AgentsPage(): ReactNode {
     );
   };
 
-  const listItem = (item: ListItem) => {
-    const hidden = !listed.has(item.key);
-    return (
-      <AgentsListItem hidden={hidden}>
-        {item.kind === "row"
-          ? agentRow(item.agent, item.section, hidden)
-          : sectionHeading(item.section)}
-      </AgentsListItem>
-    );
-  };
+  const listItem = (item: ListItem) => (
+    <AgentsListItem>
+      {item.kind === "row"
+        ? agentRow(item.agent, item.section, !listed.has(item.key))
+        : sectionHeading(item.section)}
+    </AgentsListItem>
+  );
 
   // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
   // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out

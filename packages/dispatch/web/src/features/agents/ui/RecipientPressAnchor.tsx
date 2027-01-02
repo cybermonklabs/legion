@@ -1,11 +1,11 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import { moveTheBox, watchSizesAround } from "../../../lib/readers-place";
+import { holdWhereItStands } from "../../../lib/readers-place";
 import { AGENT_ROW_SELECTOR } from "../keyboard";
 
 interface RecipientPress {
   readonly end: () => void;
-  readonly keepPlace: () => void;
+  readonly keep: () => void;
 }
 
 function pressOf(
@@ -16,24 +16,14 @@ function pressOf(
   const press = new AbortController();
   const { signal } = press;
   const end = () => press.abort();
-  let stood = row.getBoundingClientRect().top;
-  const keepPlace = () => {
-    if (signal.aborted) return;
-    if (row.contains(checkbox) && checkbox.getClientRects().length > 0) {
-      moveTheBox(null, row.getBoundingClientRect().top - stood);
-    } else end();
-  };
+  const { keep, standHere } = holdWhereItStands(row, press, {
+    box: null,
+    stays: () => row.contains(checkbox) && checkbox.getClientRects().length > 0,
+  });
   const pointerEnded = (release: PointerEvent) => {
     if (release.pointerId === pointerId) end();
   };
-  signal.addEventListener("abort", watchSizesAround(row, null, keepPlace));
-  window.addEventListener(
-    "scroll",
-    () => {
-      stood = row.getBoundingClientRect().top;
-    },
-    { passive: true, signal }
-  );
+  window.addEventListener("scroll", standHere, { passive: true, signal });
   window.addEventListener("pointerup", pointerEnded, { capture: true, signal });
   window.addEventListener("pointercancel", pointerEnded, { capture: true, signal });
   window.addEventListener("blur", end, { signal });
@@ -47,12 +37,12 @@ function pressOf(
       { capture: true, signal }
     );
   }
-  return { end, keepPlace };
+  return { end, keep };
 }
 
 export function RecipientPressAnchor({ children }: { children: ReactNode }): ReactNode {
   const press = useRef<RecipientPress | null>(null);
-  useLayoutEffect(() => press.current?.keepPlace());
+  useLayoutEffect(() => press.current?.keep());
   const listRef = useCallback((list: HTMLDivElement) => {
     const pointerDown = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0) return;

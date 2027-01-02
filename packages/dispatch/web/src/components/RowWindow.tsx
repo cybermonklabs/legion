@@ -25,6 +25,12 @@ import {
 } from "react";
 
 import { AnchoringHold } from "../lib/native-anchoring";
+import {
+  moveTheBox,
+  scrollportTop,
+  theBrowserPulledItBack,
+  whereTheReaderIs,
+} from "../lib/readers-place";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
 import { armHeldClick } from "./held-press";
@@ -207,12 +213,8 @@ export function useRowWindow({
     const node = list.current;
     if (node === null) return;
     const scrollBox = scroller?.current ?? null;
-    const boxTop =
-      scrollBox === null ? 0 : scrollBox.getBoundingClientRect().top + scrollBox.clientTop;
     const start =
-      node.getBoundingClientRect().top -
-      boxTop +
-      (scrollBox === null ? window.scrollY : scrollBox.scrollTop);
+      node.getBoundingClientRect().top - scrollportTop(scrollBox) + whereTheReaderIs(scrollBox);
     if (Math.abs(start - margin) >= 1) setMargin(start);
   });
 
@@ -230,14 +232,12 @@ export function useRowWindow({
     if (sharedScroll !== undefined || before === keys) return;
     virtualizer.getVirtualItems();
     const moves = movesOf(readersRows, keys, virtualizer);
-    const by = moves.reduce(
-      (least, move) => (Math.abs(move) < Math.abs(least) ? move : least),
-      moves[0] ?? 0
-    );
-    if (Math.abs(by) < 1) return;
+    if (moves.length === 0) return;
+    const least = moves.reduce((one, other) => (Math.abs(other) < Math.abs(one) ? other : one));
     const scrollBox = scroller?.current ?? null;
-    if (scrollBox === null) window.scrollBy(0, by);
-    else scrollBox.scrollTop += by;
+    const from = virtualizer.scrollOffset ?? 0;
+    const pulled = theBrowserPulledItBack(from, scrollBox) ? from - whereTheReaderIs(scrollBox) : 0;
+    if (Math.abs(least + pulled) >= 1) moveTheBox(scrollBox, least + pulled);
   });
 
   const items = virtualizer.getVirtualItems();
@@ -477,19 +477,21 @@ interface WindowSlot extends MountedRow {
   readonly setSize: number;
 }
 
-const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
+const WindowSlotContext = createContext<WindowSlot | "aside" | undefined>(undefined);
 
 export function useWindowRow(): {
   readonly "aria-posinset"?: number;
   readonly "aria-setsize"?: number;
   readonly "data-index"?: number;
   readonly [WINDOW_ROW_ATTRIBUTE]?: string;
+  readonly hidden?: boolean;
   readonly ref?: (node: Element | null) => void;
   readonly style?: CSSProperties;
   readonly tabIndex?: number;
 } {
   const slot = useContext(WindowSlotContext);
   if (slot === undefined) return {};
+  if (slot === "aside") return { hidden: true };
   return {
     "aria-posinset": slot.index + 1,
     "aria-setsize": slot.setSize,
@@ -686,7 +688,7 @@ export function RowWindow<Row>({
             );
           }),
           ...aside.map((row) => (
-            <WindowSlotContext key={rowKey(row)} value={undefined}>
+            <WindowSlotContext key={rowKey(row)} value="aside">
               {children(row)}
             </WindowSlotContext>
           )),

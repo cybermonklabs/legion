@@ -214,3 +214,38 @@ test("the rows on the screen stay where they are while sessions come and go abov
     await context.close();
   }
 });
+
+// SLOW(>=2s): six hundred sessions seeded, then two live updates of the list waited out at its end
+test("the last rows stay where they are while sessions go above a reader at the end of the list and near it @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions(workers());
+  const context = await asUser(browser, "alice");
+  await pollAgentListEvery(context, 500);
+  const page = await context.newPage();
+  try {
+    await openAgents(page);
+    const idle = agentGroupToggle(page, "idle");
+    await expect(idle).toHaveAccessibleName(`Idle (${COUNT})`);
+    const last = agentRow(page, sessionID(COUNT - 1));
+    let gone = 0;
+    for (const short of [0, 100]) {
+      const toEnd = () =>
+        page.evaluate((by) => {
+          const end = document.documentElement.scrollHeight - window.innerHeight - by;
+          const moved = Math.abs(window.scrollY - end);
+          window.scrollTo(0, end);
+          return moved;
+        }, short);
+      await expect.poll(toEnd).toBeLessThanOrEqual(1);
+      await expect(last).toBeInViewport();
+      const place = await topOf(last);
+      gone += 3;
+      await setLiveSessions(workers(gone));
+      await expect(idle).toHaveAccessibleName(`Idle (${COUNT - gone})`);
+      await expectInPlace(last, place, `three sessions went above, ${short} px before the end`);
+    }
+  } finally {
+    await context.close();
+  }
+});

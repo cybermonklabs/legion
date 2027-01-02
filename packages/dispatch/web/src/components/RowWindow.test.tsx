@@ -12,6 +12,7 @@ import { type ReactNode, useLayoutEffect } from "react";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { DispatchQueryClient } from "../api/query-client";
 import { backgroundRead, readContext, readingAs } from "../api/read-purpose";
+import { WINDOW_OVERSCAN } from "./list/overscan";
 import {
   type Continuation,
   RowWindow,
@@ -798,11 +799,36 @@ test("RowWindow keeps the element of a row that it sets aside, and gives it no p
     await afterFrameAndTasks();
     expect(screen.getByText("row 3")).toBe(row);
     expect(row).not.toHaveAttribute("aria-posinset");
+    expect(row).not.toBeVisible();
     expect(drawnList().names).toEqual([...others, "row 3"]);
     view.rerender(<List kept={["row 3"]} rows={rowsOf(0, 10)} />);
     await afterFrameAndTasks();
     expect(screen.getByText("row 3")).toBe(row);
+    expect(row).toBeVisible();
     expect(drawnList().names).toEqual(rowsOf(0, 10));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow mounts nothing and has no height while it has no rows", async () => {
+  layOutRows(ROW_PX);
+  const view = render(<List rows={[]} />);
+  try {
+    await afterFrameAndTasks();
+    expect(drawnList()).toEqual({ names: [], padding: 0, space: [] });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow mounts no more rows than usual below a row that fills the screen", async () => {
+  layOutPage((row) => (row === "row 1" ? SCREEN_PX : ROW_PX));
+  const view = render(<List rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    expect([...rowsOnScreen().keys()]).toEqual(["row 0", "row 1"]);
+    expect(drawnList().names).toEqual(rowsOf(0, 2 + WINDOW_OVERSCAN));
   } finally {
     view.unmount();
   }
