@@ -29,6 +29,11 @@ timeout_hook=''
 dispatch_bin=${DISPATCH_BIN:-}
 database_url=${DATABASE_URL:-}
 evidence_dir=${TYPED_BLOCK_PARITY_EVIDENCE_DIR:-}
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  database_url=${LEGION_TEST_PG_DSN:?the Bazel proof needs its PostgreSQL service}
+  dispatch_bin=$TEST_SRCDIR/${TYPED_BLOCK_PARITY_DISPATCH_RUNFILE:?}
+  evidence_dir=${TEST_UNDECLARED_OUTPUTS_DIR:?the Bazel proof needs its evidence directory}
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
