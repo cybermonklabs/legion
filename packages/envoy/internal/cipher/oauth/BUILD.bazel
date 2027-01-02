@@ -95,6 +95,7 @@ go_test(
         "introspect_session_test.go",
         "introspect_test.go",
         "introspect_valid_for_test.go",
+        "issued_login_test.go",
         "issuers_test.go",
         "k3_dispatch_states_test.go",
         "launcher_credential_test.go",

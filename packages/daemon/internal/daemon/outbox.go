@@ -285,6 +285,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	case keep:
 		published, err = r.notices.PublishKept(ctx, topic, first.Message, payload, first.DedupeKey)
 	default:
+		// arch: sends id=daemon-agent-role-notice in="Legion daemon" to="Agents (their plugins and worker shim)" via="HTTP, HTTPS or NATS, then NATS or the listener WebSocket relay" crosses="Work notices for the agent holding a role" when="dispatch_url"
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
 	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
@@ -1423,6 +1424,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if r.notices == nil {
 			return errors.New("worker event executor has no Envoy publisher")
 		}
+		// arch: sends id=daemon-copier-state in="Legion daemon" to="Event copier (Redpanda Connect)" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Daemon state and worker lifecycle notices" when="dispatch_url"
 		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxPublishKey(row.ID, row.CreatedAt))
 		return err
 	case record.GatewayClass:
@@ -4015,6 +4017,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		message.Events, message.Seq, size = append(message.Events, event), row.StateSeq, grown
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
+	// arch: sends id=daemon-dispatch-state in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Issue changes, admissions, and boot settings" when="dispatch_url"
 	if _, err := r.notices.Publish(ctx, notify.StateTopic(r.project), summary, message, record.OutboxPublishKey(head.ID, head.CreatedAt)); err != nil {
 		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
 	}

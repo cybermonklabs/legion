@@ -76,7 +76,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	}
 	t.Cleanup(pool.Close)
 	registry := identities{}.registry(t)
-	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}, Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
+	enrolled, err := enroll.New(&enroll.Service{Store: cipherstore.Over(pool), Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}

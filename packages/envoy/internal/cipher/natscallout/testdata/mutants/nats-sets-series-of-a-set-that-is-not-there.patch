@@ -3,7 +3,7 @@
 # must fail: TestWithoutTheSettingTheBrokerHasOneSet
 --- a/packages/envoy/internal/cipher/natslogin/sets.go
 +++ b/packages/envoy/internal/cipher/natslogin/sets.go
-@@ -83,6 +83,7 @@
+@@ -105,6 +105,7 @@
  		return err
  	}
  	s.today.Store(service)

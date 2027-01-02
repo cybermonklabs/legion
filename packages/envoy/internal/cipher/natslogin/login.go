@@ -46,8 +46,9 @@ type Login struct {
 	options Options
 }
 
-// Open opens the login's database and the pools of a sign-in. It asks the login's own database nothing yet:
-// Database.Start does, and it prepares the statements of the pools that are open by then.
+// Open opens the login's database and the pools of a sign-in. Where a hub is named, the pools begin to connect to the
+// login's own database, and nothing waits for it yet: Database.Start does, and it prepares the statements of the pools
+// that are open by then.
 func Open(ctx context.Context, options Options) (*Login, error) {
 	nats := options.NATS
 	if nats.LoginDatabaseURL == "" && options.Fallback == nil {
@@ -79,7 +80,8 @@ func Open(ctx context.Context, options Options) (*Login, error) {
 	return login, nil
 }
 
-// Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
+// Deps is what a sign-in at today's servers is decided by, without the writer hold, which the caller sets in Hold.
+// introspect is how this program asks about a token.
 func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
 	nats := l.options.NATS
 	deps := natscallout.Deps{
