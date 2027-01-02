@@ -85,3 +85,35 @@ func TestControllerInboundFeedTextReadsTheQuotedCardField(t *testing.T) {
 		t.Fatalf("read feed text %q, want %q", got, want)
 	}
 }
+
+// A controller feed pi-envoy tracks by receipt has no details.event_id: its card names the event in
+// the card header alone (run 20270102T103500Z-25a9a38099a9-0a6c, transcript-feeda-controller.jsonl).
+func TestControllerInboundTranscriptReadsAReceiptCardEventFromItsHeader(t *testing.T) {
+	t.Parallel()
+	const transcript = `{"type":"session","id":"controller"}
+{"type":"custom_message","id":"a","customType":"envoy-message","content":"envoy:\n  from: dispatch\n  at: \"2027-01-02T10:51:45Z\"\n  id: dispatch-1798886970855\n  dispatch:\n    type: controller.feed\n    payload:\n      id: not-the-event\n      text: \"Created FEEDA-2: Review the shared priority\"","display":true,"details":{"envoyIdentity":{"sessionId":"controller","source":"dispatch","publicationDigest":"f26e"},"handOver":"startup","wake":"startup"}}
+{"type":"custom_message","id":"b","parentId":"a","customType":"envoy-message","content":"1 Envoy message above arrived with no turn to read it: read it and act on it.","display":false,"details":{"localNotice":true}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"assistant","provider":"rig-provider","model":"rig-model","stopReason":"stop"}}
+{"type":"custom_message","id":"d","parentId":"c","customType":"envoy-message","content":"envoy:\n  from: agent\n  at: \"2027-01-02T10:52:00Z\"\n  id: \"quoted-7\"\n  body: text","details":{"event_id":"from-details"}}
+{"type":"custom_message","id":"e","parentId":"d","customType":"envoy-message","content":"not a card\n  id: dispatch-9"}`
+	inputs, err := readControllerInboundTranscript([]byte(transcript), "controller", "rig-provider/rig-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 3 {
+		t.Fatalf("read %d inputs, want 3: %+v", len(inputs), inputs)
+	}
+	if got := inputs[0]; got.EventID != "dispatch-1798886970855" || !got.Card || got.Turns != 1 ||
+		controllerInboundFeedText(got.Text) != "Created FEEDA-2: Review the shared priority" {
+		t.Fatalf("receipt card = %+v", got)
+	}
+	if got := inputs[1]; got.EventID != "from-details" {
+		t.Fatalf("a card's details.event_id must win over its header: %+v", got)
+	}
+	if got := inputs[2]; got.EventID != "" {
+		t.Fatalf("text that is not a card named event %q", got.EventID)
+	}
+	if got := controllerInboundCardID("envoy:\n  from: agent\n  id: \"quoted-7\"\n"); got != "quoted-7" {
+		t.Fatalf("quoted header id = %q", got)
+	}
+}

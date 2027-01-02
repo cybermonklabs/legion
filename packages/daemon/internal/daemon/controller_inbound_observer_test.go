@@ -108,6 +108,33 @@ func controllerInboundFeedText(card string) string {
 	return ""
 }
 
+// controllerInboundCardID returns the id field of an Envoy card's header ("envoy:" and its
+// two-space fields), or "" when the text is not a card or the header has no id.
+func controllerInboundCardID(card string) string {
+	rest, ok := strings.CutPrefix(card, "envoy:\n")
+	if !ok {
+		return ""
+	}
+	for line := range strings.SplitSeq(rest, "\n") {
+		if !strings.HasPrefix(line, "  ") {
+			break
+		}
+		value, ok := strings.CutPrefix(line, "  id: ")
+		if !ok {
+			continue
+		}
+		if !strings.HasPrefix(value, `"`) {
+			return value
+		}
+		var decoded string
+		if err := json.Unmarshal([]byte(value), &decoded); err != nil {
+			return ""
+		}
+		return decoded
+	}
+	return ""
+}
+
 func readControllerInboundTranscript(body []byte, session, model string) ([]controllerInboundInput, error) {
 	type node struct {
 		parent    string
@@ -173,8 +200,17 @@ func readControllerInboundTranscript(body []byte, session, model string) ([]cont
 				}
 			}
 			n.input = len(inputs)
+			text := sessionsText(entry.Content)
+			eventID := details.EventID
+			if eventID == "" {
+				// pi-envoy writes a controller feed it tracks by receipt with no details.event_id:
+				// that card's identity is its publication digest (extensions/envoy.ts deliverFrame).
+				// pi-envoy then reads the card's event from the card's own id line
+				// (writtenCardIdentity in src/missed-messages.ts), so the observer reads it there too.
+				eventID = controllerInboundCardID(text)
+			}
 			inputs = append(inputs, controllerInboundInput{
-				Text: sessionsText(entry.Content), EventID: details.EventID, DedupeKey: details.DedupeKey, Card: true,
+				Text: text, EventID: eventID, DedupeKey: details.DedupeKey, Card: true,
 			})
 		} else if entry.Type == "message" && entry.Message != nil {
 			m := entry.Message
