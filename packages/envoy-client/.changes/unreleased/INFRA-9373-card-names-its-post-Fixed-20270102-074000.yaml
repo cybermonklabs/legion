@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A delivery that a host takes over from a card in the transcript now keeps the id of the Dispatch
+  post that the card shows.
+time: 2027-01-02T07:40:00Z
+custom:
+  Issue: INFRA-9373

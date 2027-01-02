@@ -76,6 +76,16 @@ func (p ProjectUpdatedEventPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+// OwnRankRevision is the revision of the order that the payload carries, and nil where it carries
+// none. The order is published after the writes that moved it, so the project's stored revision can
+// be a later one at the insert, and a reader refuses an event whose two revisions differ.
+func (p ProjectUpdatedEventPayload) OwnRankRevision() *int64 {
+	if p.RankOrder == nil {
+		return nil
+	}
+	return &p.RankOrder.Revision
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.

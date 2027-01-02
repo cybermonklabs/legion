@@ -1,9 +1,9 @@
+import type { Comment, Suggestion } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { heldIssueQuery } from "../../api/queries";
-import type { Comment, Suggestion } from "../../api/types";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import {
   suggestionAddedBg,

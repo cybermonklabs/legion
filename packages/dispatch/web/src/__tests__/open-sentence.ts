@@ -1,6 +1,6 @@
+import type { Comment } from "@legion/contracts";
 import { act } from "@testing-library/react";
 
-import type { Comment } from "../api/types";
 import { type MarkedSentence, reportSentences } from "../features/margin/open-sentences";
 
 const editor = {};

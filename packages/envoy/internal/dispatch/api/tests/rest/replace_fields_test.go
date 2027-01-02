@@ -96,7 +96,7 @@ func TestAReplaceWithAnEmptyWithDeletesItsMatch(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Empty with", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "replace", "find": " notes", "with": ""}},
 		"actor": apitest.SessionActor(),
 	})
@@ -113,7 +113,7 @@ func TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity(t
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "No identity", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "Planning notes here.", "with": "Plan.", "replacement": "Other."}},
 	}, "")
 	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"code":"NO_IDENTITY"`) {
@@ -130,7 +130,7 @@ func TestAnEditBodyWithBytesAfterItsValueIsRefused(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "One value", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 	body := `{"ops":[{"op":"replace","find":" notes","with":""}],"actor":{"kind":"session","id":"session-0123456789abcdef"}}]`
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()

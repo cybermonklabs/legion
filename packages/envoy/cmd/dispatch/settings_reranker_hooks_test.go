@@ -56,7 +56,7 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 			}
 			reverse := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s"}
 			every := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "10s", "DISPATCH_RERANK_EVERY_SEARCH": "on"}
-			for _, q := range []string{"SAIL-1 watch", "SAIL-1"} {
+			for _, q := range []string{"SAIL-1 watch", "SAIL-1 SAIL-1"} {
 				fused := hits(nil, q, "on")
 				if len(fused) != 4 || fused[0] != "SAIL-1" {
 					t.Fatalf("%q with no reranker answered %v, want SAIL-1, which the query names, above its three comments", q, fused)
@@ -65,7 +65,7 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 					t.Errorf("%q with DISPATCH_RERANKER=reverse and no ask answered %v, want the fused %v", q, got, fused)
 				}
 				want := slices.Clone(fused)
-				if q != "SAIL-1" {
+				if q != "SAIL-1 SAIL-1" {
 					slices.Reverse(want[1:])
 				}
 				for _, row := range []struct {
@@ -74,7 +74,7 @@ var _ = declareSettingReaderCases(map[string]func(*testing.T){
 					asks string
 				}{{"the request's ask", reverse, "on"}, {"DISPATCH_RERANK_EVERY_SEARCH=on", every, ""}} {
 					if got := hits(row.rows, q, row.asks); !slices.Equal(got, want) {
-						t.Errorf("%q with DISPATCH_RERANKER=reverse and %s answered %v, want %v: SAIL-1 first, and the rest reversed unless the query is the key alone", q, row.name, got, want)
+						t.Errorf("%q with DISPATCH_RERANKER=reverse and %s answered %v, want %v: SAIL-1 first, and the rest reversed unless the query holds nothing but keys", q, row.name, got, want)
 					}
 				}
 			}

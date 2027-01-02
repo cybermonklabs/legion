@@ -9,6 +9,13 @@ mkdir -p "$work/bin" "$work/seed/widget/.changes/unreleased"
 
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
+if [[ $1 == api && $2 == repos/example/project/releases/assets/42 ]]; then
+  [[ $3 == -H && $4 == 'Accept: application/octet-stream' ]] || exit 2
+  echo fetched >> "$RETRY_DIR/fetches"
+  [[ $ARCHIVE != unavailable ]] || exit 1
+  cat "$RETRY_DIR/release.tgz"
+  exit
+fi
 if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/tags/* ]]; then
   tag=${2#repos/example/project/releases/tags/}
   printf 'rest %s\n' "$tag" >> "${GH_CALLS:-/dev/null}"
@@ -22,7 +29,18 @@ if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == repos/example/project/releases/
     prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
     *) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   esac
-  jq '.published_at = (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601)' <<< "$release" | jq -r "$4"
+  assets='[]'
+  if [[ -n ${ARCHIVE:-} && $tag == widget-v1.0.0 ]]; then
+    [[ $ARCHIVE != lookup-error ]] || exit 1
+    digest=$(sha256sum < "$RETRY_DIR/release.tgz")
+    [[ $ARCHIVE != corrupt ]] || digest=$(printf '%064d' 0)
+    assets=$(jq -nc --arg d "sha256:${digest%% *}" '[
+      {name:"elsewhere-1.0.0.tgz", id:41},
+      {name:"example-widget-1.0.0.tgz", id:42, digest:$d, state:"uploaded"}]')
+  fi
+  jq --argjson assets "$assets" '.assets = $assets | .published_at =
+    (if env.AGE == "missing" then null elif env.AGE == "invalid" then "bad-date"
+     else (((env.RELEASE_TEST_NOW // now) | tonumber) - ((env.AGE // "3600") | tonumber) | todateiso8601) end)' <<< "$release" | jq -r "$4"
   exit
 fi
 [[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
@@ -1011,12 +1029,17 @@ recent_release_archive_retries() (
 #!/usr/bin/env bash
 [[ $1 == install ]] && exit 0
 [[ "$1 $2 $3" == 'pm pack --destination' ]] || exit 2
+if [[ -n ${ARCHIVE:-} ]]; then
+  [[ -z ${GH_TOKEN:-} && -z ${GITHUB_TOKEN:-} ]] || exit 3
+  tar -czf "$4/head.tgz" -C "$RETRY_DIR" package
+  exit
+fi
 tar -czf "$4/head.tgz" . || exit 2
 cp "$4/head.tgz" "$RETRY_DIR/same.tgz"
 SH
   cat > "$fake/npm" <<'SH'
 #!/usr/bin/env bash
-if [[ $1 == view ]]; then echo '"1.0.0"'; exit 0; fi
+if [[ $1 == view ]]; then printf '"%s"\n' "${LISTED_VERSION:-1.0.0}"; exit 0; fi
 [[ $1 == pack && $2 == *@1.0.0 && $3 == --pack-destination && $5 == --prefer-online ]] || exit 2
 echo "$2" >> "$RETRY_DIR/calls"
 if (( $(wc -l < "$RETRY_DIR/calls") <= FAILURES )); then
@@ -1041,6 +1064,7 @@ SH
   check_download() {
     local age=$1 code=$2 failures=$3 calls=$4 wait=$5 expected=$6 state=${7:-public}
     local names=(--npm example)
+    if [[ -n ${ARCHIVE:-} ]]; then names=(--npm @example/widget); fi
     if [[ ${8:-} == alias ]]; then names+=(--npm alias); fi
     remote "1.0.0:$initial:$state"
     : > "$fake/calls"
@@ -1049,7 +1073,7 @@ SH
     result=$(
       cd "$work/run" &&
         env PATH="$fake:$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
-          RELEASE_SOURCE_ROOT="$work/run" RETRY_DIR="$fake" CODE="$code" FAILURES="$failures" AGE="$age" \
+          RELEASE_SOURCE_ROOT="$work/run" RETRY_DIR="$fake" CODE="$code" FAILURES="$failures" AGE="$age" LISTED_VERSION="${LISTED_VERSION:-1.0.0}" \
           bash "$root/release-plan.sh" widget-v widget "$work/notes.md" "${names[@]}" -- 2> "$work/error"
     ) || status=$?
     [[ $(wc -l < "$fake/calls") == "$calls" ]] || fail "age $age, $code: expected $calls downloads"
@@ -1057,7 +1081,9 @@ SH
     if [[ ${8:-} == alias ]]; then
       [[ $(cat "$fake/calls") == $'example@1.0.0\nalias@1.0.0' ]] || fail 'did not try both names in order'
     fi
-    if [[ $expected == skip ]]; then
+    if [[ $expected == 1.* ]]; then
+      outputs skip=false superseded=false "version=$expected" previous=1.0.0 "tag=widget-v$expected" notes=false "resolved_version=$expected" || fail 'wrong next version'
+    elif [[ $expected == skip ]]; then
       [[ $status == 0 && $result == skip=true* ]] || fail 'expected identical archive to skip the release'
     else
       [[ $status != 0 && -z $result ]] || fail 'planned a release with unknown prior content'
@@ -1097,6 +1123,27 @@ SH
   check_download invalid E404 1 1 0 fail
   check_download 30 E404 1 1 0 fail bare
   check_download 1800 E404 1 1 0 fail
+
+  mkdir "$fake/package"
+  printf '%s\n' '{"name":"@example/widget","version":"1.0.0"}' > "$fake/package/package.json"
+  tar -czf "$fake/release.tgz" -C "$fake" package
+  export ARCHIVE=present GH_TOKEN=fixture GITHUB_TOKEN=fixture
+  check_download 3600 ETARGET 1 0 0 skip
+  [[ $(cat "$fake/fetches") == fetched ]] || fail 'did not use the matching release archive'
+  LISTED_VERSION=0.9.9 check_download 3600 ETARGET 1 0 0 1.0.1
+  LISTED_VERSION=1.0.0-rc.1 check_download 3600 ETARGET 1 0 0 1.0.1
+  LISTED_VERSION=1.0.4 check_download 3600 ETARGET 1 0 0 1.0.5
+  echo changed > "$fake/package/new-file"
+  check_download 30 E404 1 0 0 1.0.1 draft-over-public
+  for ARCHIVE in corrupt unavailable lookup-error; do
+    check_download 3600 ETARGET 1 0 0 fail
+  done
+  ARCHIVE=present
+  for manifest in '{"name":"@example/other","version":"1.0.0"}' '{"name":"@example/widget","version":"1.0.1"}'; do
+    echo "$manifest" > "$fake/package/package.json"
+    tar -czf "$fake/release.tgz" -C "$fake" package
+    check_download 3600 ETARGET 1 0 0 fail
+  done
 )
 
 scenarios=("$@")
