@@ -1078,8 +1078,7 @@ export async function references(root: string, run: Run): Promise<Run[]> {
     let target = resolve(dirname(config), path);
     if (existsSync(target) && statSync(target).isDirectory())
       target = join(target, "tsconfig.json");
-    if (!existsSync(target))
-      throw new Error(`${name} references ${path}, which is no config`);
+    if (!existsSync(target)) throw new Error(`${name} references ${path}, which is no config`);
     return { cwd: relative(resolve(root), dirname(target)), args: ["-p", basename(target)] };
   });
 }

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { compiledFiles, references, type Run, readers, typeChecks } from "./typecheck-readers";
+import { compiledFiles, type Run, readers, references, typeChecks } from "./typecheck-readers";
 
 const scratch = temporaryDirectories("typecheck-readers");
 
@@ -627,7 +627,9 @@ test("keeps a reference run apart when its other arguments differ from the run t
       return [];
     },
     async (_, run) =>
-      run.cwd === "packages/app" ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] }] : []
+      run.cwd === "packages/app"
+        ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] }]
+        : []
   );
   expect(listed).toEqual([
     { cwd: "packages/app", args: ["-p", "web/tsconfig.web.json", "--noEmit", "--noResolve"] },
@@ -657,7 +659,10 @@ test("reads a config's own references without running tsgo, and none that it ext
   ]);
   expect(await references(root, { cwd: "packages/plain", args: ["--noEmit"] })).toEqual([]);
   await expect(
-    references(tree({ "tsconfig.json": `{ "references": [{ "path": "missing" }] }` }), { cwd: "", args: [] })
+    references(tree({ "tsconfig.json": `{ "references": [{ "path": "missing" }] }` }), {
+      cwd: "",
+      args: [],
+    })
   ).rejects.toThrow("tsconfig.json references missing, which is no config");
 });
 

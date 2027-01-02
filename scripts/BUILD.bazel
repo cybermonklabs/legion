@@ -991,8 +991,8 @@ bun_script_test(
 
 typecheck_readers_inputs(
     name = "typecheck_readers_inputs",
-    srcs = ["//:tree"],
     testonly = True,
+    srcs = ["//:tree"],
 )
 
 bun_script_test(
