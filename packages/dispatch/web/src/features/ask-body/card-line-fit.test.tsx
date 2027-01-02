@@ -6,17 +6,20 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { useCardLineFit } from "./card-line-fit";
 
 function FittedHeader({ id }: { readonly id: string }): ReactNode {
-  const { parts, split } = useCardLineFit({ badged: true, led: false, whole: false });
+  const {
+    parts: { asked, end, line, strip },
+    split,
+  } = useCardLineFit({ badged: true, led: false, whole: false });
   return (
     <div data-testid={id} data-split={split}>
-      <span data-measure={id} ref={parts.asked} />
-      <span data-strip="" ref={parts.strip} style={{ position: "absolute" }} />
-      <div ref={parts.end}>
+      <span data-measure={id} ref={asked} />
+      <span data-strip="" ref={strip} style={{ position: "absolute" }} />
+      <div ref={end}>
         <span data-copy-ref="">
           <button type="button">Copy</button>
         </span>
       </div>
-      <span ref={parts.line}>
+      <span ref={line}>
         <span>Author</span>
         <time dateTime="2026-09-20">September 20</time>
       </span>

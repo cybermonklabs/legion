@@ -487,55 +487,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/ask-body/AskBody.tsx": {
-    "react-hooks/immutability": {
-      "count": 2
-    },
-    "react-hooks/refs": {
-      "count": 23
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/AskHeader.tsx": {
-    "react-hooks/refs": {
-      "count": 14
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/block-question.ts": {
-    "react-hooks/immutability": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 91
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 2
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/card-line-fit.test.tsx": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/useAskCardScope.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/useDraftReveal.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/ask-body/useGrowingBox.ts": {
-    "react-hooks/immutability": {
-      "count": 4
-    }
-  },
   "packages/dispatch/web/src/features/conversation-tree/ConversationTreeTab.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 1
