@@ -139,8 +139,8 @@ func TestAFieldRowItsTokenMayNotMakeStopsTheRunThereAndAContinueWithTheRightMake
 	apitest.SeedExec(t, w.Db, "give the parent the priority zero", `update issues set priority = 0 where key = $1`, safety)
 	lights := apitest.CreatedIssue(t, "Ferry lights", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.CommandWitnessProject, "title": "Ferry lights", "parent": safety, "priority": 2, "force": true}, "")).Key
-	timetable := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-	moorings := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry moorings")
+	timetable := w.FileIssue(t, "Ferry timetable")
+	moorings := w.FileIssue(t, "Ferry moorings")
 	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
 	token := apitest.MintPersonalToken(t, w.Alice, "", "a token without p0", []string{model.ScopePerson}).Token
 	const words = "call the timetable the winter one, let the ferry lights take their parent's priority and call the moorings the winter ones"
