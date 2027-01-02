@@ -44,6 +44,22 @@ func reportFullMemory(t testing.TB, servers []*Server) {
 
 func requireStoresWithinRoom(t testing.TB, dir string) {
 	t.Helper()
+	sizes := map[string]int64{}
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			if info, err := entry.Info(); err == nil {
+				parts := strings.Split(strings.TrimPrefix(path, dir), "/")
+				name := strings.Join(parts[max(0, min(len(parts)-1, 2)):max(0, min(len(parts)-1, 7))], "/")
+				sizes[name+" "+parts[1]] += info.Size()
+				sizes["ALL"] += info.Size()
+				sizes["KIND "+filepath.Ext(path)] += info.Size()
+			}
+		}
+		return nil
+	})
+	for _, name := range slices.SortedFunc(maps.Keys(sizes), func(a, b string) int { return int(sizes[b] - sizes[a]) })[:min(30, len(sizes))] {
+		t.Logf("AID size %9d %s", sizes[name], name)
+	}
 	size, err := directorySize(dir)
 	if err != nil {
 		t.Errorf("testnats: read the size of the cluster's stores in %s: %v", dir, err)
