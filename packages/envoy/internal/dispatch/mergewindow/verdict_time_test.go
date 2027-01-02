@@ -285,12 +285,17 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
+		explainStart := time.Now()
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		explainWall := time.Since(explainStart)
+		outlineStart := time.Now()
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
+		t.Logf("verdict replay timing: event=%q read=%d explain_ns=%d outline_ns=%d blocks=%.0f rows=%.0f sql=%q",
+			what, reads, explainWall.Nanoseconds(), time.Since(outlineStart).Nanoseconds(), touched, handled, sql[:min(len(sql), 180)])
 	}
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
 		what, work.passes, len(sent), reads, work.blocks, work.rows)
@@ -336,6 +341,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
 	requireDatabaseInCI(t)
+	setupStart := time.Now()
 	statements := &windowStatements{}
 	r := newVerdictRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
 	view := r.h.Evaluator.Bot.(mergebot.View)
@@ -356,11 +362,16 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		from unnest($1::int[]) n`, numbers)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
+	setupWall := time.Since(setupStart)
 	began := time.Now()
 	var seed *verdictSeed
+	var seedPrepare, intake, fill, parity, reconciled, analyze time.Duration
 	if open == verdictTimePRCount {
+		seedStart := time.Now()
 		seed = newVerdictSeed(t, r.h, verdictTimeIntakeNumbers(numbers))
+		seedPrepare = time.Since(seedStart)
 	}
+	loopStart := time.Now()
 	heads := make([]string, 0, open)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
@@ -378,6 +389,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 			seed.bulk = append(seed.bulk, n)
 			continue
 		}
+		intakeStart := time.Now()
 		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
 		r.h.Settle(n, head)
 		submittedAt := time.Now().UTC()
@@ -385,20 +397,36 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		if seed != nil && n == seed.reference {
 			seed.approvedAt = submittedAt
 		}
+		intake += time.Since(intakeStart)
 	}
+	loopWall := time.Since(loopStart)
 	if seed != nil {
+		fillStart := time.Now()
 		seed.fill(t, numbers)
+		fill = time.Since(fillStart)
+		parityStart := time.Now()
 		seed.requireEqual(t, numbers)
+		parity = time.Since(parityStart)
 	}
+	reconcileStart := time.Now()
 	r.h.Reconcile()
+	reconcile := time.Since(reconcileStart)
 	if seed != nil {
+		checkedStart := time.Now()
 		seed.requireReconciled(t, numbers)
+		reconciled = time.Since(checkedStart)
 	}
 	if !cold {
+		analyzeStart := time.Now()
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
+		analyze = time.Since(analyzeStart)
 	}
-	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+	opened := time.Since(began)
+	t.Logf("opened, settled and read %d pull requests in %s", open, opened)
+	t.Logf("verdict fixture timing: pulls=%d cold=%t setup_ns=%d seed_baseline_ns=%d loop_ns=%d intake_ns=%d fill_ns=%d parity_ns=%d reconcile_ns=%d reconciled_parity_ns=%d analyze_ns=%d opened_ns=%d",
+		open, cold, setupWall.Nanoseconds(), seedPrepare.Nanoseconds(), loopWall.Nanoseconds(), intake.Nanoseconds(), fill.Nanoseconds(), parity.Nanoseconds(),
+		reconcile.Nanoseconds(), reconciled.Nanoseconds(), analyze.Nanoseconds(), opened.Nanoseconds())
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
 		begin
