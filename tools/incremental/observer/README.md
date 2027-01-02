@@ -64,8 +64,10 @@ file. The run ends such a process with itself (shown for 10 s after the run). Th
 A file that one unit made or wrote is an input of every other unit that reads it, and a server that one unit started is a gap
 for the others.
 
-What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
-ask a question for that.
+What this does not tell: what a unit left in the memory of the process, such as a module that it loaded, or in its state: its limits
+(`setrlimit`), its `umask`, the processors that it may use, its `personality`. The record names the limits and the processors that the
+client gave. Go, Node and Java raise their limits as they start, so a gap for that would end nearly all reuse. The plug-in has to ask a
+question for it, or start a process for each unit whose work changes its own state.
 
 ### Units at work at the same time
 
@@ -220,9 +222,10 @@ what the kernel says of the call itself, as `EINVAL` for a socket that has an ad
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
-Each socket stays in the network in which it was made, and the recorder asks about the network that it has itself. So a call that
-takes a process into another network is a gap: `host` for `unshare` or `clone` with `CLONE_NEWNET`, also for a thread, and `namespace`
-for `setns`. From then on each question about the network is the gap `host` too, in every unit of the recording.
+The recorder asks from its own world. Each socket stays in the network in which it was made, and a name of the machine is that of one
+namespace. So a call that takes a process into another network, or where the machine has another name or other limits, is a gap: `host`
+for `unshare` or `clone` with `CLONE_NEWNET`, `CLONE_NEWUTS`, `CLONE_NEWIPC` or `CLONE_NEWCGROUP`, also for a thread, and `namespace`
+for `setns`, whatever its kind. Each unit that is open then and each that begins later in the recording has the gap `namespace` too.
 
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
@@ -521,7 +524,7 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
 - **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
   well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
 - Where the work mounts something or takes another root (`mount`, `chroot`, `pivot_root`, `open_tree` and the like, `setns`), a path
-  does not mean to it what it means to the recorder, which reads paths from outside. That is the gap `namespace`, and so is each later
-  question about a path, in every unit of the recording: a process keeps what it opened and where it is for its next unit, and can hand
-  a directory to another one. So one such call, as the sandbox of Chrome or `bwrap` makes, ends the reuse for all later units of the
-  same recording.
+  does not mean to it what it means to the recorder, which reads paths from outside. That is the gap `namespace`. Each unit that is
+  open then or begins later in the recording has it too, whatever it asks: a process keeps what it opened and where it is for its next
+  unit, and can hand a directory to another one. So one such call, as the sandbox of Chrome or `bwrap` makes, ends the reuse for all
+  later units of the same recording.
