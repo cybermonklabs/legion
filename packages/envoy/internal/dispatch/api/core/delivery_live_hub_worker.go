@@ -145,7 +145,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case refused:
 		view.body = nil
 		for sub := range view.subs {
-			if sub.awaitsRead || h.joinedUncheckedLocked(g, sub, checked, now) || sub.told == code {
+			if sub.awaitsRead || h.joinedUncheckedLocked(g, sub, checked, now) {
 				continue
 			}
 			sub.conn.Send(LiveRefusal(sub.id, code, message))
@@ -257,7 +257,7 @@ func (h *DeliveryHub) sendLocked(g *hubGeneration, view *deliveryView, checked c
 }
 
 func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, checked checkedSubs, now time.Time) bool {
-	if _, read := checked.readers[sub]; read {
+	if _, read := checked.readers[sub]; read || g != nil {
 		return false
 	}
 	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)

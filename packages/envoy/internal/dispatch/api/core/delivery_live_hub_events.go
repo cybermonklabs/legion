@@ -171,7 +171,7 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
-	if event.Type != "project.access_changed" {
+	if event.Type != "project.access_changed" || g != nil {
 		return
 	}
 	var access model.ProjectAccessEventPayload

@@ -63,7 +63,7 @@ func diffDeliveryBody(next deliveryLiveEncoded, held DeliveryLiveRevs) (Delivery
 	delta := DeliveryLiveDelta{Type: "delta", Set: map[string]json.RawMessage{}}
 	delta.Revs.Fields = map[string]string{}
 	for name, value := range next.fields {
-		if held.Fields[name] == value.rev {
+		if held.Fields[name] == value.rev && name == "" {
 			continue
 		}
 		delta.Set[name] = value.raw
