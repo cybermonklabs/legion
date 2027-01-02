@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,10 @@ type prewarmReport struct {
 	RestartRequestedAt      time.Time              `json:"restart_requested_at"`
 	AcceptingAt             time.Time              `json:"accepting_at"`
 	RestartToAcceptingS     float64                `json:"restart_to_accepting_s"`
+	FirstAcceptingAt        *time.Time             `json:"first_accepting_at,omitempty"`
+	DatabaseStarts          int                    `json:"database_starts,omitempty"`
+	OutageCount5xx          int                    `json:"outage_count_5xx"`
+	BetweenStartsCount5xx   int                    `json:"between_starts_count_5xx"`
 	ReadyAt                 time.Time              `json:"ready_at"`
 	ReadySource             string                 `json:"ready_source"`
 	ReadyLog                *prewarmReadyLog       `json:"ready_log"`
@@ -158,6 +163,8 @@ func prewarmReportCommand(ctx context.Context, args []string, tokenSource func(c
 	out := fs.String("out", "", "where the JSON is written (default <step>/prewarm-<name>.json)")
 	restartFlag := fs.String("restart-at", "", "when the restart was requested, RFC3339, inside the step's window (required)")
 	acceptingFlag := fs.String("accepting-at", "", "when the instance accepted connections again after the restart, RFC3339, at or after -restart-at and before the step's end; every time, the windows, the 5xx count and until_walkable run from it (required)")
+	firstAcceptingFlag := fs.String("first-accepting-at", "", "when the instance first accepted a connection after the restart, RFC3339, where its database then went down and came up again before -accepting-at (default: -accepting-at)")
+	databaseStarts := fs.Int("database-starts", 0, "how many times the database came up from -restart-at to -accepting-at (default: not counted)")
 	readyFlag := fs.String("ready-at", "", "when the instance was ready again, RFC3339 (this or -ready-from-log)")
 	fromLog := fs.Bool("ready-from-log", false, "read the ready time from Cloud Logging: the instance's first Postgres log line \""+readyLogText+"\" from -restart-at to the step's end, read as this process's Google identity (with -project and -instance)")
 	project := fs.String("project", "", "the instance's Google project (with -ready-from-log)")
@@ -174,11 +181,13 @@ func prewarmReportCommand(ctx context.Context, args []string, tokenSource func(c
 	searchReadBefore := fs.String("search-read-before", "", "replay-mix's record of that read before the step, whose relations and effective_cache_size the restart's read is judged by (required with -search-read-line)")
 	fs.Usage = func() {
 		w := fs.Output()
-		_, _ = fmt.Fprintln(w, "usage: loadgen prewarm-report -step <dir> -name <name> -restart-at <t> -accepting-at <t> (-ready-at <t> | -ready-from-log -project <p> -instance <name>) (-walkable <graph-walkable.json> [-prewarm-rate <file>] | -base-build)")
+		_, _ = fmt.Fprintln(w, "usage: loadgen prewarm-report -step <dir> -name <name> -restart-at <t> -accepting-at <t> [-first-accepting-at <t>] [-database-starts <n>] (-ready-at <t> | -ready-from-log -project <p> -instance <name>) (-walkable <graph-walkable.json> [-prewarm-rate <file>] | -base-build)")
 		_, _ = fmt.Fprintln(w, `Reads the search family's request lines from the step's Dispatch pod logs, parsed and classified as
 the judge reads them, and their p95 (nearest rank, every status) in consecutive whole windows from
 -accepting-at, when the instance accepted connections again, to the end of meta.json's window; a
 last window cut short by that end is left out. Every time the report posts runs from -accepting-at.
+An instance can come up, go down and come up again within one restart: -accepting-at is then of the
+last start, and what failed before it belongs to the outage.
 A window holds when its p95 is at or under -limit and no search answer in it was answered without a
 warm meaning graph, one marked `+searchDegradedField+"="+searchDegradedMeaningPartial+`
 with `+searchMeaningPartialField+" "+strings.Join(searchColdGraphCauses, " or ")+`; a window with no search request
@@ -203,7 +212,9 @@ Ten consecutive seconds without an offered request, or a missing record, make th
 An unmeasured result names the first missing time and records neither recovery nor a passing search check.
 
 JSON fields:
-  name, family, restart_requested_at, accepting_at, restart_to_accepting_s, ready_at, ready_source
+  name, family, restart_requested_at, accepting_at, restart_to_accepting_s, first_accepting_at,
+  database_starts (as given), outage_count_5xx (the search answers 5xx from -restart-at to
+  -accepting-at), between_starts_count_5xx (those from -first-accepting-at on), ready_at, ready_source
   (flag or cloud_logging), ready_log (the log line's project, instance and text; null from the
   flag), restart_to_ready_s, step_end,
   window_s, limit_s, hold_windows (the windows in all), recover_within_s, rule (the rule with these
@@ -262,6 +273,8 @@ JSON fields:
 		return errors.New("-restart-at is required: when the restart was requested")
 	case *acceptingFlag == "":
 		return errors.New("-accepting-at is required: when the instance accepted connections again after the restart")
+	case *databaseStarts < 0:
+		return fmt.Errorf("-database-starts must be at least 0, not %d", *databaseStarts)
 	case (*readyFlag == "") == !*fromLog:
 		return errors.New("give one of -ready-at and -ready-from-log: where the ready time comes from")
 	case *fromLog && (*project == "" || *instance == ""):
@@ -309,8 +322,15 @@ JSON fields:
 	if acceptingAt.Before(restartAt) || !acceptingAt.Before(we) {
 		return fmt.Errorf("-accepting-at %s is not between -restart-at %s and the step's end %s", *acceptingFlag, *restartFlag, we.Format(time.RFC3339))
 	}
+	firstAcceptingAt, err := time.Parse(time.RFC3339, cmp.Or(*firstAcceptingFlag, *acceptingFlag))
+	if err != nil {
+		return fmt.Errorf("-first-accepting-at: %w", err)
+	}
+	if firstAcceptingAt.Before(restartAt) || firstAcceptingAt.After(acceptingAt) {
+		return fmt.Errorf("-first-accepting-at %s is not between -restart-at %s and -accepting-at %s", *firstAcceptingFlag, *restartFlag, *acceptingFlag)
+	}
 	report := prewarmReport{
-		Name: *name, Family: familySearch, RestartRequestedAt: restartAt, AcceptingAt: acceptingAt,
+		Name: *name, Family: familySearch, RestartRequestedAt: restartAt, AcceptingAt: acceptingAt, FirstAcceptingAt: &firstAcceptingAt, DatabaseStarts: *databaseStarts,
 		RestartToAcceptingS: acceptingAt.Sub(restartAt).Seconds(), StepEnd: we,
 		WindowS: window.Seconds(), LimitS: limit.Seconds(), HoldWindows: *hold, RecoverWithinS: recoverWithin.Seconds(),
 		Rule:      prewarmRule(*window, limit.Seconds(), *hold, *recoverWithin, *baseBuild),
@@ -376,6 +396,7 @@ JSON fields:
 	if err != nil {
 		return err
 	}
+	report.OutageCount5xx, report.BetweenStartsCount5xx = count5xx(lines, restartAt, acceptingAt), count5xx(lines, firstAcceptingAt, acceptingAt)
 	if report.SearchRead != nil {
 		report.SearchesByRead = report.SearchRead.searches(lines, we)
 	}
@@ -386,7 +407,7 @@ JSON fields:
 			end, source = *report.WalkableAt, "walkable_at"
 		}
 		report.UntilWalkable = untilWalkableOf(lines, acceptingAt, end, source)
-		if report.ToPrewarmEnd, err = prewarmToEndOf(lines, *step, *name, *prewarmRateFlag, acceptingAt); err != nil {
+		if report.ToPrewarmEnd, err = prewarmToEndOf(lines, *step, *name, *prewarmRateFlag, acceptingAt, report.WalkableAt); err != nil {
 			return err
 		}
 	}
@@ -497,7 +518,7 @@ type prewarmToEnd struct {
 	Unmeasured   string         `json:"unmeasured,omitempty"`
 }
 
-func prewarmToEndOf(lines []requestLine, step, name, rateFile string, acceptingAt time.Time) (*prewarmToEnd, error) {
+func prewarmToEndOf(lines []requestLine, step, name, rateFile string, acceptingAt time.Time, walkableAt *time.Time) (*prewarmToEnd, error) {
 	file := strings.Replace(prewarmEndFile, "<name>", name, 1)
 	record, found, err := readStepFile[prewarmEndRecord](filepath.Join(step, file), "prewarm end", "a prewarm-end record", true)
 	if err != nil {
@@ -510,14 +531,21 @@ func prewarmToEndOf(lines []requestLine, step, name, rateFile string, acceptingA
 		end, source = record.At, record.Ended
 	case found && record.Ended != prewarmEndedPrewarm:
 		return nil, fmt.Errorf("%s ended %q, none of %s and %s", file, record.Ended, prewarmEndedPrewarm, strings.Join(prewarmEndedSooner, ", "))
+	case !found && walkableAt == nil:
+		return &prewarmToEnd{Unmeasured: "the meaning graphs never became walkable within the step, so the prewarm had not ended"}, nil
 	case rateFile == "":
 		return &prewarmToEnd{Unmeasured: "-prewarm-rate was not given, so the prewarm's end is not known"}, nil
 	default:
 		var rate struct {
 			LastPassEnd time.Time `json:"last_pass_end"`
+			WaitLimitS  float64   `json:"wait_limit_s"`
+			NoLineFrom  []string  `json:"no_line_from"`
 		}
 		if err := readJSONFile(rateFile, &rate); err != nil {
 			return nil, err
+		}
+		if len(rate.NoLineFrom) > 0 {
+			return &prewarmToEnd{Unmeasured: fmt.Sprintf("no line within %.0f s of the reads of %s after the database's last start, so the prewarm's end is not known", rate.WaitLimitS, strings.Join(rate.NoLineFrom, ", "))}, nil
 		}
 		if rate.LastPassEnd.IsZero() {
 			return &prewarmToEnd{Unmeasured: rateFile + " holds no pass line, so the prewarm's end is not known"}, nil
@@ -543,20 +571,20 @@ type prewarmSearchCheck struct {
 	Why      string  `json:"why"`
 }
 
-func prewarmSearchCheckOf(lines []requestLine, acceptingAt, end time.Time, acceptingToWalkableS *float64, baseBuild bool) prewarmSearchCheck {
-	c := prewarmSearchCheck{LimitS: prewarmSearchMaxS}
-	answers := 0
+func count5xx(lines []requestLine, from, to time.Time) int {
+	n := 0
 	for _, line := range lines {
-		if !inWindow(line.At, acceptingAt, end) {
-			continue
-		}
-		answers++
-		if line.Status >= 500 {
-			c.Count5xx++
+		if inWindow(line.At, from, to) && line.Status >= 500 {
+			n++
 		}
 	}
+	return n
+}
+
+func prewarmSearchCheckOf(lines []requestLine, acceptingAt, end time.Time, acceptingToWalkableS *float64, baseBuild bool) prewarmSearchCheck {
+	c := prewarmSearchCheck{LimitS: prewarmSearchMaxS, Count5xx: count5xx(lines, acceptingAt, end)}
 	var fails []string
-	if answers == 0 {
+	if !slices.ContainsFunc(lines, func(line requestLine) bool { return inWindow(line.At, acceptingAt, end) }) {
 		fails = append(fails, "no search answer after the instance accepted connections")
 	}
 	if c.Count5xx > 0 {
