@@ -785,7 +785,7 @@ func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 // successful check that shows the stop. A later delivery of the withheld notice stops nothing again.
 func TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts(t *testing.T) {
 	t.Parallel()
-	r := newReadbackRig(t, readbackFault{})
+	r := newReadbackRig(t, readbackFault{lateWrite: 500 * time.Millisecond})
 	r.startTheOriginal(2)
 	r.awaitTheOriginalAtWork("before the daemon starts")
 	r.boot()
