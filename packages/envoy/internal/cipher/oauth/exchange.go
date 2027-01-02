@@ -436,11 +436,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	// Some of the steps above go on after an error, so this is where each trade whose counts are unread ends.
-	if err := accesscount.From(ctx).Unread(); err != nil {
-		p.writeError(ctx, w, request, err)
-		return
-	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))

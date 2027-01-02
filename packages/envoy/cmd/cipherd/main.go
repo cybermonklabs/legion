@@ -403,7 +403,7 @@ func main() {
 	requestMachine.Store(reqMachine)
 	wireJudge(ctx, cfg, reqMachine, dispatch.reader)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
-	oauthStore := oauthstore.NewBeside(st.Pool, st)
+	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enr.RevokeReusedCredential
 	var approveSettings *oauth.ApproveSettings
 	if approveServed {

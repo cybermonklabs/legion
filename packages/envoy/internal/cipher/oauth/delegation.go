@@ -382,10 +382,6 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	if err := accesscount.From(ctx).Unread(); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
