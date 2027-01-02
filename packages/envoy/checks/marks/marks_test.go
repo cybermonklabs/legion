@@ -21,7 +21,7 @@ import (
 
 const marksDir = "internal/dispatch/marks/"
 
-var written = []string{"user_threads", "user_issue_state", "user_document_reads"}
+var written = []string{"user_threads", "user_agents", "user_issue_state", "user_document_reads"}
 
 const (
 	onlyAQuestionLacksAPart = "no thread of a question is among its rows, and only a row of a question can lack a part"
@@ -75,7 +75,7 @@ var seedsAndTestSupport = []string{
 }
 
 var (
-	writeOfATable = regexp.MustCompile(`(?i)\b(?:insert\s+into|merge\s+into|update|delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:public\.)?"?(` +
+	writeOfATable = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into|update|delete\s+from)\s+(?:only\s+)?|truncate\s(?:[^;]*?[\s,])?)(?:public\.)?"?(` +
 		strings.Join(written, "|") + `)\b`)
 	nameOfThreads = regexp.MustCompile(`\buser_threads\b`)
 )
@@ -107,6 +107,46 @@ func TestEachReadOfThreadsAsksForAPart(t *testing.T) {
 	}
 }
 
+const agentMarksEvent = "user_agent_state.updated"
+
+var (
+	oldMarks   = regexp.MustCompile(`\buser_(?:agent_(?:read|state|pin)|ask_snooze)\b`)
+	stillNamed = map[string]string{
+		"internal/dispatch/store/row_security_classes.go":  "says whose rows the tables hold while they stand",
+		"internal/dispatch/store/row_security_content.go":  "says whose rows the tables hold while they stand",
+		"internal/dispatch/store/storetest/agent_marks.go": "compares them with user_agents",
+		"internal/dispatch/store/storetest/snoozes.go":     "compares it with user_threads",
+	}
+)
+
+func TestTheProgramNamesNoOldTableOfMarks(t *testing.T) {
+	if !namesOldMarks("delete from user_agent_pin") || namesOldMarks(`"`+agentMarksEvent+`"`) {
+		t.Error("the check passes over a name of an old table, or takes the event for one")
+	}
+	named := map[string]bool{}
+	if err := eachFileOfDispatch(func(name string, source []byte) error {
+		if !namesOldMarks(string(source)) {
+			return nil
+		}
+		named[name] = true
+		if stillNamed[name] == "" {
+			t.Errorf("%s names user_agent_read, user_agent_state, user_agent_pin or user_ask_snooze: take the mark from user_agents or user_threads", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(stillNamed)) {
+		if !named[name] {
+			t.Errorf("%s names none of the four tables, so take it out of stillNamed", name)
+		}
+	}
+}
+
+func namesOldMarks(source string) bool {
+	return oldMarks.MatchString(strings.ReplaceAll(source, agentMarksEvent, ""))
+}
+
 func TestTheScansFindAWriteAndAReadWithoutAPart(t *testing.T) {
 	texts, err := textsOf("sample.go", []byte(`package sample
 
@@ -119,6 +159,8 @@ var (
 )
 
 func (s *Server) clear() { s.exec("delete from user_document_reads where login = $1") }
+
+func wipe() { exec("truncate issues, user_agents") }
 
 func part() string {
 	return "select 1 from user_threads t where " + store.ProjectThreadPartSQL("t")
@@ -140,7 +182,7 @@ func other() string { return "select user_threads_login($1) from user_threads_ke
 			reads = append(reads, text.place)
 		}
 	}
-	if want := map[string]string{"sample.go, joined": "user_issue_state", "sample.go, Server.clear": "user_document_reads"}; !maps.Equal(writes, want) {
+	if want := map[string]string{"sample.go, joined": "user_issue_state", "sample.go, Server.clear": "user_document_reads", "sample.go, wipe": "user_agents"}; !maps.Equal(writes, want) {
 		t.Errorf("the scan finds the writes %v: want %v", writes, want)
 	}
 	if want := []string{"sample.go, table", "sample.go, first, second"}; !slices.Equal(reads, want) {
@@ -173,36 +215,44 @@ func textsOfDispatch(t *testing.T) []text {
 
 var readTextsOfDispatch = sync.OnceValues(func() ([]text, error) {
 	var texts []text
+	err := eachFileOfDispatch(func(name string, source []byte) error {
+		if slices.ContainsFunc(seedsAndTestSupport, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
+			return nil
+		}
+		found, err := textsOf(name, source)
+		texts = append(texts, found...)
+		return err
+	})
+	return texts, err
+})
+
+func eachFileOfDispatch(visit func(name string, source []byte) error) error {
 	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
-		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+		if err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if entry.IsDir() && entry.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+				return nil
 			}
 			name, err := filepath.Rel(root, file)
 			if err != nil {
 				return err
 			}
-			name = path.Join(below, filepath.ToSlash(name))
-			if entry.IsDir() && (slices.Contains(seedsAndTestSupport, name) || entry.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				return nil
-			}
 			source, err := os.ReadFile(file)
 			if err != nil {
 				return err
 			}
-			found, err := textsOf(name, source)
-			texts = append(texts, found...)
-			return err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read the Go files of %s: %w", root, err)
+			return visit(path.Join(below, filepath.ToSlash(name)), source)
+		}); err != nil {
+			return fmt.Errorf("read the Go files of %s: %w", root, err)
 		}
 	}
-	return texts, nil
-})
+	return nil
+}
 
 func textsOf(name string, source []byte) ([]text, error) {
 	if !slices.ContainsFunc(written, func(table string) bool { return bytes.Contains(source, []byte(table)) }) {

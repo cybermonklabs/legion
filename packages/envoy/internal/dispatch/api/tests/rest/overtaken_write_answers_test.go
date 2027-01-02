@@ -121,7 +121,7 @@ func aClearBeforeALaterOne(t *testing.T, one, _ *turnProcess) overtakenScene {
 			apitest.RequireTaken(t, "the first Clear", write.response, http.StatusOK)
 			var cleared time.Time
 			if err := one.seen.Pool.QueryRow(testwait.ReadingContext(t), `
-				select cleared_before from user_agent_state where login = 'alice' and session_id = 's1'
+				select cleared_before from user_agents where login = 'alice' and session_id = 's1'
 			`).Scan(&cleared); err != nil {
 				t.Fatalf("read the stored Clear: %v", err)
 			}
@@ -143,7 +143,7 @@ func aReplyBeforeAClear(t *testing.T, one, _ *turnProcess) overtakenScene {
 			apitest.RequireTaken(t, "the person's reply", write.response, http.StatusCreated)
 			var replied, cleared time.Time
 			if err := one.seen.Pool.QueryRow(testwait.ReadingContext(t), `
-				select c.created_at, s.cleared_before from comments c, user_agent_state s
+				select c.created_at, s.cleared_before from comments c, user_agents s
 				where c.id = $1 and s.login = 'alice' and s.session_id = 's1'
 			`, apitest.DecodeBody[model.Message](t, write.response).ID).Scan(&replied, &cleared); err != nil {
 				t.Fatalf("read the reply and the Clear: %v", err)

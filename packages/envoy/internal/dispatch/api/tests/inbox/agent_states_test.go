@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,57 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 	}
 }
 
+func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
+	t.Parallel()
+	const pinned = 20
+	recorder := &storetest.StatementArgsRecorder{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
+	each := fmt.Sprintf(` from generate_series(1, %d) n`, pinned)
+	storetest.SeedWithoutTriggers(t, rig.database,
+		`insert into session_projects (session_id, project_key) select kind || n, '`+countsPublicProject+`'`+each+`, unnest(array['pinned ', 'writer ']) kind`,
+		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
+		`insert into session_projects_filled default values on conflict do nothing`,
+		`insert into comments (id, direct_session_id, author, body)
+			select md5('begun ' || n)::uuid, 'pinned ' || n, jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', 'writer ' || n)), 'Ready?'`+each,
+		`insert into comments (direct_session_id, author, body, reply_to)
+			select 'pinned ' || n, jsonb_build_object('kind', 'session', 'id', 'pinned ' || n), 'Yes.', md5('begun ' || n)::uuid`+each,
+		`insert into user_agents (login, session_id, pinned_at) select '`+seenReader+`', 'pinned ' || n, now()`+each)
+	rig.makePrivate(t)
+	const path = "/api/v1/me/agents/state"
+	before := len(recorder.Matching("user_agent_reply_read"))
+	counts := agentStateRoutes[path](t, apitest.WantStatus(t, "GET "+path, rig.send(t, http.MethodGet, path, nil), http.StatusOK))
+	unread := 0
+	for _, count := range counts {
+		unread += count
+	}
+	if len(counts) != pinned || unread != pinned {
+		t.Errorf("the state of %d pinned agents with an unread reply each holds %v", pinned, counts)
+	}
+	statements := recorder.Matching("user_agent_reply_read")[before:]
+	if len(statements) == 0 {
+		t.Fatal("no statement of the agents' state holds user_agent_reply_read")
+	}
+	for _, statement := range statements {
+		judgedAlone := func(sql string) (writers float64, raw string) {
+			plan, raw := apitest.AnalyzePlan(t, rig.database, sql, statement.Args...)
+			for _, node := range plan.EveryNode() {
+				if strings.HasPrefix(node.Alias, "party") {
+					writers += node.Loops
+				}
+			}
+			return writers, raw
+		}
+		if alone, raw := judgedAlone(statement.SQL); alone > 0 {
+			t.Errorf("the access rule judges %.0f writers one by one, want all asked at once: %s", alone, raw)
+		}
+		if alone, raw := judgedAlone(strings.Replace(statement.SQL, "where asked.id is not null", "where false", 1)); alone == 0 {
+			t.Errorf("no writer counts as judged alone where the statement asks about none at once: %s", raw)
+		}
+	}
+}
+
 // TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
 // access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
 // mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
@@ -87,7 +139,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`,
 		`insert into comments (direct_session_id, author, body)
 			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
-		`insert into user_agent_read (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
+		`insert into user_agents (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
 	passed := func(viewer any, columns, statement string, args ...any) []string {
 		t.Helper()
 		rows, err := rig.database.Pool.Query(t.Context(), `select `+columns+` from `+statement, append([]any{viewer}, args...)...)
@@ -139,27 +191,41 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 				t.Errorf("%s reads the unread replies %v in %s, and the access rule passes %v", who, counts, path, unread)
 			}
 		}
+		judgedAgent, readReply := regexp.MustCompile(`^party(_\d+)?$`), regexp.MustCompile(`^(written|own|alike)(_\d+)?$`)
+		ofReply := func(nodes []explaintest.Node, judged, relation int) bool {
+			for at := nodes[judged].Parent; at > relation; at = nodes[at].Parent {
+				if readReply.MatchString(nodes[at].Alias) {
+					return true
+				}
+			}
+			return false
+		}
 		for relation, statements := range map[string][]storetest.RecordedStatement{"marked": sent, "first_post_without_mark": recorder.Matching("first_post_without_mark")} {
 			if len(statements) == 0 {
 				t.Errorf("for %s, no statement holds the relation %s", who, relation)
 				continue
 			}
 			statement := statements[len(statements)-1]
-			plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, statement.SQL, statement.Args...)
-			nodes := explaintest.Nodes(t, plan)
-			alone := 0.0
-			for at, node := range nodes {
-				if node.CTE != relation {
-					continue
-				}
-				for _, below := range explaintest.Subtree(nodes, at) {
-					if nodes[below].Alias == "party" {
-						alone += nodes[below].Loops
+			judgedAlone := func(sql string) (agents float64) {
+				plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, sql, statement.Args...)
+				nodes := explaintest.Nodes(t, plan)
+				for at, node := range nodes {
+					if node.CTE != relation {
+						continue
+					}
+					for _, below := range explaintest.Subtree(nodes, at) {
+						if judgedAgent.MatchString(nodes[below].Alias) && !ofReply(nodes, below, at) {
+							agents += nodes[below].Loops
+						}
 					}
 				}
+				return agents
 			}
-			if alone > 0 {
+			if alone := judgedAlone(statement.SQL); alone > 0 {
 				t.Errorf("for %s, %.0f agents of the first posts in %s were judged one by one, want all asked at once", who, alone, relation)
+			}
+			if judgedAlone(strings.Replace(statement.SQL, "where asked.id is not null", "where false", 1)) == 0 {
+				t.Errorf("for %s, no agent of the first posts in %s counts as judged alone where the statement asks about none at once", who, relation)
 			}
 		}
 	}
@@ -200,9 +266,10 @@ func seedConversationsWithAgents(t *testing.T, rig seenRig) {
 		`insert into comments (direct_session_id, author, body, created_at, reply_to)
 			select agent, '{"kind":"user","id":"`+seenReader+`"}', 'Thanks.', '2026-03-03', md5('new ' || agent || 1)::uuid from `+agents,
 		`insert into user_agent_reply_read (login, session_id, reply_id) select '`+seenReader+`', agent, md5('answer to new ' || agent || 1)::uuid from `+agents,
-		`insert into user_agent_read (login, session_id, read_through) values ('`+seenReader+`', 'read', '2026-02-01'), ('`+seenReader+`', 'both', '2026-02-01'), ('carol', 'crowded', now())`,
-		`insert into user_agent_state (login, session_id, cleared_before) values ('`+seenReader+`', 'cleared', '2026-02-01'), ('`+seenReader+`', 'both', '2026-01-01')`,
-		`insert into user_agent_pin (login, session_id, pinned_at) values ('`+seenReader+`', 'pinned', now())`,
+		`insert into user_agents (login, session_id, read_through, cleared_before, pinned_at) values
+			('`+seenReader+`', 'read', '2026-02-01', null, null), ('`+seenReader+`', 'cleared', null, '2026-02-01', null),
+			('`+seenReader+`', 'both', '2026-02-01', '2026-01-01', null), ('`+seenReader+`', 'pinned', null, null, now()),
+			('carol', 'crowded', now(), null, null)`,
 		`insert into session_projects (session_id, project_key) select agent, '`+countsPublicProject+`' from `+agents,
 		`insert into session_owners (session_id, login) select agent, 'carol' from `+agents,
 		`insert into session_projects_filled default values on conflict do nothing`)
