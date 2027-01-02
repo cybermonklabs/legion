@@ -1,6 +1,7 @@
 import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
+import { carriesEveryLabel } from "../../components/list/label-match";
 import type { LayoutColumns } from "../../components/table-layout";
 import { type ClosedWindow, inWindow } from "../../lib/closed-window";
 import {
@@ -417,9 +418,7 @@ export function matchesFilters(
     if (filter?.kind === "range") return inWindow(filter.at(item), closed);
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
-      ? value.every((picked: string) =>
-          facets(item, id).some((entry) => entry.toLowerCase() === picked.toLowerCase())
-        )
+      ? carriesEveryLabel(facets(item, id), value)
       : facets(item, id).some((entry) => value.includes(entry));
   });
 }

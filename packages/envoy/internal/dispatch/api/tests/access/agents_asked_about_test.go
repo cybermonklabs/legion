@@ -34,10 +34,10 @@ type shownAgents struct {
 func (w *reasonWorld) seedShownAgents(t *testing.T) *shownAgents {
 	t.Helper()
 	w.listener.set(func(l *reasonListener) {
-		l.roles = map[string][]string{apitest.SightHiddenSession: {"hidden-live"}, reasonOpenAgent: {"open"}}
+		l.roles = map[string][]string{apitest.SightHiddenSession: {"hidden-live"}, reasonOpenAgent: {"open", strings.TrimPrefix(routeToHidden, "role:")}}
 	})
 	(*api.ServerIssueStreamBlockSizeForTest(w.Rig.Served)), (*api.ServerIssueStreamBlockCapForTest(w.Rig.Served)) = 1, 1
-	s := &shownAgents{routes: []*heldRoute{{route: "role:hidden-live"}, {route: "role:open"}, {route: "role:vacant"}}}
+	s := &shownAgents{routes: []*heldRoute{{route: "role:hidden-live"}, {route: "role:open"}, {route: "role:vacant"}, {route: routeToHidden}}}
 	w.routedIssues(t, s.routes)
 	s.routed, s.open, s.vacant = s.routes[0].issue, s.routes[1].issue, s.routes[2].issue
 	apitest.SeedExec(t, w.Rig.Database, "claim the routed issue", `
@@ -57,13 +57,14 @@ func (w *reasonWorld) seedShownAgents(t *testing.T) *shownAgents {
 		{"/api/v2/issues/" + s.routed + "?include=reach", both},
 		{"/api/v1/issues/" + s.vacant, [][]string{nil}},
 		{"/api/v1/issues?limit=50&" + project, page},
-		{"/api/v1/issues?" + project, [][]string{both[0], {reasonOpenAgent}, nil}},
+		{"/api/v1/issues?" + project, [][]string{both[0], {reasonOpenAgent}, nil, nil}},
 		{"/api/v2/issues?" + project, page},
 		{"/api/v2/issues?changed_after=0&" + project, page},
 		{"/api/v2/issues?key=" + s.routed + "&" + project, both},
 		{"/api/v2/issues?claim=takeable&" + project, [][]string{{reasonOpenAgent}}},
 		{"/api/v1/asks/" + s.routes[0].ask, [][]string{{holder}}},
 		{"/api/v1/asks/" + s.routes[2].ask, [][]string{nil}},
+		{"/api/v1/asks/" + s.routes[3].ask, [][]string{nil}},
 		{"/api/v2/asks/" + s.routes[0].ask + "?include=thread", [][]string{{holder}}},
 		{"/api/v2/asks?include=thread&" + project, asks},
 		{"/api/v1/inbox?" + project, asks},

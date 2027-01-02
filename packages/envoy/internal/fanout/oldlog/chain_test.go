@@ -78,7 +78,7 @@ func (s logStores) Row(context.Context, string) (native.FanoutRow, error) {
 	return native.FanoutRow{}, nil
 }
 
-func (s logStores) Recorded(_ context.Context, session string) ([]Listed, error) {
+func (s logStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]Listed, error) {
 	entries := s.entries(session)
 	return entries[:min(len(entries), 2)], nil
 }
