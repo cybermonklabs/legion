@@ -28,6 +28,7 @@ import {
   readDocument,
 } from "./contract";
 import {
+  type Answer,
   type Ask,
   type Endpoint,
   isJsonObject,
@@ -132,13 +133,13 @@ function contractPathOf(path: string): string {
   return ["", "api", decoded, ...tail].join("/");
 }
 
-function refusalFor(
+export function refusalFor(
   method: string,
   path: string,
   code: string,
   error: string,
   status: number
-): Sending {
+): Answer {
   const contractPath = contractPathOf(path);
   const problem =
     mountedRoute(method, contractPath)?.problem ??

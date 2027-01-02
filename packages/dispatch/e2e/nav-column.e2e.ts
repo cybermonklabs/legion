@@ -63,6 +63,7 @@ const INBOX_WITH_COLUMN_READS = [
   "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
   "/api/v1/projects",
+  "/api/v2/going-conversations?limit=200&offset=0&state=waiting",
   "/api/v2/me/inbox",
   "/api/v2/priorities?limit=0",
 ];

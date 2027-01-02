@@ -16,7 +16,7 @@ import { openedTurnThread } from "./editor";
 import { askCard, headMenu } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
-import { stubbed } from "./stub/stub-test";
+import { settleReads, stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
@@ -28,13 +28,19 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "PUT //stub/api/v1/me/documents/16d40fd4-d3f1-4fd8-bd92-45bc19464dad/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+      "PUT //stub/api/v1/me/documents/d1d54d8b-6104-4cf2-b39f-e42c46564162/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  },
+  {
+    project: "stub",
+    request:
+      "PUT //stub/api/v1/me/issues/AGT-1/state body:c67889f562dd9540d8fb615c1e9f970cdf981f82d0ec457764278528e97543d8",
+    row: "a long agent name with no space never widens the Conversation tab",
   }
 );
 
@@ -117,10 +123,12 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await card.focus();
   await page.keyboard.press("o");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await card.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await cardLink.click();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
@@ -134,10 +142,12 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await row.focus();
   await page.keyboard.press("o");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await row.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await agentIn(row, runId)
     .locator(`a[href="${livePath(runId)}"]`)

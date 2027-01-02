@@ -30,7 +30,7 @@ import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 import { markIssuesRead } from "./stub/read-issues";
-import { stubbed } from "./stub/stub-test";
+import { settleReads, stubbed } from "./stub/stub-test";
 
 const agent = {
   actor: { id: "e2e-status-marks", kind: "session" as const },
@@ -471,6 +471,7 @@ async function expectAskCards(
     expect
       .soft(toneOf(edge), `${where}: ${urgency}'s card edge (${said(edge)})`)
       .toBe(urgency === "blocking" ? "red" : "grey");
+    await settleReads(page);
   }
 }
 
@@ -492,6 +493,7 @@ async function settledRecords(
       .soft(toneOf(ground), `${where}: ${urgency}'s notch ground (${said(ground)})`)
       .toBe("grey");
   }
+  await settleReads(page);
 }
 
 async function marksAndColours(

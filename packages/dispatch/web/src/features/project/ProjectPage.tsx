@@ -32,6 +32,7 @@ import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { DocumentForm, useNewDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PlanDrawingPage, PlannedNewIssues } from "../refs/Planned";
 import {
   buildDoneIssuesPath,
   buildProjectPath,
@@ -429,22 +430,25 @@ function ProjectPageContent(): ReactNode {
         <ArchitecturePage project={route.project} />
       </TabPanel>
       <TabPanel className="mt-3" id="project-issues-panel" value="issues">
-        {shownView === "list" ? (
-          <ProjectIssues
-            onNotReadable={onNotReadable}
-            onOpen={() => setIssueView("list")}
-            project={route.project}
-            view={issuesView}
-          />
-        ) : (
-          <IssueBoard
-            key={route.project}
-            lanes={lanes}
-            openedBy={boardPress}
-            project={route.project}
-            showEdges={showEdges}
-          />
-        )}
+        <PlanDrawingPage>
+          <PlannedNewIssues project={route.project} />
+          {shownView === "list" ? (
+            <ProjectIssues
+              onNotReadable={onNotReadable}
+              onOpen={() => setIssueView("list")}
+              project={route.project}
+              view={issuesView}
+            />
+          ) : (
+            <IssueBoard
+              key={route.project}
+              lanes={lanes}
+              openedBy={boardPress}
+              project={route.project}
+              showEdges={showEdges}
+            />
+          )}
+        </PlanDrawingPage>
       </TabPanel>
       <TabPanel className="mt-3" id="project-documents-panel" value="documents">
         <DocumentList key={route.project} project={route.project} />

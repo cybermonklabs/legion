@@ -23,8 +23,8 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
-import { issueKeyPattern } from "../../refs/page-routes";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
@@ -58,19 +58,10 @@ function note(kind: string, words: string, role?: "status" | "alert"): ReactNode
   );
 }
 
-function changedText(dropped: number): string {
-  return dropped === 1
-    ? "the answer changed: a link was dropped"
-    : `the answer changed: ${dropped} links, images or tags were dropped`;
-}
-
-const WRITTEN_KEY = new RegExp(`(?<![\\w-])(${issueKeyPattern})(?![\\w-])`, "u");
-
 function writesKey(text: string, key: string): boolean {
-  return text
-    .replace(/\\(.)/gu, "$1")
-    .split(WRITTEN_KEY)
-    .some((part, index) => index % 2 === 1 && part === key);
+  return issueKeyParts(text.replace(/\\(.)/gu, "$1")).some(
+    (part) => part.issue && part.text === key
+  );
 }
 
 function issueOf(href: string): string | undefined {
@@ -137,7 +128,7 @@ export function ShortAnswerPanel({
     <section
       aria-busy={answering}
       aria-label="Answer"
-      className={`rounded-lg border ${borderDefault} ${surfaceBg}`}
+      className={`shrink-0 rounded-lg border ${borderDefault} ${surfaceBg}`}
       data-run={answer.runId}
       data-state={stale ? "stale" : answer.state}
       data-testid="going-answer"
@@ -204,8 +195,25 @@ export function ShortAnswerPanel({
 function footWords(answer: GoingAnswer): string | undefined {
   if (answer.end === undefined) return undefined;
   const { given } = answer.end;
-  if (given === undefined || given === 0) return "Short answer";
-  return `Short answer · read ${given === 1 ? "1 item" : `${given} items`}`;
+  const read =
+    given === undefined || given === 0
+      ? ""
+      : ` · read ${given === 1 ? "1 item" : `${given} items`}`;
+  const took =
+    answer.tookMs === undefined ? "" : ` · in ${Math.max(1, Math.round(answer.tookMs / 1000))} s`;
+  return `Short answer${read}${took}`;
+}
+
+const GENERAL_KNOWLEDGE = [
+  "Press Enter for an answer from general knowledge.",
+  "Press Enter for the rest, from general knowledge.",
+];
+
+const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/gu;
+
+function answersFromGeneralKnowledge(markdown: string): boolean {
+  const said = markdown.replace(ESCAPED_PUNCTUATION, "$1");
+  return GENERAL_KNOWLEDGE.some((sentence) => said.includes(sentence));
 }
 
 function AnswerBody({
@@ -222,7 +230,10 @@ function AnswerBody({
   const follow = useFollowInPlace();
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
   const restsOnNothing =
-    answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
+    answer.end?.items === 0 &&
+    (children === undefined || children === null) &&
+    !answer.none &&
+    !answersFromGeneralKnowledge(answer.text);
   const inText = useMemo(
     () =>
       answer.items
@@ -295,9 +306,8 @@ function AnswerBody({
           {wait === undefined ? null : note("wait", wait, "status")}
           {answer.none ? note("none", "no answer found", "status") : null}
           {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
-          {answer.changed === undefined ? null : note("changed", changedText(answer.changed))}
           {answer.replaced ? note("replaced", "Dispatch replaced the first answer.") : null}
-          {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
+          {restsOnNothing ? note("no-source", "This answer names no source.") : null}
           {answer.state === "stopped"
             ? note(
                 "stopped",

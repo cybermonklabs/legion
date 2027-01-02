@@ -24,9 +24,14 @@ interface PagesOfARow {
   settled(): Promise<void>;
 }
 
+const rows = new WeakMap<BrowserContext, PagesOfARow>();
+
+export async function settleReads(page: Page): Promise<void> {
+  await rows.get(page.context())?.settled();
+}
+
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
-  const rows = new WeakMap<BrowserContext, PagesOfARow>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;

@@ -15,7 +15,7 @@ afterEach(() => {
 
 function threadOf(turn: string): HTMLElement {
   const thread = document.createElement("div");
-  thread.dataset["box"] = `0 ${HEIGHT}`;
+  thread.dataset.box = `0 ${HEIGHT}`;
   thread.innerHTML = `<div data-box="-900 1800"><div data-message-id="a" ${turn}</div></div>`;
   document.body.append(thread);
   thread.scrollTop = 900;

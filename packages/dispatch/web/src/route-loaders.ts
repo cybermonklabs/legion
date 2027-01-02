@@ -9,6 +9,8 @@ export type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComp
 
 export const ROUTE_LOADERS = {
   inbox: () => import("./features/inbox/inbox-surface").then((module) => module.InboxPage),
+  "command-bar": () =>
+    import("./features/going/history/HistoryPage").then((module) => module.HistoryPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),

@@ -14,19 +14,21 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
-import type { OpenNavigation } from "../shell/shell-navigation";
+import type { OpenNavigation, ShellSearchOpening } from "../shell/shell-navigation";
 
 export function IconRail({
   inboxCount,
   navigationOpen,
   onOpenNavigation,
   project,
+  search,
   user,
 }: {
   inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: OpenNavigation;
   project: string | undefined;
+  search: ShellSearchOpening;
   user: SignedInUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);
@@ -45,6 +47,17 @@ export function IconRail({
       >
         <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
       </Link>
+      {/* biome-ignore lint/plugin/native-control: the rail draws this control as a full-width row, as it draws its links; the design IconButton draws only a square button */}
+      <button
+        aria-expanded={search.open}
+        aria-haspopup="dialog"
+        aria-label="Search and actions"
+        className={`flex h-10 w-full shrink-0 items-center justify-center ${iconRailHoverBg} ${focusVisibleRing}`}
+        onClick={search.onOpen}
+        type="button"
+      >
+        <Icon name="search" />
+      </button>
       <RailLink
         icon="inbox"
         label={inboxCount === undefined || inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}

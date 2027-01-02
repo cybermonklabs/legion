@@ -11,6 +11,11 @@ export interface ShellNavigation {
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
+export interface ShellSearchOpening {
+  readonly open: boolean;
+  readonly onOpen: () => void;
+}
+
 export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
   if (navigation === undefined) return null;

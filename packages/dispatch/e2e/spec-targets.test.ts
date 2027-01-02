@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 interface Target {
   readonly label: string;
+  readonly models: "fake" | null;
   readonly projects: readonly string[];
   readonly specs: readonly string[];
 }
@@ -20,8 +21,9 @@ interface Index {
   readonly targets: readonly Target[];
 }
 
-const path = join(import.meta.dir, "..", "e2e_population.json");
-const index = JSON.parse(readFileSync(path, "utf8")) as Index;
+const root = join(import.meta.dir, "..");
+const index = JSON.parse(readFileSync(join(root, "e2e_population.json"), "utf8")) as Index;
+const standInRow = /\bneedsStandIns\(\)/u;
 
 test("the index holds targets and spec files", () => {
   expect(index.targets.length).toBeGreaterThan(0);
@@ -44,4 +46,16 @@ test("a target that only lists spec files counts for no project and covers no sp
     ...index.specs.flatMap((spec) => spec.targets),
   ]);
   expect(index.discovery.filter((label) => running.has(label))).toEqual([]);
+});
+
+test("each spec file with a row that needs the stand-in models runs in a target that starts them", () => {
+  const starting = new Set(
+    index.targets.filter((target) => target.models === "fake").map((target) => target.label)
+  );
+  const needing = index.specs.filter((spec) =>
+    standInRow.test(readFileSync(join(root, spec.spec), "utf8"))
+  );
+  expect(needing.length).toBeGreaterThan(0);
+  const unstarted = needing.filter((spec) => !spec.targets.some((label) => starting.has(label)));
+  expect(unstarted.map((spec) => spec.spec)).toEqual([]);
 });
