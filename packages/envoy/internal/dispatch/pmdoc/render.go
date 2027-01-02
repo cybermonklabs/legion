@@ -438,7 +438,7 @@ func typedFence(n *Node, column int) int {
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
 	if !holdsHardBreak(n.Children) {
-		r.writeSyntax(strings.Repeat("#", level) + " ")
+		r.writeSyntax(strings.Repeat("#", max(level-1, 1)) + " ")
 		r.headingInline(n.Children, prefix)
 		return
 	}
