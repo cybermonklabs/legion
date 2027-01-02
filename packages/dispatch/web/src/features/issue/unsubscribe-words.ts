@@ -2,13 +2,20 @@ import type { DispatchEvent } from "../../api/types";
 import type { SentencePart } from "../activity/SentenceParts";
 import { sessionPart } from "../refs/AgentName";
 import {
+  DiscardRefusedError,
+  EarlierTryKeptError,
   endedWithoutVerdict,
   type RetryWords,
   retryCanHelp,
   retryNote,
   SendInterruptedError,
 } from "../writes/keyed-write";
-import { DEFAULT_MADE, lastAnswerText, notSentSendNote } from "../writes/write-words";
+import {
+  DEFAULT_MADE,
+  lastAnswerText,
+  notDiscardedSendNote,
+  notSentSendNote,
+} from "../writes/write-words";
 
 export const UNSUBSCRIBE = "Unsubscribe";
 
@@ -62,6 +69,10 @@ export function unsubscribeNameOfEarlierWrite(name: string): string {
 }
 
 export function unsubscribeFailure(error: unknown): string {
+  if (error instanceof EarlierTryKeptError) return error.message;
+  if (error instanceof DiscardRefusedError) {
+    return notDiscardedSendNote({ made: DEFAULT_MADE, what: "your unsubscribe request" });
+  }
   if (error instanceof SendInterruptedError) {
     return notSentSendNote({ made: DEFAULT_MADE, what: "your unsubscribe request" });
   }

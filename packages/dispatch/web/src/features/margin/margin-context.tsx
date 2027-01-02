@@ -37,6 +37,7 @@ import type {
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { quoteInto } from "../threads/quote-reply";
 import { endedWithoutVerdict } from "../writes/keyed-write";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import type { MarkPlacement, Thread, ThreadComment } from "./useMarginItems";
 
 export interface DocumentBridge {
@@ -403,7 +404,9 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         });
         await bridge.whenSent(REANCHOR_SEND_WAIT_MS);
         composers.current.get(composerNameOf(held.mutationKey))?.keepDraft();
-        store.retry(held.mutationKey);
+        if (!store.retry(held.mutationKey)) {
+          setAnchorRefusal({ markId: outcome.markId, text: EARLIER_TRY_KEPT_TEXT });
+        }
       } finally {
         recovering.current.delete(markId);
       }

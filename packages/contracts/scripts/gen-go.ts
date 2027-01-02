@@ -167,6 +167,7 @@ import {
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
@@ -1360,10 +1361,10 @@ func AllowsDispatchTiming(method, route string) bool {
 	return false
 }
 
-// The direct session message header and the v1 session upload field are optional source
-// markers. These are generated from packages/contracts so the dashboard and server use
-// the same field names and values in requests and the server's access log.
+// Dispatch's message header and session upload field carry optional source markers.
+// The dashboard and server share their names and values through packages/contracts.
 const DispatchMessageSourceHeader = ${JSON.stringify(DISPATCH_MESSAGE_SOURCE_HEADER)}
+const DispatchIssueComposerMessageSource = ${JSON.stringify(DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE)}
 const DispatchLiveViewMessageSource = ${JSON.stringify(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)}
 const DispatchUploadSourceField = ${JSON.stringify(DISPATCH_UPLOAD_SOURCE_FIELD)}
 const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPLOAD_SOURCE)}

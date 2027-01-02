@@ -3,7 +3,8 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { createElement } from "react";
+import userEvent from "@testing-library/user-event";
+import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
@@ -14,6 +15,7 @@ import {
   memoryFiles,
   pressedLongAgo,
 } from "../../__tests__/kept-sends-harness";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { ApiError, api } from "../../api/client";
 import type {
   BroadcastCreated,
@@ -23,8 +25,9 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendExpiredError } from "../writes/keyed-write";
-import { Writes } from "../writes/write-store";
-import { BroadcastSends } from "./BroadcastSends";
+import { Writes, writesOf } from "../writes/write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
+import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -171,7 +174,7 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
           createElement(BroadcastSends, {
             onDiscard: () => {},
             onRestore: () => {},
-            onRetry: () => {},
+            onRetry: () => true,
             onStop: () => {},
             restoreRefusal: null,
             rows: broadcastRows(writes.rows()),
@@ -223,6 +226,107 @@ test("a refused broadcast does not hold the line, and its Retry takes a new key"
   }
 });
 
+function QueuedSends(): ReactNode {
+  const queue = useBroadcastQueue(false);
+  return createElement(BroadcastSends, {
+    onDiscard: queue.dismiss,
+    onRestore: () => {},
+    onRetry: queue.retry,
+    onStop: queue.stop,
+    restoreRefusal: null,
+    rows: queue.rows,
+  });
+}
+
+test.each([
+  ["recorded", false],
+  ["refused", true],
+] as const)(
+  "a refused broadcast's Retry whose earlier key's close is %s takes a new key only once that key is closed, and otherwise says on its row that the earlier try is kept",
+  async (_how, refuse) => {
+    const user = userEvent.setup();
+    const createBroadcast = spyOn(api, "createBroadcast")
+      .mockRejectedValueOnce(new ApiError(400, { code: "BROADCAST_INPUT", error: "too long" }))
+      .mockImplementation(() => Promise.withResolvers<never>().promise);
+    const client = signedIn();
+    const writes = writesOf(client);
+    const view = render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MemoryRouter, null, createElement(QueuedSends))
+      )
+    );
+    let restore = () => {};
+    try {
+      act(() => enqueueBroadcast(writes, press("First.", "key-1")));
+      await screen.findByText(/^Could not send to 1 agent/);
+      if (refuse) restore = installRefusingCloses();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await settle();
+      expect({
+        calls: createBroadcast.mock.calls.length,
+        kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+      }).toEqual(refuse ? { calls: 1, kept: true } : { calls: 2, kept: false });
+      if (!refuse) return;
+      restore();
+      restore = () => {};
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(createBroadcast).toHaveBeenCalledTimes(2));
+      expect({
+        kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+        newKey: createBroadcast.mock.calls[1]?.[1].key !== "key-1",
+      }).toEqual({ kept: false, newKey: true });
+    } finally {
+      restore();
+      view.unmount();
+      createBroadcast.mockRestore();
+      writes.clear();
+    }
+  }
+);
+
+test("the words that a broadcast's Retry kept the earlier try give way to the refusal of a later Retry made elsewhere", async () => {
+  const user = userEvent.setup();
+  const createBroadcast = spyOn(api, "createBroadcast")
+    .mockRejectedValueOnce(new ApiError(400, { code: "BROADCAST_INPUT", error: "too long" }))
+    .mockRejectedValueOnce(new ApiError(400, { code: "BROADCAST_INPUT", error: "still too long" }));
+  const client = signedIn();
+  const writes = writesOf(client);
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(MemoryRouter, null, createElement(QueuedSends))
+    )
+  );
+  let restore = () => {};
+  try {
+    act(() => enqueueBroadcast(writes, press("First.", "key-1")));
+    await screen.findByText("Could not send to 1 agent: too long");
+    restore = installRefusingCloses();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(screen.queryByText(EARLIER_TRY_KEPT_TEXT)).not.toBeNull();
+    restore();
+    restore = () => {};
+    const [row] = writes.rows();
+    act(() => {
+      if (row !== undefined) writes.retry(row.id);
+    });
+    await screen.findByText("Could not send to 1 agent: still too long");
+    expect({
+      calls: createBroadcast.mock.calls.length,
+      kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+    }).toEqual({ calls: 2, kept: false });
+  } finally {
+    restore();
+    view.unmount();
+    createBroadcast.mockRestore();
+    writes.clear();
+  }
+});
+
 test("a broadcast held for a sign-out in another tab says so, and goes on once released", async () => {
   const first = Promise.withResolvers<BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast")
@@ -241,7 +345,7 @@ test("a broadcast held for a sign-out in another tab says so, and goes on once r
           createElement(BroadcastSends, {
             onDiscard: () => {},
             onRestore: () => {},
-            onRetry: () => {},
+            onRetry: () => true,
             onStop: () => {},
             restoreRefusal: null,
             rows: broadcastRows(writes.rows()),
@@ -308,7 +412,7 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
             createElement(BroadcastSends, {
               onDiscard: () => {},
               onRestore: () => {},
-              onRetry: () => {},
+              onRetry: () => true,
               onStop: () => {},
               restoreRefusal: null,
               rows: broadcastRows(writes.rows()),
@@ -362,7 +466,7 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
             createElement(BroadcastSends, {
               onDiscard: () => {},
               onRestore: () => {},
-              onRetry: () => {},
+              onRetry: () => true,
               onStop: () => {},
               restoreRefusal: null,
               rows: broadcastRows(after.rows()),
@@ -404,7 +508,7 @@ function shownStatus(
         createElement(BroadcastSends, {
           onDiscard: () => {},
           onRestore: () => {},
-          onRetry: () => {},
+          onRetry: () => true,
           onStop: () => {},
           restoreRefusal: null,
           rows: broadcastRows(writes.rows()),
@@ -681,7 +785,7 @@ test("a broadcast whose Retry under a new key a reload stopped says that another
             createElement(BroadcastSends, {
               onDiscard: () => {},
               onRestore: () => {},
-              onRetry: () => {},
+              onRetry: () => true,
               onStop: () => {},
               restoreRefusal: null,
               rows: broadcastRows(after.rows()),
@@ -728,7 +832,7 @@ test("a made broadcast's row draws its answer's tree, and a refused one draws it
           createElement(BroadcastSends, {
             onDiscard: () => {},
             onRestore: () => {},
-            onRetry: () => {},
+            onRetry: () => true,
             onStop: () => {},
             restoreRefusal: null,
             rows: row === undefined ? [] : [row],

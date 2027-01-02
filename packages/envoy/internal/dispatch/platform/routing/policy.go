@@ -91,6 +91,7 @@ type Policy struct {
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
+	AllowRetiredComposer    bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string

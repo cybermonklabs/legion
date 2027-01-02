@@ -7,7 +7,7 @@ import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
-import { notSentText } from "../writes/write-words";
+import { notDiscardedText, notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
@@ -367,6 +367,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
+  change_not_discarded: notDiscardedText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",
   saving_components: "Saving components…",

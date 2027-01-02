@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import {
   keptLongAgo,
   keptTab,
@@ -15,6 +15,7 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
@@ -34,7 +35,7 @@ import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
-import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
+import { EARLIER_TRY_KEPT_TEXT, expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 pressEachControlAtItsOwnPlace();
 
@@ -163,6 +164,80 @@ for (const left of ["stopped", "pressed long ago"] as const) {
   });
 }
 
+test.each([
+  ["recorded", false],
+  ["refused", true],
+] as const)(
+  "a held Retry of an older build's kept edit whose earlier key's close is %s reads again only once that key is closed, and otherwise says the earlier try is kept",
+  async (_how, refuse) => {
+    const firstRead = Promise.withResolvers<never>();
+    const read = spyOn(api, "getCommentBody")
+      .mockReturnValueOnce(firstRead.promise)
+      .mockReturnValue(Promise.withResolvers<never>().promise);
+    const { client, unmount } = mountIndicator();
+    let restore = () => {};
+    try {
+      const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1);
+      const request = sentRequest("My kept edit", null, {
+        edit: { base: "Base", id: "comment-1", olderBuild: true, save: saveCommentEdit },
+        sendKey: key,
+      });
+      const detail = composerSend.keep?.({
+        draft: { ask: request.ask, draft: request.draft },
+        mutationKey: ["comment-edit", "comment-1"],
+        request,
+        rowKey: key,
+      });
+      if (detail === undefined) throw new Error("expected a kept composer record");
+      sessionStorage.setItem(
+        `dispatch.write:${key}`,
+        JSON.stringify({
+          carried: "PATCH",
+          detail: {
+            ...detail,
+            request: { ...detail.request, edit: { base: "Base", id: "comment-1" } },
+          },
+          key,
+          keyed: true,
+          kind: composerSend.name,
+          label: "Comment edit",
+          login: "alice",
+          made: "saved",
+          presentation: "indicator",
+          pressedAt: Date.now(),
+          request: {
+            body: { body: "My kept edit" },
+            method: "PATCH",
+            path: "/api/v1/comments/comment-1",
+          },
+          sent: true,
+          state: { refusal: { kind: "stopped" }, status: "refused" },
+          target: null,
+          version: 1,
+        })
+      );
+      act(() => writesOf(client).resume("alice"));
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      act(() => firstRead.reject(refusal));
+      const pending = screen.getByRole("region", { name: "Pending changes" });
+      await within(pending).findByRole("button", { name: "Check again" });
+      if (refuse) restore = installRefusingCloses();
+      let retried: boolean | undefined;
+      act(() => {
+        retried = heldSends(client).retry(["comment-edit", "comment-1"]);
+      });
+      await settle();
+      expect({ read: read.mock.calls.length, retried }).toEqual(
+        refuse ? { read: 1, retried: false } : { read: 2, retried: true }
+      );
+    } finally {
+      restore();
+      unmount();
+      read.mockRestore();
+    }
+  }
+);
+
 for (const left of ["out", "stopped"] as const) {
   test(`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`, async () => {
     const send = spyOn(api, "send").mockImplementation((request, bounds) => {
@@ -210,7 +285,7 @@ for (const left of ["out", "stopped"] as const) {
       taking = mountIndicator();
       const { client } = taking;
       act(() => writesOf(client).resume("alice"));
-      await settle();
+      await onRealTurns(() => heldSends(client).get(editKey) !== undefined, "the save taken up");
       const held = heldSends(client).get(editKey);
       expect({
         pressed,
@@ -893,6 +968,123 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
 });
 
 const patch = { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" } as const;
+
+test.each([
+  ["recorded", false],
+  ["refused", true],
+] as const)(
+  "a refused change's Retry whose earlier key's close is %s goes under a new key only once that key is closed, and otherwise says on its row that the earlier try is kept",
+  async (_how, refuse) => {
+    const user = userEvent.setup();
+    const keys: string[] = [];
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      keys.push(bounds.key);
+      bounds.sent?.(request);
+      return (
+        keys.length === 1 ? Promise.reject(verdict) : Promise.withResolvers<never>().promise
+      ) as never;
+    });
+    const { client, unmount } = mountIndicator();
+    const writes = writesOf(client);
+    let restore = () => {};
+    try {
+      act(() => {
+        void writes
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label: "CORE-1 set to done",
+            presentation: "indicator",
+            request: patch,
+          })
+          .catch(() => undefined);
+      });
+      const indicator = await screen.findByTestId("pending-writes");
+      await within(indicator).findByText(
+        "Not saved: CORE-1 set to done — the status cannot change now"
+      );
+      if (refuse) restore = installRefusingCloses();
+      await user.click(within(indicator).getByRole("button", { name: "Retry" }));
+      await settle();
+      expect({
+        kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+        keys: new Set(keys).size,
+        sends: keys.length,
+      }).toEqual(refuse ? { kept: true, keys: 1, sends: 1 } : { kept: false, keys: 2, sends: 2 });
+      if (!refuse) return;
+      restore();
+      restore = () => {};
+      await user.click(within(indicator).getByRole("button", { name: "Retry" }));
+      await settle();
+      expect({
+        kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+        keys: new Set(keys).size,
+        sends: keys.length,
+      }).toEqual({ kept: false, keys: 2, sends: 2 });
+    } finally {
+      restore();
+      unmount();
+      send.mockRestore();
+      writes.clear();
+    }
+  }
+);
+
+test("the words that a row's Retry kept the earlier try give way to the refusal of a later Retry made elsewhere", async () => {
+  const user = userEvent.setup();
+  const later = new ApiError(409, {
+    code: "STATUS_REFUSED",
+    error: "a later write changed the status",
+  });
+  const keys: string[] = [];
+  const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+    keys.push(bounds.key);
+    bounds.sent?.(request);
+    return Promise.reject(keys.length === 1 ? verdict : later) as never;
+  });
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  let restore = () => {};
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          request: patch,
+        })
+        .catch(() => undefined);
+    });
+    const indicator = await screen.findByTestId("pending-writes");
+    await within(indicator).findByText(
+      "Not saved: CORE-1 set to done — the status cannot change now"
+    );
+    restore = installRefusingCloses();
+    await user.click(within(indicator).getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(within(indicator).getByText(EARLIER_TRY_KEPT_TEXT)).toBeTruthy();
+    restore();
+    restore = () => {};
+    const [row] = writes.rows();
+    act(() => {
+      if (row !== undefined) writes.retry(row.id);
+    });
+    await within(indicator).findByText(
+      "Not saved: CORE-1 set to done — a later write changed the status"
+    );
+    expect({
+      kept: screen.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+      sends: keys.length,
+    }).toEqual({ kept: false, sends: 2 });
+  } finally {
+    restore();
+    unmount();
+    send.mockRestore();
+    writes.clear();
+  }
+});
 
 test("a write waiting its turn reads Waiting to send and can be discarded", async () => {
   jest.useFakeTimers();
