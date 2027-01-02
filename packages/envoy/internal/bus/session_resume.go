@@ -178,12 +178,12 @@ func (s *SessionConsumers) holdRestartRecord(name string, record restartRecord) 
 	s.restartRecords[name] = record
 }
 
-func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string, made *jetstream.ConsumerInfo) {
+func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string) {
 	s.pendingMu.Lock()
 	record, ok := s.restartRecords[name]
 	delete(s.restartRecords, name)
 	s.pendingMu.Unlock()
-	if !ok || !record.stored.IsZero() && !madeFromMark(made, record.mark) {
+	if !ok {
 		return
 	}
 	if err := s.putBackResumeRecord(ctx, sessionID, record); err != nil {
@@ -228,22 +228,18 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 	delete(s.restartRecords, name)
 }
 
-func (s *SessionConsumers) holdsRestartRecord(name string) bool {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	_, ok := s.restartRecords[name]
-	return ok
-}
-
 func (s *SessionConsumers) heldRestartMark(name string) string {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	return s.restartRecords[name].mark
 }
 
-const restartMarkMetadataKey = "envoy.restart_mark"
+const (
+	restartMarkMetadataKey       = "envoy.restart_mark"
+	restartMarkStreamMetadataKey = "envoy.restart_mark_stream"
+)
 
-func withRestartMark(metadata map[string]string, mark string) map[string]string {
+func withRestartMark(metadata map[string]string, mark, stream string) map[string]string {
 	if mark == "" {
 		return metadata
 	}
@@ -252,11 +248,19 @@ func withRestartMark(metadata map[string]string, mark string) map[string]string 
 		metadata = map[string]string{}
 	}
 	metadata[restartMarkMetadataKey] = mark
+	if stream != "" {
+		metadata[restartMarkStreamMetadataKey] = stream
+	}
 	return metadata
 }
 
 func madeFromMark(info *jetstream.ConsumerInfo, mark string) bool {
 	return mark != "" && info.Config.Metadata[restartMarkMetadataKey] == mark
+}
+
+func standsOnAnotherStream(info *jetstream.ConsumerInfo, streamID string) bool {
+	planned := info.Config.Metadata[restartMarkStreamMetadataKey]
+	return planned != "" && streamID != planned
 }
 
 // resumeFloor is the floor session sessionID's resume record holds (SessionResumeSubject), and
@@ -322,7 +326,7 @@ func (s *SessionConsumers) restartMarkedRecord(ctx context.Context, sessionID st
 	if err != nil {
 		return SessionResumeRecord{}, restartRecord{}, false, err
 	}
-	if !record.Counts(state.id, s.client.ownClock().Now()) {
+	if state.id == "" || !record.Counts(state.id, s.client.ownClock().Now()) {
 		return SessionResumeRecord{}, restartRecord{}, false, nil
 	}
 	return record, restartRecord{at: stored.Sequence, mark: record.Restart, stored: stored.Time}, true, nil
