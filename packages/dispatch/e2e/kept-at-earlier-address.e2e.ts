@@ -1,9 +1,10 @@
 /** @stack real a write that the page kept is put back to the address where an earlier page sent it,
- *  the server holds that first try or not, and its one effect is read back from the server */
+ *  the server holds that first try or not, that address still answers or has ended, and the one
+ *  effect is read back from the server */
 import { randomUUID } from "node:crypto";
 import type { WriteMethod } from "../web/src/api/client";
-import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
-import { agentRow, boxSession, openAgents, setLiveSessions } from "./agents";
+import type { KeptWrite } from "../web/src/features/writes/write-storage";
+import { agentRow, boxSession, setLiveSessions } from "./agents";
 import {
   createAgentMessage,
   createComment,
@@ -20,14 +21,14 @@ import {
   resolveComment,
 } from "./api";
 import { barAction, composer, documentEditor, selectEditorText } from "./editor";
-import { keptWrites } from "./keyed-writes";
+import { keptAgentSend, keptWrites, plantKept } from "./keyed-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const WORDS = "Is the rollout green?";
-const MAY_BE_THERE = /it may have been (?:posted|saved|sent)\b/i;
+const MAY_BE_THERE = /it may have been (?:delivered|posted|saved|sent)\b/i;
 const AGENT = boxSession("kept-kestrel", "Kestrel", { capabilities: ["aside", "btw", "steer"] });
 const AGENT_TARGET = `session:${AGENT.session_id}`;
 
@@ -50,7 +51,6 @@ interface Pressed {
   readonly now: Sent;
   readonly once: unknown;
   readonly press: (page: Page) => Promise<void>;
-  readonly resent?: string;
   readonly says?: (page: Page) => Promise<void>;
   readonly settledByItsRead?: true;
 }
@@ -177,7 +177,6 @@ async function secondTry(post: "comment" | "message"): Promise<Pressed> {
     now: { method: "POST", path: `/api/v2/comments/${id}/deliveries` },
     once: [1, 2],
     press: (page) => page.getByRole("button", { exact: true, name: "Retry" }).first().click(),
-    resent: `/api/v2/${post}s/${id}/deliveries`,
     says: async (page) => {
       await expect(page.getByRole("region", { name: "Pending changes" })).toContainText(
         MAY_BE_THERE
@@ -323,13 +322,33 @@ function answersAt(page: Page, paths: readonly string[]): Answered[] {
   return answers;
 }
 
-async function expectOnceAnswered(
-  answers: readonly Answered[],
-  held: () => Promise<unknown>,
-  once: unknown
-): Promise<void> {
-  await expect.poll(() => answers.length, { message: "the page sent nothing" }).toBeGreaterThan(0);
-  expect(await held(), "what the server holds once the page has its answer").toEqual(once);
+const ADDRESSES = { alive: "still answers", ended: "has ended" } as const;
+
+type Address = keyof typeof ADDRESSES;
+
+const CASES = (["alive", "ended"] as const).flatMap((address) => [
+  { address, arrived: false },
+  { address, arrived: true },
+]);
+
+const standing = (address: Address, arrived: boolean) =>
+  `where its first try ${arrived ? "was stored and its answer lost" : "never arrived"}, and the address of that try ${ADDRESSES[address]}`;
+
+async function endAddress(page: Page, path: string): Promise<void> {
+  await page.route(
+    (url) => url.pathname === path,
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fallback()
+        : route.fulfill({
+            json: {
+              code: "API_V1_ENDED",
+              error: `${route.request().method()} ${path} has ended`,
+              hint: "GET /api/v2",
+            },
+            status: 410,
+          })
+  );
 }
 
 function unsavedLines(page: Page): Promise<string[]> {
@@ -341,9 +360,9 @@ function unsavedLines(page: Page): Promise<string[]> {
 }
 
 for (const [what, seed] of Object.entries(PRESSED)) {
-  for (const arrived of [false, true]) {
+  for (const { address, arrived } of CASES) {
     // SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
-    test(`${what} that an earlier page kept is made once, where its first try ${arrived ? "was stored and its answer lost" : "never arrived"}`, async ({
+    test(`${what} that an earlier page kept is made once, ${standing(address, arrived)}`, async ({
       browser,
     }) => {
       const {
@@ -354,7 +373,6 @@ for (const [what, seed] of Object.entries(PRESSED)) {
         now,
         once,
         press,
-        resent,
         says,
         settledByItsRead,
       } = await seed();
@@ -389,23 +407,33 @@ for (const [what, seed] of Object.entries(PRESSED)) {
           expect(await held(), "the first try's one effect").toEqual(once);
         }
         await putBack(page, now, request, lacks);
-        const sent = { ...now, path: resent ?? now.path };
-        const answers = answersAt(page, [now.path, request.path, sent.path]);
+        if (address === "ended") await endAddress(page, request.path);
+        const answers = answersAt(page, [now.path, request.path]);
         await page.reload();
 
-        const isOnlyRead = arrived && settledByItsRead === true;
-        if (!isOnlyRead) await expectOnceAnswered(answers, held, once);
-        if (arrived && says !== undefined) await says(page);
+        const toEarlier = { key, method: request.method, path: request.path };
+        const expected =
+          arrived && settledByItsRead === true
+            ? []
+            : address === "alive"
+              ? [{ ...toEarlier, status: expect.any(Number) }]
+              : [
+                  { ...toEarlier, status: 410 },
+                  { key, ...now, status: arrived ? 422 : expect.any(Number) },
+                ];
+        await expect
+          .poll(() => answers.length, { message: "the page sent too little" })
+          .toBeGreaterThanOrEqual(expected.length);
+        expect(await held(), "what the server holds once the page has its answer").toEqual(once);
+        const inDoubt = address === "ended" && arrived && says !== undefined;
+        if (inDoubt) await says(page);
         else {
           await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
           await expect.poll(() => unsavedLines(page), { message: "a line is unsaved" }).toEqual([]);
         }
-        const answered = { key, ...sent, status: arrived ? 422 : expect.any(Number) };
-        expect(answers, "what the page sent after the reload").toEqual(
-          isOnlyRead ? [] : [answered]
-        );
+        expect(answers, "what the page sent after the reload").toEqual(expected);
         expect(await held(), "what the server holds").toEqual(once);
-        if (says === undefined) await expect(page.getByText(MAY_BE_THERE)).toHaveCount(0);
+        if (!inDoubt) await expect(page.getByText(MAY_BE_THERE)).toHaveCount(0);
       } finally {
         await alice.close();
       }
@@ -413,177 +441,105 @@ for (const [what, seed] of Object.entries(PRESSED)) {
   }
 }
 
-type KeptStanding = "went out" | "re-pressed" | "stale" | "never out";
+interface KeptMessage {
+  readonly at: string;
+  readonly goesOn: string;
+  readonly held: () => Promise<readonly string[]>;
+  readonly kept: KeptWrite;
+  readonly saysSo: (page: Page) => Promise<void>;
+  readonly store: () => Promise<unknown>;
+}
 
-function keptAgentSend(key: string, standing: KeptStanding): KeptWrite {
-  const out = standing === "went out" || standing === "stale";
-  const words = {
-    ask: { multiple: false, options: [], urgency: "med" },
-    draft: { body: WORDS, replacement: "" },
-  };
+async function directText(key: string): Promise<KeptMessage> {
+  const input = { body: WORDS, delivery: "steer" } as const;
   return {
-    carried: standing === "never out" ? null : "POST",
-    detail: {
-      draft: words,
-      mutationKey: ["agent-composer", AGENT.session_id],
-      request: {
-        ...words,
-        edit: null,
-        kind: "comment",
-        owner: { kind: "session", sessionId: AGENT.session_id },
-        plainDelivery: "steer",
-        replyTo: null,
-        sendKey: key,
-      },
+    at: "/agents",
+    goesOn: `/api/v2/agents/${AGENT.session_id}/comments`,
+    held: async () => bodiesOf(await listAgentComments(AGENT.session_id)),
+    kept: keptAgentSend(AGENT, key, WORDS, "went out"),
+    saysSo: async (page) => {
+      const card = agentRow(page, AGENT.session_id);
+      await card.getByRole("button", { exact: true, name: AGENT.title }).click();
+      await expect(card.getByText(MAY_BE_THERE)).toBeVisible();
+      await expect(card.getByRole("textbox", { name: "Comment" })).toHaveValue(WORDS);
     },
-    key,
-    keyed: true,
-    kind: "composer",
-    label: `Message to ${AGENT.title}`,
-    login: "alice",
-    made: "Sent",
-    presentation: "composer",
-    pressedAt: Date.now() - (standing === "stale" ? KEPT_SEND_RESUME_MS + 60_000 : 1_000),
-    request:
-      standing === "re-pressed"
-        ? null
-        : {
-            body: { body: WORDS, delivery: "steer" },
-            method: "POST",
-            path: `/api/v1/agents/${AGENT.session_id}/messages`,
-          },
-    sent: out,
-    state: out ? { status: "sending" } : { status: "queued" },
-    target: AGENT_TARGET,
+    store: () => createAgentMessage(AGENT.session_id, input, { idempotencyKey: key }),
   };
 }
 
-async function plantKept(page: Page, kept: KeptWrite): Promise<void> {
-  await page.addInitScript(
-    ({ name, value }) => {
-      const planted = `e2e.planted:${name}`;
-      if (window.sessionStorage.getItem(planted) !== null) return;
-      window.sessionStorage.setItem(planted, "1");
-      window.sessionStorage.setItem(name, value);
+async function issueMessage(key: string): Promise<KeptMessage> {
+  const issue = await issueWith("A kept message");
+  const input = { body: WORDS, delivery: "steer", target: AGENT_TARGET } as const;
+  return {
+    at: `/issues/${issue}/threads?threads=1`,
+    goesOn: `/api/v2/issues/${issue}/comments`,
+    held: async () => bodiesOf(await listComments(issue)),
+    kept: {
+      carried: "POST",
+      detail: { body: WORDS, issueKey: issue },
+      issue,
+      key,
+      keyed: true,
+      kind: "threads-message",
+      label: "New thread",
+      login: "alice",
+      made: "Sent",
+      presentation: "indicator",
+      pressedAt: Date.now() - 1_000,
+      request: { body: input, method: "POST", path: `/api/v1/issues/${issue}/messages` },
+      sent: true,
+      state: { status: "sending" },
+      target: null,
     },
-    { name: `dispatch.write:${kept.key}`, value: JSON.stringify({ ...kept, version: 1 }) }
-  );
+    saysSo: async (page) => {
+      const pending = page.getByRole("region", { name: "Pending changes" });
+      await expect(pending).toContainText(MAY_BE_THERE);
+      await expect(pending).toContainText(WORDS);
+    },
+    store: () => createMessage(issue, input, { idempotencyKey: key }),
+  };
 }
 
-for (const standing of ["went out", "re-pressed", "stale"] as const) {
-  for (const arrived of [false, true]) {
-    // SLOW(>=2s): the Agents page loaded over the kept write, and a read of the conversation.
-    test(`a direct text that an earlier page kept ${standing === "went out" ? "as sent" : standing === "stale" ? "as sent, more than five minutes ago," : "as pressed again"} is there once, where its first try ${arrived ? "was stored and its answer lost" : "never arrived"}`, async ({
+const MESSAGES = {
+  "a direct text": directText,
+  "a message on an issue": issueMessage,
+} as const;
+
+for (const [what, seed] of Object.entries(MESSAGES)) {
+  for (const { address, arrived } of CASES) {
+    // SLOW(>=2s): a page loaded over the kept write, and a read of what the server holds.
+    test(`${what} that an earlier page kept ${address === "alive" ? "is there once" : "is not sent again, and can be read"}, ${standing(address, arrived)}`, async ({
       browser,
     }) => {
       await setLiveSessions([AGENT]);
       const key = randomUUID();
-      const input = { body: WORDS, delivery: "steer" } as const;
-      if (arrived) await createAgentMessage(AGENT.session_id, input, { idempotencyKey: key });
+      const { at, goesOn, held, kept, saysSo, store } = await seed(key);
+      if (arrived) await store();
+      const earlier = { method: "POST", path: kept.request?.path ?? "" };
       const alice = await asUser(browser, "alice");
       try {
         const page = await alice.newPage();
-        await plantKept(page, keptAgentSend(key, standing));
-        const now = { method: "POST", path: `/api/v2/agents/${AGENT.session_id}/messages` };
-        const answers = answersAt(page, [
-          now.path,
-          `/api/v1/agents/${AGENT.session_id}/messages`,
-          `/api/v2/agents/${AGENT.session_id}/comments`,
-        ]);
-        await openAgents(page);
-        if (standing === "stale") {
-          const card = agentRow(page, AGENT.session_id);
-          await card.getByRole("button", { exact: true, name: AGENT.title }).click();
-          const retry = card.getByRole("button", { exact: true, name: "Retry" });
-          await expect(retry).toBeVisible();
-          expect(answers, "a send before Retry").toEqual([]);
-          await retry.click();
+        await page.setViewportSize({ height: 900, width: 1440 });
+        await plantKept(page, kept);
+        if (address === "ended") await endAddress(page, earlier.path);
+        const later = earlier.path.replace("/api/v1/", "/api/v2/");
+        const answers = answersAt(page, [earlier.path, later, goesOn]);
+        await page.goto(at);
+        await expect.poll(() => answers.length, { message: "the page sent nothing" }).toBe(1);
+        if (address === "ended") await saysSo(page);
+        else {
+          await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
+          await expect(page.getByText(MAY_BE_THERE)).toHaveCount(0);
         }
-        const held = async () => bodiesOf(await listAgentComments(AGENT.session_id));
-        await expectOnceAnswered(answers, held, [WORDS]);
-        await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
-        expect(answers).toEqual([{ key, ...now, status: arrived ? 422 : 201 }]);
-        expect(await held()).toEqual([WORDS]);
-        await expect(page.getByText(MAY_BE_THERE)).toHaveCount(0);
+        expect(await held()).toEqual(arrived || address === "alive" ? [WORDS] : []);
+        expect(answers).toEqual([
+          { key, ...earlier, status: address === "ended" ? 410 : expect.any(Number) },
+        ]);
       } finally {
         await alice.close();
       }
     });
   }
-}
-
-// SLOW(>=2s): the Agents page loaded over the kept write, which the page takes up as the person.
-test("a direct text that an earlier page kept and never sent goes as a comment", async ({
-  browser,
-}) => {
-  await setLiveSessions([AGENT]);
-  const key = randomUUID();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await plantKept(page, keptAgentSend(key, "never out"));
-    const now = { method: "POST", path: `/api/v2/agents/${AGENT.session_id}/comments` };
-    const answers = answersAt(page, [now.path, `/api/v2/agents/${AGENT.session_id}/messages`]);
-    await openAgents(page);
-    await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
-    expect(answers).toEqual([{ key, ...now, status: 201 }]);
-    expect(bodiesOf(await listAgentComments(AGENT.session_id))).toEqual([WORDS]);
-  } finally {
-    await alice.close();
-  }
-});
-
-for (const arrived of [false, true]) {
-  // SLOW(>=2s): Threads loaded over the kept write, then a read of the issue's comments.
-  test(`a message on an issue that an earlier page kept is there once, where its first try ${arrived ? "was stored and its answer lost" : "never arrived"}`, async ({
-    browser,
-  }) => {
-    await setLiveSessions([AGENT]);
-    const issue = await issueWith("A kept message");
-    const key = randomUUID();
-    const input = { body: WORDS, delivery: "steer", target: AGENT_TARGET } as const;
-    if (arrived) await createMessage(issue, input, { idempotencyKey: key });
-    const earlier = `/api/v1/issues/${issue}/messages`;
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await alice.newPage();
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await plantKept(page, {
-        carried: "POST",
-        detail: { body: WORDS, issueKey: issue },
-        issue,
-        key,
-        keyed: true,
-        kind: "threads-message",
-        label: "New thread",
-        login: "alice",
-        made: "Sent",
-        presentation: "indicator",
-        pressedAt: Date.now() - 1_000,
-        request: { body: input, method: "POST", path: earlier },
-        sent: true,
-        state: { status: "sending" },
-        target: null,
-      });
-      const now = { method: "POST", path: `/api/v2/issues/${issue}/messages` };
-      const answers = answersAt(page, [now.path, earlier, `/api/v2/issues/${issue}/comments`]);
-      await page.goto(`/issues/${issue}/threads?threads=1`);
-      const held = async () => bodiesOf(await listComments(issue));
-      await expectOnceAnswered(answers, held, [WORDS]);
-      if (arrived) {
-        const pending = page.getByRole("region", { name: "Pending changes" });
-        await expect(pending).toContainText(MAY_BE_THERE);
-        await expect(pending).toContainText(WORDS);
-      } else {
-        await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
-        await expect(page.locator("#issue-threads-panel").getByText(WORDS).first()).toBeVisible();
-      }
-      expect(answers).toEqual([{ key, ...now, status: arrived ? 422 : 201 }]);
-      expect(await held()).toEqual([WORDS]);
-    } finally {
-      await alice.close();
-    }
-  });
 }
 
 for (const arrived of [false, true]) {

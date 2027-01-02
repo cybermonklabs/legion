@@ -5,7 +5,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { type PathsOf, routePattern } from "../../api/paths";
+import { type PathsOf, routePattern, routeUrl } from "../../api/paths";
 import type { KeptRequest, KeptWrite } from "./write-storage";
 
 interface Move {
@@ -34,19 +34,21 @@ const MOVES: readonly Move[] = [
   sameOnV2("DELETE", "/api/v2/artifacts/{id}/subscribers/{session_id}"),
   sameOnV2("DELETE", "/api/v2/issues/{key}/subscribers/{session_id}"),
   sameOnV2("PATCH", "/api/v2/comments/{id}"),
-  sameOnV2("POST", "/api/v2/agents/{session_id}/messages"),
   sameOnV2("POST", "/api/v2/artifacts/{id}/comments"),
   sameOnV2("POST", "/api/v2/artifacts/{id}/versions"),
   sameOnV2("POST", "/api/v2/asks/{id}/instructed-rewrites"),
   sameOnV2("POST", "/api/v2/broadcasts"),
   sameOnV2("POST", "/api/v2/comments/{id}/deliveries"),
   sameOnV2("POST", "/api/v2/issues/{key}/comments"),
-  sameOnV2("POST", "/api/v2/issues/{key}/messages"),
-  sameOnV2("POST", "/api/v2/messages/{id}/deliveries"),
   {
     from: routePattern("/api/v1/artifacts/{id}/rebuild"),
     method: "POST",
     to: (path) => ({ path: `${onV2(path)}s` }),
+  },
+  {
+    from: routePattern("/api/v1/messages/{id}/deliveries"),
+    method: "POST",
+    to: (_path, id) => ({ path: routeUrl("/api/v2/comments/{id}/deliveries", { id }) }),
   },
   act("accept", "accepted"),
   act("reject", "rejected"),
@@ -54,7 +56,7 @@ const MOVES: readonly Move[] = [
   act("resolve", "resolved"),
 ];
 
-export function movedRequest<R extends KeptRequest>(kept: R): R {
+function movedRequest<R extends KeptRequest>(kept: R): R {
   for (const { from, method, to } of MOVES) {
     const found = kept.method === method ? from.exec(kept.path) : null;
     if (found === null) continue;
@@ -63,16 +65,27 @@ export function movedRequest<R extends KeptRequest>(kept: R): R {
   return kept;
 }
 
+export function movedUnderKey(request: WriteRequest, key: string): WriteRequest {
+  const moved = movedRequest(request);
+  return moved === request ? request : { ...moved, sentAs: { key, request } };
+}
+
+export function asFirstSent(request: WriteRequest, key: string): WriteRequest {
+  return request.sentAs?.key === key ? request.sentAs.request : request;
+}
+
 export function movedWrite(kept: KeptWrite): KeptWrite {
   if (kept.request === null) return kept;
   const request = movedRequest(kept.request);
   if (request === kept.request) return kept;
-  const wasUnderKey = goesUnderKey(kept.request);
+  const underKey = goesUnderKey(kept.request);
+  const wentUnderKey = underKey && kept.carried !== null;
   return {
     ...kept,
-    carried: wasUnderKey && kept.carried !== null ? request.method : null,
+    carried: wentUnderKey ? request.method : null,
     keyed: true,
     request,
-    ...(kept.sent && !wasUnderKey ? { unseen: "elsewhere" } : {}),
+    ...(wentUnderKey ? { sentAs: kept.request } : {}),
+    ...(kept.sent && !underKey ? { unseen: "elsewhere" } : {}),
   };
 }

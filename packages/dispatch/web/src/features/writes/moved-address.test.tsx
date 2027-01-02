@@ -1,19 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 
-import { closePage, keptBeforeReload, reload } from "../../__tests__/reloaded-write";
-import { answerRoute } from "../../__tests__/send-answers";
-import {
-  ApiError,
-  api,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
-import type { AgentCommentRow } from "../../api/read-shapes";
+import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
+import { ApiError, api, type WriteMethod, type WriteRequest } from "../../api/client";
+import { subscribeEndedRoute } from "../../api/event-compatibility";
 import type { CommentRead } from "../../api/types";
-
-type Route = (...args: readonly unknown[]) => Promise<unknown>;
 
 interface EarlierWrite {
   readonly label: string;
@@ -46,11 +37,6 @@ const UNREADABLE: EarlierWrite[] = [
     request: { body: TEXT, method: "POST", path: "/api/v1/artifacts/a1/comments" },
   },
   {
-    label: "Message on CORE-1",
-    now: { path: "/api/v2/issues/CORE-1/messages" },
-    request: { body: TEXT, method: "POST", path: "/api/v1/issues/CORE-1/messages" },
-  },
-  {
     label: "Words of a comment",
     now: { path: "/api/v2/comments/c1" },
     request: { body: TEXT, method: "PATCH", path: "/api/v1/comments/c1" },
@@ -62,7 +48,7 @@ const UNREADABLE: EarlierWrite[] = [
   },
   {
     label: "Delivery of a message",
-    now: { path: "/api/v2/messages/m1/deliveries" },
+    now: { path: "/api/v2/comments/m1/deliveries" },
     request: { body: AGAIN, method: "POST", path: "/api/v1/messages/m1/deliveries" },
   },
 ];
@@ -103,39 +89,60 @@ const ACTS: EarlierAct[] = [
   actOf("reject", "rejected", suggestion(null), suggestion(false)),
 ];
 
-const DIRECT: EarlierWrite = {
-  label: "Message to Planner",
-  now: { path: "/api/v2/agents/planner-session/messages" },
-  request: { body: TEXT, method: "POST", path: "/api/v1/agents/planner-session/messages" },
-};
-
-const KEY_REUSED = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
-
-afterEach(closePage);
-
-async function reloaded({ label, now, request }: EarlierWrite, answer: Route) {
-  const { method } = request;
-  const before = answerRoute<Route>(method, request.path).mockImplementation(
-    () => new Promise(() => {})
-  );
-  const { key, kept } = await keptBeforeReload({ label, request, subject: "earlier" });
-  before.mockClear();
-  const after = answerRoute<Route>(now.method ?? method, now.path).mockImplementation(answer);
-  reload(key, kept, 1_000);
-  return { after, before, key };
+interface Sent {
+  readonly at: string;
+  readonly body: unknown;
+  readonly key: string | null;
 }
 
-async function keyTaken(write: EarlierWrite) {
-  const answered = Promise.withResolvers<unknown>();
-  const { after, before, key } = await reloaded(write, () => answered.promise);
-  await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+type Answer = () => Promise<Response> | Response;
+
+const made: Answer = () => Response.json({}, { status: 201 });
+const ended: Answer = () =>
+  Response.json({ code: "API_V1_ENDED", error: "Dispatch was updated." }, { status: 410 });
+const keyTaken: Answer = () =>
+  Response.json({ code: "KEY_REUSED", error: "the key names another write" }, { status: 422 });
+const waiting: Answer = () => new Promise(() => {});
+
+const gone = () => waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+
+let served: { readonly mockRestore: () => void } | undefined;
+
+afterEach(() => {
+  closePage();
+  served?.mockRestore();
+});
+
+async function keptAndLoaded(
+  write: EarlierWrite,
+  answers: { readonly earlier: Answer; readonly now: Answer },
+  standing: Record<string, unknown> = {}
+) {
+  const { label, now, request } = write;
+  const earlier = `${request.method} ${request.path}`;
+  const next = `${now.method ?? request.method} ${now.path}`;
+  const open: Record<string, Answer> = { [earlier]: waiting, [next]: waiting };
+  const sent: Sent[] = [];
+  served?.mockRestore();
+  const answer = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const at = `${init?.method ?? "GET"} ${input}`;
+    const answered = open[at];
+    if (answered === undefined) return Response.json({ error: "unserved" }, { status: 503 });
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    sent.push({ at, body, key: new Headers(init?.headers).get("Idempotency-Key") });
+    return answered();
+  };
+  answer.preconnect = () => {};
+  served = spyOn(globalThis, "fetch").mockImplementation(answer);
+  const { key, kept } = await keptBeforeReload({ label, request, subject: "earlier" });
+  expect(sent.splice(0)).toEqual([{ at: earlier, body: request.body, key }]);
+  Object.assign(open, { [earlier]: answers.earlier, [next]: answers.now });
+  reload(key, { ...kept, ...standing }, 1_000);
   return {
-    answer: () => act(async () => answered.reject(KEY_REUSED)),
-    expectSentOnce: () => {
-      expect(after).toHaveBeenCalledTimes(1);
-      expect(before).not.toHaveBeenCalled();
-    },
     key,
+    sent,
+    toEarlier: { at: earlier, body: request.body, key },
+    toNew: { at: next, body: now.body ?? request.body, key },
   };
 }
 
@@ -147,35 +154,82 @@ async function expectNotConfirmed(label: string): Promise<void> {
   expect(row.textContent).not.toContain("Not saved");
 }
 
-const gone = () => waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+const EVERY = [...UNREADABLE, ...ACTS];
 
-test.each([...UNREADABLE, ...ACTS, DIRECT])(
-  "$request.method $request.path that an earlier page kept, and that never arrived, is made once, at its new address",
+test.each(EVERY)(
+  "$request.method $request.path that went out is sent again to that address first, under its key, and ends with its answer",
   async (write) => {
-    const made = Promise.withResolvers<unknown>();
-    const { after, before, key } = await reloaded(write, () => made.promise);
-
-    await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
-    const [body, bounds] = after.mock.calls[0] ?? [];
-    expect({ body, key: (bounds as WriteBounds | undefined)?.key }).toEqual({
-      body: write.now.body ?? write.request.body,
-      key,
-    });
-    await act(async () => made.resolve({}));
-
+    const { sent, toEarlier } = await keptAndLoaded(write, { earlier: made, now: keyTaken });
     await gone();
-    expect(after).toHaveBeenCalledTimes(1);
-    expect(before).not.toHaveBeenCalled();
+    expect(sent).toEqual([toEarlier]);
   }
 );
 
-test.each(UNREADABLE)(
-  "$request.method $request.path that arrived without its answer is not made again, and the page says that it may have been saved",
+test.each(EVERY)(
+  "$request.method $request.path that went out goes on to its new address under the same key once the old one has ended, and asks nobody to reload the page",
   async (write) => {
-    const taken = await keyTaken(write);
-    await taken.answer();
+    let notices = 0;
+    const stop = subscribeEndedRoute(() => {
+      notices += 1;
+    });
+    try {
+      const { sent, toEarlier, toNew } = await keptAndLoaded(write, { earlier: ended, now: made });
+      await gone();
+      expect(sent).toEqual([toEarlier, toNew]);
+      expect(notices).toBe(0);
+    } finally {
+      stop();
+    }
+  }
+);
+
+test("a write that never went out goes to its new address at once", async () => {
+  const write = UNREADABLE[2] as EarlierWrite;
+  const { sent, toNew } = await keptAndLoaded(
+    write,
+    { earlier: made, now: made },
+    { carried: null, sent: false, state: { status: "queued" } }
+  );
+  await gone();
+  expect(sent).toEqual([toNew]);
+});
+
+test("a write whose page is loaded again after the old address ended keeps its key and starts at the old address again", async () => {
+  const write = ACTS[0] as EarlierAct;
+  const { key, sent, toEarlier, toNew } = await keptAndLoaded(write, {
+    earlier: ended,
+    now: waiting,
+  });
+  await waitFor(() => expect(sent).toEqual([toEarlier, toNew]));
+  reload(key, keptWriteOf(key), 1_000);
+  await waitFor(() => expect(sent).toEqual([toEarlier, toNew, toEarlier, toNew]));
+});
+
+test("a Retry under a new key goes to the new address alone", async () => {
+  const write = UNREADABLE[2] as EarlierWrite;
+  const refused: Answer = () =>
+    Response.json({ code: "FORBIDDEN", error: "not yours" }, { status: 403 });
+  const { key, sent, toEarlier, toNew } = await keptAndLoaded(write, {
+    earlier: ended,
+    now: refused,
+  });
+  const retry = await screen.findByRole("button", { name: /^Retry/u });
+  expect(sent).toEqual([toEarlier, toNew]);
+  await act(async () => retry.click());
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent[2]).toEqual({ ...toNew, key: expect.any(String) });
+  expect(sent[2]?.key).not.toBe(key);
+});
+
+test.each(UNREADABLE)(
+  "$request.method $request.path that arrived without its answer is not made again once the old address has ended, and the page says that it may have been saved",
+  async (write) => {
+    const { sent, toEarlier, toNew } = await keptAndLoaded(write, {
+      earlier: ended,
+      now: keyTaken,
+    });
     await expectNotConfirmed(write.label);
-    taken.expectSentOnce();
+    expect(sent).toEqual([toEarlier, toNew]);
   }
 );
 
@@ -184,11 +238,13 @@ test.each(ACTS)(
   async (write) => {
     const read = spyOn(api, "getComment").mockResolvedValue({ comment: write.after, replies: [] });
     try {
-      const taken = await keyTaken(write);
-      await taken.answer();
+      const { sent, toEarlier, toNew } = await keptAndLoaded(write, {
+        earlier: ended,
+        now: keyTaken,
+      });
       await gone();
       expect(read.mock.calls.map(([id]) => id)).toEqual(["c1"]);
-      taken.expectSentOnce();
+      expect(sent).toEqual([toEarlier, toNew]);
     } finally {
       read.mockRestore();
     }
@@ -205,10 +261,12 @@ test.each(ACTS)(
         () => Promise.reject(new ApiError(503, { error: "down" })),
       ]) {
         read.mockImplementation(answer);
-        const taken = await keyTaken(write);
-        await taken.answer();
+        const { sent, toEarlier, toNew } = await keptAndLoaded(write, {
+          earlier: ended,
+          now: keyTaken,
+        });
         await expectNotConfirmed(write.label);
-        taken.expectSentOnce();
+        expect(sent).toEqual([toEarlier, toNew]);
       }
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
@@ -216,28 +274,3 @@ test.each(ACTS)(
     }
   }
 );
-
-test("a direct text that arrived without its answer ends as sent once its session's conversation holds its key, and else says that it may have been saved", async () => {
-  const conversation = (key: string) =>
-    [
-      { ...OPEN, replies: null, unread: false },
-      { ...OPEN, id: "c2", replies: [{ ...OPEN, id: "c3", send_request_key: key }], unread: false },
-    ] satisfies AgentCommentRow[];
-  const read = spyOn(api, "listAgentComments").mockResolvedValue([]);
-  try {
-    const held = await keyTaken(DIRECT);
-    read.mockResolvedValue(conversation(held.key));
-    await held.answer();
-    await gone();
-    expect(read.mock.calls.map(([session]) => session)).toEqual(["planner-session"]);
-    held.expectSentOnce();
-
-    const unseen = await keyTaken(DIRECT);
-    read.mockResolvedValue(conversation("another-key"));
-    await unseen.answer();
-    await expectNotConfirmed(DIRECT.label);
-    unseen.expectSentOnce();
-  } finally {
-    read.mockRestore();
-  }
-});

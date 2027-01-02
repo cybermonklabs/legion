@@ -90,7 +90,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too.
-  `writeUnderKey` then reads what the page can read (`took-effect.ts`): the state of a thread or of a suggestion, or the posts of an agent's conversation, which name the key that each was sent under.
+  `writeUnderKey` then reads what the page can read, the state of a thread or of a suggestion (`took-effect.ts`).
   Where that read shows the write, it has landed; otherwise the doubt is kept with the write, and its words stay readable.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
@@ -109,8 +109,13 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The address of a write that a page of an earlier build kept: `features/writes/moved-address.ts`, the one table from each address that such a page sent to, to the one that takes the write now.
   The store and the kept lines of the Conversation tree both read it as they load a write.
-  The write keeps its key, so Dispatch never runs it twice: it runs the write at the new address, or answers `KEY_REUSED` where it has a first try of the old one.
-  After that answer a new line of the tree says that it may be a row already, and is not sent again by itself.
+  A write that went out under a key goes first to the address that it was first sent to, under the same key, since Dispatch keeps a key's answer with the address and then gives the first try's.
+  Only where that address answers `410` does it go to the new one, under the same key still, and that `410` asks nobody to reload the page (`ApiClient.send`).
+  So Dispatch never runs a write twice: it runs the write at the new address, or answers `KEY_REUSED` where it has a first try of the old one.
+  A write that never went out goes to the new address at once.
+  The messages that an earlier page kept for `/api/v1/…/messages` have no new address: after a `410` the page sends none of them by itself, and keeps the words readable.
+  After `KEY_REUSED` a new line of the tree says that it may be a row already, and is not sent again by itself.
+  A line whose key is older than `IDEMPOTENCY_KEY_TTL_MS` is treated the same with no request, since Dispatch may no longer know the key.
   An edit waits for the tree's next read, and is saved where that read shows its words.
   Otherwise it goes out under a new key and names the revision of the words that it was made over, so Dispatch refuses it where they changed.
   An edit that an earlier page kept without a revision goes out only where the read still shows those words.

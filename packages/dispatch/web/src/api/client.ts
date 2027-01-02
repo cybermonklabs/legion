@@ -328,6 +328,7 @@ export interface WriteRequest<T = unknown> {
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
   readonly repeatActsAgain?: true;
+  readonly sentAs?: { readonly key: string; readonly request: WriteRequest };
   readonly [answeredWith]?: T;
 }
 
@@ -589,6 +590,10 @@ const BUSY_CODES: ReadonlySet<string> = new Set([
 ]);
 const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
+function isEndedRoute(error: unknown): boolean {
+  return apiErrorCodeIn(error, ENDED_ROUTE_CODES) && error.status === 410;
+}
+
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;
   return error.code !== undefined && BUSY_CODES.has(error.code) ? error.retryAfterMs : undefined;
@@ -658,13 +663,13 @@ export function directPostRequest(
 
 export function agentMessageRequest(
   sessionID: string,
-  input: Body<"/api/v2/agents/{session_id}/messages", "post">,
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
     ...writeRequest(
       "post",
-      "/api/v2/agents/{session_id}/messages",
+      "/api/v1/agents/{session_id}/messages",
       { session_id: sessionID },
       input
     ),
@@ -674,14 +679,14 @@ export function agentMessageRequest(
 
 export function issueMessageRequest(
   key: string,
-  input: Body<"/api/v2/issues/{key}/messages", "post">
+  input: Body<"/api/v1/issues/{key}/messages", "post">
 ) {
-  return writeRequest("post", "/api/v2/issues/{key}/messages", { key }, input);
+  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
 }
 
 export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
   return (
-    request.method === "POST" && /^\/api\/v2\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
   );
 }
 export function interruptRequest(
@@ -1313,7 +1318,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange",
-    trees = true
+    trees = true,
+    ended = noteEndedRoute
   ): Promise<T> {
     const reads = (init.method ?? "GET").toUpperCase() === "GET";
     const context = reads ? readContext() : undefined;
@@ -1329,7 +1335,17 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, context, undefined, timing, uploaded, undefined, trees)
+          await this.answered(
+            path,
+            init,
+            context,
+            undefined,
+            timing,
+            uploaded,
+            undefined,
+            trees,
+            ended
+          )
         );
       } catch (error) {
         timing?.failed();
@@ -1389,7 +1405,8 @@ export class DispatchApiClient {
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
-          trees
+          trees,
+          ended
         )
       );
       if (key !== null) this.#lastPartWaits.delete(key);
@@ -1475,7 +1492,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
-    trees = true
+    trees = true,
+    ended = noteEndedRoute
   ): Promise<Response> {
     const sent = {
       credentials: "same-origin",
@@ -1530,7 +1548,7 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
-        if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
+        if (isEndedRoute(refusal)) ended();
         throw refusal;
       }
       return response;
@@ -1583,8 +1601,34 @@ export class DispatchApiClient {
 
   send<T>(
     request: WriteRequest<T>,
-    { deadlineMs, key, login, progress, sent }: WriteBounds,
+    bounds: WriteBounds,
     timingRoute?: WritePressRoute
+  ): Promise<T> {
+    bounds.sent?.(request);
+    return request.sentAs?.key === bounds.key
+      ? this.sendWhereFirstSent(request, request.sentAs.request, bounds, timingRoute)
+      : this.sendOnce(request, bounds, timingRoute);
+  }
+
+  private async sendWhereFirstSent<T>(
+    request: WriteRequest<T>,
+    earlier: WriteRequest,
+    bounds: WriteBounds,
+    timingRoute?: WritePressRoute
+  ): Promise<T> {
+    try {
+      return await this.sendOnce(earlier as WriteRequest<T>, bounds, timingRoute, () => {});
+    } catch (error) {
+      if (!isEndedRoute(error)) throw error;
+    }
+    return this.sendOnce(request, bounds, timingRoute);
+  }
+
+  private sendOnce<T>(
+    request: WriteRequest<T>,
+    { deadlineMs, key, login, progress }: WriteBounds,
+    timingRoute?: WritePressRoute,
+    ended?: () => void
   ): Promise<T> {
     const { body, method, path } = request;
     const keyed = goesUnderKey(request);
@@ -1617,7 +1661,6 @@ export class DispatchApiClient {
       ...(keepalive ? { keepalive: true } : {}),
       method,
     };
-    sent?.(request);
     const read = async (response: Response): Promise<T> => {
       let text: string;
       try {
@@ -1643,7 +1686,17 @@ export class DispatchApiClient {
       return answer as T;
     };
     const timing = timingRoute === undefined ? undefined : timeNamedWrite(key, timingRoute);
-    return this.exchange(path, init, deadlineMs, read, timing, progress);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      read,
+      timing,
+      progress,
+      undefined,
+      undefined,
+      ended
+    );
   }
 
   private async read<P extends PathsOf<"get">>(

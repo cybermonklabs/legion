@@ -1,6 +1,6 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
-import { movedRequest } from "../writes/moved-address";
+import { asFirstSent, movedUnderKey } from "../writes/moved-address";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
@@ -603,28 +603,32 @@ function withTypedAt(line: Line): KeptLine {
   return { ...line, typed: isNameless(line) ? undefined : typed, typedAt: typed.at };
 }
 
+type InForm = (request: WriteRequest, key: string) => WriteRequest;
+
+const inForm = <W extends FrozenWrite>(frozen: W, form: InForm): W => ({
+  ...frozen,
+  request: form(frozen.request, frozen.key),
+});
+
+const requestsInForm = ({ create, edit, ...line }: KeptLine, form: InForm): KeptLine => ({
+  ...line,
+  ...(create === undefined ? {} : { create: inForm(create, form) }),
+  ...(edit === undefined ? {} : { edit: inForm(edit, form) }),
+});
+
+const lineToKeep = (line: Line) => requestsInForm(withTypedAt(line), asFirstSent);
+
 export function keptText(lines: readonly Line[]): string {
-  return JSON.stringify(lines.map(withTypedAt));
+  return JSON.stringify(lines.map(lineToKeep));
 }
 
 export function keptTextWithoutName(lines: readonly Line[], tab: string): string {
   return JSON.stringify(
     lines.map((line) =>
-      line.typed?.by === tab ? { ...withTypedAt(line), typed: undefined } : withTypedAt(line)
+      line.typed?.by === tab ? { ...lineToKeep(line), typed: undefined } : lineToKeep(line)
     )
   );
 }
-
-const atItsAddress = <W extends FrozenWrite>(frozen: W): W => ({
-  ...frozen,
-  request: movedRequest(frozen.request),
-});
-
-const atTheirAddresses = ({ create, edit, ...line }: Line): Line => ({
-  ...line,
-  ...(create === undefined ? {} : { create: atItsAddress(create) }),
-  ...(edit === undefined ? {} : { edit: atItsAddress(edit) }),
-});
 
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
@@ -632,7 +636,7 @@ export function linesOfKept(raw: string | null): readonly Line[] {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
     const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
-    return withoutRested(kept.map((line) => atTheirAddresses(withTyped(line))));
+    return withoutRested(kept.map((line) => requestsInForm(withTyped(line), movedUnderKey)));
   } catch {
     return [];
   }

@@ -1,5 +1,8 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts/dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
@@ -470,6 +473,34 @@ for (const kind of KINDS) {
       jest.useRealTimers();
     }
   });
+
+  for (const [whose, keyOf] of Object.entries({
+    "a page of today": (key: string) => key,
+    "an earlier page": () => crypto.randomUUID(),
+  })) {
+    test(`a new ${kind} that ${whose} kept for a day after its answer was lost is not sent again: it keeps its words and says that they may be saved`, async () => {
+      jest.useFakeTimers();
+      const dispatch = dispatchOf(kind);
+      try {
+        const tab = dispatch.openTab();
+        tab.write(true, "Written once.");
+        await dispatch.settle("lose");
+        tab.close();
+        const entry = keptLinesEntry("alice", KEY);
+        const [line] = JSON.parse(window.localStorage.getItem(entry) ?? "[]") as Line[];
+        const create = { ...line?.create, key: keyOf(line?.create?.key ?? "") };
+        window.localStorage.setItem(entry, JSON.stringify([{ ...line, create }]));
+        jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+        const again = dispatch.openTab();
+        await dispatch.settleAll([again]);
+        expect(dispatch.sent).toHaveLength(1);
+        expect(again.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+      } finally {
+        dispatch.end();
+        jest.useRealTimers();
+      }
+    });
+  }
 
   test(`a new ${kind} that an earlier address stored under its key keeps its words and says that they may be saved, and no tab sends them again`, async () => {
     jest.useFakeTimers();

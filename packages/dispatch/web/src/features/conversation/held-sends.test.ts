@@ -1155,7 +1155,7 @@ test("unknown outcome: a message a reload interrupted after its request went out
   });
 });
 
-test("a comment an earlier build sent to an older address is retried at the new one under its key, and goes to a new destination under a new key", async () => {
+test("a comment an earlier build sent to an older address is retried under its key as it went out and as it goes now, and goes to a new destination under a new key", async () => {
   const name: MutationKey = ["conversation-composer", "CORE-1"];
   const retried = async (movedTo?: string) => {
     const tab = keptTab();
@@ -1199,13 +1199,50 @@ test("a comment an earlier build sent to an older address is retried at the new 
   await onFakeClock(async () => {
     expect(await retried()).toEqual({
       key: "send-0",
-      wire: { body: { body: "Held" }, method: "POST", path: "/api/v2/issues/CORE-1/comments" },
+      wire: {
+        body: { body: "Held" },
+        method: "POST",
+        path: "/api/v2/issues/CORE-1/comments",
+        sentAs: {
+          key: "send-0",
+          request: {
+            body: { body: "Held" },
+            method: "POST",
+            path: "/api/v1/issues/CORE-1/comments",
+          },
+        },
+      },
     });
     const moved = await retried("CORE-2");
     expect(moved.wire).toMatchObject({ body: { body: "Held" }, method: "POST" });
     expect(moved.wire?.path).toBe("/api/v2/issues/CORE-2/comments");
     expect(moved.key).not.toBe("send-0");
   });
+});
+
+test("a base tab's message whose route has ended is not sent again, and its text stands in its box as one that may have been delivered", async () => {
+  const send = spyOn(api, "send").mockRejectedValue(
+    new ApiError(410, { code: "API_V1_ENDED", error: "ended" }, undefined, undefined, true)
+  );
+  const tab = keptTab();
+  try {
+    await onFakeClock(async () => {
+      keptByBaseTab(tab, agentSend, agentKey, {
+        carried: "POST",
+        request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      });
+      const { held, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      expect(send.mock.calls.map(([{ path }]) => path)).toEqual([BASE_MESSAGE_PATH]);
+      const kept = held.get(agentKey);
+      expect(kept?.draft.draft.body).toBe("Status please");
+      expect(kept?.status === "refused" && endedWithoutVerdict(kept.refusal)).toBe(true);
+    });
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
 });
 
 test("nothing went out: a message a reload interrupted while it waited its turn says it was not sent", async () => {
@@ -1457,7 +1494,6 @@ function requestsSent() {
 }
 
 const BASE_MESSAGE_PATH = "/api/v1/agents/planner-session/messages";
-const MESSAGE_PATH = "/api/v2/agents/planner-session/messages";
 const BASE_MESSAGE_BODY = { body: "Status please", delivery: "steer" };
 
 test("a base tab's kept message whose key carried a request resumes on its message route as it went out, and one whose key carried nothing goes on the direct-post route", async () => {
@@ -1471,7 +1507,7 @@ test("a base tab's kept message whose key carried a request resumes on its messa
     });
     heldOf(went).writes.resume("alice");
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
 
     sent.length = 0;
     keptByBaseTab(waited, agentSend, agentKey, {
@@ -1502,7 +1538,7 @@ test("a base tab's Retry kept with nothing sent under a key that carried a messa
     keptByBaseTab(tab, agentSend, agentKey, { carried: "POST", state: { status: "queued" } });
     heldOf(tab).writes.resume("alice");
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
   } finally {
     send.mockRestore();
     tab.close();
@@ -1527,7 +1563,7 @@ test("a base tab's message kept past the resume window comes back not confirmed,
 
     retryHeld(held, agentKey);
     await settle();
-    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: MESSAGE_PATH }]);
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
   } finally {
     send.mockRestore();
     tab.close();
@@ -1595,7 +1631,7 @@ test("a base tab's kept message reply goes on the message route where its key ca
           target: "session:planner-session",
         },
         key: "send-reply",
-        path: "/api/v2/issues/CORE-1/messages",
+        path: "/api/v1/issues/CORE-1/messages",
       },
     ]);
 

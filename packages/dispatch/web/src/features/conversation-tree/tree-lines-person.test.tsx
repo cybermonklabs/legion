@@ -1599,7 +1599,7 @@ for (const kind of ["post", "question", "requirement"] as const) {
       alice.tree.nodes = [
         madeRow(kind, "The first words.", kind === "requirement" ? IDS.r1 : "c1"),
       ];
-      await act(async () => first.reject(new SendStoppedError()));
+      first.reject(new SendStoppedError());
       await waitFor(() => expect(sent).toHaveLength(3));
       expect(sent[1]).toEqual(sent[0] as Sent);
       expect(sent[2]?.words).toBe("The later words.");

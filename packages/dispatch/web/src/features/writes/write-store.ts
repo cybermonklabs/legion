@@ -78,7 +78,7 @@ import {
   type KeptWrite,
   type Presentation,
   refusalFrom,
-  requestFrom,
+  requestOfKept,
   resumesOnItsOwn,
   type WriteStorage,
   writeStorage,
@@ -673,7 +673,7 @@ export class Writes {
   }
 
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
-    const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
+    const request = requestOfKept(kept, file);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request, kept.carried);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
@@ -865,7 +865,7 @@ export class Writes {
           if (current()) this.#update(entry, entry.write);
         },
         signal: stop.signal,
-        tookEffect: () => tookEffect(entry.request, entry.write.key),
+        tookEffect: () => tookEffect(entry.request),
         unseen: entry.write.unseen,
         unauthorized: async () => {
           await askSignInAgain(this.#client);

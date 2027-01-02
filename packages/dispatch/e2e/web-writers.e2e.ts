@@ -1,5 +1,8 @@
 /** @stack real each writer's post read back from the server's stored comment, its mentions and
  *  its attempts, with the page's own requests recorded */
+import { randomUUID } from "node:crypto";
+
+import type { KeptWrite } from "../web/src/features/writes/write-storage";
 import {
   agentRow,
   type FakeSession,
@@ -13,6 +16,7 @@ import {
 } from "./agents";
 import {
   claimIssue,
+  createAgentMessage,
   createBroadcast,
   createComment,
   createIssue,
@@ -20,6 +24,7 @@ import {
   createProject,
   editComment,
   getComment,
+  listAgentComments,
   listComments,
   mintAgentToken,
   publishAgentStreamFrame,
@@ -46,8 +51,10 @@ import {
   recordEntry,
   SEND,
   threadsList,
+  threadsPath,
 } from "./issue-page-threads";
-import { messageRouteRequests } from "./message-routes";
+import { keptAgentSend, keptWrites, plantKept } from "./keyed-writes";
+import { isMessageRoute, messageRouteRequests } from "./message-routes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Response, test } from "./test";
@@ -574,6 +581,196 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
       "steer"
     );
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function agentPosts(): Promise<{ body: string; id: string }[]> {
+  return (await listAgentComments(AGENT.session_id)).map(({ body, id }) => ({ body, id }));
+}
+
+function keyedAnswer(
+  page: Page,
+  path: string
+): Promise<{ key: string | undefined; response: Response }> {
+  return page
+    .waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === path
+    )
+    .then((response) => ({ key: response.request().headers()["idempotency-key"], response }));
+}
+
+for (const standing of ["went out", "re-pressed"] as const) {
+  // SLOW(>=2s): the first post made through the API, then the Agents page loaded over the kept
+  test(`a send an old tab kept ${standing === "went out" ? "out" : "as a re-pressed Retry"} under a key that carried a message-route request resumes on that route and is answered with the first post`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([AGENT]);
+    const key = randomUUID();
+    const body = "Status of the rollout?";
+    const first = await createAgentMessage(
+      AGENT.session_id,
+      { body, delivery: "steer" },
+      { idempotencyKey: key }
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await plantKept(page, keptAgentSend(AGENT, key, body, standing));
+      const messageRoutes = messageRouteRequests(page);
+      const resumed = keyedAnswer(page, `/api/v1/agents/${AGENT.session_id}/messages`);
+      await openAgents(page);
+      const { key: sentKey, response } = await resumed;
+      expect(sentKey, "the key the resumed send went under").toBe(key);
+      expect(response.request().postDataJSON()).toEqual({ body, delivery: "steer" });
+      expect(response.ok(), `the resumed send answered ${response.status()}`).toBe(true);
+      expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
+      await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
+      expect(await agentPosts()).toEqual([{ body, id: first.id }]);
+      expect(messageRoutes, "the one message-route request is the resumed send").toEqual([
+        `POST /api/v1/agents/${AGENT.session_id}/messages`,
+      ]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the first post made through the API, the Agents page loaded over the kept write,
+test("a send an old tab kept out past the resume window comes back for Retry, which goes on its message route and is answered with the first post", async ({
+  browser,
+}) => {
+  await setLiveSessions([AGENT]);
+  const key = randomUUID();
+  const body = "Status of the rollout?";
+  const first = await createAgentMessage(
+    AGENT.session_id,
+    { body, delivery: "steer" },
+    { idempotencyKey: key }
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await plantKept(page, keptAgentSend(AGENT, key, body, "stale"));
+    const messageRoutes = messageRouteRequests(page);
+    await openAgents(page);
+    const card = agentRow(page, AGENT.session_id);
+    await card.getByRole("button", { exact: true, name: AGENT.title }).click();
+    const retry = card.getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeVisible();
+    expect(messageRoutes, "a request before Retry").toEqual([]);
+    const resumed = keyedAnswer(page, `/api/v1/agents/${AGENT.session_id}/messages`);
+    await retry.click();
+    const { key: sentKey, response } = await resumed;
+    expect(sentKey, "the key Retry went under").toBe(key);
+    expect(response.request().postDataJSON()).toEqual({ body, delivery: "steer" });
+    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
+    expect(await agentPosts()).toEqual([{ body, id: first.id }]);
+    expect(messageRoutes, "the one message-route request is Retry's").toEqual([
+      `POST /api/v1/agents/${AGENT.session_id}/messages`,
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the Agents page loaded over the kept write, which the store takes up as the person
+test("a send an old tab kept under a key that carried nothing goes on the direct-post route", async ({
+  browser,
+}) => {
+  await setLiveSessions([AGENT]);
+  const key = randomUUID();
+  const body = "Status of the rollout?";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await plantKept(page, keptAgentSend(AGENT, key, body, "never out"));
+    const messageRoutes = messageRouteRequests(page);
+    const sent = keyedAnswer(page, `/api/v2/agents/${AGENT.session_id}/comments`);
+    await openAgents(page);
+    const { key: sentKey, response } = await sent;
+    expect(sentKey, "the key the send went under").toBe(key);
+    expect(response.request().postDataJSON()).toEqual({ body, delivery: "steer" });
+    const id = await postedId(response);
+    await expect.poll(() => keptWrites(page), { message: "a kept write is left" }).toBe(0);
+    expect(await agentPosts()).toEqual([{ body, id }]);
+    expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the first post made through the API, then Threads loaded over the kept write.
+test("a Threads post an old tab kept out lands with the first post and refreshes the issue's comment reads", async ({
+  browser,
+}) => {
+  await setLiveSessions([AGENT]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A kept thread" });
+  const key = randomUUID();
+  const body = "Is the rollout green?";
+  const request = { body, delivery: "steer", target: AGENT_TARGET };
+  const first = await createMessage(issue.key, request, { idempotencyKey: key });
+  const kept: KeptWrite = {
+    carried: "POST",
+    detail: { body, issueKey: issue.key },
+    issue: issue.key,
+    key,
+    keyed: true,
+    kind: "threads-message",
+    label: "New thread",
+    login: "alice",
+    made: "Sent",
+    presentation: "composer",
+    pressedAt: Date.now() - 1_000,
+    request: { body: request, method: "POST", path: `/api/v1/issues/${issue.key}/messages` },
+    sent: true,
+    state: { status: "sending" },
+    target: null,
+  };
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await plantKept(page, kept);
+    const order: string[] = [];
+    page.on("response", (response) => {
+      if (response.request().method() === "POST" && isMessageRoute(response.url())) {
+        order.push("landed");
+      }
+    });
+    page.on("request", (sent) => {
+      if (
+        sent.method() === "GET" &&
+        new URL(sent.url()).pathname === `/api/v1/issues/${issue.key}/comments`
+      ) {
+        order.push("read comments");
+      }
+    });
+    const messageRoutes = messageRouteRequests(page);
+    const resumed = keyedAnswer(page, `/api/v1/issues/${issue.key}/messages`);
+    await page.goto(threadsPath(issue.key));
+    const { key: sentKey, response } = await resumed;
+    expect(sentKey, "the key the resumed post went under").toBe(key);
+    expect(await postedId(response), "the post Dispatch answered the key with").toBe(first.id);
+    await expect
+      .poll(
+        () => {
+          const landed = order.indexOf("landed");
+          return landed === -1 ? [] : order.slice(landed + 1);
+        },
+        { message: "the reads of the issue's comments after the post landed" }
+      )
+      .toContain("read comments");
+    expect((await listComments(issue.key)).map(({ body, id }) => ({ body, id }))).toEqual([
+      { body, id: first.id },
+    ]);
+    expect(messageRoutes, "the one message-route request is the resumed post").toEqual([
+      `POST /api/v1/issues/${issue.key}/messages`,
+    ]);
   } finally {
     await alice.close();
   }

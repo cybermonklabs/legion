@@ -1,4 +1,7 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_LOGIN_CHANGED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts/dispatch-api-constants";
 import type { QueryClient } from "@tanstack/react-query";
 import type { RefObject } from "react";
 
@@ -11,6 +14,7 @@ import {
   isUnauthorized,
 } from "../../api/client";
 import { askSignInAgain, readAfresh } from "../../api/query-client";
+import { keyMintedAt, newSendKey } from "../../lib/send-key";
 import { endedWithoutVerdict, isKeyOfAnotherRequest } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
 import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
@@ -239,6 +243,11 @@ function pauseOf({ stored }: Line): number {
 }
 
 const NO_TREE = assembleTree([]);
+
+function keyIsSpent({ typed }: Line, key: string): boolean {
+  const madeAt = keyMintedAt(key) ?? typed?.at;
+  return madeAt !== undefined && Date.now() - madeAt >= IDEMPOTENCY_KEY_TTL_MS;
+}
 
 function createStore(login: string, issueKey: string): HeldStore {
   const entry = keptLinesEntry(login, issueKey);
@@ -586,7 +595,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       return undefined;
     }
     const create = {
-      key: crypto.randomUUID(),
+      key: newSendKey(),
       negative: line.negative,
       request: built,
       text: line.text,
@@ -661,7 +670,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const edit = {
       ...words,
       ...(line.clashed === undefined ? {} : { clashed: line.clashed }),
-      key: crypto.randomUUID(),
+      key: newSendKey(),
       over,
       request: built,
       ...(resumed ? {} : { readAt: page()?.readAt }),
@@ -877,6 +886,10 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && heldUnpinned(line, edit)) return;
     const write = creating ? createOf(line) : edit;
     if (write === undefined) return;
+    if (keyIsSpent(line, write.key)) {
+      keyTaken(key, write, creating);
+      return;
+    }
     if (fresh && isWatched(line)) {
       waitThen(key, WATCHER_SETTLE_MS, () => resend(key));
       return;
@@ -1033,7 +1046,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       page()?.readAgain();
       return;
     }
-    const edit = { ...(frozen as FrozenEdit), key: crypto.randomUUID() };
+    const edit = { ...(frozen as FrozenEdit), key: newSendKey() };
     patch(key, { edit, failed: undefined, putBack: undefined });
     saveAtRead(key);
   };

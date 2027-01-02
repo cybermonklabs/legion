@@ -2,6 +2,7 @@ import type { QueryKey } from "@tanstack/react-query";
 
 import type { WriteRequest } from "../../api/client";
 import { type Attempt, endedWithoutVerdict } from "./keyed-write";
+import { asFirstSent } from "./moved-address";
 import { type AnyKind, kindNamed } from "./write-kind";
 import type { Write, WriteBase } from "./write-rows";
 import { type KeptState, type KeptWrite, keptRefusal, keptRequest } from "./write-storage";
@@ -148,7 +149,7 @@ export function keptOf(
         : write.presentation,
     ...(write.firstPressedAt === undefined ? {} : { firstPressedAt: write.firstPressedAt }),
     pressedAt: write.pressedAt,
-    request: request === null ? null : keptRequest(request),
+    request: request === null ? null : keptRequest(asFirstSent(request, write.key)),
     sent: write.sent,
     state,
     ...(write.subject === undefined ? {} : { subject: write.subject }),
