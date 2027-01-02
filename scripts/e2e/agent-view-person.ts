@@ -33,7 +33,8 @@ const usage = `agent-view-person.ts: a person in Dispatch's live view of one age
 agent-view-cases.ts judges what such a person sees.
 
 AGENT_VIEW_DISPATCH_URL is the address of Dispatch, and AGENT_VIEW_TOKEN_FILE names a file with the personal
-token of the person. say, stop and set print Dispatch's answer.
+token of the person, with "cookie" and the cookie of a browser, or with "user" and the email of the person, for
+a Dispatch that takes the person from a header. say, stop and set print Dispatch's answer.
 Exit 0: done. Exit 1: Dispatch or the agent refused it, and the last line says why. Exit 2: wrong arguments.`;
 
 const openWait = 30_000;
@@ -53,13 +54,14 @@ export class View {
   readonly rows = new Map<string, AgentStreamMessage>();
   readonly results = new Map<string, AgentStreamToolResult>();
   state: State = "connecting";
-  private chain: string | undefined;
   turn: Kind<"turn"> | null = null;
   settings: Kind<"settings"> | null = null;
   earlier: string | null = null;
   refused: string | null = null;
   newest = 0;
+  replays = 0;
   private replayed = false;
+  private conversation: Kind<"conversation"> | undefined;
   private readonly told = new Map<string, number>();
   private socket: WebSocket | null = null;
   private readonly watchers = new Set<() => void>();
@@ -169,20 +171,23 @@ export class View {
     }
     if (said.event === "replay") {
       const replay = said.data as AgentStreamReplay;
+      if (replay.conversation && this.follow(replay.conversation) === "older") return;
       this.replayed = true;
+      this.replays++;
       this.earlier = replay.earlier ?? null;
-      if (replay.conversation) this.follow(replay.conversation);
       for (const frame of replay.frames) this.add(frame, true, true);
     }
   }
 
-  private follow(next: Kind<"conversation">): boolean {
+  private follow(next: Kind<"conversation">): "older" | "same" | "new" {
+    const now = this.conversation;
+    if (now && next.seq < now.seq) return "older";
+    this.conversation = next;
     this.newest = Math.max(this.newest, next.seq);
-    const replaced = this.chain === undefined ? next.changed === true : next.id !== this.chain;
-    this.chain = next.id;
     this.heard({ at: Date.now(), what: "frame", frame: next, replayed: true });
-    if (replaced) this.forget(next.seq);
-    return replaced;
+    if (now ? next.id === now.id : next.changed !== true) return "same";
+    this.forget(next.seq);
+    return "new";
   }
 
   private forget(through: number): void {
@@ -192,7 +197,7 @@ export class View {
 
   private add(frame: AgentStreamFrame, newest: boolean, replayed: boolean): void {
     if (frame.kind === "conversation") {
-      if (this.follow(frame)) this.subscribe();
+      if (this.follow(frame) === "new") this.subscribe();
       return;
     }
     this.heard({ at: Date.now(), what: "frame", frame, replayed });
@@ -214,10 +219,12 @@ export class View {
   }
 }
 
-const loginOf = ({ dispatch, token }: Person): Record<string, string> =>
-  token.startsWith("cookie ")
-    ? { cookie: token.slice("cookie ".length), origin: new URL(dispatch).origin }
-    : { authorization: `Bearer ${token}` };
+function loginOf({ dispatch, token }: Person): Record<string, string> {
+  const [form, value] = [token.replace(/ .*/s, ""), token.replace(/^\S+ /, "")];
+  if (form === "cookie") return { cookie: value, origin: new URL(dispatch).origin };
+  if (form === "user") return { "x-dispatch-user": value };
+  return { authorization: `Bearer ${token}` };
+}
 
 export async function call<T = Json>(
   person: Person,
@@ -337,6 +344,7 @@ async function selfTest(): Promise<void> {
   });
   const room = 2;
   let open = 0;
+  let starts = 0;
   let orders: string[] = [];
   let socket: Bun.ServerWebSocket<unknown> | undefined;
   const event = (name: string, data: AgentStreamFrame | AgentStreamReplay | Json) =>
@@ -346,7 +354,11 @@ async function selfTest(): Promise<void> {
     hostname: "127.0.0.1",
     async fetch(request, serving) {
       const { pathname, searchParams } = new URL(request.url);
-      if (request.headers.get("authorization") !== "Bearer person")
+      const { headers } = request;
+      if (
+        headers.get("authorization") !== "Bearer person" &&
+        headers.get("x-dispatch-user") !== "ada"
+      )
         return new Response("who are you", { status: 401 });
       if (pathname === "/ws/live")
         return serving.upgrade(request) ? undefined : new Response(null, { status: 400 });
@@ -388,9 +400,10 @@ async function selfTest(): Promise<void> {
         const replay: AgentStreamReplay = {
           v: 1,
           session_id: session,
+          conversation: { v: 1, kind: "conversation", seq: starts * 10, id: `log:${starts}` },
           earlier: "old",
           frames: [
-            row("c", 3),
+            row(starts === 0 ? "c" : `c${starts}`, starts * 10 + 3),
             { v: 1, kind: "turn", seq: 4, running: true, turnId: "t7", stoppable: true },
           ],
         };
@@ -421,6 +434,28 @@ async function selfTest(): Promise<void> {
   await emptied();
   const read = (await run(person, ["read", session])) as ReturnType<View["shown"]>;
   is("read", [read.state, read.rows.map(({ id }) => id)], ["live", ["c"]]);
+  await emptied();
+  const watching = new View(person, session);
+  await watching.opened();
+  const shownBy = () => watching.shown().rows.map(({ id }) => id);
+  const ended = () => {
+    open--;
+    socket?.send(JSON.stringify({ type: "ended", sub: "person" }));
+  };
+  ended();
+  await watching.until(() => watching.state === "connecting", 1000);
+  await watching.until(() => watching.state === "live", 1000);
+  is("the same conversation again", shownBy(), ["c"]);
+  starts = 1;
+  ended();
+  await watching.until(() => watching.rows.has("c1"), 1000);
+  is("another conversation", shownBy(), ["c1"]);
+  watching.close();
+  starts = 0;
+  await emptied();
+  is("rows of a named person", await run({ ...person, token: "user ada" }, ["rows", session]), 3);
+  const nobody = await refusal(["rows", session], { ...person, token: "user bob" });
+  is("a person that Dispatch does not know", /closed with/.test(nobody), true);
   await emptied();
   is("say", await run(person, ["say", session, "Hello."]), { id: "m1" });
   is("what say sent", orders, ['POST /messages {"body":"Hello.","delivery":"steer"}']);

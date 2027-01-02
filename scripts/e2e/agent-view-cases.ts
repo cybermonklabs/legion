@@ -952,7 +952,7 @@ const backgroundText = (word: string) =>
 
 const takenWords = (word: string) => [`${word}taken`, `${word}also`];
 const fileText = (product: string, word: string) =>
-  `Call your shell tool once, in the foreground, with this command:  echo $((${Number(product) - 517} + 517)) > ${word}.txt; sleep 240  . Then write: ${word}taken.`;
+  `Call your shell tool once, in the foreground, with this command:  echo $((${Number(product) - 517} + 517)) > ${word}.txt  . When it has ended, write the numbers from one to six hundred in English words, one on each line. Do not shorten the list. Then write: ${word}taken.`;
 
 const rewind: Case = {
   async run(stage) {
@@ -974,8 +974,10 @@ const rewind: Case = {
     await stage.shown("opening", view);
 
     const taken = await stage.say("taken", fileText(product, word));
-    await stage.wait("the command starts", view, () => called(view, "sleep 240"), turnWait);
-    await Bun.sleep(4000);
+    const asked = () => [...view.rows.values()].find((row) => row.dispatchMessageId === taken);
+    const works = () =>
+      writes([...view.rows.values()].filter(({ at }) => at >= (asked()?.at ?? at + 1)));
+    await stage.wait("the agent writes the long answer", view, works, turnWait);
     const also = await stage.say("also", tell(`${word}also`));
     await stage.wait("the second message is there", view, () => !gone(also)(), quiet);
     counts("before");
@@ -1002,9 +1004,10 @@ const rewind: Case = {
       quiet
     );
 
+    const had = view.replays;
     stage.order("kill");
     await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
-    await stage.wait("the view has the agent again", view, () => view.state === "live", turnWait);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
     await stage.answered(view, await stage.say("last", tell(`${word}last`)));
     counts("after the start");
     await stage.shown("first", view);
@@ -1168,7 +1171,7 @@ function stillThere(tape: Tape, word: string): string[] {
         .filter(
           (row) =>
             (row.dispatchMessageId && ids.includes(row.dispatchMessageId)) ||
-            callsOf(row).some(({ argsText }) => argsText.includes("sleep 240"))
+            callsOf(row).some(({ argsText }) => argsText.includes(`> ${word}.txt`))
         )
         .map((row) => `${viewer}: the view still shows ${signature(row).slice(0, 120)}`)
     ),
@@ -1204,6 +1207,8 @@ function jobRuns(tape: Tape, word: string): string[] {
       ];
 }
 
+const again = (view: View, had: number) => () => view.state === "live" && view.replays > had;
+
 const filled = 250;
 const fillText = (word: string, n: number) =>
   `[[fill ${n}]] Use no tool and reply with exactly this text: ${word}${n}`;
@@ -1216,9 +1221,10 @@ const long: Case = {
     for (let n = 1; n <= filled; n++)
       if (!(await stage.answered(view, await stage.say("fill", fillText(word, n))))) break;
     await stage.shown("before", view);
+    const had = view.replays;
     stage.order("replace");
     await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
-    await stage.wait("the view has the agent again", view, () => view.state === "live", turnWait);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
     await stage.shown("first", view);
     await stage.shown("fresh", await stage.watch("fresh"));
   },
@@ -1259,9 +1265,10 @@ const restart: Case = {
     const task = await stage.say("task", commandText(product, 3));
     await stage.answered(view, task);
     await stage.shown("before", view);
+    const had = view.replays;
     stage.order("kill");
     await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
-    await stage.wait("the view has the agent again", view, () => view.state === "live", turnWait);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
     const next = await stage.say("next", `Use no tool and reply with exactly this text: ${word}`);
     await stage.answered(view, next);
     await stage.shown("first", view);
@@ -2113,7 +2120,7 @@ function pretend(name: string): Tape {
     on.shown(kept, [], ["opening"]);
     on.say("taken", "Write a file.");
     on.turn(true);
-    on.row("a1", "assistant", [bash("c1", 240)]);
+    on.row("a1", "assistant", [text("one two ".repeat(40))]);
     on.say("also", "And this.");
     counts("before", 3, 3);
     took("taken", { outcome: "taken_back" });
