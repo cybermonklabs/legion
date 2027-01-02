@@ -211,7 +211,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		}
 	case errors.Is(err, store.ErrRoleViewNotReady):
 		code = listenerwire.CodeRoleViewNotReady
-	case errors.Is(err, session.ErrMalformedKnownSession):
+	case errors.Is(err, session.ErrMalformedKnownSession), errors.Is(err, errMalformedSessionList):
 		code = listenerwire.CodeMalformedRecord
 	}
 	if stored || inProcess {

@@ -173,16 +173,9 @@ func writeHeldBlocks(ctx context.Context, tx pgx.Tx, batch []blockRow, rule int)
 		blockIDs = append(blockIDs, row.blockID)
 		artifacts = append(artifacts, row.artifactID)
 	}
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+	appended, err := graphstore.WriteCounted(ctx, tx, nodes, tuples)
+	if err != nil {
 		return nil, 0, fmt.Errorf("write the nodes of a block batch: %w", err)
-	}
-	var stated int64
-	if err := tx.QueryRow(ctx, `
-		select count(*) from graph_tuples
-		where from_kind = $1 and from_id = any($2::text[]) and to_kind = '`+graphstore.KindValue+`' and `+
-		kindIn("kind", []string{graphstore.AttributeVisibility, graphstore.AttributeState, graphstore.AttributeProject, graphstore.AttributeParties}),
-		refs.BlockNodeKind, addresses).Scan(&stated); err != nil {
-		return nil, 0, fmt.Errorf("count the base attributes a block batch states: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		update document_blocks d
@@ -197,7 +190,7 @@ func writeHeldBlocks(ctx context.Context, tx pgx.Tx, batch []blockRow, rule int)
 	if _, err := tx.Exec(ctx, BlockBatchMarkStatement, slices.Compact(owed), rule); err != nil {
 		return nil, 0, fmt.Errorf("mark the documents of a block batch owed this release's block index: %w", err)
 	}
-	return held, int64(len(tuples)) + stated, nil
+	return held, appended, nil
 }
 
 var BlockBatchMarkStatement = `

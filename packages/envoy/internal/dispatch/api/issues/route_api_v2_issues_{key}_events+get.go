@@ -21,10 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"only named it. " + core.EventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + issuekit.LimitedEventAudience + childEventFeedDescription + " exclude_types takes such a row under that type alone.",
 		Handler:  (&Server{Server: s}).listIssueEventsV2,
 		Resource: "events", Kind: routing.KindLog, Position: core.SeqPosition,
-		Query:       core.OwnerEventsV2Query{},
-		List:        routing.ListBounds{Default: core.MaxEventPage, Max: core.MaxEventPage},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
-		Refusals:    core.ListRefusals(core.PositionRefusal, documentkit.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    core.OwnerEventsV2Query{},
+		List:     routing.ListBounds{Default: core.MaxEventPage, Max: core.MaxEventPage},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
+		Refusals: core.ListRefusals(core.PositionRefusal, documentkit.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),
 	}
 })
