@@ -170,7 +170,7 @@ func TestDecidePassesALegionPRWithEveryRecordAtItsHead(t *testing.T) {
 	}
 	want := []Record{
 		{Kind: KindDesignGate, ID: issue, Commit: headA, Source: "the design gate the daemon published", Detail: "open"},
-		{Kind: KindCheck, ID: "k1/result-k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
+		{Kind: KindCheck, ID: "k1/result-k1", ResultID: "result-k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
 		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2)", Detail: "task base, step 2 of task base, pass"},
 		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2)", Detail: "task impl, step 2 of task impl, pass"},
 		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept", Detail: "role acceptance, passed"},
@@ -372,7 +372,7 @@ func TestDecidePassesAnOffLegionPRWithItsChecksAndTheAssigneesAcceptance(t *test
 	d := decideOn(t, r, headA, "feature/widgets")
 	wantMissing(t, d)
 	want := []Record{
-		{Kind: KindCheck, ID: "k1/result-k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
+		{Kind: KindCheck, ID: "k1/result-k1", ResultID: "result-k1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
 		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "user owner@example.com, acting through session-accept", Detail: "role acceptance, passed"},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
@@ -382,11 +382,9 @@ func TestDecidePassesAnOffLegionPRWithItsChecksAndTheAssigneesAcceptance(t *test
 
 func TestDecideNamesEachCheckResultItCounts(t *testing.T) {
 	t.Parallel()
-	counted := func(result string) Record {
+	counted := func(result CheckResult) Record {
 		r := legionReader()
-		r.checks = []Check{{ID: "k1", Pass: true, State: "yes", Results: []CheckResult{
-			{ID: result, Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
-		}}}
+		r.checks = []Check{{ID: "k1", Pass: true, State: "yes", Results: []CheckResult{result}}}
 		d := decide(t, r, headA)
 		wantMissing(t, d)
 		for _, record := range d.Counted {
@@ -397,12 +395,21 @@ func TestDecideNamesEachCheckResultItCounts(t *testing.T) {
 		t.Fatalf("Decide counted no check: %+v", d.Counted)
 		return Record{}
 	}
-	first, replacing := counted("result-1"), counted("result-2")
-	if first.ID != "k1/result-1" || replacing.ID != "k1/result-2" {
-		t.Fatalf("Decide counted k1 as %+v and, after a replacing pass at the same commit from the same session, as %+v; want each named by its check and result", first, replacing)
-	}
-	if unseen := counted(""); unseen.ID != "k1" {
-		t.Fatalf("Decide counted k1 as %+v for a result its reader names no id of; want it named by its check alone", unseen)
+	for _, row := range []struct {
+		name   string
+		result CheckResult
+		want   Record
+	}{
+		{name: "a pass", result: CheckResult{ID: "result-1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
+			want: Record{Kind: KindCheck, ID: "k1/result-1", ResultID: "result-1", Commit: headA, Source: "session s1 (tester)", Detail: "pass"}},
+		{name: "a replacing pass at the same commit from the same session", result: CheckResult{ID: "result-2", Commit: headA, Source: "session s1 (tester)", Detail: "pass"},
+			want: Record{Kind: KindCheck, ID: "k1/result-2", ResultID: "result-2", Commit: headA, Source: "session s1 (tester)", Detail: "pass"}},
+		{name: "a pass on an issue the caller does not see, which the reader gives with no id or source", result: CheckResult{Commit: headA},
+			want: Record{Kind: KindCheck, ID: "k1", Commit: headA}},
+	} {
+		if got := counted(row.result); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("Decide counted k1 for %s as %+v; want %+v", row.name, got, row.want)
+		}
 	}
 }
 
@@ -475,8 +482,8 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 		}
 	}
 	want := []Record{
-		{Kind: KindCheck, ID: "k1/result-1", Commit: headA, Source: "session s2 (merger)", Detail: "carried from " + other + ": the merge changed no file the check reads", Carried: &Carry{From: other}},
-		{Kind: KindCheck, ID: "k2/ci-run:9", Commit: headA, Source: "ci job build", Detail: "run 9 https://ci.example/9"},
+		{Kind: KindCheck, ID: "k1/result-1", ResultID: "result-1", Commit: headA, Source: "session s2 (merger)", Detail: "carried from " + other + ": the merge changed no file the check reads", Carried: &Carry{From: other}},
+		{Kind: KindCheck, ID: "k2/ci-run:9", ResultID: "ci-run:9", Commit: headA, Source: "ci job build", Detail: "run 9 https://ci.example/9"},
 	}
 	if !reflect.DeepEqual(checks, want) {
 		t.Fatalf("Decide counted the checks %+v\nwant %+v", checks, want)

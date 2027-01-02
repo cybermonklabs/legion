@@ -39,13 +39,16 @@ type Decision struct {
 
 // Record is one record a decision counted. Commit is the commit the record is at. Source names who
 // or what made it. Carried is set where the record counts at the head through an earlier commit.
+// ResultID is the id of the check result that a check record counts; ID joins it to the check's id,
+// and a block id can hold "/", so a reader takes the result from ResultID.
 type Record struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Commit  string `json:"commit"`
-	Source  string `json:"source"`
-	Detail  string `json:"detail"`
-	Carried *Carry `json:"carried"`
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	ResultID string `json:"result_id,omitempty"`
+	Commit   string `json:"commit"`
+	Source   string `json:"source"`
+	Detail   string `json:"detail"`
+	Carried  *Carry `json:"carried"`
 }
 
 // Carry names the earlier commit a counted record comes from: a check result an agent recorded at
@@ -228,7 +231,7 @@ func (d *decider) checks() error {
 			continue
 		}
 		for _, result := range check.Results {
-			record := Record{Kind: KindCheck, ID: check.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
+			record := Record{Kind: KindCheck, ID: check.ID, ResultID: result.ID, Commit: result.Commit, Source: result.Source, Detail: result.Detail}
 			if result.ID != "" {
 				record.ID += "/" + result.ID
 			}
