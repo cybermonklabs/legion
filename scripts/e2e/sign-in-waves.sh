@@ -114,7 +114,7 @@ export LEGION_WAVES_PLAN=$plan LEGION_WAVES_BINARIES=$work/bin LEGION_WAVES_EVID
 export LEGION_WAVES_SESSIONS=$sessions LEGION_WAVES_ROUNDS=$rounds LEGION_WAVES_HANGS=$hangs LEGION_WAVES_ENDED_ROWS=$ended_rows
 export LEGION_WAVES_COPIES=$copies LEGION_WAVES_PROCESSORS=$processors LEGION_WAVES_POOL=$pool LEGION_WAVES_COMMIT_US=$commit_us
 status=0
-(cd "$root/packages/envoy/cmd/cipherd" && "${beside[@]}" "$work/bin/driver.test" -test.run '^TestSignInWaves$' -test.count=1 -test.v -test.timeout=170m 2>&1 |
+(cd "$root/packages/envoy/cmd/cipherd" && "${beside[@]}" "$work/bin/driver.test" -test.run '^(TestWavesDisk|TestSignInWaves)$' -test.failfast -test.count=1 -test.v -test.timeout=170m 2>&1 |
   grep --line-buffered -avE '^ +(zz_waves_driver_test\.go:[0-9]+: > POST |< [0-9]{3} )' | tee "$evidence/driver.log") || status=$?
 python3 "$root/scripts/e2e/lib/sign-in-waves-judge.py" "$evidence/events.jsonl" "$evidence/summary.json" || status=$?
 exit "$status"
