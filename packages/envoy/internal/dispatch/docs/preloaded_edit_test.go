@@ -277,6 +277,74 @@ func TestAColdEditLoadsItsDocumentOnceAndNotUnderTheLock(t *testing.T) {
 	}
 }
 
+func TestAnEditStoresTheReferencesOfItsWholeTextFromTheNamesSearchedBefore(t *testing.T) {
+	t.Parallel()
+	for _, mode := range forkReadsModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			for number := 2; number <= 6; number++ {
+				createIssueDocument(t, database, number, "# Cited")
+			}
+			service := newPreloadServiceOn(t, database, NewPgVersioned(database), nil)
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "Alpha cites DOC-2.\n\nBravo.\n\nCharlie cites `DOC-3`.\n\nDelta.\n\nFoxtrot cites DOC-7.\n\nEcho cites DOC-4 and [the spec](dispatch://DOC-5/spec).\n")
+			mode.prepare(t, service, artifactID)
+			load := func() context.Context {
+				loaded, err := loadEdit(context.Background(), service, artifactID)
+				if err != nil {
+					t.Fatalf("the load before the lock: %v", err)
+				}
+				return loaded
+			}
+			write := func(loaded context.Context, find, with string) {
+				if _, _, err := applyLoadedEdit(service, loaded, artifactID, replaceOp(find, with), nil, func() {}); err != nil {
+					t.Fatalf("replace %q by %q: %v", find, with, err)
+				}
+				var version int
+				if err := database.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&version); err != nil {
+					t.Fatal(err)
+				}
+				assertStoredExcerptsEqualCut(t, database, service, artifactID, version, 0)
+			}
+			write(load(), "Delta.", "Delta cites DOC-3.")
+
+			for _, step := range []struct {
+				name, find, with string
+				between          func()
+				unread           bool
+			}{
+				{name: "a name that goes", find: "Alpha cites DOC-2.", with: "Alpha."},
+				{name: "a name that comes before others", find: "Alpha.", with: "Alpha cites DOC-4 and DOC-6."},
+				{name: "a name in code that leaves it", find: "Charlie cites `DOC-3`.", with: "Charlie cites DOC-3."},
+				{name: "behind another edit", find: "Bravo.", with: "Bravo cites DOC-2, DOC-3 and DOC-5.", between: func() { write(load(), "Echo cites", "Echo, after DOC-6, cites") }},
+				{name: "behind a new issue that an unchanged block names", find: "Bravo cites", with: "Bravo names", between: func() { createIssueDocument(t, database, 7, "# Cited") }},
+				{name: "the last block", find: "the spec", with: "what it says"},
+				{name: "a stored text that is not known to read back", find: "Delta cites DOC-3.", with: "Delta cites DOC-2.", unread: mode.cold},
+			} {
+				if step.unread {
+					if _, err := database.Pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				loaded := load()
+				edit := preloadedEditOf(loaded, artifactID)
+				if cold := edit.room == nil; cold != mode.cold {
+					t.Fatalf("%s: the load read a closed document: %t, want %t", step.name, cold, mode.cold)
+				}
+				if unread := edit.names.Body() == ""; unread != step.unread {
+					t.Fatalf("%s: the load left the text unsearched: %t, want %t", step.name, unread, step.unread)
+				}
+				if step.between != nil {
+					step.between()
+				}
+				write(loaded, step.find, step.with)
+			}
+		})
+	}
+}
+
 func TestACompactionBetweenTheLoadAndTheLock(t *testing.T) {
 	t.Parallel()
 	for _, past := range []bool{false, true} {
