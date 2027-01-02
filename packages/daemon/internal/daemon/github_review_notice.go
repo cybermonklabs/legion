@@ -32,6 +32,9 @@ func (q *taskIssueQueue) queueGitHubReview(ctx context.Context, snapshot dispatc
 		return err
 	}
 	w := q.work
+	if review.AuthorType == "Bot" && review.Author != "legion-review[bot]" {
+		return nil
+	}
 	owner, project := snapshot.Issue, snapshot.Project
 	task, err := branchReviewTask(ctx, w.bootStore, snapshot, review)
 	if err != nil {
