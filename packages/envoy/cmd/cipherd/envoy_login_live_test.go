@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/signinlog"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -105,7 +106,7 @@ func (s *judgeStand) startBroker(t *testing.T) {
 	s.start(t, s.settings)
 	s.programs = append(s.programs, s.brokers...)
 	for i := range s.servers.Servers {
-		s.brokers[0].AwaitRecord(t, cutSignedIn, map[string]any{"server": s.servers.Name(i)})
+		s.brokers[0].AwaitRecord(t, natslogin.CutSignedIn, map[string]any{"server": s.servers.Name(i)})
 	}
 }
 
