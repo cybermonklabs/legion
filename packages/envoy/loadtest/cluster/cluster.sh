@@ -10924,7 +10924,7 @@ replay_mix_run() {
   REPLAY_RUNS=""
   [ -z "${OPT[webhook-rates]:-}" ] || runner_stop "ci-records-$name" TERM || note "replay-mix $name: stopping loadgen ci-records returned non-zero"
   [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
-  [ -z "${OPT[webhook-rates]:-}" ] || ((REPLAY_LOAD_S == 0)) || replay_webhooks_stop "$name" "$dir"
+  [ -z "${OPT[webhook-rates]:-}" ] || ((REPLAY_LOAD_S == 0)) || rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
   stand_in_served "$name" end
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
