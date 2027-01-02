@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"bufio"
@@ -19,12 +19,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -32,22 +32,30 @@ import (
 )
 
 const (
-	EnvBrokerURL              = "ENVOY_AGENT_SECRETS_URL"
+	// EnvBrokerURL names the secrets broker, and a listener takes broker tokens only where it is set.
+	EnvBrokerURL = "ENVOY_AGENT_SECRETS_URL"
+	// EnvBrokerAccountTokenFile names the file of the identity token that the listener calls the broker
+	// with.
 	EnvBrokerAccountTokenFile = "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
-	EnvBrokerGoogleAudience   = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
-	EnvPublicURL              = "ENVOY_PUBLIC_URL"
-	EnvProofOrigins           = "ENVOY_PROOF_ORIGINS"
+	envBrokerGoogleAudience   = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
+	// EnvPublicURL is the listener's own origin, which the DPoP proof of each broker token has to name.
+	EnvPublicURL    = "ENVOY_PUBLIC_URL"
+	envProofOrigins = "ENVOY_PROOF_ORIGINS"
 )
 
-type listenerBrokerConfig struct {
+// BrokerConfig names the broker and how the listener calls it. Exactly one of AccountTokenFile and
+// GoogleAudience is set.
+type BrokerConfig struct {
 	BrokerURL        string
 	AccountTokenFile string
 	GoogleAudience   string
-	Origin           string
-	ProofOrigins     []string
+	// Origin is the listener's own origin, which a DPoP proof names.
+	Origin string
+	// ProofOrigins are further origins that a DPoP proof may name.
+	ProofOrigins []string
 }
 
-func (c listenerBrokerConfig) origins() []string {
+func (c BrokerConfig) origins() []string {
 	origins := []string{strings.TrimSuffix(c.Origin, "/")}
 	for _, origin := range c.ProofOrigins {
 		if !slices.ContainsFunc(origins, func(taken string) bool { return strings.EqualFold(taken, origin) }) {
@@ -57,47 +65,47 @@ func (c listenerBrokerConfig) origins() []string {
 	return origins
 }
 
-func (c listenerBrokerConfig) configured() bool { return c.BrokerURL != "" }
+func (c BrokerConfig) configured() bool { return c.BrokerURL != "" }
 
-func (c listenerBrokerConfig) account() ciphertoken.Account {
+func (c BrokerConfig) account() ciphertoken.Account {
 	if c.AccountTokenFile != "" {
 		return ciphertoken.NewAccountToken(EnvBrokerAccountTokenFile, c.AccountTokenFile)
 	}
 	return ciphertoken.NewGoogleAccount(c.GoogleAudience)
 }
 
-func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConfig, error) {
-	config := listenerBrokerConfig{
+func resolveListenerBrokerConfig(getenv func(string) string) (BrokerConfig, error) {
+	config := BrokerConfig{
 		BrokerURL:        strings.TrimSpace(getenv(EnvBrokerURL)),
 		AccountTokenFile: strings.TrimSpace(getenv(EnvBrokerAccountTokenFile)),
-		GoogleAudience:   strings.TrimSpace(getenv(EnvBrokerGoogleAudience)),
+		GoogleAudience:   strings.TrimSpace(getenv(envBrokerGoogleAudience)),
 		Origin:           strings.TrimSpace(getenv(EnvPublicURL)),
 	}
-	proofOrigins := strings.TrimSpace(getenv(EnvProofOrigins))
+	proofOrigins := strings.TrimSpace(getenv(envProofOrigins))
 	if config.BrokerURL == "" && config.AccountTokenFile == "" && config.GoogleAudience == "" && config.Origin == "" && proofOrigins == "" {
-		return listenerBrokerConfig{}, nil
+		return BrokerConfig{}, nil
 	}
 	if config.BrokerURL == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
-			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
+		return BrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
+			EnvBrokerURL, EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvPublicURL, envProofOrigins)
 	}
 	if err := cipheraddr.New(config.BrokerURL).RefuseProxiedLocalhost(EnvBrokerURL); err != nil {
-		return listenerBrokerConfig{}, err
+		return BrokerConfig{}, err
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
-			EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvBrokerURL)
+		return BrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
+			EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
 	}
 	if config.AccountTokenFile == "" && config.GoogleAudience == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s or %s is required when %s is set: the broker resolves the calling service from the identity token each introspection presents",
-			EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvBrokerURL)
+		return BrokerConfig{}, fmt.Errorf("%s or %s is required when %s is set: the broker resolves the calling service from the identity token each introspection presents",
+			EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
 	}
 	if config.Origin == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
+		return BrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
 	}
 	var err error
 	if config.ProofOrigins, err = proofOriginEntries(proofOrigins); err != nil {
-		return listenerBrokerConfig{}, err
+		return BrokerConfig{}, err
 	}
 	return config, nil
 }
@@ -111,13 +119,13 @@ func proofOriginEntries(value string) ([]string, error) {
 	for i, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
-			return nil, fmt.Errorf("%s entry %d of %d is empty", EnvProofOrigins, i+1, len(entries))
+			return nil, fmt.Errorf("%s entry %d of %d is empty", envProofOrigins, i+1, len(entries))
 		}
 		parsed, err := url.Parse(entry)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
 			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
 			return nil, fmt.Errorf("%s entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
-				EnvProofOrigins, i+1, len(entries), redact.URL(entry))
+				envProofOrigins, i+1, len(entries), redact.URL(entry))
 		}
 		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
 	}
@@ -126,39 +134,28 @@ func proofOriginEntries(value string) ([]string, error) {
 
 var errBrokerTokensStarting = errors.New("the listener is still opening the store this credential needs")
 
-type brokerTokens struct {
-	config   listenerBrokerConfig
+// Brokers checks the access tokens of one secrets broker. A nil Brokers takes none. Until
+// Auth.OpenSpentProofs has returned, each token is answered 503.
+type Brokers struct {
+	config   BrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
 
+	waitArm  ciphertoken.WaitArm
 	proofs   *spentProofs
 	replicas int
 	options  []spentProofOption
 }
 
-func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
+// NewBrokers returns nil for a config that names no broker.
+func NewBrokers(config BrokerConfig) *Brokers {
 	if !config.configured() {
 		return nil
 	}
-	return &brokerTokens{config: config}
+	return &Brokers{config: config}
 }
 
 const spentProofRequestWait = 10 * time.Second
-
-var brokerTokenGiveUpBuild string
-
-func listenerDeadlineWaitArm(name, value string) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
-	if value == "" {
-		return nil
-	}
-	giveUp, err := clock.ParseDeadline(value)
-	if err != nil {
-		panic("main." + name + ": " + err.Error())
-	}
-	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		return giveUp.WithTimeout(clock.Real(), ctx, bound)
-	}
-}
 
 type spentProofOption func(*spentProofOpts)
 
@@ -187,7 +184,7 @@ func spentProofHandle(kv bus.KeyValue, givesBack bool) (bus.KeyValue, error) {
 	return kv.ReadingFromLeader()
 }
 
-func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+func (b *Brokers) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
 	if b == nil {
 		return nil
 	}
@@ -199,33 +196,48 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	for _, o := range options {
 		o(&opts)
 	}
-	arm := listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild)
 	httpClient := opts.http
-	if httpClient == nil && arm != nil {
+	if httpClient == nil && b.waitArm != nil {
 		httpClient = &http.Client{Transport: &http.Transport{}}
 	}
 	proofs := newSpentProofs(kv)
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	if err := b.Serve(ciphertoken.Options{
 		BrokerURL:           b.config.BrokerURL,
 		Account:             b.config.account(),
 		Origins:             b.config.origins(),
 		Replay:              proofs,
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
-		Address:             listenerSourceAddress,
 		HTTP:                httpClient,
-		WaitArm:             arm,
+		WaitArm:             b.waitArm,
 		Logger:              b.logger,
-	})
+	}); err != nil {
+		return err
+	}
+	b.proofs, b.replicas, b.options = proofs, replicas, options
+	return nil
+}
+
+// Serve has the tokens checked as options say from now on. The callers whose rate is limited are told
+// apart by the address that a trusted proxy forwards, whatever options.Address says.
+func (b *Brokers) Serve(options ciphertoken.Options) error {
+	options.Address = listenerSourceAddress
+	verifier, err := ciphertoken.New(options)
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
 	}
-	b.proofs, b.replicas, b.options = proofs, replicas, options
 	b.verifier.Store(verifier)
 	return nil
 }
 
-func (b *brokerTokens) openProofs(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) (bus.KeyValue, error) {
+// OpenSpentProofs opens the bucket that holds the DPoP proofs already used, and starts to take broker
+// tokens. Each request to NATS waits for requestWait, or 10 seconds where that is zero. It does
+// nothing for a listener without a broker. After a reconnect the bucket needs Brokers.Reconnect.
+func (a Auth) OpenSpentProofs(ctx context.Context, conn *nats.Conn, replicas int, requestWait time.Duration) error {
+	return a.Brokers.open(ctx, conn, replicas, withSpentProofRequestWait(requestWait), withProofsGivenBack(len(a.TrustedProxies) > 0))
+}
+
+func (b *Brokers) openProofs(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) (bus.KeyValue, error) {
 	opts := spentProofOpts{requestWait: spentProofRequestWait}
 	for _, o := range options {
 		o(&opts)
@@ -244,7 +256,9 @@ func (b *brokerTokens) openProofs(ctx context.Context, conn *nats.Conn, replicas
 	return kv, nil
 }
 
-func (b *brokerTokens) reconnect(ctx context.Context, conn *nats.Conn) error {
+// Reconnect moves the spent-proof bucket to conn and keeps what is known of each token. It comes after
+// Auth.OpenSpentProofs.
+func (b *Brokers) Reconnect(ctx context.Context, conn *nats.Conn) error {
 	if b.proofs.handle.Load().Conn() == conn {
 		return nil
 	}
@@ -256,13 +270,6 @@ func (b *brokerTokens) reconnect(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-func (b *brokerTokens) follow(ctx context.Context, client *bus.Client, logger *logging.Logger) {
-	if b == nil {
-		return
-	}
-	hookOpenedStore(ctx, client, logger, "spent-proof bucket", b.proofs.handle.Load().Conn(), b.reconnect)
-}
-
 func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
 	return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.DPoPProofBucket,
@@ -272,7 +279,7 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
-func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
+func (b *Brokers) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
 		return ciphertoken.Verified{}, errBrokerTokensStarting
@@ -280,9 +287,10 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	return verifier.VerifyHeld(r.Context(), r)
 }
 
-var errCheckWaitCredentialRefused = errors.New("the broker credential no longer authorizes this wait")
+// ErrNoLongerAuthorized is the error of an admission whose token was revoked, held or changed since.
+var ErrNoLongerAuthorized = errors.New("the broker credential no longer authorizes this wait")
 
-func (b *brokerTokens) recheckWaitCredential(ctx context.Context, r *http.Request, admitted ciphertoken.Caller) error {
+func (b *Brokers) recheckWaitCredential(ctx context.Context, r *http.Request, admitted ciphertoken.Caller) error {
 	verifier := b.verifier.Load()
 	if verifier == nil {
 		return errBrokerTokensStarting
@@ -291,15 +299,15 @@ func (b *brokerTokens) recheckWaitCredential(ctx context.Context, r *http.Reques
 	if err != nil {
 		if errors.Is(err, ciphertoken.ErrNotActive) || errors.Is(err, ciphertoken.ErrNotASession) ||
 			errors.Is(err, ciphertoken.ErrKeyMismatch) || errors.Is(err, ciphertoken.ErrNotPresented) {
-			return fmt.Errorf("%w: %w", errCheckWaitCredentialRefused, err)
+			return fmt.Errorf("%w: %w", ErrNoLongerAuthorized, err)
 		}
 		return err
 	}
 	if current.Held {
-		return fmt.Errorf("%w: membership is held", errCheckWaitCredentialRefused)
+		return fmt.Errorf("%w: membership is held", ErrNoLongerAuthorized)
 	}
 	if !sameCheckWaitBrokerCaller(current, admitted) {
-		return fmt.Errorf("%w: caller or rights changed", errCheckWaitCredentialRefused)
+		return fmt.Errorf("%w: caller or rights changed", ErrNoLongerAuthorized)
 	}
 	return nil
 }
@@ -316,21 +324,22 @@ func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
 	return reflect.DeepEqual(current, admitted)
 }
 
-func (b *brokerTokens) registerMetrics(met *metrics.Registry) {
+// RegisterMetrics registers the gauges of the broker tokens, and nothing for a nil Brokers.
+func (b *Brokers) RegisterMetrics(met *metrics.Registry) {
 	if b == nil {
 		return
 	}
 	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
-func (b *brokerTokens) retryAfter() int {
+func (b *Brokers) retryAfter() int {
 	if verifier := b.verifier.Load(); verifier != nil {
 		return ratelimit.RetryAfterSeconds(verifier.RetryAfter())
 	}
 	return 1
 }
 
-func (b *brokerTokens) describe() string {
+func (b *Brokers) describe() string {
 	if b == nil {
 		return ""
 	}
@@ -440,7 +449,7 @@ func (w *proofReleasingWriter) WriteHeader(status int) {
 		if status == http.StatusServiceUnavailable {
 			if err := w.spend.release(w.r.Context()); err != nil {
 				w.logger.Warn("listener: a 503 could not give its request's DPoP proof back; the load balancer's retry of it is refused as a replay",
-					requestPath(w.r),
+					RequestPath(w.r),
 					slog.String("error", err.Error()))
 			}
 		}
@@ -459,55 +468,3 @@ func (w *proofReleasingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 func (w *proofReleasingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-type brokerCallerKey struct{}
-
-func withBrokerCaller(ctx context.Context, caller ciphertoken.Caller) context.Context {
-	return context.WithValue(ctx, brokerCallerKey{}, caller)
-}
-
-func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
-	caller, ok := r.Context().Value(brokerCallerKey{}).(ciphertoken.Caller)
-	return caller, ok
-}
-
-func daemonCaller(r *http.Request) bool {
-	return provedDaemonProject(r) != ""
-}
-
-func provedDaemonProject(r *http.Request) string {
-	caller, proved := brokerCaller(r)
-	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return ""
-	}
-	project := caller.Projects[0]
-	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
-		return ""
-	}
-	return project
-}
-
-func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.Logger) (refusal, project string) {
-	caller, ok := brokerCaller(r)
-	if !ok {
-		if policy != legionKeyEnforce {
-			return "", ""
-		}
-		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
-			requestPath(r))
-		return legionRegistryRefusal, ""
-	}
-	if daemonCaller(r) {
-		if project := legionclaim.ProjectToken(caller.Projects[0]); project != "" {
-			return "", project
-		}
-		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
-			slog.String("token_session", caller.Session),
-			requestPath(r))
-		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
-	}
-	logger.Warn("listener: broker token of a session writes the Legion agent registry",
-		slog.String("token_session", caller.Session),
-		requestPath(r))
-	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
-}

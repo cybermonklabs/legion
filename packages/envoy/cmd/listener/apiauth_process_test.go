@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -47,7 +49,7 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 		cmd := exec.CommandContext(testwait.Context(t), binary)
 		cmd.Env = []string{
 			"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=oidc-accounts-blank", "NATS_URLS=" + uri,
-			"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience, "ENVOY_OIDC_ACCOUNTS=" + value,
+			"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + callerstest.Audience, "ENVOY_OIDC_ACCOUNTS=" + value,
 		}
 		output, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
@@ -56,7 +58,7 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 		}
 	}
 	listener := startListenerProcess(t, binary, uri, "oidc-accounts-empty",
-		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS=")
+		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+callerstest.Audience, "ENVOY_OIDC_ACCOUNTS=")
 	listener.waitHealthy(t)
 }
 
@@ -64,11 +66,11 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-process-key")
-	listed := issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))
-	unlisted := issuer.Mint(t, key, issuer.Claims(listenerUnlistedSubject, listenerTestAudience))
+	listed := issuer.Mint(t, key, issuer.Claims(callerstest.ListedSubject, callerstest.Audience))
+	unlisted := issuer.Mint(t, key, issuer.Claims(callerstest.UnlistedSubject, callerstest.Audience))
 	binary := armedListenerBinary(t)
 	uri := testnats.URL(t)
-	pair := []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience}
+	pair := []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + callerstest.Audience}
 
 	for _, tc := range []struct {
 		name, machineID string
@@ -76,10 +78,10 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 		wantUnlisted    int
 		wantOIDC        int
 	}{
-		{name: "held to ENVOY_OIDC_ACCOUNTS", machineID: "oidc-accounts-held", env: append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject}, pair...),
+		{name: "held to ENVOY_OIDC_ACCOUNTS", machineID: "oidc-accounts-held", env: append([]string{"ENVOY_OIDC_ACCOUNTS=" + callerstest.ListedSubject}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
 		{name: "held to a list written with commas", machineID: "oidc-accounts-commas",
-			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject + ", system:serviceaccount:example:other"}, pair...),
+			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + callerstest.ListedSubject + ", system:serviceaccount:example:other"}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
 		{name: "with no list, as before", machineID: "oidc-accounts-unset", env: pair,
 			wantUnlisted: signedInStatus, wantOIDC: 2},
@@ -132,10 +134,10 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T) {
 	t.Parallel()
 	google := startGoogleIssuerStandIn(t)
-	googleToken := google.token(t, listenerGoogleAccount)
+	googleToken := google.token(t, callerstest.GoogleAccount)
 	started := time.Now()
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "google-issuer-start",
-		append(google.env(), "ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+listenerGoogleAccount)...)
+		append(google.env(), "ENVOY_OIDC_GOOGLE_AUDIENCE="+callerstest.GoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+callerstest.GoogleAccount)...)
 	failedReads := func() int {
 		return countLines(listener.Output.String(), discoveryFailedLine, "issuer="+oidc.GoogleIssuer, googleStandInUnavailable)
 	}
@@ -188,14 +190,14 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	}
 
 	failed := google.answer()
-	waitFor(t, "a listed account's Google identity token to be admitted once Google's issuer answers", func() bool {
+	parttest.WaitFor(t, "a listed account's Google identity token to be admitted once Google's issuer answers", func() bool {
 		return call(googleToken).StatusCode == signedInStatus
 	})
 	wantGoogleHealth(true)
 	discovered := func() int {
 		return countLines(listener.Output.String(), "oidc: discovered the issuer", "issuer="+oidc.GoogleIssuer)
 	}
-	waitFor(t, "the listener to log that it discovered Google's issuer", func() bool { return discovered() > 0 })
+	parttest.WaitFor(t, "the listener to log that it discovered Google's issuer", func() bool { return discovered() > 0 })
 	output := listener.Output.String()
 	if succeeded := discovered(); succeeded != 1 {
 		t.Fatalf("the listener logged %d successful discoveries of %s, want 1:\n%s", succeeded, oidc.GoogleIssuer, output)
@@ -273,7 +275,7 @@ func (g *googleIssuerStandIn) env() []string {
 
 func (g *googleIssuerStandIn) token(t *testing.T, account string) string {
 	t.Helper()
-	claims := g.issuer.Claims("118000000000000000001", listenerGoogleAudience)
+	claims := g.issuer.Claims("118000000000000000001", callerstest.GoogleAudience)
 	claims["iss"], claims["email"], claims["email_verified"] = oidc.GoogleIssuer, account, true
 	return g.issuer.Mint(t, g.key, claims)
 }

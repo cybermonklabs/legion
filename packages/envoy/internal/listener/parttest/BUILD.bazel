@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "parttest",
+    testonly = True,
+    srcs = [
+        "client.go",
+        "logs.go",
+        "users.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/parttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+    ],
+)

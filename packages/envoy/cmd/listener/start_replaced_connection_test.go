@@ -11,6 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,18 +110,20 @@ func TestEachTryOfAStartStepUsesTheClientsCurrentConnection(t *testing.T) {
 		logs := &cmdtest.LockedBuffer{}
 		logger := logging.NewWithWriter("test-machine", logs)
 		client := connectForAStart(t, uri, logger)
-		tokens := newBrokerTokens(listenerBrokerConfig{
+		tokens := callers.NewBrokers(callers.BrokerConfig{
 			BrokerURL:        ciphertokentest.NewStubBroker(t).Server.URL,
 			AccountTokenFile: "/var/run/secrets/broker/token",
-			Origin:           listenerBrokerOrigin,
+			Origin:           callerstest.Origin,
 		})
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			openSpentProofBucket(t.Context(), client, logger, tokens, 1, false)
+			openSpentProofBucket(client, logger, 1, func(conn *natsgo.Conn) error {
+				return callers.Auth{Brokers: tokens}.OpenSpentProofs(t.Context(), conn, 1, 0)
+			})
 		}()
 		testwait.Until(t, "the first try to be refused", func() (int, bool) {
-			refused := len(linesIn(logs.String(), "spent-proof bucket open failed; retrying", map[string]any{"level": "ERROR"}))
+			refused := len(parttest.Lines(logs.String(), "spent-proof bucket open failed; retrying", map[string]any{"level": "ERROR"}))
 			return refused, refused > 0
 		})
 		replaceConnection(t, client)

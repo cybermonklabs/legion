@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,7 +68,7 @@ func freeStreams(t *testing.T, js natsgo.JetStreamContext, streams []string) {
 func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, where map[string]any, while string) []map[string]any {
 	t.Helper()
 	where["level"], where["code"] = "ERROR", maximumStreamsCode
-	refusals := func() []map[string]any { return linesIn(listener.Output.String(), line, where) }
+	refusals := func() []map[string]any { return parttest.Lines(listener.Output.String(), line, where) }
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 		fmt.Sprintf("the listener to log its second %q %v while %s", line, where, while), func() bool {
 			requireLiveAndStarting(t, listener, while)

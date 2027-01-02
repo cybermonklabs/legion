@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -260,7 +261,7 @@ func TestCICopyEpochStartKeepsStaleAnswerReporting(t *testing.T) {
 	if counted != 1 {
 		t.Fatalf("the epoch opened at startup counted %d stale answers, want 1", counted)
 	}
-	if found := linesIn(logs.String(), "CI copy stream identity: a read answered the epoch of a replaced stream", map[string]any{
+	if found := parttest.Lines(logs.String(), "CI copy stream identity: a read answered the epoch of a replaced stream", map[string]any{
 		"level": "WARN", "stale_epoch": float64(old), "newer_epoch": float64(newer),
 	}); len(found) != 1 {
 		t.Fatalf("the epoch opened at startup did not log the replaced stream's epochs:\n%s", logs.String())
@@ -336,7 +337,7 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 			if epoch, sent := identity.Load(), relay.Sent(); epoch != 0 || asked == 0 || sent != asked || len(done) != 0 {
 				t.Fatalf("before its next read the start holds epoch %d after %d requests, %d of them in its first read, ended %t; want no epoch, no request since its first read and a start that waits", epoch, sent, asked, len(done) != 0)
 			}
-			waits := linesIn(logs.String(), "CI copies stream read failed; retrying", nil)
+			waits := parttest.Lines(logs.String(), "CI copies stream read failed; retrying", nil)
 			if len(waits) != 1 || waits[0]["level"] != "WARN" || waits[0]["stream"] != "ENVOY_CI_COPIES" || waits[0]["retry_in"] != "2s" {
 				t.Fatalf("the start logged %v for the refused answer, want one WARN that names ENVOY_CI_COPIES and retry_in 2s:\n%s", waits, logs.String())
 			}

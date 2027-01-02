@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -683,7 +684,7 @@ func TestAWebhookListenerUnderTheListenerGrantWaitsForTheCIEventsStreamsGrant(t 
 		append(ciLaneListenerEnv("ENVOY_CI_LANE=on"), bus.NkeySeedEnvVar+"="+seed)...)
 	const while = "the NATS grant refused the read of " + ciLaneStreamName
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), ciEventsStreamRefusedLine, map[string]any{
+		return parttest.Lines(listener.Output.String(), ciEventsStreamRefusedLine, map[string]any{
 			"level": "ERROR", "stream": ciLaneStreamName, "grant": webhookListenerGrant, "subject": ciStreamInfoSubject})
 	}
 	testwait.Until(t, "the listener to name the refused read of "+ciLaneStreamName+" at two tries", func() (int, bool) {

@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+_LEGION_CLI = [
+    "TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing",
+    "TestCIWaitReportsDeliveryLossAndTimeoutToLegion",
+]
+
+go_library(
+    name = "checkwait",
+    srcs = [
+        "ci_wait.go",
+        "ci_wait_limit.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/checkwait",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/listener/answer",
+        "//packages/envoy/internal/listener/callers",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "checkwait_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "ci_wait_limit_test.go",
+        "ci_wait_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_LEGION_CLI),
+    ],  # keep
+    deadline = 60,  # keep
+    embed = [":checkwait"],
+    services = ["postgres"],  # keep
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/listener/answer",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/listener/callers",
+        "//packages/envoy/internal/listener/callerstest",
+        "//packages/envoy/internal/listener/checkwaittest",
+        "//packages/envoy/internal/listener/parttest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testexec",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "checkwait_cli_test",
+    size = "small",
+    timeout = "short",
+    of = "checkwait_test",
+    args = [
+        "-test.run",
+        anchored(_LEGION_CLI),
+    ],
+    data = ["//packages/daemon/cmd/legion"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "legion",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+        }],
+    })},
+    services = [],
+)

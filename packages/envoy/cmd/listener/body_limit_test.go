@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -40,11 +41,11 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		build func(pad string) *http.Request
 	}{
 		{name: "a batch of Legion agents", limit: v1BodyLimit, build: func(pad string) *http.Request {
-			return v1Request(http.MethodPut, "/v1/legion/agents", `{"entries":[`+legionEntry("ses-body-limit", "INFRA-3589", "tester", "2026-11-16T03:15:00Z")+`],"pad":"`+pad+`"}`)
+			return v1Request(http.MethodPut, "/v1/legion/agents", `{"entries":[`+legionregistrytest.Entry("ses-body-limit", "INFRA-3589", "tester", "2026-11-16T03:15:00Z")+`],"pad":"`+pad+`"}`)
 		}},
 		{name: "a Legion agent", limit: v1BodyLimit, build: func(pad string) *http.Request {
 			return v1Request(http.MethodPut, "/v1/legion/agents/sessions/ses-body-limit",
-				strings.TrimSuffix(legionEntry("ses-body-limit", "INFRA-3589", "tester", "2026-11-16T03:15:00Z"), "}")+`,"pad":"`+pad+`"}`)
+				strings.TrimSuffix(legionregistrytest.Entry("ses-body-limit", "INFRA-3589", "tester", "2026-11-16T03:15:00Z"), "}")+`,"pad":"`+pad+`"}`)
 		}},
 		{name: "a publish", limit: v1BodyLimit, build: func(pad string) *http.Request {
 			return v1Request(http.MethodPost, "/v1/messages/publish", `{"topic":"notifications.team.body-limit","source":"agent","message":"a publish of its size","pad":"`+pad+`"}`)
@@ -68,14 +69,14 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 				BodyBudget: bodybudget.DefaultBodyBudget,
 			}, nil, nil, nil, webhook.WithSlackClock(now), webhook.WithSlackAnswerClock(now))
 			webhooks := newStartingGate("webhook", logging.NewWithWriter("test-machine", io.Discard))
-			openWebhooks(webhooks, hooks, rig.deps.client, nil, nil, nil, nil, nil)
+			openWebhooks(webhooks, hooks, rig.client, nil, nil, nil, nil, nil)
 			routes := http.NewServeMux()
 			routes.Handle("/webhook/", webhooks)
 			routes.Handle("/v1/", rig.routes)
 			stored := func() uint64 {
 				t.Helper()
 				var messages uint64
-				for info := range rig.deps.client.JS().StreamsInfo(natsgo.Context(testwait.Context(t))) {
+				for info := range rig.client.JS().StreamsInfo(natsgo.Context(testwait.Context(t))) {
 					messages += info.State.LastSeq
 				}
 				return messages

@@ -26,7 +26,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 		"notifications.envoy.mark.*.*", "notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>",
 		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>",
 	}
-	hostOnly := []string{"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>"}
+	dispatchOnly := []string{"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>"}
 	const unheard = "notifications.envoy.list.>"
 	for _, hub := range []struct {
 		name     string
@@ -69,7 +69,7 @@ func TestEarlyFamilyHub(t *testing.T) {
 					{Name: "clickhouse", NKey: keyC, ClickHouse: true},
 					authServiceUser(),
 				}
-				listeners, others, hearsAll := []string{keyB}, []string{keyC, keyAuth, keySessions}, []string{keyA}
+				denies, others, hearsAll := []string{keyA}, []string{keyC, keyAuth, keySessions}, []string{keyA}
 				if inventory {
 					_, daemon := testnats.User(t)
 					_, webhook := testnats.User(t)
@@ -77,10 +77,10 @@ func TestEarlyFamilyHub(t *testing.T) {
 						gcp.NATSUserArgs{Name: "listener", NKey: keyD, ListenerMachineID: pulumi.StringRef("example-listener-a")},
 						gcp.NATSUserArgs{Name: "webhook", NKey: webhook, ListenerMachineID: pulumi.StringRef("example-listener-webhook"), GitHubWebhook: true},
 						gcp.NATSUserArgs{Name: "daemon", NKey: daemon, Daemon: true})
-					listeners, others = append(listeners, keyD, webhook, keyListener), append(others, daemon)
+					denies, others = append(denies, keyD, webhook, keyListener), append(others, daemon)
 				}
 				rules := userRules(t, hub.authConf(t, users, inventory))
-				require.Len(t, rules, 1+len(listeners)+len(others))
+				require.Len(t, rules, 1+len(denies)+len(others))
 				denied := make(map[string][]string)
 				var deaf []string
 				for key, user := range rules {
@@ -91,16 +91,16 @@ func TestEarlyFamilyHub(t *testing.T) {
 					}
 				}
 				require.ElementsMatch(t, hearsAll, deaf, "the users that hold the subscribe deny %s", unheard)
-				require.Subset(t, denied[keyA], slices.Concat(families, hostOnly))
-				for _, key := range listeners {
-					require.Subset(t, denied[key], families, key)
-					for _, family := range hostOnly {
-						require.NotContains(t, denied[key], family, key)
-					}
+				for _, key := range denies {
+					require.Subset(t, denied[key], slices.Concat(families, dispatchOnly), key)
+				}
+				require.Subset(t, denied[keyB], families)
+				for _, family := range dispatchOnly {
+					require.NotContains(t, denied[keyB], family)
 				}
 				for _, key := range others {
 					require.Contains(t, denied, key)
-					for _, family := range slices.Concat(families, hostOnly) {
+					for _, family := range slices.Concat(families, dispatchOnly) {
 						require.NotContains(t, denied[key], family, key)
 					}
 				}

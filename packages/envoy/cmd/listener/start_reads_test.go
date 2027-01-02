@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,7 +36,7 @@ func TestAStartReadThatIsNotAnsweredWaits(t *testing.T) {
 	const line = "CI copies stream read failed; retrying"
 	const while = "NATS left its read of " + stream + " unanswered"
 	failures := func() []map[string]any {
-		return linesIn(listener.Output.String(), line, map[string]any{"level": "WARN", "stream": stream})
+		return parttest.Lines(listener.Output.String(), line, map[string]any{"level": "WARN", "stream": stream})
 	}
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 		fmt.Sprintf("the listener to log %q while %s", line, while), func() bool {
@@ -68,7 +69,7 @@ func TestACICopiesIdentityReadTheGrantRefusesIsNamedAndTriedAgain(t *testing.T) 
 	done := make(chan *ciCopyEpoch, 1)
 	go func() { done <- openCICopyEpoch(t.Context(), client, logger, nil) }()
 	refusals := testwait.Until(t, "the start to name the refused read twice", func() ([]map[string]any, bool) {
-		found := linesIn(logs.String(), "CI copies stream refused by the NATS grant; retrying", map[string]any{
+		found := parttest.Lines(logs.String(), "CI copies stream refused by the NATS grant; retrying", map[string]any{
 			"level": "ERROR", "stream": "ENVOY_CI_COPIES", "subject": subject, "grant": webhookListenerGrant,
 		})
 		return found, len(found) >= 2

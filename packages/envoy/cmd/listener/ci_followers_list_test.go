@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,7 +39,7 @@ type ciListRig struct {
 
 func newCIListRig(t *testing.T, reading context.Context) ciListRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	rig := ciListRig{client: client}
 	for _, stream := range ciCopyStreams {
 		if _, err := client.JS().AddStream(&stream); err != nil {

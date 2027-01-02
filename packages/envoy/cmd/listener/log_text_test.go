@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -85,7 +86,7 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	)
 	defaults, events := captureLogs(t)
 	url := testnats.URL(t)
-	client, bodies := connectWebhookBus(t, url, append(eventPublisherBounds(t), answeredRequests(t))...), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	client, bodies := connectWebhookBus(t, url, append(eventPublisherBounds(t), parttest.AnsweredRequests(t))...), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	github := webhook.GitHubHandler(webhookSecret, "", "", client, noCI{}, bodies, webhook.WithBodies(true))
 	deliver := func(handler http.Handler, request *http.Request) int {
 		recorder := httptest.NewRecorder()
@@ -150,7 +151,7 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	if stored, err := client.JS().GetLastMsg(bus.Stream, contracts.SlackThreadSubject("TLOGTEXT", "CLOGTEXT", "1.0", "mention")); err != nil || !strings.Contains(string(stored.Data), logTextWords) {
 		t.Fatalf("UNKNOWN: the Slack message's stored copy is %v (%v), want one with a mark", stored, err)
 	}
-	closed := connectWebhookBus(t, url, answeredRequests(t))
+	closed := connectWebhookBus(t, url, parttest.AnsweredRequests(t))
 	closed.Close()
 	if status := mention(closed); status == http.StatusOK || !strings.Contains(defaults.String(), "slack publish failed") {
 		t.Fatalf("UNKNOWN: a Slack message that the bus did not take was answered %d, want it failed with its line: %s", status, defaults.String())
@@ -164,7 +165,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
 	_, uri := testnats.Start(t)
-	client, repairTopic := connectWebhookBus(t, uri, answeredRequests(t)), contracts.GithubCIRepairSubject("acme", "widgets")
+	client, repairTopic := connectWebhookBus(t, uri, parttest.AnsweredRequests(t)), contracts.GithubCIRepairSubject("acme", "widgets")
 	repair := func(payload string) []byte {
 		item := logTextMessage(repairTopic)
 		item.Payload = payload
@@ -229,7 +230,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 		if err := json.Unmarshal(answer.data, &sent); err != nil || sent.EventID == "" {
 			t.Fatalf("read the event id of the CI repair answer %s: %v", answer.data, err)
 		}
-		lines := linesIn(logs.String(), "listener ci repairs: acknowledged an answer unread", map[string]any{"topic": repairTopic, "event_id": sent.EventID})
+		lines := parttest.Lines(logs.String(), "listener ci repairs: acknowledged an answer unread", map[string]any{"topic": repairTopic, "event_id": sent.EventID})
 		if len(lines) == 0 {
 			t.Errorf("no line says that the CI repair answer %s was acknowledged unread and names its topic and its event: %s", answer.data, logs.String())
 		}

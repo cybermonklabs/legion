@@ -384,11 +384,11 @@ func startStoreStep(logger *logging.Logger, what string, buckets []string, repli
 	}
 }
 
-func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *logging.Logger, tokens *brokerTokens, replicas int, givesBack bool) {
+func openSpentProofBucket(client *bus.Client, logger *logging.Logger, replicas int, open func(*nats.Conn) error) *nats.Conn {
 	opened := &stepConn{}
-	runStartStep(spentProofStep(logger, replicas, opened), func() (struct{}, error) {
+	return runStartStep(spentProofStep(logger, replicas, opened), func() (*nats.Conn, error) {
 		opened.conn = client.Connection()
-		return struct{}{}, tokens.open(ctx, opened.conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
+		return opened.conn, open(opened.conn)
 	})
 }
 

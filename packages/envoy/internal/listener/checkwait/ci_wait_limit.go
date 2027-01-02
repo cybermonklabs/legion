@@ -1,4 +1,4 @@
-package main
+package checkwait
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -111,11 +112,12 @@ func checkWaitConsumerGone(client *bus.Client, name string) bool {
 }
 
 func checkWaitCaller(r *http.Request) string {
-	if caller, ok := brokerCaller(r); ok {
-		return checkWaitCallerKey(caller)
+	admission := callers.AdmissionOf(r)
+	if admission.Broker != nil {
+		return checkWaitCallerKey(*admission.Broker)
 	}
-	if principal, _ := r.Context().Value(verifiedPrincipalKey{}).(string); principal != "" {
-		return checkWaitCallerKey(ciphertoken.Caller{Service: principal})
+	if admission.Principal != "" {
+		return checkWaitCallerKey(ciphertoken.Caller{Service: admission.Principal})
 	}
 	return ""
 }

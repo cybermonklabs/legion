@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -123,7 +124,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 
 func TestStartingGateLogsEachRefusedRequest(t *testing.T) {
 	t.Parallel()
-	var buf markedLog
+	var buf parttest.MarkedLog
 	gate := newStartingGate("v1", logging.NewWithWriter("test", &buf))
 
 	rr := httptest.NewRecorder()
@@ -262,23 +263,6 @@ func TestFullMux_StartingState(t *testing.T) {
 	}
 }
 
-func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	return setupPublishTestClientOn(t, testnats.URL(t), options...)
-}
-
-func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	options = append(heldClient(t, bus.WithReplicas(1)), options...)
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
-	return client
-}
-
 func TestIsValidRole(t *testing.T) {
 	t.Parallel()
 	valid := []string{"legion-controller", "pi_dev", "r2d2", "a"}
@@ -294,15 +278,6 @@ func TestIsValidRole(t *testing.T) {
 			t.Fatalf("expected role %q to be invalid", role)
 		}
 	}
-}
-
-func waitFor(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
-}
-
-func listenerWaitBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, time.Minute, time.Second)
 }
 
 func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {

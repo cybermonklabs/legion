@@ -10,18 +10,21 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
-	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
-	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
+	auth := callers.Auth{Verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", callerstest.Audience)}
+	issuers := func(health *listenerwire.Health) { callers.IssuerHealth(auth, health) }
 	gone := &missingBuckets{}
 	gone.observe(bucketReads{missing: []string{bus.CIStateBucket}})
 	var starting, running atomic.Pointer[listenerDeps]
-	running.Store(&listenerDeps{client: setupPublishTestClient(t)})
+	running.Store(&listenerDeps{client: parttest.Client(t)})
 	quoted := func(text string) string {
 		t.Helper()
 		encoded, err := json.Marshal(text)

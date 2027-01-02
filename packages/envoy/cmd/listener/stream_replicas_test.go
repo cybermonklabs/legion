@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -49,7 +50,7 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
 
 			options := listenerConnectOptions(config.Service{NATSReplicas: 3, StreamMaxBytes: bustest.StreamMaxBytes}, "replicas-test")
-			client, err := bus.ConnectOwningStream(cluster.URLs(), append(options, startGuardAtGiveUp(t))...)
+			client, err := bus.ConnectOwningStream(cluster.URLs(), append(options, parttest.StartGuard(t))...)
 			if err != nil {
 				t.Fatalf("start the listener's stream: %v", err)
 			}

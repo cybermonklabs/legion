@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -390,7 +391,7 @@ func TestTheRecordersGhostWisprPublishIsStoredOnce(t *testing.T) {
 		}
 	}
 
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: topic})
 	if err != nil {
 		t.Fatalf("read the stream's copies on %s: %v", topic, err)

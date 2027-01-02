@@ -1,4 +1,7 @@
-package main
+// Package checkwait holds a request open until the checks of a pull request's head have settled. Each
+// wait holds a consumer on the notification stream, which a hub has few of, so a caller and a listener
+// may each hold only so many.
+package checkwait
 
 import (
 	"cmp"
@@ -23,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -39,10 +43,28 @@ var (
 
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
-func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
-	limits := d.checkWaitLimits
+// Config is what a check wait needs.
+type Config struct {
+	Client *bus.Client
+	Logger *logging.Logger
+	// Stopping ends each wait with a 503 when it ends, so that no wait holds up the listener's stop. Where
+	// it is nil, nothing but its request ends a wait.
+	Stopping context.Context
+
+	limits  *checkWaitLimits
+	current checkWaitCurrent
+}
+
+// New serves listenerwire.CheckWaitPath. One handler serves all of a listener's waits, since it is the
+// handler that counts them. It reads who waits from callers.AdmissionOf, and asks again before the
+// answer whether that caller may still have it.
+func New(config Config) http.HandlerFunc {
+	client, logger, stopping, limits, current := config.Client, config.Logger, config.Stopping, config.limits, config.current
 	if limits == nil {
 		limits = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
+	}
+	if current == nil {
+		current = currentCheckWait(client)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
@@ -73,24 +95,25 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		keptConsumer, keptSettles := "", time.Time{}
 		defer func() {
 			if keptConsumer != "" {
-				releaseOnceGone(d.client, keptConsumer, keptSettles, release)
+				releaseOnceGone(client, keptConsumer, keptSettles, release)
 				return
 			}
 			release()
 		}()
 		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 		defer cancel()
-		if d.checkWaitShutdown != nil {
+		if stopping != nil {
 			var cancelShutdown context.CancelCauseFunc
 			ctx, cancelShutdown = context.WithCancelCause(ctx)
 			defer cancelShutdown(nil)
-			stop := context.AfterFunc(d.checkWaitShutdown, func() { cancelShutdown(errCheckWaitLost) })
+			stop := context.AfterFunc(stopping, func() { cancelShutdown(errCheckWaitLost) })
 			defer stop()
-			if d.checkWaitShutdown.Err() != nil {
+			if stopping.Err() != nil {
 				cancelShutdown(errCheckWaitLost)
 			}
 		}
-		if expires, proved := verifiedCredentialExpires(r); proved && !expires.IsZero() {
+		admission := callers.AdmissionOf(r)
+		if expires := admission.Expires; !expires.IsZero() {
 			var cancelCredential context.CancelFunc
 			ctx, cancelCredential = context.WithDeadlineCause(ctx, expires, errCheckWaitCredential)
 			defer cancelCredential()
@@ -100,8 +123,8 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			answer.Outage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
 			return
 		}
-		payload, cleanup, err := waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
-			return revalidateCheckWaitCredential(r.WithContext(ctx))
+		payload, cleanup, err := waitForCheckSettlement(ctx, client, subject, wait, current, func() error {
+			return admission.StillAuthorized(ctx)
 		}, func(name string, settles time.Time) { keptConsumer, keptSettles = name, settles })
 		if cleanup != nil {
 			defer func() {
@@ -119,7 +142,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 				Code:  listenerwire.CheckWaitCredentialExpired,
 				Error: errCheckWaitCredential.Error(),
 			})
-		case errors.Is(err, errCheckWaitCredentialRefused):
+		case errors.Is(err, callers.ErrNoLongerAuthorized):
 			answer.Error(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
 			answer.Outage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
@@ -133,27 +156,6 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write([]byte(payload))
 		}
-	}
-}
-
-func waitForCheckAuthorization(ctx context.Context, check func() error) error {
-	if cause := context.Cause(ctx); cause != nil {
-		return cause
-	}
-	checked := make(chan error, 1)
-	go func() {
-		if ctx.Err() == nil {
-			checked <- check()
-		}
-	}()
-	select {
-	case err := <-checked:
-		if cause := context.Cause(ctx); cause != nil {
-			return cause
-		}
-		return err
-	case <-ctx.Done():
-		return context.Cause(ctx)
 	}
 }
 

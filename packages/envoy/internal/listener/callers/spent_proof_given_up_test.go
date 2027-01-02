@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,7 +25,7 @@ import (
 
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
@@ -34,7 +36,7 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	}
 	gate := &proofCreateGate{entered: make(chan struct{}), release: make(chan struct{}), returned: make(chan error, 1)}
 	held := newSpentProofs(bus.NewKeyValue(gatedProofLegacy{KeyValue: kv.Legacy(), gate: gate}, gatedProofJS{KeyValue: kv.WatchHandle(), gate: gate}, kv.Streams()))
-	const jti, htu = "jti-given-up-create", listenerBrokerOrigin + "/v1/sessions"
+	const jti, htu = "jti-given-up-create", callerstest.Origin + "/v1/sessions"
 	ctx, giveUp := context.WithCancel(t.Context())
 	defer giveUp()
 	checked := make(chan error, 1)
@@ -99,7 +101,7 @@ func (k gatedProofJS) Update(ctx context.Context, key string, value []byte, revi
 
 func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
@@ -117,17 +119,17 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-whose-proof-create-is-not-answered"
-	broker.Says(token, sessionAnswer("ses_unanswered_create", "ada@example.com", caller.JKT()))
+	broker.Says(token, callerstest.SessionAnswer("ses_unanswered_create", "ada@example.com", caller.JKT()))
 	tokens := listenerBrokerTokensOver(t, broker.Server.URL, held)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	recorder := httptest.NewRecorder()
 	var logged logtest.Buffer
-	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	request := callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 	bound := fake.Now().Add(spentProofCreateBound)
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
+		Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 	}()
 	testwait.Receive(t, "the proof's create, held at the gate", (<-chan struct{})(gate.entered))
 	fake.AwaitArmedAt(t, "the bound of the proof's create", bound)
@@ -146,5 +148,5 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 		t.Fatalf("status = %d, Retry-After %q, body = %s; want 503, Retry-After 1, the check that could not run",
 			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
-	assertBrokerRejectionLog(t, logged.String(), brokerTokenCheckFailed, token, request.Header.Get("DPoP"))
+	callerstest.RequireRejectionLog(t, logged.String(), brokerTokenCheckFailed, token, request.Header.Get("DPoP"))
 }

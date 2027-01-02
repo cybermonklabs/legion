@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"context"
@@ -35,12 +35,19 @@ import (
 const bearerPrefix = "Bearer "
 
 const (
-	credentialSharedToken     = "shared_token"
-	credentialNone            = "none"
-	credentialNoneBrokerToken = "none_broker_token"
-	credentialOIDC            = "oidc"
-	credentialGoogle          = "google"
-	credentialBroker          = "broker"
+	// CredentialSharedToken is ENVOY_API_TOKEN.
+	CredentialSharedToken = "shared_token"
+	// CredentialNone is a request without a credential, on a listener that requires none.
+	CredentialNone = "none"
+	// CredentialNoneBrokerToken is a broker token that a listener which requires no credential did not
+	// check, because it has no broker.
+	CredentialNoneBrokerToken = "none_broker_token"
+	// CredentialOIDC is a projected service-account token.
+	CredentialOIDC = "oidc"
+	// CredentialGoogle is a Google identity token.
+	CredentialGoogle = "google"
+	// CredentialBroker is an access token of the secrets broker, with its DPoP proof.
+	CredentialBroker = "broker"
 )
 
 const (
@@ -62,47 +69,63 @@ func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google or broker) and the route it reached")
 }
 
-type listenerAPIAuth struct {
-	token          string
-	verifier       *oidc.LazyVerifier
+// Auth is what Admit holds each request to. ReadAuth builds it, and the caller sets Route. A listener
+// with no Token, Verifier and Google, and that does not require a broker token, admits every request.
+type Auth struct {
+	// Token is the shared bearer token, and empty where the listener takes none.
+	Token string
+	// Verifier checks projected service-account tokens, and is nil where the listener takes none.
+	Verifier *oidc.LazyVerifier
+	// Google is nil where the listener takes no Google identity token.
+	Google *GoogleIdentities
+	// Brokers is nil where the listener takes no broker token.
+	Brokers *Brokers
+	// TrustedProxies are the peers whose X-Forwarded-For names the caller. A request through one is
+	// served on a broker token alone.
+	TrustedProxies []netip.Prefix
+	// Logger has to be set: Admit panics without it.
+	Logger *logging.Logger
+	// Route names the pattern that serves a request, for the counters and the log. Where it is nil the
+	// request's own Pattern is taken.
+	Route func(*http.Request) string
+	// Clock is the wall clock where it is nil.
+	Clock clock.Clock
+
 	accounts       []string
-	google         *googleIdentities
-	brokers        *brokerTokens
 	brokerRequired bool
-	trustedProxies []netip.Prefix
 	proxyRefusals  *metrics.Counter
 	directRefusals *metrics.Counter
 	allowedHosts   []string
-	logger         *logging.Logger
 	requests       *metrics.Counter
-	route          func(*http.Request) string
-	clock          clock.Clock
 }
 
-func (a listenerAPIAuth) clk() clock.Clock {
-	if a.clock == nil {
+func (a Auth) clk() clock.Clock {
+	if a.Clock == nil {
 		return clock.Real()
 	}
-	return a.clock
+	return a.Clock
 }
 
-func (a listenerAPIAuth) requiresCredential() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || a.brokerRequired
+func (a Auth) requiresCredential() bool {
+	return a.Token != "" || a.Verifier != nil || a.Google != nil || a.brokerRequired
 }
 
-func listenerRequiresBrokerToken(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) bool {
-	brokerOnly := auth.brokers != nil && auth.token == "" && auth.verifier == nil && auth.google == nil
+func listenerRequiresBrokerToken(cfg config.Service, auth Auth, allowUnauthenticated string) bool {
+	brokerOnly := auth.Brokers != nil && auth.Token == "" && auth.Verifier == nil && auth.Google == nil
 	return brokerOnly && allowUnauthenticated != "1" && !isLoopbackHost(cfg.ListenHost)
 }
 
-type googleIdentities struct {
-	audience string
-	verifier *oidc.LazyVerifier
-	accounts []string
+// GoogleIdentities are the Google accounts that a listener admits on an identity token.
+type GoogleIdentities struct {
+	// Audience is the audience that each token has to carry. Verifier checks it.
+	Audience string
+	Verifier *oidc.LazyVerifier
+	// Accounts are addresses in lower case.
+	Accounts []string
 }
 
-func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time.Time, error) {
-	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
+func (a Auth) admitsGoogle(r *http.Request, raw string) (string, time.Time, error) {
+	claims, err := identityCheck(r, a.clk(), a.Google.Verifier, a.Google.Verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
 	switch {
@@ -112,72 +135,43 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 		reason = "no_email"
 	case !claims.EmailVerified:
 		reason = "email_not_verified"
-	case !slices.Contains(a.google.accounts, account):
+	case !slices.Contains(a.Google.Accounts, account):
 		reason = "not_listed"
 	default:
 		return account, claims.Expiry, nil
 	}
-	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
+	attrs := []slog.Attr{slog.String("reason", reason), RequestPath(r)}
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
-	a.logger.Warn("listener: Google identity token rejected", attrs...)
+	a.Logger.Warn("listener: Google identity token rejected", attrs...)
 	return "", time.Time{}, identityRefusal(err, reason)
 }
 
-func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
-	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
+func (a Auth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
+	claims, err := identityCheck(r, a.clk(), a.Verifier, a.Verifier.Verify, raw)
 	if err != nil {
-		a.logger.Warn("listener: service-account token rejected",
+		a.Logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
-			requestPath(r))
+			RequestPath(r))
 		return "", time.Time{}, err
 	}
 	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
-		a.logger.Warn("listener: service-account token rejected",
+		a.Logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
-			requestPath(r),
+			RequestPath(r),
 			slog.String("account", claims.Subject))
 		return "", time.Time{}, identityRefusal(nil, "not_listed")
 	}
 	return claims.Subject, claims.Expiry, nil
 }
 
-const identityBudget = 4 * time.Second
-
-var (
-	discoveryRetrySpacingBuild string
-	discoveryRetryFirstBuild   string
-)
-
-var identityGiveUpBuild string
-
-func listenerIdentityWaitArm(value string) oidc.WaitArm {
-	if value == "" {
-		return nil
-	}
-	giveUp, err := clock.ParseDeadline(value)
-	if err != nil {
-		panic("main.identityGiveUpBuild: " + err.Error())
-	}
-	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		return giveUp.WithTimeout(clock.Real(), ctx, bound)
-	}
-}
-
-var listenerDiscoveryOptions = func() []oidc.LazyOption {
-	options := []oidc.LazyOption{
-		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
-		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
-	}
-	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
-		options = append(options, oidc.WithWaitArm(arm))
-	}
-	return options
-}()
+// IdentityBudget is how long Admit waits for an identity token's issuer before it answers 503. The
+// server of its routes needs a longer write deadline, or the caller gets no answer.
+const IdentityBudget = 4 * time.Second
 
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
-	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
+	budget, release := verifier.WaitWithin(r.Context(), clk, IdentityBudget)
 	defer release()
 	if !verifier.Discovered() {
 		if err := verifier.Discover(budget); err != nil {
@@ -204,37 +198,6 @@ func refuseIdentityToken(w http.ResponseWriter, err error) {
 		return
 	}
 	answer.Error(w, http.StatusUnauthorized, "unauthorized")
-}
-
-type verifiedPrincipalKey struct{}
-
-func withVerifiedPrincipal(ctx context.Context, principal string) context.Context {
-	return context.WithValue(ctx, verifiedPrincipalKey{}, principal)
-}
-
-type verifiedCredentialExpiresKey struct{}
-
-func withVerifiedCredentialExpires(ctx context.Context, expires time.Time) context.Context {
-	return context.WithValue(ctx, verifiedCredentialExpiresKey{}, expires)
-}
-
-func verifiedCredentialExpires(r *http.Request) (time.Time, bool) {
-	expires, ok := r.Context().Value(verifiedCredentialExpiresKey{}).(time.Time)
-	return expires, ok
-}
-
-type checkWaitCredentialRefreshKey struct{}
-
-func revalidateCheckWaitCredential(r *http.Request) error {
-	refresh, _ := r.Context().Value(checkWaitCredentialRefreshKey{}).(func(context.Context) error)
-	if refresh != nil {
-		ctx := r.Context()
-		return waitForCheckAuthorization(ctx, func() error { return refresh(ctx) })
-	}
-	if _, broker := brokerCaller(r); broker {
-		return errors.New("the admitted broker credential has no refresh check")
-	}
-	return nil
 }
 
 type admissionWarnings struct {
@@ -274,12 +237,14 @@ func (l admissionLine) log(logger *logging.Logger, held int, idle bool) {
 
 const callerTextBytes = 256
 
-func callerText(text string) string {
+// Text returns text that a caller sent as the log may hold it: short, and without credentials.
+func Text(text string) string {
 	text, _ = credentialform.MaskCut(text, callerTextBytes)
 	return text
 }
 
-func requestPath(r *http.Request) slog.Attr { return slog.String("path", callerText(r.URL.Path)) }
+// RequestPath is the log attribute of the path that a caller asked for, held to what Text allows.
+func RequestPath(r *http.Request) slog.Attr { return slog.String("path", Text(r.URL.Path)) }
 
 func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
 	return &admissionWarnings{now: now, windows: map[admissionKey]admissionWindow{}}
@@ -288,11 +253,11 @@ func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
 func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path string, r *http.Request) {
 	var message string
 	switch credential {
-	case credentialSharedToken:
+	case CredentialSharedToken:
 		message = sharedTokenAdmittedMessage
-	case credentialNone:
+	case CredentialNone:
 		message = openAdmittedMessage
-	case credentialNoneBrokerToken:
+	case CredentialNoneBrokerToken:
 		message = unverifiedBrokerAdmittedMessage
 	default:
 		return
@@ -320,8 +285,8 @@ func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admis
 	if now.Sub(w.swept) >= admissionWarnEvery {
 		passed, w.swept = w.forgetPassed(now), now
 	}
-	line.remote = callerPeer(r)
-	line.agent = callerText(r.UserAgent())
+	line.remote = Peer(r)
+	line.agent = Text(r.UserAgent())
 	w.windows[key] = admissionWindow{last: now, line: line}
 	w.mu.Unlock()
 	for _, gone := range passed {
@@ -345,28 +310,28 @@ func (w *admissionWarnings) forgetPassed(now time.Time) []admissionWindow {
 	return passed
 }
 
-type admittedCredentialKey struct{}
-
-func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
-	if auth.logger == nil {
+// Admit serves the requests that auth admits with next, where AdmissionOf reads what admitted them, and
+// answers the others. It leaves the webhooks, /healthz and /metrics to next unchecked.
+func Admit(auth Auth, next http.Handler) http.Handler {
+	if auth.Logger == nil {
 		panic("listener API auth built without its logger")
 	}
-	if auth.google != nil && auth.google.verifier == nil {
+	if auth.Google != nil && auth.Google.Verifier == nil {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresCredential()
 	warnings := newAdmissionWarnings(auth.clk().Now)
 	routeOf := func(r *http.Request) string {
-		if auth.route != nil {
-			return auth.route(r)
+		if auth.Route != nil {
+			return auth.Route(r)
 		}
 		return r.Pattern
 	}
-	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
+	admit := func(w http.ResponseWriter, r *http.Request, admission Admission) {
 		path := routeOf(r)
-		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
-		warnings.admitted(auth.logger, credential, path, r)
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), admittedCredentialKey{}, credential)))
+		auth.requests.Inc([2]string{"credential", admission.Credential}, [2]string{"path", path})
+		warnings.admitted(auth.Logger, admission.Credential, path, r)
+		next.ServeHTTP(w, r.WithContext(WithAdmission(r.Context(), admission)))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAPIAuthExemptPath(r.URL.Path) {
@@ -378,15 +343,15 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 		_, presented := ciphertoken.Presented(r)
-		viaTrustedProxy := fromForwardingProxy(r.RemoteAddr, auth.trustedProxies)
-		if !(auth.brokers != nil && presented) && viaTrustedProxy {
+		viaTrustedProxy := fromForwardingProxy(r.RemoteAddr, auth.TrustedProxies)
+		if !(auth.Brokers != nil && presented) && viaTrustedProxy {
 			auth.refuseProxiedWithoutBrokerToken(w, r, routeOf(r))
 			return
 		}
 		if open && !servesHost(r.Host, auth.allowedHosts) {
-			auth.logger.Warn("listener: request for a host it does not serve",
-				slog.String("host", callerText(r.Host)),
-				requestPath(r))
+			auth.Logger.Warn("listener: request for a host it does not serve",
+				slog.String("host", Text(r.Host)),
+				RequestPath(r))
 			answer.Error(w, http.StatusMisdirectedRequest,
 				fmt.Sprintf("request Host %q is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS", r.Host))
 			return
@@ -398,73 +363,71 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 		}
-		if auth.brokers != nil && presented {
+		if auth.Brokers != nil && presented {
 			if r.ContentLength == 0 && viaTrustedProxy {
 				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.Logger}
 			}
-			verified, err := auth.brokers.verify(r)
+			verified, err := auth.Brokers.verify(r)
 			if err != nil {
 				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
 					auth.recordProxyRefusal(r, routeOf(r), reason)
 				}
-				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
+				refuseBrokerToken(w, auth.Logger, r, auth.Brokers, err)
 				return
 			}
 			caller := verified.Caller
 			if caller.Held {
-				refuseHeldBrokerToken(w, auth.logger, r, caller)
+				refuseHeldBrokerToken(w, auth.Logger, r, caller)
 				return
 			}
 			if caller.Delegated && !programcalls.DelegatedRoute(r) {
-				auth.logger.Warn("listener: delegated token refused a route",
-					slog.String("session", caller.Session), slog.String("method", callerText(r.Method)), requestPath(r))
+				auth.Logger.Warn("listener: delegated token refused a route",
+					slog.String("session", caller.Session), slog.String("method", Text(r.Method)), RequestPath(r))
 				answer.JSON(w, http.StatusForbidden, programcalls.DelegationOnly())
 				return
 			}
-			ctx := withVerifiedCredentialExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
+			admission := Admission{Credential: CredentialBroker, Broker: &caller, Expires: verified.Expires()}
 			if r.URL.Path == listenerwire.CheckWaitPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(ctx context.Context) error {
-					return auth.brokers.recheckWaitCredential(ctx, r, caller)
-				})
+				admission.Recheck = func(ctx context.Context) error {
+					return auth.Brokers.recheckWaitCredential(ctx, r, caller)
+				}
 			}
-			admit(w, r.WithContext(ctx), credentialBroker)
+			admit(w, r, admission)
 			return
 		}
 		if open {
 			if presented {
-				admit(w, r, credentialNoneBrokerToken)
+				admit(w, r, Admission{Credential: CredentialNoneBrokerToken})
 				return
 			}
-			admit(w, r, credentialNone)
+			admit(w, r, Admission{Credential: CredentialNone})
 			return
 		}
 		authorization := r.Header.Get("Authorization")
-		if auth.token != "" && subtle.ConstantTimeCompare(
+		if auth.Token != "" && subtle.ConstantTimeCompare(
 			[]byte(authorization),
-			[]byte(bearerPrefix+auth.token),
+			[]byte(bearerPrefix+auth.Token),
 		) == 1 {
-			admit(w, r, credentialSharedToken)
+			admit(w, r, Admission{Credential: CredentialSharedToken})
 			return
 		}
 
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
-			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
+			case auth.Google != nil && (auth.Verifier == nil || auth.Google.Verifier.Issues(raw)):
 				account, expires, err := auth.admitsGoogle(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
-					admit(w, r.WithContext(ctx), credentialGoogle)
+					admit(w, r, Admission{Credential: CredentialGoogle, Principal: account, Expires: expires})
 					return
 				}
 				refuseIdentityToken(w, err)
 				return
-			case auth.verifier != nil:
+			case auth.Verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
-					admit(w, r.WithContext(ctx), credentialOIDC)
+					admit(w, r, Admission{Credential: CredentialOIDC, Principal: subject, Expires: expires})
 					return
 				}
 				refuseIdentityToken(w, err)
@@ -475,20 +438,20 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		path := routeOf(r)
 		if auth.brokerRequired {
 			auth.directRefusals.Inc([2]string{"path", path})
-			warnings.refused(auth.logger, refusedWithoutBroker, refusedWithoutBrokerMessage, path, r)
+			warnings.refused(auth.Logger, refusedWithoutBroker, refusedWithoutBrokerMessage, path, r)
 		} else {
-			warnings.refused(auth.logger, refusedCredential, refusedCredentialMessage, path, r)
+			warnings.refused(auth.Logger, refusedCredential, refusedCredentialMessage, path, r)
 		}
 		answer.Error(w, http.StatusUnauthorized, "unauthorized")
 	})
 }
 
-func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	address, forwarded, err := forwardedCallerAddress(r, a.trustedProxies)
+func (a Auth) readForwardedCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	address, forwarded, err := forwardedCallerAddress(r, a.TrustedProxies)
 	if err != nil {
-		a.logger.Warn("listener: request from a forwarding proxy without the address it forwards",
+		a.Logger.Warn("listener: request from a forwarding proxy without the address it forwards",
 			slog.String("reason", err.Error()),
-			requestPath(r),
+			RequestPath(r),
 			slog.String("remote", r.RemoteAddr))
 		answer.Error(w, http.StatusBadRequest, forwardedRefusal)
 		return nil, false
@@ -501,15 +464,15 @@ func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Requ
 
 const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTED_PROXY_RANGES) is served only on a broker access token under the DPoP scheme"
 
-func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
+func (a Auth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.recordProxyRefusal(r, path, "no_broker_token")
 	answer.Error(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
 }
 
-func (a listenerAPIAuth) recordProxyRefusal(r *http.Request, path, reason string) {
+func (a Auth) recordProxyRefusal(r *http.Request, path, reason string) {
 	a.proxyRefusals.Inc([2]string{"path", path})
-	a.logger.Warn("listener: request through a trusted proxy without a broker token",
-		slog.String("caller", callerPeer(r)),
+	a.Logger.Warn("listener: request through a trusted proxy without a broker token",
+		slog.String("caller", Peer(r)),
 		slog.String("path", path),
 		slog.String("presented", presentedClass(r)),
 		slog.String("reason", reason),
@@ -542,11 +505,11 @@ func newDirectRefusals(met *metrics.Registry) *metrics.Counter {
 		"Requests /v1 refused because they came from a peer outside ENVOY_TRUSTED_PROXY_RANGES without a broker token, on a listener whose only credential is a broker token it requires, by route")
 }
 
-func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
+func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *Brokers, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", reason),
-		requestPath(r))
+		RequestPath(r))
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
@@ -579,7 +542,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", "membership_held"),
-		requestPath(r))
+		RequestPath(r))
 	held := caller.Person + "'s credentials"
 	if caller.Person == "" {
 		held = "the credentials of the person this session's name belongs to"
@@ -636,6 +599,75 @@ func servesHost(host string, allowedHosts []string) bool {
 
 func isAPIAuthExemptPath(path string) bool {
 	return path == "/healthz" || path == "/metrics" || strings.HasPrefix(path, "/webhook/")
+}
+
+// Options are the parts of an Auth that no setting gives.
+type Options struct {
+	// Discovery adjusts how each identity-token issuer is discovered.
+	Discovery []oidc.LazyOption
+	// BrokerWait bounds each call to the broker, and is nil for the bounds of ciphertoken.
+	BrokerWait ciphertoken.WaitArm
+}
+
+// ReadAuth reads the credentials that the settings name and logs them, and starts the discovery of each
+// identity-token issuer, which goes on until the process ends. It refuses settings that would serve
+// /v1 beyond loopback to callers without a credential, unless ENVOY_API_ALLOW_UNAUTHENTICATED is 1.
+func ReadAuth(getenv func(string) string, cfg config.Service, options Options, logger *logging.Logger) (Auth, error) {
+	none := Auth{}
+	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(getenv)
+	if err != nil {
+		return none, err
+	}
+	oidcAccounts, err := resolveListenerOIDCAccounts(getenv, oidcIssuer)
+	if err != nil {
+		return none, err
+	}
+	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(getenv)
+	if err != nil {
+		return none, err
+	}
+	dispatchPrincipal, err := resolveListenerDispatchPrincipal(getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	if err != nil {
+		return none, err
+	}
+	brokerConfig, err := resolveListenerBrokerConfig(getenv)
+	if err != nil {
+		return none, err
+	}
+	trustedProxies, err := parseTrustedProxyRanges(getenv(trustedProxyRangesEnvVar))
+	if err != nil {
+		return none, err
+	}
+	auth := Auth{
+		Token:          getenv("ENVOY_API_TOKEN"),
+		accounts:       oidcAccounts,
+		Brokers:        NewBrokers(brokerConfig),
+		TrustedProxies: trustedProxies,
+		allowedHosts:   cfg.AllowedHosts,
+		Logger:         logger,
+	}
+	if auth.Brokers != nil {
+		auth.Brokers.logger, auth.Brokers.waitArm = logger.Slog(), options.BrokerWait
+	}
+	if oidcIssuer != "" {
+		auth.Verifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, options.Discovery...)
+		go auth.Verifier.Run(context.Background())
+	}
+	if googleAudience != "" {
+		verifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, options.Discovery...)
+		go verifier.Run(context.Background())
+		auth.Google = &GoogleIdentities{Audience: googleAudience, Verifier: verifier, Accounts: googleAccounts}
+	}
+	allowUnauthenticated := getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
+	auth.brokerRequired = listenerRequiresBrokerToken(cfg, auth, allowUnauthenticated)
+	if err := validateListenerAPIAuth(cfg, auth, allowUnauthenticated); err != nil {
+		return none, err
+	}
+	logger.Info("listener API auth: " + describeListenerAPIAuth(auth, oidcIssuer))
+	logger.Info("listener API hosts: " + describeListenerAPIHosts(auth))
+	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(auth))
+	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	return auth, nil
 }
 
 func resolveListenerOIDCConfig(getenv func(string) string) (issuer, audience string, err error) {
@@ -736,9 +768,9 @@ func splitAccountList(setting, value string) ([]string, error) {
 	return entries, nil
 }
 
-func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
+func describeListenerAPIAuth(auth Auth, issuer string) string {
 	named := make([]string, 0, 4)
-	if auth.token != "" {
+	if auth.Token != "" {
 		named = append(named, "shared token")
 	}
 	if issuer != "" {
@@ -748,10 +780,10 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		}
 		named = append(named, described)
 	}
-	if auth.google != nil {
-		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
+	if auth.Google != nil {
+		named = append(named, "google "+auth.Google.Audience+" for "+strings.Join(auth.Google.Accounts, ", "))
 	}
-	if described := auth.brokers.describe(); described != "" {
+	if described := auth.Brokers.describe(); described != "" {
 		named = append(named, described)
 	}
 	if len(named) == 0 {
@@ -760,7 +792,7 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	return strings.Join(named, " and ")
 }
 
-func describeListenerAPIHosts(auth listenerAPIAuth) string {
+func describeListenerAPIHosts(auth Auth) string {
 	if auth.requiresCredential() {
 		if len(auth.allowedHosts) > 0 {
 			return "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"
@@ -773,7 +805,7 @@ func describeListenerAPIHosts(auth listenerAPIAuth) string {
 	return "loopback, " + strings.Join(auth.allowedHosts, ", ")
 }
 
-func validateListenerAPIAuth(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) error {
+func validateListenerAPIAuth(cfg config.Service, auth Auth, allowUnauthenticated string) error {
 	if auth.requiresCredential() || allowUnauthenticated == "1" || isLoopbackHost(cfg.ListenHost) {
 		return nil
 	}

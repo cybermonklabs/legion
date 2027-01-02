@@ -8,6 +8,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +57,7 @@ accounts {
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-server-limit")
 	refusals := func() []map[string]any {
 		var found []map[string]any
-		for _, record := range linesIn(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}) {
+		for _, record := range parttest.Lines(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}) {
 			if text, _ := record["error"].(string); strings.Contains(text, "nats: maximum connections exceeded") {
 				found = append(found, record)
 			}

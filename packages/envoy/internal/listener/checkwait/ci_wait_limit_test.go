@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package main
+package checkwait
 
 import (
 	"bufio"
@@ -29,6 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/checkwaittest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,9 +43,9 @@ const ciWaitLimitHead = "1234567890abcdef1234567890abcdef12345678"
 
 func TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	first, endFirst := startCIWaitLimitRequest(t, routes, "ada@example.com", 42, "20s")
 	testwait.Until(t, "ada's first wait to pull its settlement", func() (string, bool) {
@@ -68,7 +71,7 @@ func TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted(t *testing
 // person. The person's next wait counts against the same limit, so renewal opens no new one.
 func TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	var answers atomic.Int64
 	routes := ciWaitLimitRoutesAs(client, newCheckWaitLimits(1, 8), func(*http.Request) ciphertoken.Caller {
 		n := answers.Add(1)
@@ -78,7 +81,7 @@ func TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit(t *testing.T) {
 			ProjectsCheckedAt: time.Now().Add(time.Duration(n) * time.Minute).Unix(),
 		}
 	})
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	first, endFirst := startCIWaitLimitRequest(t, routes, "", 42, "20s")
 	testwait.Until(t, "ada's first wait to pull its settlement", func() (string, bool) {
@@ -111,14 +114,14 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 	deletePrefix := "$JS.API.CONSUMER.DELETE." + bus.Stream + "."
 	grant.Publish.Deny = append(grant.Publish.Deny, deletePrefix+"*")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	admin := setupPublishTestClientOn(t, server.AdminURL)
-	client, err := bus.Connect([]string{server.URL()}, heldClient(t, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	admin := parttest.ClientOn(t, server.AdminURL)
+	client, err := bus.Connect([]string{server.URL()}, parttest.ClientOptions(t, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
-	settled := publishCIWaitFixture(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	first := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
 	ended := time.Now()
@@ -174,15 +177,15 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 func TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	admin := setupPublishTestClientOn(t, url)
+	admin := parttest.ClientOn(t, url)
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.Connect([]string{proxy.URL()}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{proxy.URL()}, parttest.ClientOptions(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
-	settled := publishCIWaitFixture(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	create := proxy.Withhold("", `"name":"ci-wait-`)
 	first, endFirst := startCIWaitLimitRequest(t, routes, "ada@example.com", 42, "20s")
@@ -214,9 +217,9 @@ func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
 	denied := testnats.ListenerGrant(t, "ci-wait-slot-denied")
 	denied.Publish.Deny = append(denied.Publish.Deny, "$JS.API.CONSUMER.CREATE."+bus.Stream+".>")
 	server := testnats.StartGranted(t, testnats.GrantedUser{User: "denied", Password: "denied", Grant: denied})
-	publisher := setupPublishTestClientOn(t, server.AdminURL)
-	publishCIWaitFixture(t, publisher, ciWaitLimitSubject(42), "example/repo", 42, ciWaitLimitHead)
-	client, err := bus.Connect([]string{asUser(t, server.URL(), "denied")}, heldClient(t, bus.WithReplicas(1))...)
+	publisher := parttest.ClientOn(t, server.AdminURL)
+	checkwaittest.PublishSettlement(t, publisher, ciWaitLimitSubject(42), "example/repo", 42, ciWaitLimitHead)
+	client, err := bus.Connect([]string{parttest.AsUser(t, server.URL(), "denied")}, parttest.ClientOptions(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +233,7 @@ func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
 		}
 	}
 	testwait.Eventually(t, "NATS to deny the creates of the waits' consumers", func() bool {
-		return strings.Contains(strings.Join(violations(server.Log()), "\n"), "$JS.API.CONSUMER.CREATE."+bus.Stream+".ci-wait-")
+		return strings.Contains(strings.Join(parttest.Violations(server.Log()), "\n"), "$JS.API.CONSUMER.CREATE."+bus.Stream+".ci-wait-")
 	})
 }
 
@@ -238,7 +241,7 @@ func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
 // gives its slot back at once: each wait answers check_wait_unavailable, never the caller's limit.
 func TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
 	client.Close()
 	for i := range 3 {
@@ -285,18 +288,17 @@ func TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing(t *testing.T) {
 // so a service that waits with both kinds of token counts against one limit.
 func TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	const service = "system:serviceaccount:ci:runner"
 	limits := newCheckWaitLimits(1, 8)
 	broker := ciWaitLimitRoutesAs(client, limits, func(*http.Request) ciphertoken.Caller {
 		return ciphertoken.Caller{Service: service}
 	})
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, logging.New("ci-wait-limit"))
+	mux := ciWaitRoutes(Config{Client: client, limits: limits, Logger: logging.New("ci-wait-limit")})
 	identity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), service)))
+		mux.ServeHTTP(w, r.WithContext(callers.WithAdmission(r.Context(), callers.Admission{Principal: service})))
 	})
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	first, endFirst := startCIWaitLimitRequest(t, broker, "", 42, "20s")
 	testwait.Until(t, "the service's broker token wait to pull its settlement", func() (string, bool) {
@@ -315,9 +317,9 @@ func TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller(t *testing.T) {
 
 func TestCIWaitRefusesAWaitPastTheListenersLimit(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(2, 2))
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 
 	ada, endAda := startCIWaitLimitRequest(t, routes, "ada@example.com", 42, "20s")
 	bob, endBob := startCIWaitLimitRequest(t, routes, "bob@example.com", 44, "20s")
@@ -345,9 +347,9 @@ func TestCIWaitRefusesAWaitPastTheListenersLimit(t *testing.T) {
 
 func TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 	handled := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		routes.ServeHTTP(w, r)
@@ -400,9 +402,9 @@ func TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway(t *testing.T) {
 // such a wait at once, and it holds no slot and makes no consumer.
 func TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 	server := httptest.NewServer(routes)
 	t.Cleanup(server.Close)
 
@@ -444,7 +446,7 @@ func TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt(t *testing.T) {
 // no GitHub request.
 func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../../daemon/cmd/legion"})
 	dir := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -453,9 +455,8 @@ func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T)
 	if err := testexec.WriteFile(gh, []byte("#!/bin/sh\ntouch \"$WAIT_CI_GH_CALLED\"\nexit 99\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	client := setupPublishTestClient(t)
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: newCheckWaitLimits(1, 8)}, logging.New("ci-wait-limit-cli"))
+	client := parttest.Client(t)
+	mux := ciWaitRoutes(Config{Client: client, limits: newCheckWaitLimits(1, 8), Logger: logging.New("ci-wait-limit-cli")})
 	var mu sync.Mutex
 	var asked []time.Time
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +468,7 @@ func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T)
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
-	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	settled := checkwaittest.PublishSettlement(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
 	held, endHeld := startCIWaitLimitRequest(t, mux, "", 42, "40s")
 	testwait.Until(t, "the held wait to pull its settlement", func() (string, bool) {
 		return pendingCIWaitConsumer(t, client, ciWaitLimitSubject(42))
@@ -536,12 +537,11 @@ func ciWaitLimitRoutes(client *bus.Client, limits *checkWaitLimits) http.Handler
 }
 
 func ciWaitLimitRoutesAs(client *bus.Client, limits *checkWaitLimits, caller func(*http.Request) ciphertoken.Caller) http.Handler {
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, logging.New("ci-wait-limit"))
+	mux := ciWaitRoutes(Config{Client: client, limits: limits, Logger: logging.New("ci-wait-limit")})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := withBrokerCaller(r.Context(), caller(r))
-		ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(context.Context) error { return nil })
-		mux.ServeHTTP(w, r.WithContext(ctx))
+		broker := caller(r)
+		admission := callers.Admission{Broker: &broker, Recheck: func(context.Context) error { return nil }}
+		mux.ServeHTTP(w, r.WithContext(callers.WithAdmission(r.Context(), admission)))
 	})
 }
 

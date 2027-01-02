@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
@@ -137,7 +138,7 @@ func TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEach
 	if opened != "opened" || len(tried) != 9 {
 		t.Fatalf("the start returned %q after %d tries, want what its ninth try opened", opened, len(tried))
 	}
-	answers := linesIn(logs.String(), clusterStateLine, map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
+	answers := parttest.Lines(logs.String(), clusterStateLine, map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
 	if len(answers) != 8 {
 		t.Fatalf("the start logged %d %q lines for eight answers of 10008, want one each:\n%s", len(answers), clusterStateLine, logs.String())
 	}

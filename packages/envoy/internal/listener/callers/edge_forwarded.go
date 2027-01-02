@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"context"
@@ -40,12 +40,12 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 	return ranges, nil
 }
 
-func describeForwardingProxies(auth listenerAPIAuth) string {
-	if len(auth.trustedProxies) == 0 {
+func describeForwardingProxies(auth Auth) string {
+	if len(auth.TrustedProxies) == 0 {
 		return "none (each caller is its connection's address)"
 	}
-	names := make([]string, len(auth.trustedProxies))
-	for i, prefix := range auth.trustedProxies {
+	names := make([]string, len(auth.TrustedProxies))
+	for i, prefix := range auth.TrustedProxies {
 		names[i] = prefix.String()
 	}
 	return strings.Join(names, ", ")
@@ -90,7 +90,9 @@ func withCallerAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, callerAddressKey{}, address)
 }
 
-func callerPeer(r *http.Request) string {
+// Peer returns the address that a trusted proxy forwarded for the request's caller. Without one it
+// returns the address and port of the connection.
+func Peer(r *http.Request) string {
 	if address, ok := r.Context().Value(callerAddressKey{}).(string); ok {
 		return address
 	}

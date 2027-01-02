@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -51,7 +52,7 @@ func TestAListenerWhoseStartMeetsAnotherStreamOnItsSubjectsWaitsThenServes(t *te
 			listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, row.machineID, row.env...)
 			while := "another program's stream held the subjects of " + row.opens
 			refusals := func() []map[string]any {
-				return linesIn(listener.Output.String(), row.line, map[string]any{"level": "ERROR", row.key: row.opens})
+				return parttest.Lines(listener.Output.String(), row.line, map[string]any{"level": "ERROR", row.key: row.opens})
 			}
 			testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 				fmt.Sprintf("the listener to log its second %q while %s", row.line, while), func() bool {
@@ -136,7 +137,7 @@ func TestAStartStepWhoseSubjectsAnotherStreamHoldsWaitsAndNamesWhatItOpens(t *te
 			if opened != "opened" || tries != len(waits)+1 {
 				t.Fatalf("the start returned %q after %d tries, want what try %d opened", opened, tries, len(waits)+1)
 			}
-			refusals := linesIn(logs.String(), row.line, map[string]any{"level": "ERROR", row.key: row.named})
+			refusals := parttest.Lines(logs.String(), row.line, map[string]any{"level": "ERROR", row.key: row.named})
 			if len(refusals) != len(waits) {
 				t.Fatalf("the start logged %d %q lines at ERROR naming %s for %d refusals, want one each:\n%s", len(refusals), row.line, row.named, len(waits), logs.String())
 			}

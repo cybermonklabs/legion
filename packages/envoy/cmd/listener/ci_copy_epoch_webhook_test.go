@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -200,7 +201,7 @@ func TestCICopyWebhookAsksAgainForTheLeaderOfTheCopyStream(t *testing.T) {
 	_, url := testnats.Start(t)
 	member := testnats.StartLeaderlessMember(t, url, "ENVOY_CI_COPIES")
 	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
-	rig := newCopyEpochRigOver(t, url, member.URL(), heldClient(t)...)
+	rig := newCopyEpochRigOver(t, url, member.URL(), parttest.ClientOptions(t)...)
 	member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
 	delivery := uuid.NewString()
 	if code := rig.deliver(t, delivery); code != http.StatusOK {

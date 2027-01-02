@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -16,13 +17,13 @@ import (
 
 func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 	t.Parallel()
-	google := newGoogleStandIn(t, listenerGoogleAccount)
-	cluster := newClusterIssuer(t)
-	genuine := google.token(t, listenerGoogleOtherEmail, true, listenerGoogleAudience)
+	google := newGoogleStandIn(t, callerstest.GoogleAccount)
+	cluster := callerstest.NewClusterIssuer(t)
+	genuine := google.Token(t, callerstest.GoogleOtherAccount, true, callerstest.GoogleAudience)
 	parts := strings.Split(genuine, ".")
 	forgedClaims, _ := json.Marshal(map[string]any{
-		"iss":            google.issuer.URL(),
-		"email":          listenerGoogleAccount,
+		"iss":            google.Issuer.URL(),
+		"email":          callerstest.GoogleAccount,
 		"email_verified": true,
 	})
 	envelope, _ := json.Marshal(map[string]string{
@@ -33,26 +34,26 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		auth listenerAPIAuth
+		auth Auth
 	}{
-		{"Google identities alone", listenerAPIAuth{google: google.identities}},
-		{"beside a listed projected-token verifier and the shared token", listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, accounts: []string{listenerListedSubject}, google: google.identities}},
+		{"Google identities alone", Auth{Google: google.identities}},
+		{"beside a listed projected-token verifier and the shared token", Auth{Token: "expected-token", Verifier: cluster.Verifier, accounts: []string{callerstest.ListedSubject}, Google: google.identities}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Buffer
 			met := metrics.New()
 			auth := tc.auth
-			auth.logger = logging.NewWithWriter("test-machine", &logged)
+			auth.Logger = logging.NewWithWriter("test-machine", &logged)
 			auth.requests = newListenerRequests(met)
 
 			control := httptest.NewRecorder()
-			apiAuth(auth, served).ServeHTTP(control, bearerRequest("/v1/sessions", "Bearer "+genuine))
+			Admit(auth, callerstest.NoContent).ServeHTTP(control, callerstest.BearerRequest("/v1/sessions", "Bearer "+genuine))
 			if control.Code != http.StatusUnauthorized {
 				t.Fatalf("control: the unlisted account's compact token got %d, want 401", control.Code)
 			}
 
 			recorder := httptest.NewRecorder()
-			apiAuth(auth, served).ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+forged))
+			Admit(auth, callerstest.NoContent).ServeHTTP(recorder, callerstest.BearerRequest("/v1/sessions", "Bearer "+forged))
 			if recorder.Code != http.StatusUnauthorized {
 				var scrape bytes.Buffer
 				met.Handler().ServeHTTP(&responseBuffer{header: http.Header{}, body: &scrape}, httptest.NewRequest(http.MethodGet, "/metrics", nil))

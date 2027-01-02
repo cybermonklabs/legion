@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,7 +97,7 @@ func (c hangingCache) WatchErr() error {
 func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 	// Not parallel: /healthz must answer within 1 s of its 5 s healthzDeadline.
 	released, _ := newRelease(t)
-	handler := healthzOf(&listenerDeps{client: setupPublishTestClient(t), caches: []listenerCache{{name: "hanging", cache: hangingCache{released: released}}}}, nil)
+	handler := healthzOf(&listenerDeps{client: parttest.Client(t), caches: []listenerCache{{name: "hanging", cache: hangingCache{released: released}}}}, nil)
 	started := time.Now()
 	code, health := askHealthz(t, handler)
 	elapsed := time.Since(started)
@@ -126,8 +127,8 @@ type discardingCache struct{}
 
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 
-func (discardingCache) BeginRead(kvwatch.Read)            {}
-func (discardingCache) CompleteRead(kvwatch.Read)         {}
+func (discardingCache) BeginRead(kvwatch.Read)    {}
+func (discardingCache) CompleteRead(kvwatch.Read) {}
 
 type checkedBucket struct {
 	kvCache
@@ -136,8 +137,9 @@ type checkedBucket struct {
 
 func (c checkedBucket) WatchErr() error { return nil }
 
-func (c checkedBucket) Ping() error     { return c.watcher.Check() }
-func (c checkedBucket) ReadErr() error  { return nil }
+func (c checkedBucket) Ping() error    { return c.watcher.Check() }
+func (c checkedBucket) ReadErr() error { return nil }
+
 func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Parallel()
 	const bucket = "healthz_close_ping"
@@ -208,7 +210,7 @@ func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T) {
 	t.Parallel()
 	const bucket = "healthz-incomplete-read"
-	client := setupPublishTestClient(t)
+	client := parttest.Client(t)
 	ci := openReadyCIStore(t, client)
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
 	if err != nil {
@@ -220,7 +222,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	if err := client.JS().PurgeStream("KV_" + bucket); err != nil {
 		t.Fatalf("purge the bucket's stream: %v", err)
 	}
-	now, waits := &listenerClock{now: time.Now()}, &kvwatchtest.HeldWaits{}
+	now, waits := &parttest.Clock{At: time.Now()}, &kvwatchtest.HeldWaits{}
 	incomplete := kvwatch.New("unread", bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams()), discardingCache{},
 		kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(waits.After), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(incomplete.Stop)

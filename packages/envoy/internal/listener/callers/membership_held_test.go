@@ -1,4 +1,4 @@
-package main
+package callers
 
 import (
 	"encoding/json"
@@ -11,24 +11,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *listenerClock) *brokerTokens {
+func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *parttest.Clock) *Brokers {
 	t.Helper()
-	tokens := newBrokerTokens(listenerBrokerConfig{
+	tokens := NewBrokers(BrokerConfig{
 		BrokerURL:        broker.Server.URL,
 		AccountTokenFile: "/var/run/secrets/broker/token",
-		Origin:           listenerBrokerOrigin,
+		Origin:           callerstest.Origin,
 	})
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: broker.Server.URL,
-		Account:   listenerBrokerAccount("listener-account-token"),
-		Origins:   []string{listenerBrokerOrigin},
-		Replay:    &spentProofsInMemory{},
+		Account:   callerstest.Account("listener-account-token"),
+		Origins:   []string{callerstest.Origin},
+		Replay:    &callerstest.ProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.Now,
 		WaitArm:   testwait.BoundArm(t),
@@ -48,11 +50,11 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller, stranger := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
-	clock := &listenerClock{now: time.Now()}
+	clock := &parttest.Clock{At: time.Now()}
 	tokens := heldTestTokens(t, broker, clock)
 
 	const person, token = "ada@example.com", "access-token-of-a-held-person"
-	held := sessionAnswer("ses_held", person, caller.JKT())
+	held := callerstest.SessionAnswer("ses_held", person, caller.JKT())
 	held.Held = true
 	broker.Says(token, held)
 	var served int
@@ -64,18 +66,18 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 		t.Helper()
 		var logged logtest.Buffer
 		response := httptest.NewRecorder()
-		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
+		Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
 		return response, logged.String()
 	}
 
-	stolen := brokerTokenRequest(t, stranger, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	stolen := callerstest.BrokerRequest(t, stranger, http.MethodPost, "/v1/messages/publish", token, `{}`)
 	response, logged := serve(stolen)
 	if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), "MEMBERSHIP_HELD") || served != 0 {
 		t.Fatalf("the held token under a stranger's proof = %d %s, served %d times; want the 401 every refusal gets, with no code", response.Code, response.Body.String(), served)
 	}
-	assertBrokerRejectionLog(t, logged, "key_mismatch", token, stolen.Header.Get("DPoP"))
+	callerstest.RequireRejectionLog(t, logged, "key_mismatch", token, stolen.Header.Get("DPoP"))
 
-	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	request := callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 	response, logged = serve(request)
 	var refusal listenerwire.APIError
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
@@ -83,17 +85,17 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != want || served != 0 {
 		t.Fatalf("%s's broker token, which the broker answers held, = %d %s, served %d times; want 401 MEMBERSHIP_HELD saying %q", person, response.Code, response.Body.String(), served, want)
 	}
-	assertBrokerRejectionLog(t, logged, "membership_held", token, request.Header.Get("DPoP"))
+	callerstest.RequireRejectionLog(t, logged, "membership_held", token, request.Header.Get("DPoP"))
 
 	released := held
 	released.Held = false
 	broker.Says(token, released)
 	clock.Advance(time.Duration(*held.ValidFor) * time.Second)
-	response, logged = serve(brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`))
+	response, logged = serve(callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`))
 	if response.Code != http.StatusOK || served != 1 {
 		t.Fatalf("%s's broker token once the broker answers her not held = %d %s, served %d times; want 200", person, response.Code, response.Body.String(), served)
 	}
-	assertBrokerRejectionLog(t, logged, "", token, "")
+	callerstest.RequireRejectionLog(t, logged, "", token, "")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -101,9 +103,9 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	tokens := heldTestTokens(t, broker, &listenerClock{now: time.Now()})
+	tokens := heldTestTokens(t, broker, &parttest.Clock{At: time.Now()})
 	const token = "access-token-of-a-held-box"
-	held := serviceAnswer("ses_box", "box", caller.JKT())
+	held := callerstest.ServiceAnswer("ses_box", "box", caller.JKT())
 	held.Held = true
 	broker.Says(token, held)
 	var served int
@@ -113,15 +115,15 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	})
 	var logged logtest.Buffer
 	response := httptest.NewRecorder()
-	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
+	request := callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
 	var refusal listenerwire.APIError
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	const want = "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them"
 	if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != want || served != 0 {
 		t.Fatalf("a box's held broker token naming no person = %d %s, served %d times; want 401 MEMBERSHIP_HELD saying %q", response.Code, response.Body.String(), served, want)
 	}
-	assertBrokerRejectionLog(t, logged.String(), "membership_held", token, request.Header.Get("DPoP"))
+	callerstest.RequireRejectionLog(t, logged.String(), "membership_held", token, request.Header.Get("DPoP"))
 }
 
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"
@@ -130,15 +132,15 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	clock := &listenerClock{now: time.Now().Truncate(time.Second)}
+	clock := &parttest.Clock{At: time.Now().Truncate(time.Second)}
 	tokens := heldTestTokens(t, broker, clock)
 	deadline := clock.Now().Add(3 * time.Second)
 	const person, heldPerson = "ada@example.com", "bob@example.com"
 	const token, heldToken = "access-token-served-until-a-deadline", "held-access-token-carrying-a-deadline"
-	served := sessionAnswer("ses_served", person, caller.JKT())
+	served := callerstest.SessionAnswer("ses_served", person, caller.JKT())
 	served.NotHeldUntil, served.ValidFor = deadline.Unix(), new(int64(3))
 	broker.Says(token, served)
-	held := sessionAnswer("ses_held", heldPerson, caller.JKT())
+	held := callerstest.SessionAnswer("ses_held", heldPerson, caller.JKT())
 	held.Held, held.NotHeldUntil = true, deadline.Unix()
 	broker.Says(heldToken, held)
 	var reached int
@@ -149,9 +151,9 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	serve := func(token string) (*httptest.ResponseRecorder, string, string) {
 		t.Helper()
 		var logged logtest.Buffer
-		request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+		request := callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 		response := httptest.NewRecorder()
-		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
+		Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
 		return response, logged.String(), request.Header.Get("DPoP")
 	}
 	expect := func(when string, wantServed bool) {
@@ -169,7 +171,7 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 		case !wantServed && response.Header().Get("Retry-After") != "60":
 			t.Fatalf("%s's broker token %s answered Retry-After %q, want 60: its text says to try again in a minute", person, when, response.Header().Get("Retry-After"))
 		case !wantServed:
-			assertBrokerRejectionLog(t, logged, "deadline_passed", token, proof)
+			callerstest.RequireRejectionLog(t, logged, "deadline_passed", token, proof)
 		}
 		response, _, _ = serve(heldToken)
 		_ = json.Unmarshal(response.Body.Bytes(), &refusal)

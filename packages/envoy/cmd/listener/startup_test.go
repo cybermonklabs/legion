@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	}) {
 		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable ||
+	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/registry/ses_x", ""); status != http.StatusServiceUnavailable ||
 		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
 		t.Fatalf("/v1 while NATS is away = %d %s, want 503 service starting with code %s", status, body, listenerwire.CodeServiceStarting)
 	}
@@ -104,7 +105,7 @@ func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJ
 
 	const while = "its NATS cluster had two members for the three copies it asks"
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), clusterStateLine,
+		return parttest.Lines(listener.Output.String(), clusterStateLine,
 			map[string]any{"level": "ERROR", "stream": bus.Stream, "setting": bus.ReplicasEnvVar + "=3"})
 	}
 	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
@@ -204,7 +205,7 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID=pod-stream-refused")
 	const while = "the NATS grant refused the read and create of " + bus.Stream
 	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), streamRefusedLine,
+		return parttest.Lines(listener.Output.String(), streamRefusedLine,
 			map[string]any{"level": "ERROR", "stream": bus.Stream, "grant": listenerGrant, "subject": read})
 	}
 	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
@@ -249,7 +250,7 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 	if err != nil {
 		t.Fatalf("open JetStream on the member left: %v", err)
 	}
-	waitFor(t, "the member left to answer 10008", func() bool {
+	parttest.WaitFor(t, "the member left to answer 10008", func() bool {
 		_, err := js.AccountInfo()
 		code, ok := bus.ClusterStateAnswer(err)
 		return ok && code == int(natsgo.JSErrCodeJetStreamNotAvailable)
@@ -258,14 +259,14 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 	const while = "its JetStream had no meta leader"
 	waits := []string{"1s", "2s", "4s"}
 	answers := func() []map[string]any {
-		return linesIn(listener.Output.String(), clusterStateLine,
+		return parttest.Lines(listener.Output.String(), clusterStateLine,
 			map[string]any{"level": "WARN", "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
 	}
 	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, fmt.Sprintf("the listener to log %d WARN answers of 10008", len(waits)), func() bool {
 		requireLiveAndStarting(t, listener, while)
 		return len(answers()) >= len(waits)
 	})
-	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(answers()) {
+	if all := parttest.Lines(listener.Output.String(), clusterStateLine, nil); len(all) != len(answers()) {
 		t.Fatalf("the listener logged %d %q lines, %d of them WARN answers of 10008 on %s, want each such:\n%s",
 			len(all), clusterStateLine, len(answers()), bus.Stream, listener.Output.String())
 	}
@@ -280,14 +281,14 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 		watchListenerStart(first, func() { requireLiveAndStarting(t, listener, while) })
 		output := listener.Output.String()
 		where := map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)}
-		all := linesIn(output, clusterStateLine, where)
+		all := parttest.Lines(output, clusterStateLine, where)
 		warned := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "WARN" })
 		erred := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "ERROR" })
 		if *startWatch >= clusterUnavailableWarnFor+refusedRetryCap && len(erred) == 0 {
 			t.Fatalf("the listener logged no ERROR answer of 10008 within %s of its first answer, want ERROR after %s:\n%s",
 				*startWatch, clusterUnavailableWarnFor, listener.Output.String())
 		}
-		if total := linesIn(output, clusterStateLine, nil); len(total) != len(warned)+len(erred) {
+		if total := parttest.Lines(output, clusterStateLine, nil); len(total) != len(warned)+len(erred) {
 			t.Fatalf("the listener logged %d %q lines, %d of them WARN or ERROR answers of 10008 on %s, want each such:\n%s",
 				len(total), clusterStateLine, len(warned)+len(erred), bus.Stream, output)
 		}
@@ -546,7 +547,7 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 }
 
 func listenerJSONRecord(p *listenerProcess, name string) map[string]any {
-	if records := linesIn(p.Output.String(), name, nil); len(records) > 0 {
+	if records := parttest.Lines(p.Output.String(), name, nil); len(records) > 0 {
 		return records[0]
 	}
 	return nil
@@ -625,7 +626,7 @@ func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 			bustest.ProvisionURL(t, granted.AdminURL, 1)
 			listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, append(row.env, bus.NkeySeedEnvVar+"="+seed)...)
 			listener.waitHealthy(t)
-			if refused := violations(granted.Log()); len(refused) != 0 {
+			if refused := parttest.Violations(granted.Log()); len(refused) != 0 {
 				t.Errorf("the server refused the listener %d calls:\n%s", len(refused), strings.Join(refused, "\n"))
 			}
 			js, err := testnats.Connect(t, granted.AdminURL).JetStream(testnats.MaxWait(t))

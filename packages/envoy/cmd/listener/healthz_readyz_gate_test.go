@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,9 +63,9 @@ func TestHealthzReadyzAnswers503UntilTheCICacheServesOnceAndThenStaysServingThro
 	}
 	t.Cleanup(ci.StopWatch)
 	hold, release := newRelease(t)
-	watchClock := &listenerClock{now: time.Now()}
+	watchClock := &parttest.Clock{At: time.Now()}
 	replaceCIWatcher(t, ci, func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: hold} },
-		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(untilGiveUp(t)))
+		kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(parttest.UntilGiveUp(t)))
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())
 	var served atomic.Pointer[listenerDeps]

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/legionregistry"
+	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +53,7 @@ func TestTheCatchUpOfALateHook(t *testing.T) {
 			return nil
 		}, fake)
 		fake.AwaitArmedAt(t, "the second try", start.Add(time.Second))
-		if lines := linesIn(logs.String(), storeMoveFailedLine, map[string]any{"level": "WARN", "store": "test store", "retry_in": "1s"}); len(lines) != 1 {
+		if lines := parttest.Lines(logs.String(), storeMoveFailedLine, map[string]any{"level": "WARN", "store": "test store", "retry_in": "1s"}); len(lines) != 1 {
 			t.Fatalf("the failed move logged %d lines naming the store and its wait, want 1:\n%s", len(lines), logs.String())
 		}
 		fake.Set(start.Add(time.Second))
@@ -86,15 +90,16 @@ func TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne(t *testing
 	logger := logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{})
 	client := connectForAStart(t, testnats.URL(t), logger)
 	opened := client.Connection()
-	registry := openLegionAgentRegistry(opened, logger, legionagents.WithReplicas(1))
-	t.Cleanup(func() { registry.close(context.Background()) })
-	if state := registry.state.Load(); state.store == nil {
-		t.Fatalf("the registry did not open: %s", state.unavailable)
-	}
+	registry := legionregistry.Open(opened, logger, legionagents.WithReplicas(1))
+	t.Cleanup(func() { registry.Close(context.Background()) })
+	routes := http.NewServeMux()
+	registry.Register(answer.Routes{Mux: routes}, "", logger)
+	listener := &legionregistrytest.Listener{Routes: routes}
+	const session = "/v1/legion/agents/sessions/ses-tester"
+	entry := legionregistrytest.Entry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z")
+	listener.Want(t, http.StatusOK, http.MethodPut, session, entry)
 	replaceConnection(t, client)
 
-	hookOpenedStore(t.Context(), client, logger, "legion agent registry", opened, registry.reconnect)
-	if _, err := registry.state.Load().store.Entry(testwait.Context(t), "ses_absent"); !errors.Is(err, legionagents.ErrNotFound) {
-		t.Fatalf("a read of an absent agent = %v, want %v from the new connection", err, legionagents.ErrNotFound)
-	}
+	hookOpenedStore(t.Context(), client, logger, "legion agent registry", opened, registry.Reconnect)
+	listener.Want(t, http.StatusOK, http.MethodPut, session, entry)
 }

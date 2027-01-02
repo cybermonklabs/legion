@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -205,7 +206,7 @@ func TestARequestPastTheBoundIsRefusedAsBusy(t *testing.T) {
 	requireUnavailable(t, askEndpoint(t, conn, roles, map[string]any{"session_id": "ses_busy"}), listenerwire.DispatchUnavailableBusy)
 
 	testwait.Eventually(t, "the refusal in the log", func() bool {
-		return len(linesIn(rig.logs.String(), "listener answered a request to an endpoint for Dispatch", map[string]any{
+		return len(parttest.Lines(rig.logs.String(), "listener answered a request to an endpoint for Dispatch", map[string]any{
 			"endpoint": roles, "session_id": "ses_busy", "reason": listenerwire.DispatchUnavailableBusy,
 		})) == 1
 	})
@@ -263,7 +264,7 @@ func TestAPanicEndsItsRequestAlone(t *testing.T) {
 	requireUnavailable(t, read, listenerwire.DispatchUnavailableFailed)
 	testwait.Eventually(t, "the panicked requests to end", func() bool { return len(rig.served.inFlight) == 0 })
 	logs := rig.logs.String()
-	lines := linesIn(logs, "listener panicked on a request to an endpoint for Dispatch", map[string]any{"level": "ERROR", "endpoint": resolve, "session_id": "ses_panicked"})
+	lines := parttest.Lines(logs, "listener panicked on a request to an endpoint for Dispatch", map[string]any{"level": "ERROR", "endpoint": resolve, "session_id": "ses_panicked"})
 	require.Len(t, lines, 1)
 	require.Contains(t, lines[0]["stack"], "AnswerDispatch")
 	require.NotContains(t, logs+acted.Error, words, "a text of the request")
@@ -299,7 +300,7 @@ func TestARefusedSubscriptionForDispatchIsTriedAgain(t *testing.T) {
 	server := testnats.StartGranted(t, user(refusing))
 	rig := startEndpoints(t, endpointsClient(t, server.URL(), bus.WithEnvironment(testnats.SeedOnly(seed))), dispatchAnswerer(noRoles))
 	testwait.Eventually(t, "the refusal in the log", func() bool {
-		return len(linesIn(rig.logs.String(), "listener holds no subscription to an endpoint for Dispatch; it subscribes again", nil)) > 0
+		return len(parttest.Lines(rig.logs.String(), "listener holds no subscription to an endpoint for Dispatch; it subscribes again", nil)) > 0
 	})
 	require.False(t, rig.served.serves())
 

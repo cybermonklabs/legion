@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -85,7 +86,7 @@ func ciLaneLines(logs *logtest.Buffer, line string, where map[string]any) []map[
 	for key, value := range where {
 		held[key] = value
 	}
-	return linesIn(logs.String(), line, held)
+	return parttest.Lines(logs.String(), line, held)
 }
 
 // one of the hub's servers restarts, does not end the listener's start: the start rule logs each
@@ -417,7 +418,7 @@ func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 		if store.want.lost {
 			wantLost = store.want.count
 		}
-		lines, lost := linesIn(output, store.msg, nil), linesIn(output, store.msg, map[string]any{"create_answer_lost": true})
+		lines, lost := parttest.Lines(output, store.msg, nil), parttest.Lines(output, store.msg, map[string]any{"create_answer_lost": true})
 		if len(lines) != store.want.count || len(lost) != wantLost {
 			t.Errorf("the start logged %q %d times, %d of them with create_answer_lost; want %d, %d:\n%s", store.msg, len(lines), len(lost), store.want.count, wantLost, output)
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/listener/answer"
+	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/programcalls"
 )
@@ -44,8 +45,8 @@ func (g *startingGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	g.logger.Warn("request refused while starting",
 		slog.String("gate", g.name),
-		slog.String("method", callerText(r.Method)),
-		requestPath(r),
+		slog.String("method", callers.Text(r.Method)),
+		callers.RequestPath(r),
 	)
 	programcalls.RefuseWhileStarting(w, r)
 }
@@ -60,8 +61,8 @@ func (g *startingGate) ahead(next http.Handler) http.Handler {
 	})
 }
 
-func v1API(auth listenerAPIAuth, gate *startingGate, old *oldPrograms) http.Handler {
-	return answer.CheckRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.logger, gate.ahead(apiAuth(auth, gate)))))
+func v1API(auth callers.Auth, gate *startingGate, old *oldPrograms) http.Handler {
+	return answer.CheckRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.Logger, gate.ahead(callers.Admit(auth, gate)))))
 }
 
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {

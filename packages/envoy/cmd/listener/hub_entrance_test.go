@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -80,10 +82,10 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 		"ENVOY_LISTEN_FD=3",
 		"ENVOY_PROXY_PORT=0",
 		"ENVOY_ALLOWED_HOSTS=" + hubEntranceHost,
-		EnvBrokerURL + "=" + brokerURL,
-		EnvBrokerAccountTokenFile + "=" + account,
-		EnvPublicURL + "=" + hubEntranceOrigin,
-		trustedProxyRangesEnvVar + "=127.0.0.0/8",
+		callers.EnvBrokerURL + "=" + brokerURL,
+		callers.EnvBrokerAccountTokenFile + "=" + account,
+		callers.EnvPublicURL + "=" + hubEntranceOrigin,
+		"ENVOY_TRUSTED_PROXY_RANGES=127.0.0.0/8",
 	}, env...)
 	cmd.ExtraFiles = []*os.File{socket}
 	process := cmdtest.Start(t, "the hub's session listener "+machineID, cmd)
@@ -94,7 +96,7 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 	})
 	const listening = `"msg":"envoy-listener PROXY listening"`
 	process.WaitForOutput(t, listening)
-	started := soleRecord(t, process.Output.Lines(listening))
+	started := parttest.SoleRecord(t, process.Output.Lines(listening))
 	proxyAddr, _ := started["addr"].(string)
 	_, proxyPort, err := net.SplitHostPort(proxyAddr)
 	if err != nil {
@@ -149,17 +151,6 @@ func hubEntranceSend(t *testing.T, address, header string, request *http.Request
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	return response.StatusCode
-}
-
-func logRecordsOf(output, message string) []map[string]any {
-	var records []map[string]any
-	for line := range strings.SplitSeq(output, "\n") {
-		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == message {
-			records = append(records, record)
-		}
-	}
-	return records
 }
 
 func hubEntranceBrokerRequest(t *testing.T, caller *ciphertokentest.Caller, path, token string) *http.Request {
@@ -217,7 +208,10 @@ func counterSum(t *testing.T, exposition, name string) int64 {
 	return sum
 }
 
-const refusedWithoutBrokerToken = "listener: request refused without a broker token"
+const (
+	refusedWithoutBrokerToken = "listener: request refused without a broker token"
+	admittedWithNoCredential  = "listener: request admitted with no credential"
+)
 
 func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen(t *testing.T) {
 	t.Parallel()
@@ -242,7 +236,7 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			caller := ciphertokentest.NewCaller(t)
 			const session = "ses_hub_entrance_broker"
 			token := "access-token-of-" + session
-			broker.Says(token, sessionAnswer(session, "ada@example.com", caller.JKT()))
+			broker.Says(token, callerstest.SessionAnswer(session, "ada@example.com", caller.JKT()))
 			hub := startHubEntrance(t, row.machine, broker.Server.URL, row.env...)
 			if output := hub.process.Output.String(); !strings.Contains(output, row.hosts) {
 				t.Errorf("the listener did not log %q", row.hosts)
@@ -278,7 +272,7 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			series := parseRequestSeries(t, exposition)
 			var none int64
 			for key, count := range series {
-				if key[0] == credentialNone || key[0] == credentialNoneBrokerToken {
+				if key[0] == callers.CredentialNone || key[0] == callers.CredentialNoneBrokerToken {
 					none += count
 				}
 			}
@@ -290,7 +284,7 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			if none != wantNone {
 				t.Errorf("envoy_listener_requests_total counts %d requests admitted with no credential, want %d: %v", none, wantNone, series)
 			}
-			if got := series[[2]string{credentialBroker, "/v1/sessions"}]; got != 2 {
+			if got := series[[2]string{callers.CredentialBroker, "/v1/sessions"}]; got != 2 {
 				t.Errorf("envoy_listener_requests_total counts %d broker requests to /v1/sessions, want 2: %v", got, series)
 			}
 			if got := counterSum(t, exposition, "envoy_listener_direct_refusals_total"); got != wantDirect {
@@ -299,12 +293,12 @@ func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKee
 			if got := counterSum(t, exposition, "envoy_listener_proxy_refusals_total"); got != requests+1 {
 				t.Errorf("envoy_listener_proxy_refusals_total counts %d refusals, want %d", got, requests+1)
 			}
-			lines := logRecordsOf(hub.process.Output.String(), refusedWithoutBrokerToken)
+			lines := parttest.Lines(hub.process.Output.String(), refusedWithoutBrokerToken, nil)
 			if len(lines) != wantLines {
 				t.Fatalf("%d lines %q, want %d for the one tailnet address in its minute: %v", len(lines), refusedWithoutBrokerToken, wantLines, lines)
 			}
 			for _, line := range lines {
-				assertRecordFields(t, line, map[string]any{
+				parttest.RequireFields(t, line, map[string]any{
 					"path": hubEntranceRoutes[0].path, "presented": "none", "remote": hubEntranceCaller + ":40021",
 					"user_agent": "hub-entrance-test", "held": float64(0),
 				})
@@ -333,16 +327,16 @@ func TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential(t *testin
 		t.Fatalf("GET /v1/sessions for Host %s answered %d, want 421", marker, status)
 	}
 	hub.process.WaitForOutput(t, `"host":"`+marker+`"`)
-	lines := logRecordsOf(hub.process.Output.String(), openAdmittedMessage)
+	lines := parttest.Lines(hub.process.Output.String(), admittedWithNoCredential, nil)
 	want := []map[string]any{
 		{"remote": hubEntranceCaller + ":40021", "user_agent": "first-caller/1"},
 		{"remote": hubEntranceSecond + ":40021", "user_agent": "second-caller/2"},
 	}
 	if len(lines) != len(want) {
-		t.Fatalf("%d lines %q, want one for each of the two addresses: %v", len(lines), openAdmittedMessage, lines)
+		t.Fatalf("%d lines %q, want one for each of the two addresses: %v", len(lines), admittedWithNoCredential, lines)
 	}
 	for i, fields := range want {
-		fields["credential"], fields["path"], fields["held"] = credentialNone, "/v1/sessions", float64(0)
-		assertRecordFields(t, lines[i], fields)
+		fields["credential"], fields["path"], fields["held"] = callers.CredentialNone, "/v1/sessions", float64(0)
+		parttest.RequireFields(t, lines[i], fields)
 	}
 }

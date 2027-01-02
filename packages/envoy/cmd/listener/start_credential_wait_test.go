@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -149,7 +150,7 @@ const mainsTenTries = 10 * time.Second
 
 func nkeyAuthorization(t testing.TB, fallback string, users ...string) string {
 	entries := append([]string{nkeyUser(fallback)}, users...)
-	return fmt.Sprintf("authorization {\n  timeout: %q\n  users = [ %s ]\n}\nno_auth_user: %q\n", untilGiveUp(t), strings.Join(entries, ", "), fallback)
+	return fmt.Sprintf("authorization {\n  timeout: %q\n  users = [ %s ]\n}\nno_auth_user: %q\n", parttest.UntilGiveUp(t), strings.Join(entries, ", "), fallback)
 }
 
 func nkeyUser(public string) string { return fmt.Sprintf("{nkey: %q}", public) }
@@ -167,7 +168,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: parttest.UntilGiveUp(t)}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
@@ -368,7 +369,7 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 					if w := clock.armed(); w != nil {
 						t.Fatalf("the listener's start asked for a wait of %s at %s on its clock while the grant refused the stream's reconcile, want each try to get in and the start rule to wait", w.wait, w.at)
 					}
-					refusals := linesIn(logs.String(), streamRefusedLine, map[string]any{"level": "ERROR", "stream": bus.Stream})
+					refusals := parttest.Lines(logs.String(), streamRefusedLine, map[string]any{"level": "ERROR", "stream": bus.Stream})
 					return refusals, len(refusals) >= len(grantWaits)
 				})
 				text, _ := refusals[0]["error"].(string)

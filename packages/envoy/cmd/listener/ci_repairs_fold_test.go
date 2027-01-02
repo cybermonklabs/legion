@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -145,7 +146,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 			if got != tc.want || store.writes != tc.writes {
 				t.Fatalf("the fold answered %s after %d writes, want %s after %d", got, store.writes, tc.want, tc.writes)
 			}
-			if lines := linesIn(logs.String(), tc.line, nil); len(lines) != 1 {
+			if lines := parttest.Lines(logs.String(), tc.line, nil); len(lines) != 1 {
 				t.Errorf("the log holds %d lines %q, want 1: %s", len(lines), tc.line, logs.String())
 			}
 			requireNoLogText(t, map[string]string{"own logger": logs.String()})
