@@ -24,24 +24,15 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			r := startFirstMessageRig(t, "scripts/e2e/first-message-lifecycle.sh", "First-message lifecycle proof", nil)
 			firstMessagePauseRuntime(t, r)
-			target, live := firstMessageIssue(t, r, state+" tree", false), firstMessageIssue(t, r, "live tree", false)
-			r.seed(rigSeed{issue: target, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the target."},
-				rigSeed{issue: live, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the live issue."})
-			for _, issue := range []string{target, live} {
-				implementer := r.token(issue, claim.RoleImplementer)
-				seedFirstMessagePlan(t, r, issue, implementer)
-				assertFirstMessageClaimVisible(t, r, implementer)
-			}
-			r.boot()
-			for _, issue := range []string{target, live} {
-				r.awaitReady(r.token(issue, claim.RoleImplementer))
-			}
+			client, issues := firstMessageTaskIssues(t, r, state+" tree", "live tree")
+			target, live := issues[0], issues[1]
+			firstMessageBootTasks(t, r, client, target, live)
 			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "first-message lifecycle proof"}, true)
 			if status != http.StatusOK {
 				t.Fatalf("pause = %d %s", status, body)
 			}
 			if state == "closed" {
-				r.board.show(target, "done")
+				dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+target, map[string]any{"status": "done"}, nil)
 			}
 			if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := r.records.Issue(ctx, tx, target)
@@ -82,15 +73,16 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			firstMessageAwaitWakeAck(t, r, liveTester, true, 0)
-			firstMessageQueuedStart(t, r, live, liveTester)
+			assertNoFirstMessageClaim(t, r, liveTester)
+			firstMessageMakeChecksReady(t, r, client, live, firstMessageLiveRepository.head)
+			firstMessageHeldTaskStart(t, r, client, live, "tester", true)
 			assertNoFirstMessageClaim(t, r, liveTester)
 			status, body = r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
 			if status != http.StatusOK {
 				t.Fatalf("resume = %d %s", status, body)
 			}
-			firstMessageAwaitInput(t, r, liveTester, text)
-			waitFirstMessageStartSettled(t, r, live, liveTester)
-			assertOneFirstMessageProcess(t, r, liveTester)
+			firstMessageTaskTakesFirstMessage(t, r, client, live, claim.RoleTester, text)
+			firstMessageAssertNoRoleLaunch(t, r, client, target, claim.RoleTester)
 		})
 	}
 }

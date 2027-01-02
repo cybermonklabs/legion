@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The first-message live proofs run again: each future role starts from its Dispatch task, a Backlog move stands for a stopped task,
+  a cancelled plan task for a removed role, and the phase proof checks that a task does not wait behind a pending first message.
+  A tmux daemon in the proofs gets a readable Dispatch token file, and a GitHub workflow runs the issue-pod proof on a kind cluster.
+time: 2027-01-02T13:42:27Z
+custom:
+    Issue: INFRA-3570

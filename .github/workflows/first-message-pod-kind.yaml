@@ -1,0 +1,82 @@
+name: First message in an issue pod on Kubernetes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/first-message-pod-kind.yaml
+      - scripts/e2e/first-message-pod-kind.sh
+      - packages/daemon/internal/daemon/first_message_*_test.go
+  workflow_dispatch:
+    inputs:
+      image:
+        description: >-
+          The worker image by digest, such as ghcr.io/cybermonklabs/legion-worker@sha256:<digest>. Empty picks
+          the head's own image, or else the newest image of the head's first-parent ancestors.
+        type: string
+
+cache-mode: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  first-message-pod-kind:
+    name: a first message reaches the worker in a real issue pod
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Fetch the files of the pinned listener's commits
+        run: |
+          set -euo pipefail
+          for pin in $(awk -F'"' '/Pinned(Revision|GrantsRevision) *=/ {print $2}' packages/daemon/internal/testenvoy/pinned.go); do
+            git worktree add --quiet --detach "$RUNNER_TEMP/pin-$pin" "$pin"
+            git worktree remove --force "$RUNNER_TEMP/pin-$pin"
+          done
+      - name: Choose the worker image
+        id: image
+        env:
+          IMAGE: ${{ inputs.image }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          . scripts/e2e/lib/kind-sandbox.sh
+          if [ -z "$IMAGE" ]; then
+            for commit in "$HEAD_SHA" $(git rev-list --first-parent --max-count=200 HEAD); do
+              if kind_sandbox_worker_image "$commit" >/dev/null; then
+                IMAGE=$kind_sandbox_image
+                echo "the worker image of $commit: $IMAGE"
+                break
+              fi
+            done
+          fi
+          if [[ $IMAGE != *@sha256:* ]]; then
+            echo "::error::no worker image by digest for $HEAD_SHA or its 200 first-parent ancestors; run this workflow with the image input"
+            exit 1
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Deliver a first message in an issue pod on a kind cluster
+        env:
+          LEGION_E2E_IMAGE: ${{ steps.image.outputs.image }}
+          FIRST_MESSAGE_POD_EVIDENCE_DIR: ${{ runner.temp }}/evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$FIRST_MESSAGE_POD_EVIDENCE_DIR"
+          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/run.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-message-pod-kind
+          path: ${{ runner.temp }}/evidence

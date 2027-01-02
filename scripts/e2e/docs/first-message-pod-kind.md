@@ -36,6 +36,9 @@ The driver reaches PostgreSQL in that container's network namespace, so no port 
 Set `FIRST_MESSAGE_POD_EVIDENCE_DIR` to choose the evidence directory.
 Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; the listener runs separately without it.
 
+`.github/workflows/first-message-pod-kind.yaml` runs the script on a GitHub-hosted runner for a pull request that changes this script, the workflow or a first-message test of the daemon, and by hand through `workflow_dispatch`.
+Without its `image` input it names the worker image of the head, or else the newest worker image among the head's 200 first-parent ancestors, and it uploads the evidence directory and the run's log.
+
 ## Exit and cleanup
 
 The script installs its exit cleanup as soon as it has made the work directory.
@@ -59,6 +62,7 @@ The library's teardown removes the `/dev` probe's container `first-message-pod-<
 The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
 Last, a container gives the work directory's files back to the caller with `chown`, and the script removes the directory.
 That container has `--cpus 1 --memory 512m --network none` and the work directory as its one mount.
+Before the `chown` it prints its own cgroup limits as a line `CLEANUP-CONTAINER-LIMITS cpu.max=<quota> <period> memory.max=<bytes>`, so each run records the limits the container had.
 If that container fails, the script removes it by name, and the run fails and names the directory.
 Each step runs, also when an earlier one failed or passed its deadline.
 A step that fails makes a run that had passed exit 1, and a run that had failed, or that a signal ended, keeps its exit status.

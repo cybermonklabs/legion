@@ -10,20 +10,16 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-unkept.sh", "Unkept first-message proof", nil)
-	issue := firstMessageIssue(t, r, "Unkept message proof", false)
-	implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
-	seedFirstMessagePlan(t, r, issue, implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
-	r.boot()
-	r.awaitReady(implementer)
+	client, issues := firstMessageTaskIssues(t, r, "Unkept message proof")
+	issue := issues[0]
+	tester := r.token(issue, claim.RoleTester)
+	firstMessageBootTasks(t, r, client, issue)
 
 	body, err := json.Marshal(map[string]any{"topic": "notifications.role." + string(tester), "message": "UNKEPT-FIRST-MESSAGE", "source": "agent",
 		"source_session": "rig-launch", "idempotency_key": "unkept-" + issue, "keep": false})
@@ -64,7 +60,10 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, tester, true, 0)
-	firstMessageAwaitInput(t, r, tester, text)
-	waitFirstMessageStartSettled(t, r, issue, tester)
-	assertOneFirstMessageProcess(t, r, tester)
+	assertNoFirstMessageClaim(t, r, tester)
+	firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+	firstMessageTaskTakesFirstMessage(t, r, client, issue, claim.RoleTester, text)
+	if got := firstMessageInputCount(t, r, tester, "UNKEPT-FIRST-MESSAGE"); got != 0 {
+		t.Fatalf("the tester received the unkept message %d times, want never", got)
+	}
 }

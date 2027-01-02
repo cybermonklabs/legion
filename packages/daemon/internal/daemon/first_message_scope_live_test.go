@@ -20,10 +20,9 @@ import (
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-scope.sh", "First-message scope proof", nil)
-	issue := firstMessageIssue(t, r, "First-message scope proof", false)
-	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
-	seedFirstMessagePlan(t, r, issue, implementer)
+	client, issues := firstMessageTaskIssues(t, r, "First-message scope proof")
+	issue := issues[0]
+	tester, merger := r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": "FOREIGN", "name": "Other project"}, nil)
 	var foreignCreated struct {
@@ -58,9 +57,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	if foreignTasks != 1 {
 		t.Fatalf("other project's running tasks = %d, want 1", foreignTasks)
 	}
-	assertFirstMessageClaimVisible(t, r, implementer)
-	r.boot()
-	r.awaitReady(implementer)
+	firstMessageBootTasks(t, r, client, issue)
 
 	missing, err := claim.NewToken(r.project, r.cfg.Project+"-999999", claim.RoleTester)
 	if err != nil {
@@ -109,7 +106,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, tester, true, 0)
-	firstMessageAwaitInput(t, r, tester, text)
-	waitFirstMessageStartSettled(t, r, issue, tester)
-	assertOneFirstMessageProcess(t, r, tester)
+	assertNoFirstMessageClaim(t, r, tester)
+	firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+	firstMessageTaskTakesFirstMessage(t, r, client, issue, claim.RoleTester, text)
 }

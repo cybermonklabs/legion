@@ -71,9 +71,13 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 		t.Fatalf("the tester received the message under the wrong session: %+v", held)
 	}
 	testerCall.awaitReached(t, 3*time.Minute)
+	route := current.Launches[0].ReportWriteRoute
+	if route == "" {
+		t.Fatalf("Dispatch confirmed no report route for the implementer's launch: %+v", current.Launches[0])
+	}
 	testerCall.input["report"] = report.Body
 	testerCall.input["task_report"] = handoffReportIdentity{
-		Run: current.ID, Launch: int(report.Launch), BindingID: report.BindingID, Phase: "step",
+		Run: current.ID, Launch: int(report.Launch), BindingID: report.BindingID, Phase: "step", ReportWriteRoute: route,
 	}
 	testerCall.release()
 	answer := testerCall.awaitResult(t, 3*time.Minute)

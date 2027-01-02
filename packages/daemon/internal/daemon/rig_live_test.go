@@ -103,11 +103,6 @@ type rig struct {
 	booted                     time.Time
 	failedAt                   string
 	root                       *testing.T
-	afterPanes                 []func()
-}
-
-func (r *rig) cleanupAfterPanes(cleanup func()) {
-	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
 func startRig(t *testing.T, opts rigOptions) *rig {
@@ -232,11 +227,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
-	t.Cleanup(func() {
-		for _, cleanup := range r.afterPanes {
-			defer cleanup()
-		}
-	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -29,22 +28,19 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 					opts.listenerPublishDeny = []string{"notifications.envoy.kept.>"}
 				}
 			})
-			issue := firstMessageIssue(t, r, "Failed keep proof", false)
-			implementer, tester := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester)
-			r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
-			seedFirstMessagePlan(t, r, issue, implementer)
-			assertFirstMessageClaimVisible(t, r, implementer)
-			r.boot()
-			r.awaitReady(implementer)
+			client, issues := firstMessageTaskIssues(t, r, "Failed keep proof")
+			issue := issues[0]
+			tester := r.token(issue, claim.RoleTester)
+			firstMessageBootTasks(t, r, client, issue)
 			text := "FAILED-KEEP-" + issue
 			if !denied {
 				if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "keep-permitted-"+issue, rigLaunchSession); err != nil {
 					t.Fatal(err)
 				}
 				firstMessageAwaitWakeAck(t, r, tester, true, 0)
-				firstMessageAwaitInput(t, r, tester, text)
-				waitFirstMessageStartSettled(t, r, issue, tester)
-				assertOneFirstMessageProcess(t, r, tester)
+				assertNoFirstMessageClaim(t, r, tester)
+				firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+				firstMessageTaskTakesFirstMessage(t, r, client, issue, claim.RoleTester, text)
 				return
 			}
 			body, err := json.Marshal(map[string]any{"topic": "notifications.role." + string(tester), "message": text, "source": "agent",

@@ -1,8 +1,9 @@
 # first-message-phase.sh
 
 Run the whole daemon with this checkout's listener, scratch Dispatch, PostgreSQL, NATS and Oh My Pi workers.
-The proof holds the tester's role registration after a retained first message, completes the implementer's phase through the real Legion tool, and checks that testing does not reach the tester before its first message.
-It then checks that testing reaches the same tester session and process.
+The proof holds the tester's role registration after a retained first message, so the message stays pending, and records the implementer's report in Dispatch.
+It checks that the tester's Dispatch task reaches the tester while its first message still waits.
+It then releases the registration and checks that the message reaches the same tester session and process exactly once.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

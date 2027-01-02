@@ -1,9 +1,9 @@
 # first-message-revalidate.sh
 
 This proof runs the whole daemon with Kubernetes pause configuration, a local worker runtime, a real listener, scratch Dispatch, PostgreSQL and NATS.
-It queues first-message starts for two issues during a project pause, verifies that neither start is due, and stops one task before resuming.
-The stopped task must not acquire a worker; the still-live task must receive its message.
-The second task is the positive control for resuming the queue.
+During a project pause it sends a kept message to the tester of each of two issues and records each implementer's report, and checks that the pause holds both testers' Dispatch task starts.
+It moves one issue to Backlog before resuming.
+The tester of the issue in Backlog must not start; the tester of the live issue is the positive control: it starts from its task after the resume and must receive its message.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

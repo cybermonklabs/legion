@@ -3,37 +3,19 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-stopped.sh", "Stopped first-message proof", nil)
-	stopped, live := firstMessageIssue(t, r, "stopped task", false), firstMessageIssue(t, r, "live task", false)
-	r.seed(rigSeed{issue: stopped, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the stopped issue."},
-		rigSeed{issue: live, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the live issue."})
-	for _, issue := range []string{stopped, live} {
-		implementer := r.token(issue, claim.RoleImplementer)
-		seedFirstMessagePlan(t, r, issue, implementer)
-		assertFirstMessageClaimVisible(t, r, implementer)
-	}
-	r.boot()
-	for _, issue := range []string{stopped, live} {
-		r.awaitReady(r.token(issue, claim.RoleImplementer))
-	}
-	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped before the wake")
-	}); err != nil {
-		t.Fatal(err)
-	}
+	client, issues := firstMessageTaskIssues(t, r, "stopped task", "live task")
+	stopped, live := issues[0], issues[1]
+	firstMessageBootTasks(t, r, client, stopped, live)
+	firstMessageStopIssue(t, r, stopped)
 	token := r.token(stopped, claim.RoleTester)
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped, rigLaunchSession); err != nil {
 		t.Fatal(err)
@@ -55,7 +37,8 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstMessageAwaitWakeAck(t, r, liveTester, true, 0)
-	firstMessageAwaitInput(t, r, liveTester, text)
-	waitFirstMessageStartSettled(t, r, live, liveTester)
-	assertOneFirstMessageProcess(t, r, liveTester)
+	assertNoFirstMessageClaim(t, r, liveTester)
+	firstMessageMakeChecksReady(t, r, client, live, firstMessageLiveRepository.head)
+	firstMessageTaskTakesFirstMessage(t, r, client, live, claim.RoleTester, text)
+	firstMessageAssertNoRoleLaunch(t, r, client, stopped, claim.RoleTester)
 }

@@ -52,7 +52,8 @@ cleanup() {
   if [ -n "$kind_cluster" ]; then kind_sandbox_remove_container "$kind_cluster-driver" || kept=1; fi
   kind_sandbox_remove_container "$pg" || kept=1
   if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
-      chown -R "$(id -u):$(id -g)" "$work" &&
+      sh -c 'printf "CLEANUP-CONTAINER-LIMITS cpu.max=%s memory.max=%s\n" "$(cat /sys/fs/cgroup/cpu.max)" "$(cat /sys/fs/cgroup/memory.max)" && chown -R "$1" "$2"' \
+      cleanup "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
   else

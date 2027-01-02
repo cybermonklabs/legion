@@ -1,8 +1,8 @@
 # first-message-stopped.sh
 
 This proof runs the whole daemon with a real listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers.
-It stops a task, publishes a kept message to its future tester, waits for the daemon to acknowledge the wake and checks that no start or claim was created.
-A still-live task's tester must start through the same listener and deliver its message.
+It moves one issue to Backlog, publishes a kept message to its future tester, waits for the daemon to acknowledge the wake and checks that no start or claim was created.
+On a second issue the tester starts from its Dispatch task after the implementer's report and must receive its message through the same listener.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
