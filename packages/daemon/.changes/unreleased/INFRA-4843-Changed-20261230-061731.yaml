@@ -4,12 +4,14 @@ body: |-
   after a merge of the base into a pull request. If the merger made the merge, the merger decides.
   Otherwise the tester assigned to that work decides, or its assigned reviewer if no tester covers
   the work. For a retained plan without either assignment, its original independent checker
-  decides, or the independent architect if its instructions name none. The assigned checker runs
-  the check again or records why the earlier pass still holds with
-  `dispatch result --carried-from <earlier head> --reason "<one line>"`; it runs the check when the
-  newest pass that still stands at the earlier head is the implementer's, since a carry copies that
-  pass. An implementer records no such result for a base merge. The rule stands in the pod part
-  (`roles/pod.md`), so a repository role file in `mode: replace` keeps it, and the tester's and
+  decides, or the independent architect if its instructions name none. The deciding role runs the
+  check again or carries an earlier pass. A carry requires the conflict worker's forward-merge read
+  of that pass's source-to-head range to return `read: true` and either `base_merges_only: true` or
+  `forward_merge_only: true`. To carry, the deciding role records the source and why the pass still
+  holds with `dispatch result --carried-from <earlier head> --reason "<one line>"`. It runs the check
+  again if the newest pass that still stands at the earlier head is the implementer's, since a carry
+  copies that pass. An implementer records no such result for a base merge. The rule stands in the pod
+  part (`roles/pod.md`), so a repository role file in `mode: replace` keeps it, and the tester's and
   reviewer's parts no longer say that a forward merge of `main` keeps a check's pass. A parent's
   tester names the base commit in a carried pass's `--reason`, since `--carried-from` refuses
   `--observed`.
