@@ -504,6 +504,7 @@ tool_harness_test(
         ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
+        "//bazel:check-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -1228,6 +1229,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//dispatch/internal:go.mod",
+        "//dispatch/internal:go.sum",
         "//packages/atefake:go.mod",
         "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",

@@ -334,6 +334,25 @@ test("final focus in a popup opened from this one asks Base UI for its default r
   expect(view.result.current()).toBe(true);
 });
 
+test.each([
+  { closing: false, expected: false, name: "stays there" },
+  {
+    closing: true,
+    expected: true,
+    name: "asks Base UI for its default return once that closes too",
+  },
+])("final focus in a dialog that opened over this popup $name", ({ closing, expected }) => {
+  const opening = scene();
+  const view = opened(opening);
+  const field = document.createElement("input");
+  const dialog = panel(field);
+  dialog.setAttribute("aria-modal", "true");
+  if (closing) dialog.setAttribute("data-closed", "");
+  stage(dialog);
+  act(() => field.focus());
+  expect(view.result.current()).toBe(expected);
+});
+
 test("final focus in a panel that this popup kept mounted while closed asks Base UI for its default return", () => {
   const opening = scene();
   const list = button("Ari");

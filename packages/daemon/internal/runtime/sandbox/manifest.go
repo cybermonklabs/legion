@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -472,7 +473,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
+	if spec.AgentProgram != "" && !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
 		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
 			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}

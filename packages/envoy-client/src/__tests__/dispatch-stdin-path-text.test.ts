@@ -599,31 +599,31 @@ describe("the command against a server that records every request", () => {
     }
   });
 
-  test("prose that mentions a stdin path reaches the server once, in the field of the request that carries it, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
-    for (const [target, field, argv] of [
+  test("prose that mentions a stdin path reaches the server once in each request that carries it, in its field, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
+    for (const [targets, field, argv] of [
       [
-        "POST /api/v2/issues/INFRA-6037/asks",
+        ["POST /api/v2/issues/INFRA-6037/asks", "POST /api/v2/issues/INFRA-6037/asks"],
         "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [
-        `PATCH /api/v2/asks/${ASK_ID}`,
+        [`PATCH /api/v2/asks/${ASK_ID}`],
         "question",
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
       [
-        "POST /api/v1/issues/INFRA-6037/comments",
+        ["POST /api/v1/issues/INFRA-6037/comments"],
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
       [
-        "POST /api/v2/issues/INFRA-6037/messages",
+        ["POST /api/v2/issues/INFRA-6037/messages"],
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],
-      ["GET /api/v1/search", "q", ["search", "--query", prose]],
+      [["GET /api/v1/search"], "q", ["search", "--query", prose]],
       [
-        `POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`,
+        [`POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`],
         "summary",
         ["request-approval", "--issue", "INFRA-6037", "--summary", prose],
       ],
@@ -649,7 +649,7 @@ describe("the command against a server that records every request", () => {
               }`
           ),
           given
-        ).toEqual([`${target} ${field}`]);
+        ).toEqual(targets.map((target) => `${target} ${field}`));
         for (const path of STDIN_SPELLINGS) {
           requests.length = 0;
           const refused = await run(form(path));
