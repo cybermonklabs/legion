@@ -151,6 +151,7 @@ _ATTESTATION = {
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
     "daemon_refusal_branch_pull_test": "TestABranchCheckHoldsOnlyCloseAndABoundReviewKeepsItsPullRequest",
     "daemon_refusal_delivery_test": "TestAContextReviewHoldsNoMergeAndAnUnmergedChangeDeliversNothing",
+    "daemon_refusal_pod_slot_test": "TestATmuxRuntimeRefusesATaskPodAndADisplayNameRunsInASlotOfAValidName",
     "daemon_refusal_stale_start_test": "TestALaunchNeedsTheCurrentPassAndTheTeamsAuthorityWhenItIsConfirmed",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
@@ -665,7 +666,10 @@ def daemon_test_parts(daemon_test_env):
                 "cpu:4",
                 "x86_64",
             ],
-            tools = ["jj"],
+            tools = [
+                "jj",
+                "tmux",
+            ],
         )
 
     for name, test in _STOPPED_WAITS.items():
