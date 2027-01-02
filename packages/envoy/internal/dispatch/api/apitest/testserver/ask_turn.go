@@ -42,7 +42,9 @@ func OneConnectionServerOn(t *testing.T, deps core.Deps, config *pgxpool.Config)
 	callDeps.Store = callStore
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
-	served := app.MountForTest(mux, t.Context(), callDeps)
+	unanswered := apitest.NewUnansweredRequests(mux)
+	served := app.MountForTest(unanswered, t.Context(), callDeps)
+	unanswered.Log(t, mux)
 	failOnConflict(t, served)
 	testcleanup.Add(t, api.ServerBackgroundForTest(served).Wait)
 	return served, mux, pid
