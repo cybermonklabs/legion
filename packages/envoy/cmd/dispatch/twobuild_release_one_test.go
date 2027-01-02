@@ -1294,7 +1294,7 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 3)
 	s, other := releaseOneSessionID(), releaseOneSessionID()
-	releaseFirst := holdWorkerLeases(t, "the first processes' starts", roll.database, []string{docs.BlockIndexLease})
+	releaseFirst := holdWorkerLeases(t, "the first processes' starts", roll.database, []string{docs.BlockIndexLease, docs.MovedPostsLease})
 	head := roll.startHead(t)
 	issue := roll.makeIssue(t, head, "RNC")
 	post := releaseOneDirectPost(t, head, s, "A direct post the base's census notes first.", "steer", nil)
@@ -1311,7 +1311,7 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	if parties, _ := releaseOneParties(t, roll.database, post); len(parties) != 0 {
 		t.Logf("the base's node of %s holds parties %v", post, parties)
 	}
-	releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base)
+	releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease, docs.MovedPostsLease}, base)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	head = roll.startHead(t, releaseOneBrokerEnv(t, broker))

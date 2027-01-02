@@ -14,35 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
-	first := insertIdentityDocument(t, database, "alice", at)
-	insertCreateEvent(t, database, 1, first)
-	kind := objectKindOf(t, graphstore.KindArtifact)
-	batch, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
-	if err != nil || len(batch) != 1 {
-		t.Fatalf("read the first row: %d node(s), %v; want 1", len(batch), err)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1`, first); err != nil {
-		t.Fatal(err)
-	}
-	second := insertIdentityDocument(t, database, "carol", at)
-	insertCreateEvent(t, database, 2, second)
-	written, err := writeObjectBatch(ctx, database, kind, batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if written.Nodes != 0 {
-		t.Errorf("the stale batch wrote %d node(s) for a different document UUID with the same created_at; want none", written.Nodes)
-	}
-	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
-		t.Errorf("the stale batch left node %+v (held %t, %v), want no node describing the removed row", node, held, err)
-	}
-}
-
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
@@ -60,7 +31,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("read the unmarked comment: %d row(s), %v; want 1", len(ids), err)
 	}
-	first, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	first, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil {
 		t.Fatalf("write the first run's batch: %v", err)
 	}
@@ -82,7 +53,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("take the first run's comment away: %v", err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil {
 		t.Fatalf("write the second run's cached batch: %v", err)
 	}
@@ -116,7 +87,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from comments where id = $1`, removed); err != nil {
 		t.Fatal(err)
 	}
-	written, _, _, err := writeCommentBatch(ctx, database, ids, causes)
+	written, err := writeCommentBatch(ctx, database, ids, causes)
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}
@@ -129,30 +100,36 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	}
 }
 
-func TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage(t *testing.T) {
+func TestTheCommentPassSkipsACommentBetweenARefusedPartyAndWritesTheRest(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
-	const ask, absent = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, created_at)
-		values ($1, 'IDEN-1', '{"kind":"user","id":"alice"}', 'Does it ship?', $2)
-	`, ask, at); err != nil {
-		t.Fatal(err)
+	const refused, standing = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	var file string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
+		values ('ses bad', 'notes-md', 'Notes', 'file', '{"kind":"session","id":"ses bad"}', $1)
+		returning id::text
+	`, at).Scan(&file); err != nil {
+		t.Fatalf("write the conversation file whose session holds white space: %v", err)
 	}
-	for _, row := range []struct {
-		kind, id string
-		want     bool
-	}{
-		{graphstore.KindAsk, "x", false},
-		{graphstore.KindMessage, "x", false},
-		{graphstore.KindAsk, absent, false},
-		{graphstore.KindAsk, ask, true},
-	} {
-		stands, err := ObjectRowStands(ctx, database.Pool, row.kind, row.id)
-		if err != nil || stands != row.want {
-			t.Errorf("ObjectRowStands(%s, %q) = %t, %v; want %t and no error", row.kind, row.id, stands, err, row.want)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, artifact_id, author, body) values
+			($1, null, $3, '{"kind":"session","id":"ses bad"}', 'On the file.'),
+			($2, 'IDEN-1', null, '{"kind":"user","id":"alice"}', 'On the issue.')
+	`, refused, standing, file); err != nil {
+		t.Fatalf("write the comments on the file and on the issue: %v", err)
+	}
+	for run, want := range []int64{1, 0} {
+		if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != want || more {
+			t.Fatalf("pass %d answered %d row(s), more %t (%v), want %d and none that it can write left", run+1, rows, more, err, want)
+		}
+	}
+	for id, want := range map[string]bool{refused: false, standing: true} {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held != want {
+			t.Errorf("comment %s holds a node %t (%v), want %t", id, held, err, want)
 		}
 	}
 }
