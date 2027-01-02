@@ -65,6 +65,9 @@ func (s *Server) frontRoles(r *http.Request, issuer, email string) (rolefront.Ro
 // DISPATCH_ROLE_FRONT=enforce the members of the role front's admin group, and
 // access.ErrGroupSetStale while Dispatch holds no group set read in the last 15 minutes.
 func (s *Server) AdminsNow(ctx context.Context) ([]string, error) {
+	if !s.Deps.RoleFront.Enforced() {
+		return s.Deps.Admins, nil
+	}
 	return access.Admins(ctx, s.Deps.Store.Pool, s.Deps.RoleFront, s.Deps.Admins, s.Clock().Now())
 }
 
