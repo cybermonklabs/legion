@@ -46,9 +46,8 @@ test("the panel asks the comparison route of the server's own path", () => {
   expect(comparisonPath).toBe(servedPath);
 });
 
-test("another period is asked for as the period of equal length before the window, unless a compared experiment and start are given", async () => {
+test("the period of equal length before the window is compared without being asked, until a compared experiment and start are given", async () => {
   using served = show(() => Response.json(comparison()));
-  compare(served.view);
   await waitFor(() => expect(served.asked).toHaveLength(1));
   expect(served.asked[0]?.pathname).toBe(comparisonPath);
   expect(query(served.asked[0])).toEqual([
@@ -88,14 +87,15 @@ test("a change asks for the equal periods before and after it, and the answer's 
     }
   );
   const page = within(served.view.container);
+  await waitFor(() => expect(served.asked).toHaveLength(1));
   fireEvent.click(page.getByLabelText("Before and after a change"));
   fireEvent.change(page.getByLabelText("Change time (UTC)"), {
     target: { value: "2026-12-20T12:00" },
   });
   compare(served.view);
-  await waitFor(() => expect(served.asked).toHaveLength(1));
+  await waitFor(() => expect(served.asked).toHaveLength(2));
   served.view.unmount();
-  expect(query(served.asked[0])).toEqual([
+  expect(query(served.asked[1])).toEqual([
     ["experiment", "wren-one"],
     ["from", "2026-12-19T12:00:00.002Z"],
     ["to", "2026-12-20T12:00:00.000Z"],

@@ -20,6 +20,7 @@ import { registerDom } from "../../../test/dom";
 import { withBoxWidth } from "../../../test/layout";
 import { subscribeWarming, warmingNotice } from "../../api";
 import { scrollLine } from "../../table-scroll";
+import { comparisonPath } from "./compare";
 import type { ExperimentItem } from "./item-query";
 import {
   ago,
@@ -1005,22 +1006,31 @@ test("the notes of the answer are listed under how these numbers are made", () =
   );
 });
 
-type Served = { asked: URL[]; [Symbol.dispose](): void };
+type Served = { asked: URL[]; compared: URL[]; [Symbol.dispose](): void };
 
-/** Answers every fetch of the page with `answer`, and keeps each address it asked. */
+/**
+ * Answers every fetch of the page with `answer`, and keeps each address it asked. The comparison
+ * panel asks for its own comparison as the page loads; those addresses are kept apart in
+ * `compared`, and `compare.test.tsx` holds what the panel asks for and shows.
+ */
 function serve(answer: (url: URL) => Response | Promise<Response>): Served {
   const asked: URL[] = [];
+  const compared: URL[] = [];
   const spy = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async (input: string | URL | Request) => {
         const url = new URL(String(input), location.href);
+        if (url.pathname === comparisonPath) {
+          compared.push(url);
+          return problem(400, "BAD_REQUEST", "fixture: no comparison in this test");
+        }
         asked.push(url);
         return answer(url);
       },
       { preconnect: globalThis.fetch.preconnect }
     )
   );
-  return { asked, [Symbol.dispose]: () => spy.mockRestore() };
+  return { asked, compared, [Symbol.dispose]: () => spy.mockRestore() };
 }
 
 const problem = (status: number, code: string, detail: string, retryAfter?: string) =>

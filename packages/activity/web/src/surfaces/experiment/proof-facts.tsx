@@ -29,10 +29,13 @@ export function ExperimentProofFacts({ selection }: { selection: Selection }) {
   const facts = [counts.merged, ...counts.graded];
   return (
     <section
-      aria-label="Proof counts"
+      aria-labelledby="experiment-proof-counts"
       className={`min-w-0 rounded-lg border ${card} p-4`}
       data-facts="experiment-proofs"
     >
+      <h3 id="experiment-proof-counts" className="mb-3 text-sm font-semibold">
+        Counts for {windowTime(counts.from)} to {windowTime(counts.through)} UTC
+      </h3>
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(14rem,1fr))] gap-4">
         {facts.map((fact) => (
           <div key={fact.id} className="min-w-0" data-fact={fact.id}>
@@ -49,9 +52,6 @@ export function ExperimentProofFacts({ selection }: { selection: Selection }) {
           </div>
         ))}
       </dl>
-      <p className={`mt-3 text-xs ${textMutedOnSurface}`}>
-        Counted through {windowTime(counts.through)} UTC.
-      </p>
     </section>
   );
 }

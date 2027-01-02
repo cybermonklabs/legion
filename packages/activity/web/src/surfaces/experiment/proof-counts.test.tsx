@@ -185,17 +185,17 @@ test("a measure with no graded run, and a grade read that did not finish, each l
   ]);
 });
 
-test("the cards read the item route once and show each count, an unknown with its reason, and the time they are counted through", async () => {
+test("the row reads the item route once, heads the counts with its window, and shows each count and an unknown with its reason", async () => {
   const item = fixture({ mergesUnknown: true });
   item.grades = { reason: null, measures: [measure("boot")] };
   using served = showFacts(labelScope, () => Response.json(item));
   const page = within(served.view.container);
-  await waitFor(() => expect(page.queryByRole("region", { name: "Proof counts" })).not.toBeNull());
+  await waitFor(() => expect(page.queryByRole("region", { name: /^Counts for/ })).not.toBeNull());
   const cards = [...served.view.container.querySelectorAll("[data-fact]")].map((card) => [
     card.getAttribute("data-fact"),
     ...[...card.children].map((line) => line.textContent),
   ]);
-  const through = page.getByText(/Counted through/).textContent;
+  const heading = page.getByRole("heading", { level: 3 }).textContent;
   served.view.unmount();
   expect(served.asked.map(({ pathname }) => pathname)).toEqual([
     "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
@@ -209,7 +209,7 @@ test("the cards read the item route once and show each count, an unknown with it
       "Built functions +7 and points +4 from 21 Dec, 00:00 to 26 Dec, 00:00 UTC.",
     ],
   ]);
-  expect(through).toBe("Counted through 27 Dec, 00:00 UTC.");
+  expect(heading).toBe("Counts for 20 Dec, 00:00 to 27 Dec, 00:00 UTC");
 });
 
 test("a scope that names more than one experiment reads nothing and says how to reach the counts", async () => {

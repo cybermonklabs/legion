@@ -24,6 +24,7 @@ export type ExperimentProofCounts =
       state: "ready";
       merged: ExperimentProofCount;
       graded: readonly ExperimentProofCount[];
+      from: string;
       through: string;
     };
 
@@ -86,6 +87,7 @@ export function experimentProofCounts(item: ExperimentItem): ExperimentProofCoun
     state: "ready",
     merged: mergedCount(item),
     graded: gradedCounts(item),
+    from: item.window.from,
     through: item.window.to,
   };
 }

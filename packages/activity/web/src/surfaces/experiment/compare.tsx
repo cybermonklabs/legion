@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { z } from "zod";
 import {
@@ -209,19 +209,27 @@ export function ComparePanel({
   );
   const [changeAt, setChangeAt] = useState("");
   const [error, setError] = useState("");
-  const [request, setRequest] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
+  // The panel shows the comparison with the period before this window without being asked; the
+  // form replaces it.
+  const request =
+    asked ??
+    new URLSearchParams({
+      experiment,
+      from: iso(from),
+      to: iso(to),
+      compare_from: iso(from - length),
+      compare_to: iso(from),
+    }).toString();
   const query = useQuery({
     queryKey: ["experiment-comparison", request],
-    queryFn:
-      request === null
-        ? skipToken
-        : async ({ signal }) =>
-            readActivityResponse(
-              await untilWarm(`${comparisonPath}?${request}`, { signal }),
-              experimentComparisonSchema,
-              "The server returned an invalid comparison.",
-              signal
-            ),
+    queryFn: async ({ signal }) =>
+      readActivityResponse(
+        await untilWarm(`${comparisonPath}?${request}`, { signal }),
+        experimentComparisonSchema,
+        "The server returned an invalid comparison.",
+        signal
+      ),
     retry: false,
   });
 
@@ -246,18 +254,14 @@ export function ComparePanel({
       params.set("change_at", iso(change));
     }
     setError("");
-    setRequest(params.toString());
+    setAsked(params.toString());
   }
 
   return (
     <section className={className} aria-labelledby="experiment-compare">
       <h3 id="experiment-compare" className="mb-3 text-sm font-semibold">
-        Compare
+        Compare, {hours(length)} against {hours(length)}
       </h3>
-      <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-        Compare {experiment} with another selection of the same length ({hours(length)}): proofs per
-        agent hour, proofs per dollar and each share of the time split, each with a verdict.
-      </p>
       <form onSubmit={submit} className="grid max-w-xl gap-3 text-sm">
         <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
           <legend className="sr-only">What to compare with</legend>
@@ -321,18 +325,17 @@ export function ComparePanel({
           </Button>
         </div>
       </form>
-      {request !== null &&
-        (query.data ? (
-          <Result answer={query.data} />
-        ) : query.error ? (
-          <div className="mt-4">
-            <LoadError error={query.error} reload={() => query.refetch()} />
-          </div>
-        ) : (
-          <p role="status" className="loading mt-4">
-            Comparing…
-          </p>
-        ))}
+      {query.data ? (
+        <Result answer={query.data} />
+      ) : query.error ? (
+        <div className="mt-4">
+          <LoadError error={query.error} reload={() => query.refetch()} />
+        </div>
+      ) : (
+        <p role="status" className="loading mt-4">
+          Comparing…
+        </p>
+      )}
     </section>
   );
 }

@@ -674,10 +674,6 @@ export function ExperimentPage({
           Tool time by kind of call
         </h3>
         <Notes texts={callNotes} />
-        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-          The hours that tool calls ran in the window, {between(window.from, window.to)}, by the
-          telemetry pipeline's kind of call.
-        </p>
         {why(total.tools_unknown, total.tools.length > 0).map((text) => (
           <p key={text} className={`mb-3 ${textSecondaryOnSurface}`}>
             {text}
@@ -872,9 +868,6 @@ function ChooseOne({
       <h3 id="experiment-choose" className={heading}>
         Choose an experiment
       </h3>
-      <p className={`mb-3 ${textSecondaryOnSurface}`}>
-        The figures read one experiment at a time. Choose one of the {ids.length}.
-      </p>
       <ul className="grid gap-1">
         {ids.map((id) => (
           <li key={id}>
