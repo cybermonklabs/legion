@@ -60,9 +60,17 @@ It runs again when one of these is another one than in its last run:
   have in the same way counts as changed in each new program, and `gotests` names it with the reason. A variable that `-ldflags=-X` sets is such a part.
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
   Of a directory only what it asked for counts: all names after `os.ReadDir`, those that fit the pattern after `filepath.Glob`, and none where it only made or looked for a name of its own there.
-  What it made where nothing was, and removed again, does not count. A name that another process had there counts for one that listed it, also where tests ran side by side: then the result is not kept.
-  The same holds for a single file that it found and that is gone when it ends, where it did not make that file itself.
+  What it made where nothing was, and removed again, does not count. What another process made or changed there while the run went on is the first of the cases below.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
+
+Of some processes nobody can know all that they used. `go test` takes no notice of these things either, so `gotests` then keeps the result as `go test` does: while the built test program is the same file and everything that the process itself noted is the same.
+
+- Something outside of the project that changed while the run went on, such as a directory in `/dev/shm` that the test beside it made and removed. `gotests` notes what is there when the last process of the run has ended. Where the next run finds something else, somebody changed it in between, and the process runs again.
+- A file that it found, did not make itself, and that was not there all the time.
+- What the system says of itself and is another thing each time, such as `/proc/net/tcp` or `/proc/uptime`. What can be compared, such as `/proc/cpuinfo` and the settings below `/proc/sys` and `/sys`, counts by what it says.
+- What a program used that a test started.
+
+At its end `gotests` says how many kept processes rest on this, a line for each kind. A process that asked for a name that is not UTF-8, or for more than its record holds, runs each time, and has such a line too.
 
 Packages that have no tests are compiled together, as `go test` does it, and again when a file changes that one of them is made of.
 In the list they are one line, `packages without tests`, and that line names each one that does not compile.
@@ -99,13 +107,13 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 - A file that only another program reads, which a test started. A process that started a program is kept only while the built test program is the same file and everything that the process itself noted is the same.
   The file of the started program counts too, so a new `git` runs the tests again that start it. What that program reads is not known.
   In three packages where we counted, this holds for 35 of 774 processes, 5 of 7 and 1 of 132.
-  Where a test starts its own test program again, the files and variables that this one asks for count too. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
+  Where a test starts its own test program again, the files and variables that this one asks for count too. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and it is like any other program.
 - What another program left in the shared directory for temporary files. Each process gets an empty one of its own in `TMPDIR`.
 - A variable that a test sees only by going through all of them with `os.Environ`, or that only another program reads, which a test started.
 - A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
 - What C code asks for while it runs: files, variables and shared libraries.
 - The extended attributes of a file, which `syscall.Getxattr` reads.
-- What a server answers, the time, random numbers, the number of processors, what the system says of a single process (`/proc/self`), and devices. A setting below `/proc/sys` or `/sys` counts by what it says, and a process that reads anything else below `/proc` runs again each time.
+- What a server answers, the time, random numbers, the number of processors, what the system says of a single process (`/proc/self`), and devices. A setting below `/proc/sys` or `/sys` counts by what it says.
 - An edit in the module cache or in Go's own source.
 
 Other things to know:

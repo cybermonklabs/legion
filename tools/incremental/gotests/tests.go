@@ -349,21 +349,31 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, tests, started [
 		}
 		r.Asked = append(r.Asked, fact{own(kindSteps, t.label), made.Steps})
 	}
-	asked, err := flags.Asked(said)
+	asked, child, err := flags.Asked(said)
 	if err != nil {
-		r.Complete = cmp.Or(b.tables.Deaf, err.Error())
+		p.loses(r, cmp.Or(b.tables.Deaf, err.Error()))
 		return nil
 	}
 	places := p.places(asked, b, temp)
+	if child != "" {
+		places.not(child)
+	}
 	r.Asked = append(r.Asked, places.questions(asked)...)
 	if places.lost != "" {
-		r.Complete = places.lost
+		p.loses(r, places.lost)
 		return nil
+	}
+	p.forget(name, r.Unit)
+	if places.unsure != nil {
+		r.Asked = append(r.Asked, fact{own(kindUnsure, r.Unit), p.noteUnsure(name, r.Unit, places.unsure)})
 	}
 	says := "the program " + b.content
 	record, err := p.whatRan(b, started, said)
 	if err == nil && places.itself {
 		err = errors.New("it read its own program")
+	}
+	if err == nil && places.unsure != nil {
+		err = errors.New(strings.Join(places.unsure.Reasons, "; "))
 	}
 	if err == nil {
 		by, rests, unknown := p.whoMade(ctx, b.code, w, record, before)
@@ -405,6 +415,14 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, tests, started [
 		r.Outputs[outRan] = output{"text": says}
 	}
 	return nil
+}
+
+// loses says why a process has no record that anybody can use.
+func (p *plugin) loses(r *ran, why string) {
+	r.Complete = why
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lost[r.Unit] = []string{why}
 }
 
 // whatRan is the record of a process, or says why there is none that holds all that it used.

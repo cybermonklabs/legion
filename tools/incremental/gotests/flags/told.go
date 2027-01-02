@@ -729,18 +729,21 @@ type heard struct {
 	// anything says why they can have been told any place, lost why they can have asked for more than is here, and silent why they can have run more
 	// than they said.
 	anything, lost, silent string
+	// child says what is not known of a program that it started.
+	child string
 }
 
-// Asked gives what the processes asked of the file system and of their variables, in the order in which they did.
-func Asked(dir string) ([]Ask, error) {
+// Asked gives what the processes asked of the file system and of their variables, in the order in which they did. child says what nobody knows of a
+// program that the first one started, and is empty where there is nothing of that kind.
+func Asked(dir string) (all []Ask, child string, err error) {
 	h, err := hear(dir)
 	if err == nil && h.lost != "" {
 		err = errors.New(h.lost)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return h.asked, nil
+	return h.asked, h.child, nil
 }
 
 // hear reads what the processes left. Without the line of a process that began there was none.
@@ -826,7 +829,8 @@ func hear(dir string) (*heard, error) {
 					name, _, _ = one.Fitted()
 				}
 				if !filepath.IsAbs(name) && !stands[n] {
-					h.lost = fmt.Sprintf("its child asked for %q, and nobody knows in which directory", name)
+					h.child = fmt.Sprintf("its child asked for a name, and nobody knows in which directory: %q", name)
+					continue
 				}
 				h.asked = append(h.asked, one)
 			}

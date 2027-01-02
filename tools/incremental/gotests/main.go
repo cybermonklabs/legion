@@ -18,7 +18,7 @@
 // Nobody here hears these, and go test does not either:
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
 //     that go test asks for, and a change of a file that only the started program reads goes unnoticed. The file of the started program
-//     counts. Only where a test starts its own program again is that one heard too, and where it can't be, the process runs each time;
+//     counts. Only where a test starts its own program again is that one heard too, and where it can't be, it counts as any other program;
 //   - code that looks through all variables with os.Environ, or a variable that only a started program reads;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
 //   - files, variables and shared libraries that C code asks for, and the extended attributes of a file;
@@ -128,8 +128,15 @@ type plugin struct {
 	gaps    map[string]map[string]gap
 	ended   map[string]bool
 	behinds sync.WaitGroup
-	commit  func() string
-	shown   sync.Mutex
+	// unsure are the notes of what nobody knows of a process, by program and unit, sure the answer that says whether its result stands all the same,
+	// and lost why one that ran has no record. active counts the calls that run something now, and since is when the run began (unsure.go).
+	unsure map[string]map[string]*unsure
+	sure   map[string]any
+	lost   map[string][]string
+	active int
+	since  time.Time
+	commit func() string
+	shown  sync.Mutex
 	// fails are how often the tests of each program failed in the last runs, and failing guards them (alone.go).
 	fails   map[string]*fails
 	failing sync.Mutex
@@ -237,6 +244,7 @@ func run() error {
 		left:     map[string]int{},
 		gaps:     map[string]map[string]gap{}, ended: map[string]bool{},
 		set: map[string][]variable{}, args: map[string][]string{}, fails: map[string]*fails{},
+		unsure: map[string]map[string]*unsure{}, sure: map[string]any{}, lost: map[string][]string{}, since: time.Now(),
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
@@ -374,6 +382,9 @@ func run() error {
 			}
 			return p.say.tell("differs", out)
 		case r.Run != nil:
+			p.mu.Lock()
+			p.active++
+			p.mu.Unlock()
 			running.Go(func() {
 				var units sync.WaitGroup
 				for _, u := range r.Run.Units {
@@ -384,6 +395,15 @@ func run() error {
 					})
 				}
 				units.Wait()
+				p.mu.Lock()
+				p.active--
+				idle := p.active == 0
+				p.mu.Unlock()
+				if idle {
+					if err := p.settle(); err != nil {
+						fmt.Fprintln(os.Stderr, "gotests: the processes of which something is not known run again the next time:", err)
+					}
+				}
 				if err := p.say.tell("done", r.Run.ID); err != nil {
 					fmt.Fprintln(os.Stderr, "gotests:", err)
 				}
@@ -395,6 +415,7 @@ func run() error {
 	running.Wait()
 	p.behinds.Wait()
 	p.sayLeftOut()
+	p.sayUnsure(os.Stderr)
 	if err := p.sayBehind(os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests: what changed behind the kept processes is not known:", err)
 	}
@@ -423,6 +444,8 @@ const (
 	kindFits = "fits"
 	kindGo   = "go stands"
 	kindSet  = "set for"
+	// Whether the result of a process stands of which something is not known.
+	kindUnsure = "unsure"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -456,6 +479,12 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			if answers[i] = false; ok {
 				answers[i] = membersOf(w)
 			}
+		case q.kind == "own" && q.of == kindUnsure:
+			p.mu.Lock()
+			if answers[i] = p.sure[q.name]; answers[i] == nil {
+				answers[i] = false
+			}
+			p.mu.Unlock()
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
 		case q.kind == "own" && q.of == kindSet:
@@ -590,8 +619,15 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 		add(unit{Unit: unitUntested}, work{kind: anUntested, packages: untested})
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The engine asks for the list again in each round where it watches the tree. While something runs the places say what that does there.
+	if p.active == 0 {
+		if p.units != nil {
+			p.since = time.Now()
+		}
+		p.readUnsure(found)
+	}
 	p.units = found
-	p.mu.Unlock()
 	return units, nil
 }
 

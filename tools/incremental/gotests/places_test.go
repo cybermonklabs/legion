@@ -283,11 +283,11 @@ func sorted(all map[string]seen) (names []string) {
 	return names
 }
 
-// TestWhatNobodyCanHearIsNeverKept has a name that no question can hold, a child that is told to say elsewhere what it uses, and a file to which a
-// test gives one more name, which the engine takes for a change while the test ran. A child that is told nothing of it is heard, and what it reads
-// counts. It also changes the directory for temporary files, and a variable whose name shared a place with another one in a table that went by the
-// name alone.
-func TestWhatNobodyCanHearIsNeverKept(t *testing.T) {
+// TestWhatNobodyCanHear has a name that no question can hold, and a file to which a test gives one more name, which the engine takes for a change while
+// the test ran. Both run each time. A child that is told to say elsewhere what it uses is like any other program: its test is kept while the test
+// program is the same file. A child that is told nothing of it is heard, and what it reads counts. It also changes the directory for temporary files,
+// and a variable whose name shared a place with another one in a table that went by the name alone.
+func TestWhatNobodyCanHear(t *testing.T) {
 	const first, second = "8yn0iYCKYHlIj4-BwPqk", "GReLUrM4wMqfg9yzV3KQ"
 	test := func(imports, says string) string {
 		return fmt.Sprintf("package m\n\nimport (\"testing\"; %s)\n\nfunc TestSays(t *testing.T) { %s }\n", imports, says)
@@ -316,23 +316,34 @@ func TestSays(t *testing.T) {
 `
 	}
 	h := newHost(t, map[string]string{
-		"go.mod":           "module example.com/m\n\ngo 1.26\n",
-		"hard/word.txt":    "one",
-		"hard/m_test.go":   test(`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`),
-		"odd/m_test.go":    test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
-		"child/m_test.go":  child(""),
-		"hidden/m_test.go": child(`, "` + flags.DirVariable + `=/nowhere"`),
-		"temp/m_test.go":   test(`"os"`, `t.Log(os.TempDir())`),
-		"two/m_test.go":    test(`"os"`, `t.Log(os.Getenv("`+first+`"), os.Getenv("`+second+`"))`),
+		"go.mod":              "module example.com/m\n\ngo 1.26\n",
+		"hard/word.txt":       "one",
+		"hard/m_test.go":      test(`"os"`, `at := t.TempDir() + "/x"; t.Log(os.Link("word.txt", at)); text, err := os.ReadFile(at); t.Log(text, err)`),
+		"odd/m_test.go":       test(`"os"`, `_, err := os.ReadFile("caf\xe9.txt"); t.Log(err)`),
+		"child/m_test.go":     child(""),
+		"hidden/m_test.go":    child(`, "` + flags.DirVariable + `=/nowhere"`),
+		"hidden/else_test.go": elseSays("one"),
+		"temp/m_test.go":      test(`"os"`, `t.Log(os.TempDir())`),
+		"two/m_test.go":       test(`"os"`, `t.Log(os.Getenv("`+first+`"), os.Getenv("`+second+`"))`),
 	})
 	h.pattern = "./..."
 	h.env = append(h.env, second+"=one", "TMPDIR="+t.TempDir())
-	h.expectTests("nothing", "m/child TestSays", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
-	h.expectTests("no change", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays")
+	h.expectTests("nothing", "m/child TestSays", "m/hard TestSays", "m/hidden TestElse", "m/hidden TestSays", "m/odd TestSays", "m/temp TestSays", "m/two TestSays")
+	h.expectTests("no change", "m/hard TestSays", "m/odd TestSays")
+	for _, want := range []string{
+		"kept as go test does, with something that nobody knows, 1: it started its own program with variables",
+		"not kept, as what they used is not known, 1: it asked for a name that does not fit into a line: ",
+	} {
+		if !strings.Contains(h.said, want) {
+			t.Errorf("the run does not say %q", want)
+		}
+	}
+	h.write("hidden/else_test.go", elseSays("two"))
+	h.expectTests("an edit of a test beside the hidden child", "m/hard TestSays", "m/hidden TestElse", "m/hidden TestSays", "m/odd TestSays")
 	h.write("child/word.txt", "one")
-	h.expectTests("a file that the child reads", "m/child TestSays", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays")
+	h.expectTests("a file that the child reads", "m/child TestSays", "m/hard TestSays", "m/odd TestSays")
 	h.env = append(h.env, second+"=two")
-	h.expectTests("another value", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/two TestSays")
+	h.expectTests("another value", "m/hard TestSays", "m/odd TestSays", "m/two TestSays")
 	h.env = append(h.env, "TMPDIR="+t.TempDir())
-	h.expectTests("another directory for temporary files", "m/hard TestSays", "m/hidden TestSays", "m/odd TestSays", "m/temp TestSays")
+	h.expectTests("another directory for temporary files", "m/hard TestSays", "m/odd TestSays", "m/temp TestSays")
 }

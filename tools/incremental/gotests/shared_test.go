@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,7 +154,8 @@ func TestPuts(t *testing.T) {
 }
 
 // TestAProcessThatMetWhatAnotherMadeRunsAgain has two tests that run side by side: one makes a name and removes it, and the other passes only where
-// it finds that name. Its result says nothing of a run in which nobody is beside it.
+// it finds that name. Its result says nothing of a run in which nobody is beside it. So it is kept only as go test keeps it, while the program is the
+// same file, and where nobody changed since the end of the run what it looked at.
 func TestAProcessThatMetWhatAnotherMadeRunsAgain(t *testing.T) {
 	dir := sharedDir(t)
 	h := newHost(t, map[string]string{
@@ -195,13 +197,26 @@ func TestMeets(t *testing.T) {
 	t.Fatal("nobody is here")
 }
 `, "DIR", dir),
+		"else_test.go": elseSays("one"),
 	}, "-p=2")
 	if ran := h.run(); !slices.Contains(ran, "m TestMeets") {
 		t.Fatalf("the two did not meet, so this says nothing: %q", ran)
 	}
-	if ran := h.run(); !runs(ran, "TestMeets") {
-		t.Errorf("without an edit these ran: %q", ran)
+	h.expect("no edit")
+	if want := "kept as go test does, with something that nobody knows, 1: what it looked at outside of the project changed while the run went on: " + dir + "/one-*"; !strings.Contains(h.said, want) {
+		t.Errorf("the run does not say %q", want)
 	}
+	h.write("else_test.go", elseSays("two"))
+	if ran := h.run(); !runs(ran, "TestElse") || !runs(ran, "TestMeets") {
+		t.Errorf("after an edit of another test these ran: %q", ran)
+	}
+	put(t, dir, "one-by-somebody")
+	h.expect("somebody made a name that fits", "m TestMeets")
+}
+
+// elseSays is a file with a test that has nothing to do with the others, so that an edit in it makes only the program another file.
+func elseSays(word string) string {
+	return fmt.Sprintf("package m\n\nimport \"testing\"\n\nfunc TestElse(t *testing.T) { t.Log(%q) }\n", word)
 }
 
 // runs says whether a test is among what ran, whether it passed or not.
@@ -212,7 +227,7 @@ func runs(ran []string, test string) bool {
 // TestAProcessThatFoundWhatDidNotStayRunsAgain has a test that makes two files beside the others and takes them away when they have found them. One
 // looks until it finds the first, and one looks only once, when it is there. The third makes the second file itself and takes it away before the
 // other one makes it. Of each of them nothing is left to see after the run. The fourth reads back what it made itself, by all the ways to make it, so
-// it is kept, and so is the fifth, but only after a run that finds nothing to clean.
+// it is kept for all edits but one of itself. The fifth cleans what somebody left. The others are kept only as go test keeps them.
 func TestAProcessThatFoundWhatDidNotStayRunsAgain(t *testing.T) {
 	dir := sharedDir(t)
 	h := newHost(t, map[string]string{
@@ -308,20 +323,13 @@ func TestCleans(t *testing.T) {
 	}
 }
 `, "DIR", dir),
+		"else_test.go": elseSays("one"),
 	}, "-p=6")
 	put(t, dir, "stale")
-	h.expect("nothing was there", "program m", "m TestMakes", "m TestLooks", "m TestOnce", "m TestAgain", "m TestOwn", "m TestCleans")
-	ran := h.run()
-	for _, one := range []string{"TestLooks", "TestOnce", "TestAgain", "TestCleans"} {
-		if !runs(ran, one) {
-			t.Errorf("after no edit %s did not run, but only %q", one, ran)
-		}
-	}
-	ran = append(ran, h.run()...)
-	if runs(ran, "TestOwn") {
-		t.Errorf("TestOwn, which found only what it had made itself, ran again: %q", ran)
-	}
-	if last := h.run(); runs(last, "TestCleans") {
-		t.Errorf("TestCleans ran again when nothing was left to clean: %q", last)
-	}
+	h.expect("nothing was there", "program m", "m TestMakes", "m TestLooks", "m TestOnce", "m TestAgain", "m TestOwn", "m TestCleans", "m TestElse")
+	h.expect("no edit")
+	h.write("else_test.go", elseSays("two"))
+	h.expect("an edit of another test", "program m", "m TestMakes", "m TestLooks", "m TestOnce", "m TestAgain", "m TestCleans", "m TestElse")
+	put(t, dir, "stale")
+	h.expect("somebody left something again", "m TestCleans")
 }

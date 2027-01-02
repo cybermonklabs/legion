@@ -238,7 +238,7 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		text string
 		size int
 		said *flags.Said
-		// asked is what they asked for, and lost where that is not known.
+		// asked is what they asked for, and lost where that is not known. Of a child it can be left out.
 		asked string
 		lost  bool
 	}{
@@ -257,8 +257,8 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		"such a name, and not UTF-8":    {"B:7\nOa\xffb\xe9:7\n", 0, &flags.Said{}, "", true},
 		"a child stands elsewhere":      {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, chdir /e of 8, open f of 8, open /g of 8, open h", false},
 		"a child began elsewhere":       {"B:7\nD/d:7\nB:8\nD/e:8\nOf:8\nCg/..:8\nSh:8\nOh:7\n", 0, &flags.Said{}, "begins /e of 8, open f of 8, chdir g/.. of 8, stat h of 8, open h", false},
-		"a child is nobody knows where": {"B:7\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
-		"a child's number comes again":  {"B:7\nB:8\nD/e:8\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
+		"a child is nobody knows where": {"B:7\nB:8\nOf:8\nOh:7\n", 0, &flags.Said{}, "open h, and of a child something else", false},
+		"a child's number comes again":  {"B:7\nB:8\nD/e:8\nB:8\nOf:8\n", 0, &flags.Said{}, "begins /e of 8, and of a child something else", false},
 		"links, times and a start":      {"B:7\nM../a\x01b:7\nTc\nUd\nW/e\nH/d:7\n", 0, &flags.Said{}, "link ../a\x01b, times c, numbers d, given e, hides /d", false},
 		"a link with a name too many":   {"B:7\nMa\x01b\x01c:7\n", 0, &flags.Said{}, "", true},
 		"a name that is not UTF-8":      {"B:7\nOcaf\xe9:7\n", 0, &flags.Said{}, "", true},
@@ -282,7 +282,7 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 				t.Errorf("%s: read %+v, want %+v", name, said, c.said)
 			}
 		}
-		all, err := flags.Asked(dir)
+		all, child, err := flags.Asked(dir)
 		if (err != nil) != c.lost {
 			t.Errorf("%s: the files and variables: %v", name, err)
 		}
@@ -293,6 +293,9 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 				by = fmt.Sprint(" of ", one.By)
 			}
 			asked = append(asked, one.Verb+" "+one.Name+by)
+		}
+		if child != "" {
+			asked = append(asked, "and of a child something else")
 		}
 		if got := strings.Join(asked, ", "); err == nil && got != c.asked {
 			t.Errorf("%s: asked for %q, want %q", name, got, c.asked)

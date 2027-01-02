@@ -29,9 +29,11 @@ type places struct {
 	// links are those that the processes made, with all to which each one led.
 	links map[string][]string
 
-	// itself says that a process opened its own program or looked at it, and lost why nobody knows what they asked for.
+	// itself says that a process opened its own program or looked at it, lost why nobody knows what they asked for, and unsure what nobody knows of
+	// what they found (unsure.go).
 	itself bool
 	lost   string
+	unsure *unsure
 	seen   map[question]bool
 	asked  []any
 	// absent are the names at whose first look a process found nothing, and made those of them that it made itself. fitted says where it asked which
@@ -64,17 +66,19 @@ func ofProcess(name string) bool {
 }
 
 // system takes a place where the system tells of itself, and says whether this is one. A setting counts by what it says. The engine cannot ask for
-// it, because it knows a file by its size and its times, and there they say nothing. All else, such as the table of connections, is other each time,
-// and what the process saw there is gone by the time anybody asks. asked is the name by which the process knew it.
+// it, because it knows a file by its size and its times, and there they say nothing. What is other each time, such as the table of connections, is
+// not known: what the process saw there is gone by the time anybody asks. asked is the name by which the process knew it.
 func (s *places) system(verb, name, asked string) bool {
 	switch {
+	case verb == "open" && eachTime.MatchString(name):
+		s.not("it read what says something else each time: " + asked)
 	case strings.HasPrefix(name, "/proc/sys/") || name == "/sys" || strings.HasPrefix(name, "/sys/"):
 		s.know(own(kindSystem, name))
 	case name != "/proc" && !strings.HasPrefix(name, "/proc/"):
 		return false
 	case ofProcess(name):
-	case verb == "open":
-		s.lost = fmt.Sprintf("it read %s, which says something else each time", asked)
+	case verb == "open" && !compares.MatchString(name):
+		s.not("it read what says something else each time: " + asked)
 	default:
 		s.know(own(kindSystem, name))
 	}
@@ -88,7 +92,8 @@ func saysNow(name string) any {
 		return why(err)
 	}
 	switch {
-	case !info.IsDir() && !info.Mode().IsRegular() || !strings.HasPrefix(name, "/proc/sys/") && name != "/sys" && !strings.HasPrefix(name, "/sys/"):
+	case !info.IsDir() && !info.Mode().IsRegular() || eachTime.MatchString(name),
+		!compares.MatchString(name) && !strings.HasPrefix(name, "/proc/sys/") && name != "/sys" && !strings.HasPrefix(name, "/sys/"):
 		return info.Mode().String()
 	case info.IsDir():
 		entries, err := os.ReadDir(name)
@@ -110,8 +115,14 @@ func saysNow(name string) any {
 	if err != nil {
 		return info.Mode().String() + ": " + why(err)
 	}
+	if name == "/proc/cpuinfo" {
+		// The speed of a processor is another one each time.
+		text = speed.ReplaceAll(text, nil)
+	}
 	return fmt.Sprintf("%s: %x", info.Mode(), sha256.Sum256(text))
 }
+
+var speed = regexp.MustCompile(`(?m)^cpu MHz.*$`)
 
 // named is a name that a process asked for, as a whole. It is more than one where the name does not begin at the root and begins with
 // something that the process opened before it went to another directory: what an open directory says of its files has the name of then.
@@ -254,7 +265,7 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 			}
 		case "hides":
 			if at, _, _ := straight(whole[0], nil); at == b.file || ownProgram.MatchString(at) {
-				s.lost = "it started its own program with variables that do not tell it where to say what it uses"
+				s.not("it started its own program with variables that do not tell it where to say what it uses")
 			}
 			continue
 		case "link":
@@ -314,6 +325,14 @@ func (s *places) fits(one fitted) {
 		}
 		names := slices.DeleteFunc(slices.Clone(one.names), func(name string) bool { return s.made[filepath.Join(at, name)] })
 		q, says := own(kindFits, within(s.p.root, at)+"/"+one.pattern), saysFit(names)
+		if filepath.IsAbs(q.name) && slices.ContainsFunc(names, func(name string) bool {
+			_, err := os.Lstat(filepath.Join(at, name))
+			return err != nil || s.p.cameSince(filepath.Join(at, name))
+		}) {
+			// Somebody made such a name beside it. Whether anybody does the next time is not known.
+			s.not("what it looked at outside of the project changed while the run went on: "+q.name, place{kindFits, q.name})
+			continue
+		}
 		// A process can ask it twice and get two answers.
 		if twice := (question{q.kind, q.of, q.name + "\x00" + says}); !s.seen[twice] {
 			s.seen[twice] = true
@@ -437,19 +456,22 @@ func (s *places) place(one named, name string) {
 		}
 		s.standing(at)
 		of := within(s.p.root, at)
-		q := question{kind: "file", of: of}
-		if info, err := os.Stat(at); verb == "lists" && err == nil && info.IsDir() {
-			q.kind = "dir"
+		q := question{kind: aFile, of: of}
+		info, err := os.Stat(at)
+		isDir := err == nil && info.IsDir()
+		if verb == "lists" && isDir {
+			q.kind = aDir
 		}
 		_, there := os.Lstat(at)
-		if s.again[at] || s.found[at] && !s.made[at] && (s.absent[at] || errors.Is(there, fs.ErrNotExist)) {
-			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else.
-			s.lost = fmt.Sprintf("it found %s, which it had not made itself and which was not there all the time", at)
-		}
 		switch {
+		case s.again[at] || s.found[at] && !s.made[at] && (s.absent[at] || errors.Is(there, fs.ErrNotExist)):
+			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else.
+			s.not("it found what it had not made itself and what was not there all the time: "+at, place{q.kind, at})
 		case s.absent[at]:
 			// The first look of the process found nothing there, and that is the answer that the run got.
 			s.got(q, false)
+		case filepath.IsAbs(of) && (q.kind == aDir || !isDir) && s.p.cameSince(at):
+			s.not("what it looked at outside of the project changed while the run went on: "+at, place{q.kind, at})
 		case errors.Is(there, syscall.ENAMETOOLONG) && !filepath.IsAbs(of):
 			// No file has a name that long, and the system says so each time: what stands at the place says that (standing).
 		default:

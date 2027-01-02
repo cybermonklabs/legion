@@ -989,7 +989,8 @@ func TestReads(t *testing.T) {
 	}
 }
 
-// TestWhatTheSystemSaysOfItselfCounts reads below /proc. The kernel makes another uuid for each reader, so that one stands for a setting that somebody changed.
+// TestWhatTheSystemSaysOfItselfCounts reads below /proc. The kernel makes another uuid for each reader, so that one stands for a setting that somebody
+// changed. What nobody can compare is kept only while the program is the same file, as go test keeps it.
 func TestWhatTheSystemSaysOfItselfCounts(t *testing.T) {
 	h := newHost(t, map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.26\n",
@@ -1009,6 +1010,7 @@ func TestChangedSetting(t *testing.T) { read(t, "/proc/sys/kernel/random/uuid") 
 func TestConnections(t *testing.T)    { read(t, "/proc/net/tcp") }
 func TestOwnNetwork(t *testing.T)     { read(t, "/proc/self/net/tcp") }
 func TestUptime(t *testing.T)         { read(t, "/proc/uptime") }
+func TestProcessors(t *testing.T)     { read(t, "/proc/cpuinfo") }
 func TestLooks(t *testing.T) {
 	if _, err := os.Stat("/proc/uptime"); err != nil {
 		t.Fatal(err)
@@ -1022,18 +1024,23 @@ func TestListens(t *testing.T) {
 	l.Close()
 }
 `,
+		"else_test.go": elseSays("one"),
 	})
 	h.run()
-	h.expect("no edit", "m TestChangedSetting", "m TestConnections", "m TestOwnNetwork", "m TestUptime")
-	for _, name := range []string{"/proc/net/tcp", "/proc/self/net/tcp", "/proc/uptime"} {
-		if want := "it read " + name + ", which says something else each time"; !strings.Contains(h.said, want) {
-			t.Errorf("the run does not say %q", want)
-		}
+	h.expect("no edit", "m TestChangedSetting")
+	if want := "kept as go test does, with something that nobody knows, 3: it read what says something else each time: /proc/net/tcp, /proc/self/net/tcp, /proc/uptime"; !strings.Contains(h.said, want) {
+		t.Errorf("the run does not say %q", want)
+	}
+	h.write("else_test.go", elseSays("two"))
+	h.expect("an edit of another test", "program m", "m TestElse", "m TestChangedSetting", "m TestConnections", "m TestOwnNetwork", "m TestUptime")
+	if says := fmt.Sprint(saysNow("/proc/cpuinfo")); !strings.Contains(says, ": ") {
+		t.Errorf("of the processors only this counts: %s", says)
 	}
 }
 
 // TestAResultThatTheMachineChangedIsNotKept changes what two tests see, and no file of the project: somebody listens on a port, and writes a file
-// into the memory that all processes share. Both tests fail from then on.
+// into the memory that all processes share. Both tests fail from then on. The file is known to be another one. Of the table of connections nobody
+// knows that, and go test keeps that result, so it stands until the program is another file.
 func TestAResultThatTheMachineChangedIsNotKept(t *testing.T) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -1072,6 +1079,7 @@ func TestShared(t *testing.T) {
 	}
 }
 `, l.Addr().(*net.TCPAddr).Port, shared),
+		"else_test.go": elseSays("one"),
 	})
 	if ran := h.run(); !slices.Contains(ran, "m TestNobodyListens") || !slices.Contains(ran, "m TestShared") {
 		t.Fatalf("at first these ran: %q", ran)
@@ -1083,7 +1091,9 @@ func TestShared(t *testing.T) {
 	if err := os.WriteFile(shared, []byte("two"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.expect("a listener and another text, which only the machine has", "failed m TestNobodyListens", "failed m TestShared")
+	h.expect("a listener and another text, which only the machine has", "failed m TestShared")
+	h.write("else_test.go", elseSays("two"))
+	h.expect("an edit of another test", "program m", "failed m TestNobodyListens", "failed m TestShared", "m TestElse")
 }
 
 func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
