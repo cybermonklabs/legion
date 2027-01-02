@@ -228,8 +228,7 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider(t *testing.T)
 }
 
 // TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuthorIndex: while no index
-// of authors is built (search_items_author, and search_items_project_kind_author where the server has
-// one), a search by an author counts and reads that author's items with no index of authors, and carol
+// of authors is built (search_items_author and search_items_project_kind_author), a search by an author counts and reads that author's items with no index of authors, and carol
 // is still nobody to bob and to alice's agent in each route, as
 // TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsider holds with the index.
 // If this test fails because it is brittle, delete it.

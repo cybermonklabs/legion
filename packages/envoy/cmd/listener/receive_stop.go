@@ -161,19 +161,7 @@ func (r *durableReceiver) handBack(t *receiveTerm, relayWrites time.Duration) {
 	r.mu.Unlock()
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
-		unbound := false
-		if l.releasedWithStaleBinding() {
-			unbound = r.awaitsUnbound(readCtx)
-		} else {
-			unbound = r.readsUnbound(readCtx)
-		}
-		cancel()
-		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
-		if err := l.Drained(clearCtx, unbound); err != nil {
-			r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
-		}
-		cancel()
+		r.clearAfterDrain(budget, l)
 	}
 	t.close()
 	marked, why := r.markHandBack(end, subscribed && drained, handled)
@@ -261,18 +249,30 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 	}
 }
 
-func (r *durableReceiver) readsUnbound(ctx context.Context) bool {
-	info, err := listenerDurable(ctx, r.client, r.consumer)
-	return err == nil && (info == nil || !info.PushBound)
+func (r *durableReceiver) clearAfterDrain(budget context.Context, l *lease) {
+	readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+	unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
+	cancel()
+	clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
+	defer cancel()
+	if err := l.Drained(clearCtx, unbound); err != nil {
+		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+	}
 }
 
-func (r *durableReceiver) awaitsUnbound(ctx context.Context) bool {
-	for !r.readsUnbound(ctx) {
-		if clock.Real().Sleep(ctx, handBackReadEvery) != nil {
+func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
+	for {
+		info, err := listenerDurable(ctx, r.client, r.consumer)
+		if err != nil {
+			return false
+		}
+		if info == nil || !info.PushBound {
+			return true
+		}
+		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
 			return false
 		}
 	}
-	return true
 }
 
 type handBackCancel struct {
