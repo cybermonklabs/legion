@@ -493,6 +493,11 @@ func askDatabase(ctx context.Context, conn *pgx.Conn, statements []requestStatem
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	asked := askedStatements{server: conn.PgConn().ParameterStatus("server_version")}
+	for table := range openedToRequests.Range {
+		if _, err := tx.Exec(ctx, "grant select, insert, update, delete on public."+table.(string)+" to "+store.RequestRole); err != nil {
+			return askedStatements{}, fmt.Errorf("open %s, as a test did: %w", table, err)
+		}
+	}
 	if asked.catalog, err = prepareTables(ctx, tx, rows); err != nil {
 		return askedStatements{}, err
 	}
