@@ -93,6 +93,13 @@ func newDependencyStory(t *testing.T) *dependencyStory {
 	if err := s.db.QueryRow(t.Context(), `select public.finish_qualified_need_activation($1::uuid, array[]::uuid[])`, fence).Scan(&activated); err != nil || !activated {
 		t.Fatalf("activate qualified needs in the scratch Dispatch: %t (%v)", activated, err)
 	}
+	named := uuid.NewString()
+	if err := s.db.QueryRow(t.Context(), `select public.begin_named_merge_activation($1::uuid)::text[]`, named).Scan(&known); err != nil || known == nil || len(known) != 0 {
+		t.Fatalf("fence the scratch Dispatch for named merge tasks: %v (%v)", known, err)
+	}
+	if err := s.db.QueryRow(t.Context(), `select public.finish_named_merge_activation($1::uuid, array[]::uuid[])`, named).Scan(&activated); err != nil || !activated {
+		t.Fatalf("activate named merge tasks in the scratch Dispatch: %t (%v)", activated, err)
+	}
 	s.exec("record main as the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, liveRepo, r.repo.Head(t, "main"))
 	return s
