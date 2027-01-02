@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's editor reads four more kinds of text as the server stores them.
+  A link definition that no link uses stays as text, with its web addresses linked, where the editor dropped it.
+  A carriage return that no line feed follows ends a line.
+  An HTML tag or comment over two lines in a paragraph or a heading keeps no indentation.
+  A list item beside a link definition has the spacing that the server gives it.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10563

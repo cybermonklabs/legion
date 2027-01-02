@@ -388,7 +388,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			return documents
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "STAT", "A pending decision in the atomic close", "Context\n")
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#state-pending urgency=\"high\" multiple=\"false\"}\nShip the atomic change?\n:::\n"}},
 		})
 		apitest.RequireTaken(t, "insert the pending decision", response, http.StatusOK)
@@ -642,6 +642,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 
 func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 	t.Parallel()
+	const deploymentLock = "dispatch-issue-dependencies-deployment"
 	statements := &apitest.StatementCounter{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), ParentStatusRuleProjects: []string{apitest.RuleProject}, Tracer: statements,
@@ -660,7 +661,8 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		since := statements.Mark()
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
-		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
+		tried := statements.Count(since, "pg_try_advisory_xact_lock_shared(hashtext(listed.arg), 0)", "["+deploymentLock+"]")
+		if taken := tried + statements.Count(since, "pg_advisory_xact_lock_shared(hashtext($1), 0)", deploymentLock); taken != 1 {
 			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
 		}
 	}
@@ -1077,7 +1079,7 @@ func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
 		{other, "A second process wrote this paragraph.\n"},
 	} {
 		apitest.RequireTaken(t, "write through the document's process", apitest.SessionRequest(t, edit.through, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": edit.text}},
 			}), http.StatusOK)
 	}
@@ -1236,7 +1238,7 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	const block = ":::ask{#same-pending urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	for _, document := range []string{issue.PrimaryArtifactID, sibling} {
 		apitest.RequireTaken(t, "append the matching pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document+"/edits", map[string]any{
+			"/api/v2/artifacts/"+document+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 			}), http.StatusOK)
 	}

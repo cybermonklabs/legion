@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_INDEX_JOINS=steps`, Dispatch's worker writes the keyword indexes out at 250
+  waiting rows, not at 1,000. A search scores each waiting row that matches, so searches stay faster
+  while a large join runs beside many saves. With `writes`, the default, it stays at 200.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-7302

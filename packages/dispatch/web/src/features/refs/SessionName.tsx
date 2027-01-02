@@ -87,12 +87,14 @@ export type AgentVariant =
       children?: never;
       onNavigate?: MouseEventHandler<HTMLAnchorElement>;
       replace?: boolean;
+      tabIndex?: -1;
     }
   | {
       kind: "control";
       children: (name: ReactNode) => ReactNode;
       onNavigate?: never;
       replace?: never;
+      tabIndex?: never;
     };
 
 const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -218,6 +220,7 @@ export function SessionAgentName({
         className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
+        tabIndex={variant.tabIndex}
         to={to}
       >
         {shownName}

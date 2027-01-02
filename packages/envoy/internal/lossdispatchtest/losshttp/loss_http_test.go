@@ -3,11 +3,12 @@
 package losshttp_test
 
 import (
-	"fmt"
+	"crypto/ecdsa"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ const (
 	lossAskedEvery = 250 * time.Millisecond
 
 	lossOwner = "owner@example.com"
+	lossPod   = "3c0a4f2e-5b7d-4e1a-9f63-2d8b6a71c045"
 
 	listenerReady = `"msg":"envoy-listener ready (NATS connected)"`
 )
@@ -42,13 +44,18 @@ type lossHTTP struct {
 	tokenFile string
 	tokensAt  string
 	listener  *listenertest.Listener
-	projects  int
 	elsewhere lossCaller
 }
 
 type lossCaller struct {
-	proofs *ciphertokentest.Caller
-	token  string
+	proofs      *ciphertokentest.Caller
+	token, asks string
+	trade       func(t *testing.T) ciphertest.TokenResponse
+}
+
+func (c lossCaller) aboutItself() lossCaller {
+	c.asks = "/api/v1/whoami"
+	return c
 }
 
 func newLossHTTP(t *testing.T) *lossHTTP {
@@ -88,17 +95,20 @@ func newLossHTTP(t *testing.T) *lossHTTP {
 	})
 	s.listener.WaitForOutput(t, listenerReady)
 
-	s.dispatch.AddPeople(t, lossOwner, "stays@example.com")
-	s.elsewhere = s.signsIn(t, "stays@example.com", s.publicProject(t))
+	s.dispatch.AddPeople(t, lossOwner, "stays@example.com", ciphertest.ExchangePerson)
+	s.projectOf(t, "ELSEWHERE", "stays@example.com")
+	s.dispatch.Limit(t, "stays@example.com")
+	s.tellBroker(t)
+	s.elsewhere = s.signsIn(t, "stays@example.com", "ELSEWHERE")
 	return s
 }
 
-func (s *lossHTTP) publicProject(t *testing.T) string {
+func (s *lossHTTP) projectOf(t *testing.T, project string, listed ...string) {
 	t.Helper()
-	s.projects++
-	project := fmt.Sprintf("P%d", s.projects)
 	s.dispatch.AddProject(t, project, lossOwner)
-	return project
+	for _, person := range listed {
+		s.dispatch.AddPerson(t, project, person)
+	}
 }
 
 func (s *lossHTTP) tellBroker(t *testing.T) {
@@ -108,7 +118,7 @@ func (s *lossHTTP) tellBroker(t *testing.T) {
 	s.dispatch.StopSending(t)
 }
 
-func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
+func (s *lossHTTP) signsIn(t *testing.T, person, project string, others ...string) lossCaller {
 	t.Helper()
 	key, box := ciphertest.NewSigningKey(t), strings.TrimSuffix(person, "@example.com")
 	login := s.logins.DeviceLogin(t, key, person, box)
@@ -117,15 +127,35 @@ func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
 	if err != nil {
 		t.Fatalf("log %s's machine in: %v", person, err)
 	}
-	traded := ciphertest.TokenForm(t, s.broker.URL, key, url.Values{
+	return s.caller(t, key, project, url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
 		"subject_token": {machine.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
-		"session": {"ses_" + box}, oauthwire.FormProjects: {project},
+		"session": {"ses_" + box}, oauthwire.FormProjects: {strings.Join(append([]string{project}, others...), " ")},
 	})
+}
+
+func (s *lossHTTP) pod(t *testing.T, account, project string) lossCaller {
+	t.Helper()
+	return s.caller(t, ciphertest.NewSigningKey(t), project, ciphertest.PodExchangeForm(s.broker.MintSubjectToken(t, account, lossPod), ""))
+}
+
+func (s *lossHTTP) caller(t *testing.T, key *ecdsa.PrivateKey, project string, form url.Values) lossCaller {
+	t.Helper()
+	who := lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), asks: "/api/v1/projects/" + project + "/artifacts", trade: func(t *testing.T) ciphertest.TokenResponse {
+		t.Helper()
+		return ciphertest.TokenForm(t, s.broker.URL, key, form)
+	}}
+	return who.renewed(t)
+}
+
+func (c lossCaller) renewed(t *testing.T) lossCaller {
+	t.Helper()
+	traded := c.trade(t)
 	if traded.Status != http.StatusOK || traded.AccessToken == "" {
-		t.Fatalf("%s's trade for %s = %d %s, want 200 with an access token", person, project, traded.Status, traded.Body)
+		t.Fatalf("the trade of who asks Dispatch for %s = %d %s, want 200 with an access token", c.asks, traded.Status, traded.Body)
 	}
-	return lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), token: traded.AccessToken}
+	c.token = traded.AccessToken
+	return c
 }
 
 func (s *lossHTTP) advance(t *testing.T, d time.Duration) {
@@ -139,7 +169,7 @@ func (s *lossHTTP) ask(t *testing.T, who lossCaller) map[string]int {
 	t.Helper()
 	answers := map[string]int{}
 	for service, route := range map[string]string{
-		"Dispatch": s.tokensAt + "/api/v1/whoami", "the listener": s.listener.URL + "/v1/sessions",
+		"Dispatch": s.tokensAt + who.asks, "the listener": s.listener.URL + "/v1/sessions",
 	} {
 		signed := who.proofs.Signed(t, http.MethodGet, route, who.token)
 		answer, err := http.DefaultClient.Do(signed.WithContext(testwait.Context(t)))
@@ -164,27 +194,83 @@ func (s *lossHTTP) requireTaken(t *testing.T, when string, who lossCaller) {
 func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	s := newLossHTTP(t)
+	var daemon lossCaller
 	for name, part := range map[string]struct {
-		private bool
-		lose    func(t *testing.T, project, person string)
+		comes func(t *testing.T) lossCaller
+		lose  func(t *testing.T)
+		next  func(t *testing.T, lost lossCaller)
 	}{
-		"removed": {true, func(t *testing.T, project, person string) { s.dispatch.RemovePerson(t, project, person) }},
-		"private": {false, func(t *testing.T, project, _ string) { s.dispatch.MakePrivate(t, project) }},
-		"limited": {false, func(t *testing.T, _, person string) { s.dispatch.Limit(t, person) }},
+		"removed": {
+			comes: func(t *testing.T) lossCaller {
+				s.projectOf(t, ciphertest.OtherProject, ciphertest.ExchangePerson)
+				s.dispatch.MakePrivate(t, ciphertest.OtherProject)
+				s.tellBroker(t)
+				return s.pod(t, ciphertest.OtherProjectAccount, ciphertest.OtherProject).aboutItself()
+			},
+			lose: func(t *testing.T) { s.dispatch.RemovePerson(t, ciphertest.OtherProject, ciphertest.ExchangePerson) },
+		},
+		"private-and-a-full-member": {
+			comes: func(t *testing.T) lossCaller {
+				s.dispatch.AddPeople(t, "full@example.com")
+				s.projectOf(t, "TURNED", "full@example.com")
+				s.projectOf(t, "STAYS")
+				both := s.signsIn(t, "full@example.com", "TURNED", "STAYS")
+				if named := s.broker.Introspect(t, both.token).Projects; !slices.Equal(named, []string{"STAYS", "TURNED"}) {
+					t.Fatalf("while both projects are public, the token of a full member's machine names %v, want STAYS and TURNED", named)
+				}
+				return both
+			},
+			lose: func(t *testing.T) { s.dispatch.MakePrivate(t, "TURNED") },
+			next: func(t *testing.T, lost lossCaller) {
+				again := lost.renewed(t)
+				if answer := s.broker.Introspect(t, again.token); !answer.Active || !slices.Equal(answer.Projects, []string{"STAYS"}) {
+					t.Errorf("the next token of a full member's machine is active %t and names %v, want a live token for STAYS alone", answer.Active, answer.Projects)
+				}
+				if status := s.ask(t, again)["Dispatch"]; status != http.StatusNotFound {
+					t.Errorf("by the next token of a full member's machine, Dispatch answers %d for the private project, want 404", status)
+				}
+				again.asks = "/api/v1/projects/STAYS/artifacts"
+				s.requireTaken(t, "by the next token of a full member's machine, for the project that stays public", again)
+			},
+		},
+		"private": {
+			comes: func(t *testing.T) lossCaller {
+				s.dispatch.AddPeople(t, "private@example.com")
+				s.projectOf(t, ciphertest.ExchangeProject, "private@example.com", ciphertest.ExchangePerson)
+				s.dispatch.Limit(t, "private@example.com")
+				s.tellBroker(t)
+				daemon = s.pod(t, ciphertest.DaemonExchangeAccount, ciphertest.ExchangeProject)
+				s.requireTaken(t, "before the loss", daemon)
+				return s.signsIn(t, "private@example.com", ciphertest.ExchangeProject)
+			},
+			lose: func(t *testing.T) { s.dispatch.MakePrivate(t, ciphertest.ExchangeProject) },
+			next: func(t *testing.T, lost lossCaller) {
+				if again := lost.trade(t); again.Status != http.StatusBadRequest || again.AccessToken != "" {
+					t.Errorf("the next trade of a limited member's machine for the private project = %d %s, want 400 and no token", again.Status, again.Body)
+				}
+				for route, status := range s.ask(t, daemon) {
+					if status != http.StatusUnauthorized {
+						t.Errorf("by the token that the project's daemon had before the loss, %s answers %d, want 401", route, status)
+					}
+				}
+				s.requireTaken(t, "by the next token of the project's daemon", daemon.renewed(t))
+			},
+		},
+		"limited": {
+			comes: func(t *testing.T) lossCaller {
+				s.dispatch.AddPeople(t, "limited@example.com")
+				s.projectOf(t, "PUBLIC")
+				return s.signsIn(t, "limited@example.com", "PUBLIC").aboutItself()
+			},
+			lose: func(t *testing.T) { s.dispatch.Limit(t, "limited@example.com") },
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			person, project := name+"@example.com", s.publicProject(t)
-			s.dispatch.AddPeople(t, person)
-			if part.private {
-				s.dispatch.AddPerson(t, project, person)
-				s.dispatch.MakePrivate(t, project)
-				s.tellBroker(t)
-			}
-			loses := s.signsIn(t, person, project)
+			loses := part.comes(t)
 			s.requireTaken(t, "before the loss", loses)
 			s.advance(t, oauthwire.MaxAcceptedValidFor)
 
-			part.lose(t, project, person)
+			part.lose(t)
 			s.advance(t, lossToldAfter-time.Millisecond)
 			s.requireTaken(t, "just before the broker is told", loses)
 			s.advance(t, time.Millisecond)
@@ -211,6 +297,9 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 			}
 			if used := lossToldAfter + oauthwire.MaxValidFor - 2*lossAskedEvery; len(last) != 2 || min(last["Dispatch"], last["the listener"]) < used {
 				t.Errorf("the last requests passed after %v, want each after %s or later: the answer from just before the note has to be in use", last, used)
+			}
+			if part.next != nil {
+				part.next(t, loses)
 			}
 		})
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,6 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
+
+func timedRoutes() []accesslog.TimedRoute {
+	return routes.TimedRoutes(app.DeclaredRoutes(), app.DryRunRoutes())
+}
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
@@ -144,7 +148,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	intakes, waitCancel := state.intakes, state.waitCancel
+	intakes := state.intakes
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -218,7 +222,6 @@ func (state *startupState) prepareServer() {
 		intakes.wait()
 		waitFill()
 		waitAll(state.countStops)
-		waitCancel()
 		state.waitMergeReads()
 		state.waitMergeBot()
 		waitPush()
@@ -248,7 +251,6 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving := state.serving
 	intakes, waitFill := state.intakes, state.waitFill
-	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -272,7 +274,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = state.httpServer(handler, accesslog.NewObserver(met, routes.TimedRoutes()))
+		state.server = state.httpServer(handler, accesslog.NewObserver(met, timedRoutes()))
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -284,7 +286,6 @@ func (state *startupState) serve() {
 				waitFill()
 				waitAll(state.countStops)
 				waitKeepWarm()
-				waitCancel()
 				state.waitMergeReads()
 				state.waitMergeBot()
 				state.waitPush()
@@ -323,7 +324,7 @@ func (state *startupState) serve() {
 	})
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
-		state.observer.Mount(routes.TimedRoutes())
+		state.observer.Mount(timedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			cancel()
 			waitForJob(state.embeddingStopped)
@@ -401,7 +402,6 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobKeywordFill].name, state.waitFill},
 		}, state.countStops, []stopStep{
 			{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
-			{jobs[jobMergeGroupCancel].name, state.waitCancel},
 			{jobs[jobMergeStateReads].name, state.waitMergeReads},
 			{jobs[jobMergeBot].name, state.waitMergeBot},
 			{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},

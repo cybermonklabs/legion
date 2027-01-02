@@ -4909,7 +4909,7 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 	state := value.(*roomState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return state.pendingUpdates, state.durableAppends.Load()
+	return int(state.pendingUpdates.Load()), state.durableAppends.Load()
 }
 
 func settleNow(service *Service, artifactID string) {

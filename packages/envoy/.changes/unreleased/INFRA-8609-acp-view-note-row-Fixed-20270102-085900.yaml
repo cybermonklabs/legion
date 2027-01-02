@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The page of an agent that runs over the Agent Client Protocol shows a note of Legion and the message that went in with it as two messages, each with its own writer, after the agent's program starts again. Before, they stood as one message with the writer of the note.
+time: 2027-01-02T08:59:00Z
+custom:
+  Issue: INFRA-8609

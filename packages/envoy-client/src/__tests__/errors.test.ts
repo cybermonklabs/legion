@@ -68,8 +68,10 @@ describe("reachedNothing", () => {
     ["Bun 1.4, refused", bun14("ECONNREFUSED")],
     ["Bun 1.3, refused", bun13("ConnectionRefused")],
     ["Bun 1.3, a name that did not resolve, looked up again", bun13("FailedToOpenSocket")],
+    ["Bun 1.4, no local address to connect from", bun14("EADDRNOTAVAIL")],
   ])("a fetch that opened no connection (%s) reached no server", (_, error) => {
-    expect(reachedNothing(error)).toBe(true);
+    expect(reachedNothing(error, "POST")).toBe(true);
+    expect(reachedNothing(error, "PUT")).toBe(true);
   });
 
   test.each([
@@ -78,9 +80,38 @@ describe("reachedNothing", () => {
   ])(
     "a connection reset after the request went out (%s) may have reached the server",
     (_, error) => {
-      expect(reachedNothing(error)).toBe(false);
+      expect(reachedNothing(error, "POST")).toBe(false);
     }
   );
+
+  const refused = [
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    "CERT_HAS_EXPIRED",
+    "ERR_TLS_CERT_ALTNAME_INVALID",
+  ];
+
+  test.each(refused.flatMap((code) => ["POST", "PATCH", "post"].map((method) => [code, method])))(
+    "a TLS handshake that refused the certificate (%s) sent nothing of a %s",
+    (code, method) => {
+      expect(reachedNothing(bun14(code), method)).toBe(true);
+    }
+  );
+
+  test.each(
+    refused.flatMap((code) =>
+      ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"].map((method) => [code, method])
+    )
+  )(
+    "a TLS handshake that refused the certificate (%s) may follow a %s that Bun sent again after the server read it",
+    (code, method) => {
+      expect(reachedNothing(bun14(code), method)).toBe(false);
+    }
+  );
+
+  test("a TLS failure Bun also reports after the request went out (EPROTO) may have reached the server", () => {
+    expect(reachedNothing(bun14("EPROTO"), "POST")).toBe(false);
+  });
 });
 
 test("a read its caller stopped with a coded reason is not told Dispatch is unreachable", async () => {
