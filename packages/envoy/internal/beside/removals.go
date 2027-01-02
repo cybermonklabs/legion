@@ -2,7 +2,7 @@ package beside
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -18,6 +18,7 @@ const (
 	removalsPage         = 200
 	removalsLongestWait  = time.Hour
 	followClockAllowance = 2 * time.Second
+	removalNotFound      = "UNSUBSCRIBE_REQUEST_NOT_FOUND"
 )
 
 var removalsWait = time.Minute
@@ -72,13 +73,19 @@ func (a *asked) followedAfter(topic string, at time.Time) bool {
 	return known && !at.IsZero() && time.UnixMilli(since).After(at.Add(followClockAllowance))
 }
 
-func (l *link) removalAsked(r removalRequest) {
-	if err := l.carryOut(r); err != nil {
-		l.Log.Error("an unsubscribe request is not on the disk", "request", r.EventID, "error", err)
+func (m *Mail) removalSaved(d *delivery) bool {
+	if d.removal == nil {
+		return true
 	}
+	if err := m.cfg.RemovalAsked(*d.removal); err != nil {
+		m.cfg.Log.Warn("an unsubscribe request is not on the disk, and its message stays open until it is", "request", d.removal.EventID, "error", err)
+		return false
+	}
+	d.removal = nil
+	return true
 }
 
-func (l *link) carryOut(r removalRequest) error {
+func (l *link) removalAsked(r removalRequest) error {
 	var named, foreign []string
 	for _, topic := range r.Topics {
 		if removable(topic) {
@@ -95,7 +102,7 @@ func (l *link) carryOut(r removalRequest) error {
 		if slices.ContainsFunc(a.Removals, func(each removal) bool { return each.EventID == r.EventID }) {
 			return
 		}
-		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, named) && !a.followedAfter(topic, r.At) })
+		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return slices.Contains(named, topic) && !a.followedAfter(topic, r.At) })
 		a.Leaving = append(a.Leaving, without(named, a.Leaving)...)
 		if r.EventID != "" && l.DispatchURL != "" {
 			a.Removals = append(a.Removals, removal{EventID: r.EventID})
@@ -128,16 +135,10 @@ func (l *link) readRemovalsAtStart(ctx context.Context) {
 
 func (l *link) removalsRead(ctx context.Context) bool {
 	err := l.readRemovals(ctx)
-	var refused *refusal
-	switch {
-	case err == nil:
-		return true
-	case errors.As(err, &refused) && refused.status == http.StatusNotFound:
-		l.Log.Warn("Dispatch does not list the unsubscribe requests of this session", "error", err)
-		return true
+	if err != nil {
+		l.Log.Warn("the unsubscribe requests of this session are not read yet, and are asked for again", "error", err)
 	}
-	l.Log.Warn("the unsubscribe requests of this session are not read yet, and are asked for again", "error", err)
-	return false
+	return err == nil
 }
 
 func (l *link) readRemovals(ctx context.Context) error {
@@ -161,7 +162,7 @@ func (l *link) readRemovals(ctx context.Context) error {
 		}
 	}
 	for _, r := range open {
-		if err := l.carryOut(r); err != nil {
+		if err := l.removalAsked(r); err != nil {
 			return err
 		}
 	}
@@ -220,7 +221,7 @@ func (l *link) report(ctx context.Context) error {
 		}
 		address := l.DispatchURL + "/api/v2/agents/" + url.PathEscape(l.session) + "/unsubscribe-requests/" + url.PathEscape(r.EventID) + "/report"
 		status, raw, err := l.exchange(ctx, http.MethodPut, address, map[string]map[string]string{"actor": {"kind": "session", "id": l.session}})
-		if err == nil && status/100 != 2 && status != http.StatusNotFound {
+		if err == nil && status/100 != 2 && (status != http.StatusNotFound || dispatchCode(raw) != removalNotFound) {
 			err = &refusal{status: status, body: string(raw)}
 		}
 		if err != nil {
@@ -233,4 +234,14 @@ func (l *link) report(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func dispatchCode(body []byte) string {
+	var said struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &said) != nil {
+		return ""
+	}
+	return said.Code
 }

@@ -244,9 +244,11 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
 }
 
-func (l *link) endFollows(topics []string) error {
+func (l *link) endFollows(topics []string, closedAt int64) error {
 	if err := l.change(func(a *asked) {
-		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, topics) })
+		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool {
+			return listedAs(topic, topics) && (closedAt == 0 || a.Since[topic] <= closedAt)
+		})
 		a.Leaving = append(a.Leaving, without(topics, a.Leaving)...)
 	}); err != nil {
 		return err

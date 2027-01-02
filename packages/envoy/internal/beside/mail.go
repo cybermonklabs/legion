@@ -41,8 +41,8 @@ type MailConfig struct {
 	Refused        func(e listenerwire.Envelope, reason string) bool
 	Reply          func(subject, word string)
 	Pictures       func(text string) []acp.ContentBlock
-	RemovalAsked   func(r removalRequest)
-	EndFollows     func(topics []string) error
+	RemovalAsked   func(r removalRequest) error
+	EndFollows     func(topics []string, closedAt int64) error
 	CurrentFollows func(registered []string) followSnapshot
 	EveryEvent     bool
 	Log            *slog.Logger
@@ -54,19 +54,21 @@ type MailConfig struct {
 type Mail struct {
 	cfg MailConfig
 
-	mu        sync.Mutex
-	epoch     string
-	stream    string
-	written   *uint64
-	open      map[string]*delivery
-	names     *names
-	person    chan struct{}
-	gaps      map[string]bool
-	follows   []string
-	confirmed []listenerwire.GapKey
-	sentGap   *listenerwire.GapKey
-	recent    []*Received
-	pulls     pullRequests
+	mu             sync.Mutex
+	epoch          string
+	stream         string
+	written        *uint64
+	open           map[string]*delivery
+	names          *names
+	person         chan struct{}
+	gaps           map[string]bool
+	follows        []string
+	followsReady   bool
+	waitingFollows []*delivery
+	confirmed      []listenerwire.GapKey
+	sentGap        *listenerwire.GapKey
+	recent         []*Received
+	pulls          pullRequests
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -125,6 +127,8 @@ type delivery struct {
 	event      dispatchEvent
 	pullView   pullRequestView
 	endPending bool
+	removal    *removalRequest
+	closing    bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -210,7 +214,8 @@ func (m *Mail) take(d *delivery, data []byte) {
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
 		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session && m.cfg.RemovalAsked != nil {
-			m.cfg.RemovalAsked(removalOf(e, d.event))
+			d.removal = new(removalOf(e, d.event))
+			m.removalSaved(d)
 		}
 		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
@@ -221,6 +226,17 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
+	if e.Source == "github" && !m.followsReady {
+		if pr, ok := readPullRequestTopic(d.topic); ok && pr.viewed() && (len(pr.rest) != 0 || readPullRequest(e, pr).Action != "") {
+			m.waitingFollows = append(m.waitingFollows, d)
+			return
+		}
+	}
+	m.show(d)
+}
+
+func (m *Mail) show(d *delivery) {
+	e := d.envelope
 	if e.Source == "github" {
 		follows := followSnapshot{topics: m.follows}
 		if m.cfg.CurrentFollows != nil {
@@ -253,6 +269,7 @@ func (m *Mail) put(d *delivery, message Message) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.settled(message.ID, refused)
+		m.pulls.finished(d.pullView, refused == "")
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {
@@ -267,7 +284,6 @@ func (m *Mail) put(d *delivery, message Message) {
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
 		}
 		if refused == "" {
-			m.pulls.accepted(d.pullView)
 			d.endPending = len(d.pullView.Unfollow) != 0 && m.cfg.EndFollows != nil
 		}
 		if m.finishUnfollow(d) {
@@ -281,10 +297,10 @@ func (m *Mail) finishUnfollow(d *delivery) bool {
 		return true
 	}
 	view := d.pullView
-	if reopened, known := m.pulls.reopened.get(view.Pull); known && reopened > view.ClosedAt {
+	if m.pulls.reopenedAfter(view.Pull, view.ClosedAt) {
 		return true
 	}
-	if err := m.cfg.EndFollows(view.Unfollow); err != nil {
+	if err := m.cfg.EndFollows(view.Unfollow, view.ClosedAt.at); err != nil {
 		m.cfg.Log.Warn("a pull request's follows could not be saved as ended", "topic", d.topic, "error", err)
 		return false
 	}
@@ -308,6 +324,10 @@ func (m *Mail) close(d *delivery) {
 	if m.open[d.key] != d {
 		return
 	}
+	if !m.removalSaved(d) {
+		d.closing = true
+		return
+	}
 	delete(m.open, d.key)
 	if d.stream == m.stream && (m.written == nil || *m.written < d.seq) {
 		m.written = new(d.seq)
@@ -327,6 +347,10 @@ func (m *Mail) holding() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, d := range m.open {
+		if d.closing && m.removalSaved(d) {
+			m.close(d)
+			continue
+		}
 		if d.endPending && m.finishUnfollow(d) {
 			m.close(d)
 			continue
@@ -407,11 +431,38 @@ func (m *Mail) Registration() *listenerwire.SubscribeDelivery {
 	return asked
 }
 
+func (m *Mail) knowsFollows() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.followsReady
+}
+
+func (m *Mail) prepareFollows(topics []string, ready bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setFollows(topics)
+	if ready {
+		m.takeWaitingFollows()
+	}
+}
+
+func (m *Mail) setFollows(topics []string) {
+	m.follows = slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, "notifications.agent.") })
+}
+
+func (m *Mail) takeWaitingFollows() {
+	m.followsReady = true
+	for _, d := range m.waitingFollows {
+		m.show(d)
+	}
+	m.waitingFollows = nil
+}
+
 // Registered takes the listener's answer to the registration that Registration described.
 func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer, topics []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.follows = slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, "notifications.agent.") })
+	m.setFollows(topics)
 	if sent := m.sentGap; sent != nil && (answer.GapKey == nil || *answer.GapKey != *sent) {
 		m.confirmed = m.confirmed[1:]
 		delete(m.gaps, fmt.Sprint("envoy-gap:", sent.StreamID, ":", sent.Sequence))
@@ -430,6 +481,7 @@ func (m *Mail) Registered(answer *listenerwire.DeliveryAnswer, topics []string) 
 	case gap:
 		m.tellGap(listenerwire.GapKey{StreamID: answer.StreamID, Sequence: answer.ConsumerStart}, false)
 	}
+	m.takeWaitingFollows()
 }
 
 func textBlocks(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }

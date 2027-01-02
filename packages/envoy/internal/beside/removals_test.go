@@ -30,10 +30,11 @@ const (
 )
 
 type unsubscribeRequests struct {
-	mu     sync.Mutex
-	steps  []string
-	open   []map[string]any
-	status int
+	mu          sync.Mutex
+	steps       []string
+	open        []map[string]any
+	status      int
+	listRefused int
 }
 
 func (d *unsubscribeRequests) ask(id string, at time.Time, topics ...string) {
@@ -54,12 +55,21 @@ func (d *unsubscribeRequests) answer(status int) {
 	d.status, d.steps = status, nil
 }
 
+func (d *unsubscribeRequests) answerLists() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.listRefused = 0
+}
+
 func (d *unsubscribeRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	own := "/api/v2/agents/" + hubSession + "/unsubscribe-requests"
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	event, report := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, own+"/"), "/report")
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == own && d.listRefused != 0:
+		d.steps = append(d.steps, "list refused")
+		http.Error(w, http.StatusText(d.listRefused), d.listRefused)
 	case r.Method == http.MethodGet && r.URL.Path == own:
 		d.steps = append(d.steps, "list")
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -211,6 +221,101 @@ func TestAnUnsubscribeRequestOfAPullRequestKeepsAPartThatTheSessionFollows(t *te
 	require.Empty(t, firstWith(steps, "unsubscribe "), "%q", steps)
 	own, _ := p.saved(t)
 	require.Equal(t, []string{team, checksTopic}, own.Topics)
+}
+
+func TestAnUnsubscribeRequestOfAPullRequestKeepsItsWideFollow(t *testing.T) {
+	t.Parallel()
+	d := &unsubscribeRequests{}
+	d.ask("dispatch-7", time.Now(), pullTopic)
+	p := startRemovalsPod(t, d, map[string]any{"topics": []string{team, pullTopic, pullTopic + ".>"}})
+	steps := d.await(t, "report dispatch-7")
+	require.Equal(t, "subscribe "+team+" "+pullTopic+" "+pullTopic+".>", firstWith(steps, "subscribe "), "%q", steps)
+	require.Empty(t, firstWith(steps, "unsubscribe "), "%q", steps)
+	own, _ := p.saved(t)
+	require.Equal(t, []string{team, pullTopic + ".>"}, own.Topics)
+}
+
+func TestAStartReadThatDispatchDoesNotAnswerIsAskedAgainAndCarriedOut(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(strconv.Itoa(refused), func(t *testing.T) {
+			t.Parallel()
+			d := &unsubscribeRequests{listRefused: refused}
+			d.ask("dispatch-7", time.Now(), removedIssueBase, removedIssue)
+			p := startRemovalsPod(t, d, map[string]any{"topics": []string{team, removedIssue}})
+			d.await(t, "subscribe "+team+" "+removedIssueBase+" "+removedIssue)
+			d.answerLists()
+			steps := d.await(t, "report dispatch-7")
+			require.Contains(t, steps, "unsubscribe "+removedIssueBase+" "+removedIssue, "%q", steps)
+			registered := p.registered(t).Topics
+			require.Contains(t, registered, team)
+			require.NotContains(t, registered, removedIssueBase)
+			require.NotContains(t, registered, removedIssue)
+			own, _ := p.saved(t)
+			require.Equal(t, []string{team}, own.Topics)
+		})
+	}
+}
+
+func TestAnUnsubscribeRequestInTheMailStaysOpenUntilItIsSaved(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return http.StatusOK, registeredAnswer() })
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, removedIssue} }))
+	blocked := l.askedFile() + ".new"
+	require.NoError(t, os.Mkdir(blocked, 0o700))
+	i := startMail(t)
+	i.cfg.RemovalAsked = l.removalAsked
+	payload, err := json.Marshal(map[string]any{
+		"id": 9, "type": "subscription.remove_requested", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
+		"payload": map[string]any{"session_id": ownSession, "topics": []string{removedIssue}},
+	})
+	require.NoError(t, err)
+	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "dispatch-9", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
+	i.waitPut("dispatch-9")
+	i.isSaved("dispatch-9")
+	i.holding()
+	i.read(func() {
+		require.NotContains(t, i.replies, "reply-1 done", "the frame is confirmed before the request is on the disk")
+	})
+	require.Equal(t, []string{team, removedIssue}, l.wants().Topics)
+
+	require.NoError(t, os.Remove(blocked))
+	i.holding()
+	i.done(1)
+	require.Equal(t, []string{team}, l.wants().Topics)
+	require.Equal(t, []string{removedIssue}, l.wants().Leaving)
+}
+
+func TestOnlyDispatchsCodeForAnUnknownRequestEndsAReport(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	coded, reports := false, 0
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.HasSuffix(path, "/dispatch-9/report") {
+			return http.StatusOK, registeredAnswer()
+		}
+		reports++
+		if coded {
+			return http.StatusNotFound, map[string]string{"code": "UNSUBSCRIBE_REQUEST_NOT_FOUND", "error": "m"}
+		}
+		return http.StatusNotFound, nil
+	})
+	l.DispatchURL = l.ListenerURL
+	left := []removal{{EventID: "dispatch-9", Left: true}}
+	require.NoError(t, l.change(func(a *asked) { a.Removals = left }))
+	require.Error(t, l.report(t.Context()), "a 404 that names no code of Dispatch is no answer of Dispatch")
+	require.Equal(t, left, l.wants().Removals)
+
+	mu.Lock()
+	coded = true
+	mu.Unlock()
+	require.NoError(t, l.report(t.Context()))
+	require.Empty(t, l.wants().Removals)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 2, reports)
 }
 
 func TestAnUnsubscribeRequestKeepsAFollowMadeAfterIt(t *testing.T) {

@@ -214,7 +214,7 @@ func TestChecksOnlyShowAnAdvancedGenerationWithAChangedResult(t *testing.T) {
 func TestALateCloseCannotEndFollowsAfterReopening(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
-	i.cfg.EndFollows = func(topics []string) error {
+	i.cfg.EndFollows = func(topics []string, _ int64) error {
 		t.Errorf("ended %v after a reopen", topics)
 		return nil
 	}
@@ -293,7 +293,7 @@ func TestACloseStaysOpenUntilTheUnfollowCanBeSaved(t *testing.T) {
 	i.following(pullTopic + ".>")
 	var blocked atomic.Bool
 	blocked.Store(true)
-	i.cfg.EndFollows = func(topics []string) error {
+	i.cfg.EndFollows = func(topics []string, _ int64) error {
 		if blocked.Load() {
 			return os.ErrPermission
 		}
@@ -336,7 +336,7 @@ func TestOfAPullRequestsOwnEventsOnlyItsCloseReopeningAndDequeueAreShown(t *test
 		t.Run(fmt.Sprint("controller=", controller), func(t *testing.T) {
 			t.Parallel()
 			i := startMail(t)
-			i.cfg.EveryEvent, i.cfg.RemovalAsked = controller, func(removalRequest) {}
+			i.cfg.EveryEvent, i.cfg.RemovalAsked = controller, func(removalRequest) error { return nil }
 			i.following(pullTopic + ".>")
 			var want []string
 			for seq, action := range slices.Concat(passed, shown) {
@@ -514,10 +514,10 @@ func TestRemovingThePullRequestBaseKeepsAnIndependentChecksFollow(t *testing.T) 
 		return http.StatusOK, registeredAnswer()
 	})
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{pullTopic, checksTopic} }))
-	require.NoError(t, l.endFollows([]string{pullTopic}))
+	require.NoError(t, l.endFollows([]string{pullTopic}, 0))
 	require.Equal(t, []string{checksTopic}, l.wants().Topics)
 	require.Empty(t, l.wants().ending())
-	require.NoError(t, l.endFollows([]string{checksTopic}))
+	require.NoError(t, l.endFollows([]string{checksTopic}, 0))
 	require.ElementsMatch(t, []string{pullTopic, checksTopic}, l.wants().ending())
 }
 
@@ -552,7 +552,10 @@ func TestSubscribeDoesNotClaimARequiredBaseThatTheListenerLeftOut(t *testing.T) 
 func TestReportedUnsubscribeDoesNotRemoveANewerFollow(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
-	i.cfg.RemovalAsked = func(r removalRequest) { t.Errorf("completed report removed %v", r.Topics) }
+	i.cfg.RemovalAsked = func(r removalRequest) error {
+		t.Errorf("completed report removed %v", r.Topics)
+		return nil
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":    "subscription.removed",
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{checksTopic}, "reported": true},
@@ -715,4 +718,190 @@ func TestAnUnresolvedRunLeavesTheResultIncompleteBeforeAFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func settlementWithRun(t *testing.T, id string, runID uint64, generation int, run checkRun) listenerwire.Envelope {
+	e := withGeneration(checksSettled(t, id, headA, false, run), generation)
+	return editedPayload(t, e, func(p map[string]any) {
+		p["check_run_details"].([]any)[0].(map[string]any)["id"] = runID
+	})
+}
+
+func TestUnchangedSettlementStillAdvancesItsOrder(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	lint := checkRun{"lint", "failed", "current"}
+	pass := checkRun{"lint", "passed", "current"}
+	i.Receive(frame(t, 1, settlementWithRun(t, "first", 100, 1, lint)))
+	i.isSaved("first")
+	i.Receive(frame(t, 2, settlementWithRun(t, "unchanged", 100, 3, lint)))
+	i.Receive(frame(t, 3, settlementWithRun(t, "stale", 100, 2, pass)))
+	i.done(2, 3)
+	i.Receive(frame(t, 4, settlementWithRun(t, "retry-after-expiry", 101, 1, pass)))
+	i.read(func() {
+		require.Len(t, i.put, 2)
+		require.Equal(t, "retry-after-expiry", i.put[1].ID)
+	})
+}
+
+func TestAQueuedFailureDoesNotSuppressTheFinalPass(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	pass := checkRun{"lint", "passed", "current"}
+	fail := checkRun{"lint", "failed", "current"}
+	i.Receive(frame(t, 1, settlementWithRun(t, "pass", 100, 1, pass)))
+	i.isSaved("pass")
+	i.Receive(frame(t, 2, settlementWithRun(t, "failure", 101, 2, fail)))
+	i.Receive(frame(t, 3, settlementWithRun(t, "final-pass", 102, 3, pass)))
+	i.isSaved("failure")
+	i.read(func() {
+		require.Len(t, i.put, 3)
+		require.Equal(t, "final-pass", i.put[2].ID)
+	})
+}
+
+func TestSynchronizeReplacesAHeadTheSessionHasNeverSeen(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	push := editedPayload(t, pullRequestEvent(t, "push", "synchronize", headB), func(p map[string]any) {
+		p["before"] = headA
+	})
+	i.Receive(frame(t, 1, push))
+	i.Receive(frame(t, 2, checksSettled(t, "replaced", headA, false, checkRun{"lint", "passed", "current"})))
+	i.done(1, 2)
+}
+
+func TestMalformedRunDetailsDoNotProveAPass(t *testing.T) {
+	t.Parallel()
+	for _, defect := range []string{"duplicate id", "numeric status"} {
+		t.Run(defect, func(t *testing.T) {
+			t.Parallel()
+			i := startMail(t)
+			i.following(pullTopic + ".>")
+			e := editedPayload(t, checksSettled(t, "checks", headA, false,
+				checkRun{"lint", "passed", "current"}, checkRun{"unit", "passed", "current"}), func(p map[string]any) {
+				runs := p["check_run_details"].([]any)
+				second := runs[1].(map[string]any)
+				if defect == "duplicate id" {
+					second["id"] = runs[0].(map[string]any)["id"]
+				} else {
+					second["status"] = 7
+				}
+			})
+			i.Receive(frame(t, 1, e))
+			require.Contains(t, text(i.one()), "\nresult: unknown\n")
+		})
+	}
+}
+
+func TestTheLaterLifecycleDeliveryBreaksATie(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	var ended []string
+	i.cfg.EndFollows = func(topics []string, _ int64) error { ended = append(ended, topics...); return nil }
+	i.Receive(frame(t, 1, pullRequestEvent(t, "first-close", "closed", headA)))
+	i.Receive(frame(t, 2, pullRequestEvent(t, "reopen", "reopened", headA)))
+	i.isSaved("first-close")
+	require.Empty(t, ended)
+	i.Receive(frame(t, 3, pullRequestEvent(t, "second-close", "closed", headA)))
+	i.isSaved("second-close")
+	require.Equal(t, []string{pullTopic + ".>"}, ended)
+}
+
+func TestFirstRegistrationUsesFollowsBeforeItsResponse(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	e := checksSettled(t, "during-registration", headA, false, checkRun{"lint", "passed", "current"})
+	first := true
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if path == "/v1/interests/subscribe" && first {
+			first = false
+			i.Receive(frame(t, 1, e))
+		}
+		return http.StatusOK, registeredAnswer(pullTopic, checksTopic)
+	})
+	l.mail = i.Mail
+	require.NoError(t, l.register(t.Context()))
+	require.Contains(t, text(i.one()), `"check_run_details"`)
+}
+
+func TestACloseRetryKeepsTheFollowRequestedAfterTheClose(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		return http.StatusOK, registeredAnswer()
+	})
+	wildcard := pullTopic + ".>"
+	event := pullRequestEvent(t, "close-before-refollow", "closed", headA)
+	require.NoError(t, l.change(func(a *asked) {
+		a.Topics = []string{wildcard, checksTopic}
+		a.Since = map[string]int64{wildcard: event.IssuedAt - 1, checksTopic: event.IssuedAt - 1}
+	}))
+	i := startMail(t)
+	i.following(pullTopic, wildcard, checksTopic)
+	var blocked atomic.Bool
+	blocked.Store(true)
+	i.cfg.EndFollows = func(topics []string, at int64) error {
+		if blocked.Load() {
+			return os.ErrPermission
+		}
+		return l.endFollows(topics, at)
+	}
+	i.Receive(frame(t, 1, event))
+	i.isSaved(event.EventID)
+	i.read(func() { require.NotContains(t, i.replies, "reply-1 done") })
+	require.NoError(t, l.change(func(a *asked) { a.Since[checksTopic] = event.IssuedAt + 1 }))
+	blocked.Store(false)
+	i.holding()
+	i.done(1)
+	require.Equal(t, []string{checksTopic}, l.wants().Topics)
+	require.Equal(t, []string{wildcard}, l.wants().ending())
+}
+
+func TestAnUnshownSettlementCanBeOfferedAgain(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	e := settlementWithRun(t, "failed-checks", 101, 2, checkRun{"lint", "failed", "current"})
+	i.Receive(frame(t, 1, e))
+	var settle func(string)
+	i.read(func() { settle = i.settle[e.EventID] })
+	require.NotNil(t, settle)
+	settle("taken_back")
+	i.done(1)
+	i.Receive(frame(t, 2, e))
+	i.read(func() { require.Len(t, i.put, 2) })
+	i.isSaved(e.EventID)
+	i.Receive(frame(t, 3, e))
+	i.done(3)
+	i.read(func() { require.Len(t, i.put, 2) })
+}
+
+func TestMixedAttemptsDoNotLowerTheRunIDFence(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	event := func(name string, generation int, lintID, unitID uint64, lintResult string) listenerwire.Envelope {
+		e := withGeneration(checksSettled(t, name, headA, false,
+			checkRun{"lint", lintResult, "current"}, checkRun{"unit", "passed", "current"}), generation)
+		return editedPayload(t, e, func(p map[string]any) {
+			details := p["check_run_details"].([]any)
+			details[0].(map[string]any)["id"] = lintID
+			details[1].(map[string]any)["id"] = unitID
+		})
+	}
+	i.Receive(frame(t, 1, event("first", 1, 100, 200, "passed")))
+	i.isSaved("first")
+	i.Receive(frame(t, 2, event("mixed", 2, 101, 199, "failed")))
+	i.isSaved("mixed")
+	i.Receive(frame(t, 3, event("stale", 3, 101, 199, "passed")))
+	i.done(3)
+	i.Receive(frame(t, 4, event("newer", 1, 101, 201, "passed")))
+	i.read(func() {
+		require.Len(t, i.put, 3)
+		require.Equal(t, "newer", i.put[2].ID)
+	})
 }

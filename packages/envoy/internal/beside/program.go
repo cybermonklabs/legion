@@ -314,9 +314,19 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	if err := l.hub.FlushWithContext(flushed); err != nil {
 		return answer, err
 	}
+	if !l.mail.knowsFollows() {
+		lookup, stopLookup := context.WithTimeout(ctx, sessionWait)
+		listed, listErr := l.listed(lookup)
+		stopLookup()
+		own := l.wants()
+		topics := forms(own.Topics)
+		held := without(without(listed.Topics, own.ending()), topics)
+		l.mail.prepareFollows(slices.Concat(topics, held), listErr == nil)
+	}
+	own := l.wants()
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: l.capabilities(),
-		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(own.Topics), Capabilities: l.capabilities(),
+		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: own.Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
 		return l.registerNow(ctx, asking)
