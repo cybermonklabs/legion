@@ -357,6 +357,9 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	if model == "" {
 		model = definition.Model
 	}
+	if model != "" && !s.deployment.Lists(model) {
+		return dispatch.WorkflowTask{}, errors.New("a task uses a model the deployment does not list")
+	}
 	repository, number, err := authoredPullRequest(input.PullRequest)
 	if err != nil {
 		return dispatch.WorkflowTask{}, err
