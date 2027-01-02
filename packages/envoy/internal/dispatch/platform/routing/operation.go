@@ -279,7 +279,7 @@ func servedPath(policy Policy, path string, version int) string {
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
-// document gives that path and its own copy of each map and slice, and false where the operation is
+// document gives that path and its own tags and body, and false where the operation is
 // not served at that version. An operation of Dispatch's own programs (OnlyInternal) has one address,
 // under InternalRoot, and is in everything else an operation of version 2.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {

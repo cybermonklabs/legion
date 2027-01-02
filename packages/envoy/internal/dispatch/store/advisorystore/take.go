@@ -173,6 +173,30 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+}
+
+func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
+
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
@@ -329,8 +353,17 @@ func TryGoingRuns(login string) Take {
 	return TakeOf(&GoingRuns, Tried, Transaction, login)
 }
 
+// TryRecipientsCatchUp tries the deployment's recipients catch-up cursor for one transaction.
+func TryRecipientsCatchUp() Take {
+	return take(&RecipientsCatchUp, Tried, Transaction, "")
+}
+
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
 func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
+
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
 
 // LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
 // name's files when the name passes to another repository, and of the cache's prune.
@@ -417,6 +450,21 @@ func TryBacklinkCountsAsksToFill() Take {
 
 func answeringGrants(row *Row, statement Statement, args ...any) Take {
 	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
+}
+
+// LockSessionFirstUse takes the first-use lock of session, as the use that makes the session's row
+// does before it reads whether the session wrote before.
+func LockSessionFirstUse(session string) Take {
+	return take(&SessionFirstUse, Exclusive, Transaction, session, SessionFirstUseNamespace, session)
+}
+
+// TrySessionFirstUses is the try of each session's first-use key in the where of a select over
+// named(session), the distinct sessions of a batch of the key fill. Embed the fragment (Fragment) as
+// the only condition of that select, whose every row names in its first column a session whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the sessions the select answers.
+func TrySessionFirstUses() Take {
+	return answeringGrants(&SessionFirstUse, SessionFirstUse.Statements[1])
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
