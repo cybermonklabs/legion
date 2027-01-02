@@ -13,6 +13,7 @@ import (
 
 const (
 	keeperGrantRefusedMsg = "envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff"
+	keeperReadRefusedMsg  = "envoy nats keeper may not read a bucket under its grant; it asks again after the backoff"
 	keeperGrantCoversMsg  = "envoy nats keeper's grant now covers a bucket the server refused it"
 	keeperRaiseFailedMsg  = "envoy nats keeper could not raise a bucket"
 	keeperRaisedMsg       = "envoy nats keeper raised a bucket"
@@ -121,13 +122,24 @@ func (r *keeperPassRow) reads(bucket string) int {
 	return r.js.reads["KV_"+bucket]
 }
 
+func (r *keeperPassRow) refusalLines() []map[string]any {
+	r.t.Helper()
+	var lines []map[string]any
+	for _, record := range r.logs.records(r.t) {
+		if record["msg"] == keeperGrantRefusedMsg || record["msg"] == keeperReadRefusedMsg {
+			lines = append(lines, record)
+		}
+	}
+	return lines
+}
+
 func (r *keeperPassRow) want(when string, want keeperState) {
 	r.t.Helper()
 	r.js.mu.Lock()
 	got := keeperState{reads: r.js.reads[r.stream], updates: r.js.updates[r.stream]}
 	r.js.mu.Unlock()
 	count := func(message string) int { return len(r.logs.recordsWithMsg(r.t, message)) }
-	got.refusals, got.failures = count(keeperGrantRefusedMsg), count(keeperRaiseFailedMsg)
+	got.refusals, got.failures = len(r.refusalLines()), count(keeperRaiseFailedMsg)
 	got.covers, got.raises = count(keeperGrantCoversMsg), count(keeperRaisedMsg)
 	if got != want {
 		r.t.Fatalf("%s: %+v, want %+v", when, got, want)
@@ -156,9 +168,12 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	r.pass()
 	r.want("on the pass after the second refusal, which holds the bucket again", keeperState{reads: 2, refusals: 1})
 
-	warning := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg)[0]
-	if warning["bucket"] != refused || warning["probe_again_in"] != CopiedBucketNoGrantBackoff.String() {
-		t.Fatalf("the keeper's refusal line = %v, want it for %s, naming the next ask in %s", warning, refused, CopiedBucketNoGrantBackoff)
+	if raises := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg); len(raises) != 0 {
+		t.Fatalf("the keeper logged %v for a bucket whose read its grant refused, want no line saying it may not raise the bucket", raises)
+	}
+	warning := r.refusalLines()[0]
+	if warning["msg"] != keeperReadRefusedMsg || warning["bucket"] != refused || warning["probe_again_in"] != CopiedBucketNoGrantBackoff.String() {
+		t.Fatalf("the keeper's refusal line = %v, want %q for %s, naming the next ask in %s", warning, keeperReadRefusedMsg, refused, CopiedBucketNoGrantBackoff)
 	}
 }
 
@@ -226,8 +241,8 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	r.js.set(r.stream, 1, nil, updateRefusal(refused))
 	r.pass()
 	r.want("after the update's refusal", keeperState{reads: 5, updates: 1, refusals: 3, failures: 1, covers: 2})
-	if text, _ := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg)[2]["error"].(string); !strings.Contains(text, updateSubject(refused)) {
-		t.Fatalf("the third refusal line names %q, want the update %s", text, updateSubject(refused))
+	if line := r.refusalLines()[2]; line["msg"] != keeperGrantRefusedMsg || !strings.Contains(fmt.Sprint(line["error"]), updateSubject(refused)) {
+		t.Fatalf("the third refusal line = %v, want %q naming the update %s", line, keeperGrantRefusedMsg, updateSubject(refused))
 	}
 	r.js.set(r.stream, 0, nil, insufficientAnswer)
 	r.clock.Advance(CopiedBucketNoGrantBackoff)
@@ -241,8 +256,8 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after the read's refusal while the update's episode runs", keeperState{reads: 8, updates: 3, refusals: 5, failures: 2, covers: 3})
-	if text, _ := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg)[4]["error"].(string); !strings.Contains(text, openSubject(refused)) {
-		t.Fatalf("the fifth refusal line names %q, want the read %s", text, openSubject(refused))
+	if line := r.refusalLines()[4]; line["msg"] != keeperReadRefusedMsg || !strings.Contains(fmt.Sprint(line["error"]), openSubject(refused)) {
+		t.Fatalf("the fifth refusal line = %v, want %q naming the read %s", line, keeperReadRefusedMsg, openSubject(refused))
 	}
 }
 

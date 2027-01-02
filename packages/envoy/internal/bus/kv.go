@@ -1291,21 +1291,24 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 //
 // A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
-// send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
-// ErrReconnecting. A first send so refused is the step's answer; a send again so refused waits for
-// the reconnect and is sent once more (sentAgain). A step sends again after a silence (unanswered)
-// and after the answer that JetStream has no leader (NoLeader), the ensure's migrate and purge after
-// that answer alone. A call that waits for its client's connection itself passes a nil conn too: a send
-// window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
-// its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a
-// Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
-// that client's connection before it starts the read. The listener's flush that /healthz and
-// /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's
-// connection lock before it waits on its context, and again to forget its PING once that context
-// ends, so a reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
-// handle that must also end at its connection's loss is BoundedOn, which waits for the connection
-// as this does before it starts the call.
+// send nats.go refuses while it reconnects, and a bucket lookup or create it refuses itself while
+// the connection reports no server version (namedRequests), so such a send fails at once as
+// ErrReconnecting. sentAgain, readAgain and updateStream wait up to RequestTimeout for the
+// connection the refusal names and send the request again, from the first send on (updateStream
+// after a fresh read of the stream), or, under a held lock (LockHeld), hand the refusal to their
+// caller. A step sends again after a silence (unanswered) and after the answer that JetStream has
+// no leader (NoLeader); the ensure's migrate and purge send again after that answer and after a
+// refusal, and not after a silence. A call that waits for its client's connection itself passes a
+// nil conn too: a send window's first pin (window.pinFirst). So does a call that reads its
+// connection's state itself, an intake's flush of its hand-backs (delivery's flushHandBacks) and a
+// relay's read of the replies its connection was delivered (SessionConsumers.ReadDelivered). A read
+// of roles.Buckets is not a Bounded call: it is bounded on its client's connection
+// (BoundedOnConnection), which waits for that client's connection before it starts the read. The
+// listener's flush that /healthz and /readyz share passes a nil conn too (cmd/listener
+// busAnswers): a flush takes nats.go's connection lock before it waits on its context, and again to
+// forget its PING once that context ends, so a reconnect's handshake would otherwise hold the check
+// past its budget. A call on a bucket handle that must also end at its connection's loss is
+// BoundedOn, which waits for the connection as this does before it starts the call.
 // A legacy JetStream read (namedRead) passes a nil conn too: nats.go takes its connection lock to
 // remove the request's reply entry when ctx ends.
 //

@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	heldBound  = 300 * time.Millisecond
-	heldMargin = 700 * time.Millisecond
-	waitEnded  = "bus: NATS is reconnecting: context deadline exceeded"
+	heldBound        = 300 * time.Millisecond
+	heldMargin       = 700 * time.Millisecond
+	waitEnded        = "bus: NATS is reconnecting: context deadline exceeded"
+	stateUnreadAtEnd = "bus: the wait ended before NATS's connection state answered: context deadline exceeded"
 )
 
 type heldRow struct {
@@ -215,7 +216,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish)
 		}),
-		atBound("SessionConsumers.streamState", "bus: "+ErrReconnecting.Error(), func(ctx context.Context) error {
+		atBound("SessionConsumers.streamState", stateUnreadAtEnd, func(ctx context.Context) error {
 			_, err := consumers.streamState(ctx)
 			return err
 		}),
@@ -312,7 +313,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	}
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	named := "bus: " + ErrReconnecting.Error()
+	named := stateUnreadAtEnd
 	rows := []heldRow{
 		{what: "StreamInfo with nats.Context", want: named, run: func() error {
 			_, err := client.JS().StreamInfo(Stream, nats.Context(ended))

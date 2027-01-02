@@ -74,10 +74,13 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a raise the grant refuses = %v, want ErrPublishDenied", err)
 	}
-	for _, want := range []string{"raise " + stream + ": " + ReplicasEnvVar + "=3: ", `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + stream + `"`} {
+	for _, want := range []string{"raise " + stream + ": bus: " + ErrPublishDenied.Error(), `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + stream + `"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refused raise = %v, want it to name %q", err, want)
 		}
+	}
+	if strings.Contains(err.Error(), ReplicasEnvVar) {
+		t.Fatalf("the refused raise = %v, want no %s named: the grant refused the update before the server judged its copies", err, ReplicasEnvVar)
 	}
 }
 

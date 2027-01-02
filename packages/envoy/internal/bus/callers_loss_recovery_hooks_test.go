@@ -4,13 +4,17 @@ package bus
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -222,4 +226,48 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		}
 		hold.Restore()
 	})
+}
+
+func TestABucketCreateRefusedForNoServerVersionIsSentAgainOnceConnected(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_no_version_create"
+	logs := captureLogs()
+	var lossHeld atomic.Bool
+	lossLetGo := make(chan struct{})
+	letLossGo := sync.OnceFunc(func() { close(lossLetGo) })
+	t.Cleanup(letLossGo)
+	client, hold, gate := redialGatedClient(t, withLifeEndGate(func() {
+		if lossHeld.Load() {
+			<-lossLetGo
+		}
+	}))
+	conn := client.Connection()
+	lookup := armedLookup{JetStreamContext: client.JS(), arm: sync.OnceFunc(func() {
+		lossHeld.Store(true)
+		dropAtGate(hold, gate, conn)
+	})}
+	reads := clocktest.New(time.Now())
+	var kv KeyValue
+	step := runHeld(func() error {
+		var err error
+		kv, err = ensureKeyValue(withWaitClock(testwait.Context(t), reads), logs.logger, startHangGuard, client, conn, lookup, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return err
+	})
+	waitCap := reads.Now().Add(RequestTimeout)
+	testwait.UntilBeforeAnswer(t, "the create refused for no server version to wait for its connection (awaitReconnect's cap armed on the read clock)", "the bucket's ensure", step, func() ([]time.Time, bool) {
+		armed := reads.Armed()
+		return armed, slices.ContainsFunc(armed, waitCap.Equal)
+	})
+	refusals := logs.recordsWithMsg(t, refusedAgainLine)
+	if len(refusals) != 1 || refusals[0]["request"] != "KV_"+bucket+" create" || refusals[0]["sent"] != float64(0) {
+		t.Fatalf("the ensure logged %v, want one %q line naming the create KV_%s create with no send made", refusals, refusedAgainLine, bucket)
+	}
+	gate.open()
+	if err := testwait.Receive(t, "the bucket's ensure once the connection was back", step); err != nil {
+		t.Fatalf("the ensure whose create found no server version while NATS reconnected = %v once the connection was back, want the bucket made", err)
+	}
+	letLossGo()
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("a write through the handle the ensure answered: %v", err)
+	}
 }

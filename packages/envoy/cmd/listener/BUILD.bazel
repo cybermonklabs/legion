@@ -1861,6 +1861,7 @@ go_test(
         "session_delivery_test.go",
         "session_deregister_hooks_test.go",
         "session_deregister_test.go",
+        "session_filter_answered_reconnecting_hooks_test.go",
         "session_filter_held_counter_test.go",
         "session_filter_held_hooks_test.go",
         "session_filter_held_test.go",

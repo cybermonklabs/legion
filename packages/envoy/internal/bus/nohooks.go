@@ -18,6 +18,8 @@ func (*Client) streamReadStepForTest(streamReadStep) {}
 
 func beforeHeldStateRead(*nats.Conn) {}
 
+func beforeAnsweredStateRead(*nats.Conn, error) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
@@ -76,7 +78,7 @@ func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
-func (*Client) lifeEndGateForTest() {}
+func (*Client) runLifeEndGates(*nats.Conn) {}
 
 func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
 

@@ -126,8 +126,8 @@ func (c *stateCell) roomsOwnStop(t *testing.T) {
 	if got := testwait.Receive(t, "the answer of the request the client's stop cut off, once its caller's context ended", answers); !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRequestLostWithConnection) {
 		t.Fatalf("the request through %s the client's stop cut off answered %q, %v once its caller's context ended; want context.Canceled and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
 	}
-	if got := testwait.Receive(t, "the answer of a request made on the stopped client", c.ask(c.own, c.rig.at)); !errors.Is(got.err, ErrReconnecting) || !errors.Is(got.err, nats.ErrConnectionReconnecting) || errors.Is(got.err, ErrRequestLostWithConnection) {
-		t.Fatalf("a request through %s made on the stopped client answered %q, %v; want ErrReconnecting with nats.ErrConnectionReconnecting, and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
+	if got := testwait.Receive(t, "the answer of a request made on the stopped client", c.ask(c.own, c.rig.at)); !errors.Is(got.err, ErrReconnecting) || !errors.Is(got.err, nats.ErrConnectionClosed) || errors.Is(got.err, ErrRequestLostWithConnection) {
+		t.Fatalf("a request through %s made on the stopped client answered %q, %v; want ErrReconnecting with nats.ErrConnectionClosed, and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
 	}
 	if err := c.rig.at.rooms.Close(); err != nil {
 		t.Fatalf("close the rooms of the stopped client: %v", err)

@@ -2048,8 +2048,10 @@ with `replicas="1 -> 3"`). A pass that fails logs `envoy nats keeper could not r
 or `envoy nats keeper could not raise a bucket` and is tried again 30 seconds later; it never
 stops the program. A bucket the program's NATS user may not read or update under its grant, such
 as `envoy_known_sessions` on a hub whose users' render predates its grant, is the exception: the
-keeper logs the refusal once at WARN, `envoy nats keeper may not raise a bucket under its grant;
-it asks again after the backoff`, with the refused request in `error` and
+keeper logs the refusal once at WARN, `envoy nats keeper may not read a bucket under its grant;
+it asks again after the backoff` for a refused read or `envoy nats keeper may not raise a bucket
+under its grant; it asks again after the backoff` for a refused update, with the refused request
+in `error` and
 `probe_again_in="10m0s"`, and asks about that bucket once every ten minutes rather than every
 pass, so neither the hub nor the program logs a permissions violation for it every 30 seconds. A
 refusal of the other request, the update after the read or the read after the update, is logged

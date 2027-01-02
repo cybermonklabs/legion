@@ -314,19 +314,26 @@ func (r *Rooms) prepareSend(ctx context.Context, conn *nats.Conn, subject, reply
 	if conn == nil {
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
-	report, answered := readWithin(ctx, func() connectionReport {
-		return connectionReport{up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
+	report, answered := readWithin(ctx, func() roomConnection {
+		return roomConnection{closed: conn.IsClosed(), up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
 	})
-	if !answered {
+	switch {
+	case !answered:
 		return nil, reconnectWaitEnded(ctx)
-	}
-	if !report.up {
+	case report.closed:
+		return nil, roomSendError(conn, nats.ErrConnectionClosed, len(data))
+	case !report.up:
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
 	if int64(len(data)) > report.maxPayload-RoomSealOverhead {
 		return nil, roomSendError(conn, nats.ErrMaxPayload, len(data))
 	}
 	return r.seal.Seal(subject, data, time.Now()), nil
+}
+
+type roomConnection struct {
+	closed, up bool
+	maxPayload int64
 }
 
 func checkRoomSubjectSize(size int) error {
@@ -341,7 +348,7 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrConnectionClosed):
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, seen: "the room's connection is closed: " + err.Error()}
 	case errors.Is(err, nats.ErrMaxPayload):
 		return fmt.Errorf("%w: room body of %d bytes with %d bytes of seal overhead against the server's max payload of %d bytes",
 			ErrTooLarge, size, RoomSealOverhead, conn.MaxPayload())

@@ -1821,6 +1821,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		result.from, settings = served.info, served.settings
 	}
 	var leaderless noLeaderAnswer
+	var refusal error
 	for overlaps := 0; ; {
 		result.fewestCopies = min(result.fewestCopies, result.from.Config.Replicas)
 		update, write := change(result.from)
@@ -1828,17 +1829,31 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 			result.declined = true
 			return result, nil
 		}
+		if refusal != nil && ctx.Err() != nil {
+			return result, leaderless.named(fmt.Errorf("%w, and the wait ended before it was sent again: %w", refusal, context.Cause(ctx)))
+		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return send(&update) })
 		eventline.APIError("updateStream", "STREAM.UPDATE", err)
 		switch {
+		case !answered && refusal != nil:
+			return result, leaderless.named(fmt.Errorf("%w, and the wait ended before an update sent again was answered: %w", refusal, context.Cause(ctx)))
 		case !answered:
 			return result, leaderless.named(fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx)))
+		case refusedUnsent(err) && LockHeld(ctx):
+			return result, err
+		case refusedUnsent(err):
+			refusal = err
+			logger.Warn(refusedWhileReconnectingWarning, slog.String("request", name+" STREAM.UPDATE"))
 		case overlapRefused(err):
+			refusal = nil
 			overlaps++
 		case waitsForLeader(ctx) && leaderless.drew(logger, name+" STREAM.UPDATE", err):
+			refusal = nil
 		case !unanswered(err):
 			return result, err
+		default:
+			refusal = nil
 		}
 		awaitReconnect(ctx, limit.clock, nil, err)
 		waited := func(d time.Duration) error {
@@ -1882,34 +1897,93 @@ func overlapRefused(err error) bool {
 
 const maxConsumersRefusal = "stream configuration update can not change MaxConsumers"
 
-func maxConsumersRefused(err error) bool {
-	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
-}
-
 func unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
-func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
-	if err == nil || unanswered(err) || errors.Is(err, context.Canceled) {
-		return err
+const (
+	jsStreamReplicasNotUpdatable   = 10061
+	jsStreamMaxStreamBytesExceeded = 10122
+)
+
+const placementPeersShort = "no suitable peers for placement"
+
+type judgedSettings uint8
+
+const (
+	judgesReplicas judgedSettings = 1 << iota
+	judgesMaxBytes
+	judgesMsgTTL
+	judgesMaxConsumers
+)
+
+func writeAnswer(err error) *nats.APIError {
+	for err != nil {
+		switch wrapped := err.(type) {
+		case *nats.APIError:
+			return wrapped
+		case nats.JetStreamError:
+			return wrapped.APIError()
+		case interface{ Unwrap() []error }:
+			joined := wrapped.Unwrap()
+			if len(joined) == 0 {
+				return nil
+			}
+			err = joined[0]
+		case interface{ Unwrap() error }:
+			err = wrapped.Unwrap()
+		default:
+			return nil
+		}
 	}
+	return nil
+}
+
+func judgedBy(answer *nats.APIError) judgedSettings {
+	if answer == nil {
+		return 0
+	}
+	switch answer.ErrorCode {
+	case jsStreamReplicasNotSupported, jsStreamReplicasNotUpdatable:
+		return judgesReplicas
+	case jsStreamMaxStreamBytesExceeded, jsStorageResourcesExceeded, jsMemoryResourcesExceeded:
+		return judgesMaxBytes
+	case jsClusterNoPeers:
+		reasons, _, _ := strings.Cut(answer.Description, ", tags not matched [")
+		reasons, _, _ = strings.Cut(reasons, ", tags excluded [")
+		switch {
+		case answer.Description == placementPeersShort:
+			return judgesReplicas
+		case strings.HasPrefix(reasons, placementPeersShort) && strings.Contains(reasons, "insufficient storage"):
+			return judgesMaxBytes
+		}
+	case nats.JSStreamInvalidConfig:
+		switch {
+		case strings.Contains(answer.Description, "maximum replicas"):
+			return judgesReplicas
+		case strings.Contains(answer.Description, "message TTL"):
+			return judgesMsgTTL
+		case strings.Contains(answer.Description, maxConsumersRefusal):
+			return judgesMaxConsumers
+		}
+	}
+	return 0
+}
+
+func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
+	judged := judgedBy(writeAnswer(err))
 	var settings []string
-	if request.Replicas > 1 && (deployed == nil || request.Replicas != deployed.Replicas) {
+	if judged&judgesReplicas != 0 && request.Replicas > 1 && (deployed == nil || request.Replicas != deployed.Replicas) {
 		settings = append(settings, fmt.Sprintf("%s=%d", ReplicasEnvVar, request.Replicas))
 	}
-	if request.MaxBytes > 0 && (deployed == nil || request.MaxBytes != deployed.MaxBytes) {
+	if judged&judgesMaxBytes != 0 && request.MaxBytes > 0 && (deployed == nil || request.MaxBytes != deployed.MaxBytes) {
 		settings = append(settings, fmt.Sprintf("%s=%d", StreamMaxBytesEnvVar, request.MaxBytes))
 	}
-	if request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
+	if judged&judgesMsgTTL != 0 && request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
 		settings = append(settings, NotificationsAllowMsgTTLEnvVar+"=true")
 	}
-	if deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
-		named := fmt.Sprintf("max_consumers %d", request.MaxConsumers)
-		if maxConsumersRefused(err) {
-			named += fmt.Sprintf(" (only nats-server %s and later can change it on an existing stream)", streamMaxConsumersFloor)
-		}
-		settings = append(settings, named)
+	if judged&judgesMaxConsumers != 0 && deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
+		settings = append(settings, fmt.Sprintf("max_consumers %d (only nats-server %s and later can change it on an existing stream)", request.MaxConsumers, streamMaxConsumersFloor))
 	}
 	if len(settings) == 0 {
 		return err

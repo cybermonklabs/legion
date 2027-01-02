@@ -20,9 +20,16 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 type reconnectingSend struct {
 	refusal error
 	conn    *nats.Conn
+	seen    string
 }
 
-func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
+func (e reconnectingSend) Error() string {
+	if e.seen == "" {
+		return "bus: " + ErrReconnecting.Error()
+	}
+	return "bus: " + e.seen
+}
+
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
 func Reconnecting(err error) error {
@@ -37,10 +44,27 @@ func reconnectingOn(conn *nats.Conn, err error) error {
 	if errors.As(err, &named) {
 		return err
 	}
-	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
+	if refusedWhileReconnecting(err) {
 		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
+}
+
+func refusedWhileReconnecting(err error) bool {
+	return errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting)
+}
+
+func serverAnsweredRequest(err error) bool {
+	return apiAnswered(err) || errors.Is(err, ErrPublishDenied)
+}
+
+func serverAnswered(err error) bool {
+	return !unanswered(err) && apiAnswered(err)
+}
+
+func apiAnswered(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr)
 }
 
 type maybeSent struct{ error }
@@ -223,9 +247,14 @@ func requestContext[O any](opts []O) context.Context {
 }
 
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
-	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
-		return Reconnecting(err)
+	if err == nil || conn == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || refusedWhileReconnecting(err) {
+		return reconnectingOn(conn, err)
 	}
+	beforeAnsweredStateRead(conn, err)
+	if serverAnsweredRequest(err) {
+		return err
+	}
+	ended := ctx.Err() != nil && errors.Is(err, ctx.Err())
 	unsent := func() bool {
 		switch conn.Status() {
 		case nats.CONNECTED:
@@ -243,8 +272,15 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 		}
 		return err
 	}
-	if answered && !reconnecting {
+	switch {
+	case answered && !reconnecting:
 		return Reconnecting(err)
+	case !answered && ended:
+		return reconnectingSend{refusal: err, conn: conn, seen: "the wait ended before NATS's connection state answered: " + err.Error()}
+	case !answered:
+		return reconnectingSend{refusal: err, conn: conn, seen: "NATS's connection state did not answer: " + err.Error()}
+	case ended:
+		return reconnectingSend{refusal: err, conn: conn, seen: ErrReconnecting.Error() + ": " + err.Error()}
 	}
 	return reconnectingSend{refusal: err, conn: conn}
 }
@@ -381,12 +417,7 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
-		if j.conn != nil {
-			if _, err := ServerVersion(j.conn); err != nil {
-				return nil, err
-			}
-		}
-		kv, err := j.JetStreamContext.KeyValue(bucket)
+		kv, err := keyValueOnVersion(j.conn, func() (nats.KeyValue, error) { return j.JetStreamContext.KeyValue(bucket) })
 		if err == nil {
 			err = RefuseOtherStream("KV_"+bucket, "KV_"+kv.Bucket())
 		}
@@ -399,8 +430,25 @@ func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
-		return j.JetStreamContext.CreateKeyValue(cfg)
+		return keyValueOnVersion(j.conn, func() (nats.KeyValue, error) { return j.JetStreamContext.CreateKeyValue(cfg) })
 	})
+}
+
+func keyValueOnVersion(conn *nats.Conn, call func() (nats.KeyValue, error)) (nats.KeyValue, error) {
+	if conn != nil {
+		if err := keyValueServer(conn); err != nil {
+			return nil, err
+		}
+	}
+	kv, err := call()
+	return kv, noServerVersionRefusal(err)
+}
+
+func noServerVersionRefusal(err error) error {
+	if err == nil || serverAnsweredRequest(err) || err.Error() != errKeyValueServerTooOld.Error() {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrNoServerVersion, err)
 }
 
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
