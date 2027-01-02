@@ -4,10 +4,47 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
-var processStart = time.Now()
+var processStart = execStart(time.Now())
+
+const clockBoottime = 7
+
+// execStart is when the kernel started this process, from its start ticks in /proc/self/stat and
+// the boot-time clock, to the 10 ms of a clock tick; now when that cannot be read.
+func execStart(now time.Time) time.Time {
+	raw, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return now
+	}
+	text := string(raw)
+	close := strings.LastIndexByte(text, ')')
+	if close < 0 || close+2 > len(text) {
+		return now
+	}
+	fields := strings.Split(text[close+2:], " ")
+	if len(fields) < 20 {
+		return now
+	}
+	ticks, err := strconv.ParseInt(fields[19], 10, 64)
+	if err != nil {
+		return now
+	}
+	var ts syscall.Timespec
+	if _, _, errno := syscall.Syscall(syscall.SYS_CLOCK_GETTIME, clockBoottime, uintptr(unsafe.Pointer(&ts)), 0); errno != 0 {
+		return now
+	}
+	since := time.Duration(ts.Nano()) - time.Duration(ticks)*10*time.Millisecond
+	if since < 0 || since > 10*time.Second {
+		return now
+	}
+	return now.Add(-since)
+}
 
 // LogFileName is the file, in the plugin's state directory, that gets one line for each hook run:
 // the hook, its host, when it started and how many milliseconds passed from its start to its exit.

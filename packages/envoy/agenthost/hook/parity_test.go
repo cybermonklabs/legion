@@ -194,6 +194,7 @@ type outcome struct {
 	Exit     int                  `json:"exit"`
 	Files    map[string]fileState `json:"files"`
 	Requests []request            `json:"requests"`
+	Elapsed  time.Duration        `json:"-"`
 }
 
 type fakeDispatch struct {
@@ -772,8 +773,10 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 	if sc.StderrCrash {
 		stderr = crashLine(stderr)
 	}
-	got := outcome{Stdout: result.stdout, Stderr: stderr, Exit: result.exit, Files: changed(before, after), Requests: box.dispatch.seen()}
-	return box.normaliser(sc, result.pid).outcome(got, sc.Ignore)
+	got := outcome{Stdout: result.stdout, Stderr: stderr, Exit: result.exit, Files: changed(before, after), Requests: box.dispatch.seen(), Elapsed: result.elapsed}
+	normalised := box.normaliser(sc, result.pid).outcome(got, sc.Ignore)
+	normalised.Elapsed = result.elapsed
+	return normalised
 }
 
 var crashHeader = regexp.MustCompile(`^(?:[A-Z][A-Za-z]*Error|error|E[A-Z]+): `)
