@@ -158,6 +158,12 @@ func newTypedPlanRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *di
 func typedPlanDispatchClient(t *testing.T, cfg config.Config) *dispatch.HTTPClient {
 	t.Helper()
 	cfg.DispatchTokenBroker = true
+	return daemonDispatchClient(cfg, typedPlanDispatchTransport(t, cfg), "")
+}
+
+func typedPlanDispatchTransport(t *testing.T, cfg config.Config) http.RoundTripper {
+	t.Helper()
+	cfg.DispatchTokenBroker = true
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
 	transport, err := settledDispatch(t.Context(), cfg, func(key string) string {
 		value, _ := envValue(identity, key)
@@ -166,7 +172,7 @@ func typedPlanDispatchClient(t *testing.T, cfg config.Config) *dispatch.HTTPClie
 	if err != nil {
 		t.Fatalf("authenticate to scratch Dispatch for %s: %v", cfg.Project, err)
 	}
-	return daemonDispatchClient(cfg, transport, "")
+	return transport
 }
 
 func approveTypedPlan(r *tasksRig) {

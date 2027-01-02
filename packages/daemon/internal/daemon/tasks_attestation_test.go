@@ -228,11 +228,17 @@ func refusalPlanWriter(r *tasksRig) func(string, string, any) (int, []byte) {
 			return h.Role == "architect" && h.Session == architect.session
 		})
 	})
+	return planWriterAs(r, architect.session)
+}
+
+func planWriterAs(r *tasksRig, session string) func(string, string, any) (int, []byte) {
+	t := r.t
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := sharedScratchBroker().mint(architect.session, r.cfg.Project, false, keyThumbprint(t, key))
+	token := sharedScratchBroker().mint(session, r.cfg.Project, false, keyThumbprint(t, key))
 	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	return func(method, path string, body any) (int, []byte) {
 		t.Helper()
