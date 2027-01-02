@@ -1,0 +1,15 @@
+Fault: Let a different session report on a bound merger launch.
+Expect: refuse another session for the merger's launch
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -367,7 +367,7 @@
+ 		}
+ 		return model.Actor{Kind: "session", ID: session, Act: &model.ActorAct{Session: writer.Actor.ID, SessionProven: true}}, nil
+ 	}
+-	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil {
++	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil && launch.Placement == nil {
+ 		return model.Actor{}, err
+ 	}
+ 	if decoded, ok := core.DecodedV2(r); ok {

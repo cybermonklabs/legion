@@ -1,0 +1,14 @@
+Fault: Change the receipt status when replaying identical report facts.
+Expect: replay returned a different merger defect receipt
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -570,6 +570,7 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		answer.Status = report.Applied
+ 		return answer, write.recovery.Bind(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &answer})
+ 	}
+ 	if !errors.Is(err, pgx.ErrNoRows) {

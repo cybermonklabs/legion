@@ -533,9 +533,10 @@ export function legionToolDescription(host: {
     "A bound merger reporting a confirmed protected merge sends `summary`, its copied `task_report` and `report` with `head` and `pull_request` containing `repository`, `number` and `merge_commit`. " +
     "Report only the assigned pull request's matching protected merge and finalization in Dispatch. " +
     "Omit `verdict`, `return_to` and `failed_tasks` from that merge report. " +
-    "A bound merger uses `verdict: fail` for a required check failure or unresolved conflict before the merge, or to record a defect in the delivered work after Dispatch records the merge. " +
+    "A bound merger uses `verdict: fail` only for a required check the change alone fails before the merge, or to record a defect in the delivered work after Dispatch records the merge. " +
     "For a return, give the cause and each distinct defect in `summary` and the assigned head in `report`. " +
-    "For a defect after delivery, give the defect and its evidence in `summary`, the merged pull request's head in `report`, and the delivered task in `failed_tasks`. Omit `pull_request` from both forms. Dispatch informs the architect of a defect after delivery. " +
+    "For a defect after delivery, give the defect and its evidence in `summary`, the merged pull request's head in `report`, and at most the merged task in `failed_tasks`. " +
+    "The bound report takes no `return_to`. Omit `pull_request` from both forms. Dispatch informs the architect of a defect after delivery. " +
     "Send other refusals directly to the assigned worker who can act. " +
     "If a tester must identify a failed input, the merger sends the protected merge refusal and its cause directly to that tester first. " +
     "Use Envoy. The message records no refusal in Dispatch's workflow. The tester's report determines the named return. " +

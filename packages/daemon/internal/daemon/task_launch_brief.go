@@ -85,6 +85,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
+		if (taskLaunchSpec{Definition: definition, Placement: p, Outside: isOutsideTaskLaunch(launch), Worker: launch.Claim}).usesMergeCopy() {
+			fmt.Fprintf(&text, " The command that opens your working copy at this revision is `jj -R \"$LEGION_WORKSPACE\" new %s`: run it first.", p.Revision)
+		}
 	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
@@ -263,9 +266,18 @@ func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		task.Type = "reviewing"
 		task.ReportOwnPull = definition.Merges != nil && *definition.Merges
 	}
-	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Key == attempt.TaskKey && slot.Serves != nil
-	})
+	for _, slot := range snapshot.Tasks {
+		if slot.Key == attempt.TaskKey && slot.Serves != nil {
+			task.Delivers = true
+			for _, input := range attempt.Inputs {
+				if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.TaskKey == *slot.Serves {
+					task.DeliveredTask = source.Task
+					break
+				}
+			}
+			break
+		}
+	}
 	for _, input := range attempt.Inputs {
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && input.Attests {
 			task.Judges = append(task.Judges, source.Task)

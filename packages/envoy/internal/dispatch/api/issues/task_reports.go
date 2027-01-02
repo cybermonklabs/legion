@@ -29,7 +29,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 			if !live {
 				return core.ErrReportStale
 			}
-			return validateMergerDefect(workflow, source, placement, facts)
+			return validateMergerDefect(ctx, q, workflow, source, placement, facts)
 		}
 		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
 	}
@@ -61,6 +61,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
+	return requireProtectedFinalization(ctx, q, workflow.Issue, pull)
+}
+
+func requireProtectedFinalization(ctx context.Context, q store.Queryer, issue string, pull *workflowstore.TaskPull) error {
 	var attributed bool
 	err := q.QueryRow(ctx, `
 		select exists(
@@ -69,7 +73,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 			and payload @> jsonb_build_object(
 				'number', $4::int, 'head', $5::text, 'merge', $6::text,
 				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+		)`, issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
 	if err != nil {
 		return err
 	}
@@ -79,12 +83,12 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	return nil
 }
 
-func validateMergerDefect(workflow *workflowstore.TaskWorkflow, source *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+func validateMergerDefect(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, source *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	if facts.PullRequest != nil || facts.ReturnTo != nil {
 		return legionkit.ErrMergerReportShape
 	}
 	pull := workflow.DeliveryPull(source)
-	if pull == nil || pull.State != "merged" || pull.Merge == "" ||
+	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
 		!strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest ||
 		placement.RepositoryID != 0 && pull.RepositoryID != placement.RepositoryID ||
 		placement.PullID != 0 && pull.PullID != placement.PullID {
@@ -93,7 +97,7 @@ func validateMergerDefect(workflow *workflowstore.TaskWorkflow, source *workflow
 	if facts.Commit != pull.Head {
 		return core.Errorf(apicode.RunReportInput, "a merger's defect report names the merged pull request's head %s", pull.Head)
 	}
-	return nil
+	return requireProtectedFinalization(ctx, q, workflow.Issue, pull)
 }
 
 type taskReportWrite struct {

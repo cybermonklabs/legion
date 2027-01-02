@@ -66,6 +66,7 @@ type TestingResult struct {
 	Failed         []string
 	FailureResults []string
 	Traced         bool
+	passResults    []string
 }
 
 // TestingFailureTargets names the attested inputs a failed test fails: those its report names, or

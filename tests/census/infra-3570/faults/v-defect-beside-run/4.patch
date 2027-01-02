@@ -1,0 +1,14 @@
+Fault: Send each delivered defect notice twice.
+Expect: the architect holds defect messages
+
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+@@ -58,6 +58,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	messages = append(messages, defects...)
+ 	messages = append(messages, defects...)
+ 	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow)
+ 	if err != nil {
