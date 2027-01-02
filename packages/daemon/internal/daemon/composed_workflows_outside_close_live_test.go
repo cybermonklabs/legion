@@ -37,7 +37,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	f.other.boot()
 	incoming := f.team(f.other, "Outside team delivering the source task")
 	contender := f.team(f.home, "Second team contesting the source task")
-	source := composedOutsideRaceSource(t, f, incoming, contender)
+	source := f.issue(f.home, "Original issue with one planned delivery", "backlog", "")
 	parent := f.issue(f.home, "Parent waiting for the original issue", "backlog", "")
 	parentTeam := composedTeam{rig: f.home, issue: parent.Key}
 	hasOpenChild := func(blocker composedCloseBlocker) bool { return blocker.Rule == "CLOSE_CHILD_OPEN" }
@@ -251,35 +251,6 @@ func (f *composedOutside) captureRetroAfterCloseReplay(issue string, retro dispa
 	}
 }
 
-func composedOutsideRaceSource(t *testing.T, f *composedOutside, first, second composedTeam) scratchIssue {
-	t.Helper()
-	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, f.board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	var teamHash int32
-	if err := pool.QueryRow(ctx, `select greatest(hashtext($1), hashtext($2))`,
-		"issue:"+first.issue, "issue:"+second.issue).Scan(&teamHash); err != nil {
-		t.Fatal(err)
-	}
-	// Dispatch locks owners in hash order. A take waiting at the source must already hold
-	// its own team's lock so each blocked transaction can be attributed to its team.
-	for range 32 {
-		issue := f.issue(f.home, "Original issue with one planned delivery", "backlog", "")
-		var sourceHash int32
-		if err := pool.QueryRow(ctx, `select hashtext($1)`, "issue:"+issue.Key).Scan(&sourceHash); err != nil {
-			t.Fatal(err)
-		}
-		if sourceHash > teamHash {
-			return issue
-		}
-	}
-	t.Fatalf("no source lock sorted after both teams' locks (%s and %s)", first.issue, second.issue)
-	return scratchIssue{}
-}
-
 func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue string, task composedOutsideSlot, first, second composedTeam) api.TaskTakeResponse {
 	t.Helper()
 	ctx := t.Context()
@@ -297,9 +268,8 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(x'4F574E52'::int, hashtext($1))`, owner); err != nil {
 		t.Fatal(err)
 	}
-	mark := f.proxy.count()
+	mark, path := f.proxy.count(), "/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task.Key)+"/take"
 	var replies [2]chan composedPlanResponse
-	var waiters [2]int32
 	for i, team := range []composedTeam{first, second} {
 		architect := team.rig.architects[team.issue]
 		body := map[string]string{
@@ -307,41 +277,12 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 			"issue":   issue,
 			"task":    task.Key,
 		}
-		reply := make(chan composedPlanResponse, 1)
-		replies[i] = reply
+		replies[i] = make(chan composedPlanResponse, 1)
 		go func() {
 			status, data := team.rig.d.requestUnder(ctx, http.MethodPost, "/legion/v1/tasks/take", body, false)
-			reply <- composedPlanResponse{status: status, body: data}
+			replies[i] <- composedPlanResponse{status: status, body: data}
 		}()
-		testwait.Eventually(t, team.issue+" to hold its team lock and queue at "+owner, func() bool {
-			select {
-			case early := <-reply:
-				t.Fatalf("%s took before the owner lock opened: HTTP %d %s", team.issue, early.status, early.body)
-			default:
-			}
-			var waiting int
-			if err := pool.QueryRow(ctx, `select coalesce(min(source.pid), 0), count(*)
-				from pg_locks source join pg_locks team on team.pid = source.pid and team.locktype = source.locktype
-					and team.database = source.database and team.classid = source.classid and team.objsubid = source.objsubid
-				where source.locktype = 'advisory' and source.objsubid = 2 and not source.granted
-					and source.database = (select oid from pg_database where datname = current_database())
-					and source.classid = x'4F574E52'::int::oid and source.objid = hashtext($1)::oid
-					and team.objid = hashtext($2)::oid and team.granted and team.mode = 'ExclusiveLock'`,
-				owner, "issue:"+team.issue).Scan(&waiters[i], &waiting); err != nil {
-				t.Fatal(err)
-			}
-			return waiting == 1 && waiters[i] > 0
-		})
-	}
-	var blocked int
-	if err := pool.QueryRow(ctx, `select count(*) from pg_locks
-		where pid = any($1::int[]) and locktype = 'advisory' and objsubid = 2 and not granted
-		  and database = (select oid from pg_database where datname = current_database())
-		  and classid = x'4F574E52'::int::oid and objid = hashtext($2)::oid`, waiters[:], owner).Scan(&blocked); err != nil {
-		t.Fatal(err)
-	}
-	if waiters[0] == waiters[1] || blocked != 2 {
-		t.Fatalf("source %s has %d blocked takes with backends %v, want two distinct waiting backends", issue, blocked, waiters)
+		f.awaitTakesAtTheOwnerLock(pool, team.issue, replies[i], mark, path, issue, i+1)
 	}
 	if err := lock.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -350,7 +291,6 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 	lost := testwait.Receive(t, "the competing daemon's take", replies[1])
 	composedCapture(t, f.name+"-concurrent-takes.json", map[string]any{
 		"issue": issue, "task": task.Key,
-		"executing_backend_pid": waiters[0], "competing_backend_pid": waiters[1],
 		"executing_team": first.issue, "executing_status": won.status, "executing_body": string(won.body),
 		"competing_team": second.issue, "competing_status": lost.status, "competing_body": string(lost.body),
 	})
@@ -365,7 +305,6 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 		denial.Code != "TASK_TAKE_REFUSED" || denial.Error != want {
 		t.Fatalf("the losing daemon did not report the original task's Dispatch conflict: HTTP %d %s, want %s", lost.status, lost.body, want)
 	}
-	path := "/api/v2/issues/" + issue + "/tasks/" + url.PathEscape(task.Key) + "/take"
 	var grants, conflicts int
 	for _, reply := range f.proxy.since(t, mark) {
 		if reply.Method != http.MethodPost || reply.Route != path || reply.Scheme != "DPoP" {
@@ -382,6 +321,26 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 		t.Fatalf("the named task got %d signed grants and %d signed RUN_REPORT_CONFLICT replies, want one each", grants, conflicts)
 	}
 	return grant
+}
+
+// Dispatch keeps the takes of one issue in a queue, in which only the first waits in PostgreSQL.
+func (f *composedOutside) awaitTakesAtTheOwnerLock(
+	pool *pgxpool.Pool, team string, answer chan composedPlanResponse, mark int, path, issue string, takes int,
+) {
+	f.t.Helper()
+	testwait.Eventually(f.t, fmt.Sprintf("the take of %s to wait for %s as the last of %d", team, issue, takes), func() bool {
+		if len(answer) > 0 {
+			early := <-answer
+			f.t.Fatalf("%s took before the owner lock opened: HTTP %d %s (%v)", team, early.status, early.body, early.err)
+		}
+		var queued bool
+		if err := pool.QueryRow(f.t.Context(), `select exists (select from pg_locks where locktype = 'advisory' and objsubid = 2 and not granted
+			and database = (select oid from pg_database where datname = current_database())
+			and classid = x'4F574E52'::int::oid and objid = hashtext($1)::oid)`, "issue:"+issue).Scan(&queued); err != nil {
+			f.t.Fatal(err)
+		}
+		return queued && f.proxy.unanswered(mark, http.MethodPost, path) == takes
+	})
 }
 
 func assertComposedOutsideCloseCustody(t *testing.T, f *composedOutside, view composedOutsideWorkflow, team composedTeam, worker composedWorker, plan string) {

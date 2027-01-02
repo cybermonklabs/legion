@@ -61,7 +61,7 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
+	database := openBuiltByProcesses(t, soloMigrationTemplate(t, binary))
 	ctx := context.Background()
 	var hasLegacyMark bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('owner_lock_legacy_mark') is not null`).Scan(&hasLegacyMark); err != nil {

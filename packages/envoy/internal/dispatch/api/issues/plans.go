@@ -233,7 +233,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if graphWrite {
 			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject,
-				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				Plan:   workflowstore.Plan{Issue: key, Document: &document, Tasks: tasks},
 				Carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
 					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)

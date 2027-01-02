@@ -2632,7 +2632,12 @@ func OwedDocuments(ctx context.Context, q store.Queryer, documents []string) ([]
 // (docs' indexOwedDocument), with its number, created_at and authors. A document with no
 // document version joins no row and owes nothing.
 func owedVersionJoin(alias, document string) string {
-	return `cross join lateral (` + versions.NewestDocument("v.number, v.created_at, v.authors", document+".id") + `) ` + alias
+	return `cross join lateral (
+		select v.number, v.created_at, v.authors
+		from artifact_versions v
+		where v.artifact_id = ` + document + `.id and ` + versions.IsDocument("v") + `
+		order by v.number desc limit 1
+	) ` + alias
 }
 
 // BlockIndexOwedSQL is the rule by which the routes that name a block of a document read its

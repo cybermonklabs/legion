@@ -272,9 +272,10 @@ func waitedLaunch(t *testing.T, rig testserver.TaskWorkflowRig) *http.Request {
 func TestALaunchIsTakenWhileAPlanThatNamesItsPullRequestWaits(t *testing.T) {
 	t.Parallel()
 	waiting, launching := waitedPullRigs(t)
-	launched, _ := sendBehind(t, waiting.RouteTour, waiting.Issue.Key, waitedPullPlan(t, waiting)).
+	launched, planned := sendBehind(t, waiting.RouteTour, waiting.Issue.Key, waitedPullPlan(t, waiting)).
 		overtakenBy(t, waiting.Handler, waitedLaunch(t, launching))
 	apitest.RequireTaken(t, "the launch", launched, http.StatusOK)
+	apitest.RequireTaken(t, "the plan that waited", planned, http.StatusOK)
 	if stored := apitest.CountRows(t, waiting.Database, `select count(*) from workflow_run_launches where issue_key = $1 and placement ->> 'pull_request' = $2`, launching.Issue.Key, "73"); stored != 1 {
 		t.Errorf("%d launches of the pull request are stored, want one", stored)
 	}

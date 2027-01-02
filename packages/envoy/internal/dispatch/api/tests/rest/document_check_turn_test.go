@@ -67,13 +67,12 @@ func (p *turnProcess) sendWhileReadsHang(t *testing.T, document string, write tu
 func (p *turnProcess) endPauseOf(t *testing.T, what string) {
 	t.Helper()
 	var next time.Time
-	soon := p.documentClock.Now().Add(100 * time.Millisecond)
 	p.documentClock.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
 		if len(armed) == 0 {
 			return false
 		}
 		next = slices.MinFunc(armed, time.Time.Compare)
-		return next.Before(soon)
+		return next.Before(p.documentClock.Now().Add(100 * time.Millisecond))
 	})
 	p.documentClock.Set(next)
 }
