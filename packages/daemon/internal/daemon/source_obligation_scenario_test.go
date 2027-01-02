@@ -589,18 +589,16 @@ func (s *obligationScenario) answerTheParkedRoots() {
 func (s *obligationScenario) authorizeTheNextArchitects() {
 	t, r := s.t, s.r
 	t.Helper()
-	for _, issue := range []string{s.root, s.backlog, s.icebox} {
-		r.ended[r.tokenOf(issue, claim.RoleArchitect)] = true
-	}
+	launched := s.architectLaunches()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/agents/retry", api.ClaimRequest{
 		GrantID: (&handoffRow{t: t, d: r.d}).controllerGrant(), Issue: s.root, Role: string(claim.RoleArchitect),
 	}, false); status != http.StatusAccepted {
 		t.Fatalf("retry the architect of %s = %d %s, want 202", s.root, status, body)
 	}
-	s.attachNextArchitect(s.root)
+	s.joinNextArchitect(s.root, launched[s.root])
 	for _, issue := range []string{s.backlog, s.icebox} {
 		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "todo"}, http.StatusOK, nil)
-		s.attachNextArchitect(issue)
+		s.joinNextArchitect(issue, launched[issue])
 	}
 	for _, issue := range []string{s.root, s.backlog, s.icebox} {
 		ref := s.asks[issue]
@@ -616,21 +614,25 @@ func (s *obligationScenario) authorizeTheNextArchitects() {
 	t.Logf("the architect's topic heard %+v", r.notices.acceptedOn(notifyRoleTopic(s.architect)))
 }
 
-func (s *obligationScenario) attachNextArchitect(issue string) {
+func (s *obligationScenario) architectLaunches() map[string]int {
+	launched := map[string]int{}
+	for _, issue := range []string{s.root, s.backlog, s.icebox} {
+		launched[issue] = launchesOfToken(s.r.rt, s.r.tokenOf(issue, claim.RoleArchitect))
+	}
+	return launched
+}
+
+func (s *obligationScenario) joinNextArchitect(issue string, before int) {
 	t, r := s.t, s.r
 	t.Helper()
 	token := r.tokenOf(issue, claim.RoleArchitect)
-	before := r.claims[token]
 	testwait.Eventually(t, "the next architect of "+issue+" to launch", func() bool {
-		launch := lastLaunch(t, r.rt, token)
-		return before == nil || launch.BootToken != before.bootToken
+		return launchesOfToken(r.rt, token) > before
 	})
+	if former := r.claims[token]; former != nil {
+		former.closeConn()
+	}
 	r.holdArchitectPrompt = s.hear(issue)
-	r.ended[token] = true
-	testwait.Eventually(t, "the next architect of "+issue+" to join", func() bool {
-		r.attach(claim.RoleArchitect)
-		joined := r.claims[token]
-		return joined != nil && joined != before
-	})
+	r.agentOf(lastLaunch(t, r.rt, token))
 	r.holdArchitectPrompt = nil
 }
