@@ -1561,9 +1561,8 @@ connection's loss took the first send's answer or a publish made again after an 
 refused as still in process, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
-message is. The clients show the sentence and do not send the message again by themselves, except
-the Legion stall notice, whose sender waits the seconds and sends it again at most 3 times
-(The listener's sender limit).
+message is. The clients show the refusal's sentence.
+The [role publisher retry rules](../../docs/architecture.md#role-publisher-retries) describe how the general client, Legion's stall teller and phase reminder handle refusals and retry waits.
 
 ### The VM listener's log alarms
 

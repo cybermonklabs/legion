@@ -109,6 +109,7 @@ import {
   letPlainTimersRun,
   plainIntervals,
 } from "../../pi-envoy/test/plain-timers";
+import { rateLimitedReminderEntry } from "../../pi-shared/test/phase-reminder-replies";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -870,6 +871,21 @@ async function claimPane(options: {
     }
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
+    }
+    if (url.pathname === "/v1/messages/publish") {
+      const key = String(body?.idempotency_key ?? "");
+      return Response.json({
+        event_id: `evt-${key}`,
+        source: "agent",
+        source_event_id: `agent.${sessionId}.${key}`,
+        source_session: sessionId,
+        topic: String(body?.topic ?? ""),
+        dedupe_key: `agent.${sessionId}.${key}`,
+        issued_at: 1,
+        payload_summary: "stored",
+        trace_id: `trace-${key}`,
+        holder: "ses_holder",
+      });
     }
     if (url.pathname === `/v1/roles/${claimToken}`) {
       const holder = options.roleHolder?.() ?? sessionId;
@@ -2361,9 +2377,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       readonly order?: "envoy.ts" | "legion.ts";
       readonly ensureOnDisk?: () => Promise<void>;
+      readonly architectAfter?: number;
+      readonly extraRoutes?: (
+        url: URL,
+        body: unknown,
+        init: RequestInit | undefined
+      ) => Response | Promise<Response> | undefined;
     }) => {
       let owed = options.owed ?? owesWork;
-      process.env.LEGION_STALL_ARCHITECT_AFTER = "99";
+      process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
       const workspace = await createJjWorkspace();
       const state = {
         daemon: {
@@ -2407,7 +2429,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         asyncJobs: options.asyncJobs,
         order: options.order,
         ensureOnDisk: options.ensureOnDisk,
-        extraRoutes: (url, _body, init) => {
+        extraRoutes: (url, body, init) => {
+          const custom = options.extraRoutes?.(url, body, init);
+          if (custom !== undefined) return custom;
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             const headers = new Headers(init?.headers);
             if (
@@ -4242,6 +4266,90 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
+
+      const produced = await rateLimitedReminderEntry(1_793_000_000_000, "60");
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the rate-limited reply set no floor");
+      const futurePublishes: unknown[] = [];
+      const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
+      setSystemTime(new Date(floor - 1));
+      try {
+        const resumedDeferred = await bootStalling({
+          branch: futureBranch,
+          architectAfter: 2,
+          extraRoutes: (url, body) => {
+            if (url.pathname === "/v1/messages/publish") {
+              futurePublishes.push(body);
+              return Response.json({
+                event_id: "evt-1",
+                source: "agent",
+                source_event_id: "agent.ses_stall.evt-1",
+                source_session: "ses_stall",
+                topic: "notifications.role.legion-omp-repo-42-architect",
+                dedupe_key: `publish.${typeof body === "object" && body !== null && "idempotency_key" in body ? body.idempotency_key : ""}`,
+                issued_at: 1,
+                payload_summary: "stalled",
+                trace_id: "t-1",
+                holder: "ses_arch",
+              });
+            }
+            return undefined;
+          },
+        });
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
+        expect(futurePublishes).toEqual([]);
+        setSystemTime(new Date(floor));
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(futurePublishes).toHaveLength(1);
+        expect(futurePublishes[0]).toMatchObject({ idempotency_key: produced.reportKey });
+        expect(restorePhaseStallEntry(resumedDeferred.entries)).toMatchObject({
+          reported: true,
+          reportKey: produced.reportKey,
+        });
+      } finally {
+        setSystemTime();
+      }
+    });
+
+    test("a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+      const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400));
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the rate-limited reply set no floor");
+      const publishes: unknown[] = [];
+      const resumed = await bootStalling({
+        branch: JSON.parse(JSON.stringify(branchAt(produced))),
+        architectAfter: 2,
+        extraRoutes: (url, body) => {
+          if (url.pathname !== "/v1/messages/publish") return undefined;
+          publishes.push(body);
+          return Response.json({
+            event_id: "evt-1",
+            source: "agent",
+            source_event_id: "agent.ses_stall.evt-1",
+            source_session: "ses_stall",
+            topic: "notifications.role.legion-omp-repo-42-architect",
+            dedupe_key: `publish.${produced.reportKey}`,
+            issued_at: 1,
+            payload_summary: "stalled",
+            trace_id: "t-1",
+            holder: "ses_arch",
+          });
+        },
+      });
+      expect(await resumed.settles("Still pushing.")).toBeUndefined();
+      await fires(resumed);
+      expect(publishes).toEqual([]);
+      expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
+      expect(restorePhaseStallEntry(JSON.parse(JSON.stringify(resumed.entries)))).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: produced.reportKey,
+        reportNotBefore: floor,
+      });
+      expect(Number.isFinite(floor)).toBe(true);
     });
 
     test("a sub-architect gets no continuation, and its timer steers nothing while the daemon records no task for it", async () => {

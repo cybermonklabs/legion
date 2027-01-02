@@ -45,7 +45,7 @@ function unmintable(why: string) {
     scheme: "DPoP" as const,
     headers: (): Promise<Readonly<Record<string, string>>> =>
       Promise.reject(new LoggableError(why)),
-    stale: () => {},
+    stale: () => false,
     secret: () => "",
   };
 }

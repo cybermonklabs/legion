@@ -3,46 +3,37 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  type LegionOwed,
-  type LegionState,
-  LegionStateResponse,
-} from "@legion/contracts/legion-api";
-import {
-  createEnvoyClient,
-  EnvoyApiError,
-  type KeyTakenResult,
-  type PublishInput,
-  type PublishResult,
-} from "@legion/envoy-client/transport";
-import type { OwedInput } from "@legion/pi-shared/daemon-client";
-import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { type LegionState, LegionStateResponse } from "@legion/contracts/legion-api";
+import { createEnvoyClient, type PublishInput } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
-import type { LegionSessionKind } from "./classify";
+import {
+  CLAIM_SECRET,
+  callOf,
+  claimOf,
+  evidenceOf,
+  listenerAnswered,
+  MINUTE,
+  observerWith,
+  owedNaming,
+  resendEnded,
+  SECOND,
+  START,
+  senderRateLimited,
+  type TellerRig,
+  tellerRig,
+} from "../test/stall-fixtures";
 import {
   boundedText,
-  createStallNoticeObserver,
-  createStallTeller,
   readStallProcesses,
   STALL_DIGEST_LIMIT,
   STALL_READ_ENVIRONMENT,
-  STALL_WATCH_ENTRY,
-  type StallCall,
-  type StallEvidence,
   type StallEvidenceRecord,
-  type StallTeller,
   stallArgumentsDigest,
   stallEvidenceRecord,
   stallNoticeTopic,
   stallProcessTree,
 } from "./stall-evidence";
-
-const SECOND = 1_000;
-const MINUTE = 60 * SECOND;
-const START = 1_793_000_000_000;
 
 const spawned: Bun.Subprocess[] = [];
 
@@ -184,45 +175,6 @@ test("a /proc listing that names each pid twice reads each process's stat once",
   }
 });
 
-function callOf(over: Partial<StallCall> = {}): StallCall {
-  return {
-    toolCallId: "toolu_stuck",
-    toolName: "bash",
-    input: { command: "sleep 100000", pty: true },
-    startedAt: START,
-    deadlineMs: undefined,
-    ...over,
-  };
-}
-
-function evidenceOf(over: Partial<StallEvidence> = {}): StallEvidence {
-  return {
-    call: callOf(),
-    overdue: {
-      rule: { kind: "bound", boundMs: 60 * MINUTE },
-      openMs: 65 * MINUTE,
-      pastMs: 5 * MINUTE,
-    },
-    tree: { read: true, processes: [] },
-    ...over,
-  };
-}
-
-const CLAIM_SECRET = fixtureSecret("claim");
-
-function claimOf(over: Partial<ClaimCapability> = {}): ClaimCapability {
-  return {
-    sessionID: "ses_worker",
-    claimToken: "claim-token",
-    generation: 3,
-    tree: "INFRA-1000",
-    issue: "INFRA-1274",
-    role: "implementer",
-    secret: CLAIM_SECRET,
-    ...over,
-  };
-}
-
 test("the record names the tool, the digest, the start, the age and the real tree", async () => {
   const pid = await child({ PI_TOOL_CALL_ID: "toolu_stuck" });
   const tree = stallProcessTree(await readStallProcesses());
@@ -302,106 +254,6 @@ test("boundedText does not split a surrogate pair at the cut boundary", () => {
   expect(withMarker.length).toBeLessThanOrEqual(34);
   expect(withMarker.startsWith("a".repeat(9))).toBe(true);
 });
-
-type RigAnswer =
-  | Pick<PublishResult, "kept" | "keptUntil">
-  | KeyTakenResult
-  | string
-  | EnvoyApiError;
-
-interface TellerRig {
-  readonly teller: StallTeller;
-  readonly entries: StallEvidenceRecord[];
-  readonly published: PublishInput[];
-  readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
-  readonly waits: number[];
-  publishAnswer: RigAnswer;
-  nextAnswers: RigAnswer[];
-  envoy: boolean;
-  transcriptWritable: boolean;
-  owed: LegionOwed | string;
-  readonly asked: OwedInput[];
-  claim: ClaimCapability | undefined;
-  buildPublisher: (() => Promise<void>) | undefined;
-}
-
-function tellerRig(
-  options: {
-    session?: LegionSessionKind;
-    claim?: ClaimCapability | undefined;
-    project?: string;
-    now?: () => number;
-    publish?: EnvoyPublish;
-    sleep?: (ms: number) => Promise<void>;
-  } = {}
-): TellerRig {
-  const state: Omit<TellerRig, "teller"> = {
-    entries: [],
-    published: [],
-    warnings: [],
-    waits: [],
-    publishAnswer: {},
-    nextAnswers: [],
-    envoy: true,
-    transcriptWritable: true,
-    owed: owedNaming("legion-legion-infra-1274-architect"),
-    asked: [],
-    claim: "claim" in options ? options.claim : claimOf(),
-    buildPublisher: undefined,
-  };
-  const publish: EnvoyPublish = async (input) => {
-    state.published.push(input);
-    if (options.publish !== undefined) return options.publish(input);
-    const answer = state.nextAnswers.shift() ?? state.publishAnswer;
-    if (typeof answer === "string") throw new Error(answer);
-    if (answer instanceof EnvoyApiError) throw answer;
-    return answer;
-  };
-  const teller = createStallTeller({
-    now: options.now ?? (() => START),
-    session: () =>
-      options.session ?? {
-        kind: "phase-worker",
-        role: "implementer",
-        tree: "INFRA-1000",
-        issue: "INFRA-1274",
-      },
-    claim: () => state.claim,
-    project: options.project ?? "legion",
-    readOwed: async (input) => {
-      state.asked.push(input);
-      if (typeof state.owed === "string") throw new Error(state.owed);
-      return state.owed;
-    },
-    publisher: async () => {
-      await state.buildPublisher?.();
-      return state.envoy ? publish : undefined;
-    },
-    appendEntry: (customType, data) => {
-      expect(customType).toBe(STALL_WATCH_ENTRY);
-      if (!state.transcriptWritable) throw new Error("the transcript is not writable");
-      state.entries.push(data as StallEvidenceRecord);
-    },
-    log: {
-      debug: () => {},
-      warn: (message, context) => state.warnings.push({ message, ...(context ? { context } : {}) }),
-    },
-    owedBoundMs: 200,
-    sleep: async (ms) => {
-      state.waits.push(ms);
-      await options.sleep?.(ms);
-    },
-  });
-  return Object.assign(state, { teller });
-}
-
-function owedNaming(architect: string | undefined): LegionOwed {
-  return {
-    owes: true,
-    work: "the implementing phase of INFRA-1274",
-    ...(architect === undefined ? {} : { architect }),
-  };
-}
 
 function stateGolden(): LegionState {
   const file = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json");
@@ -625,7 +477,10 @@ test("a stall notice whose key another sender's message holds tells no owner", a
 // If this test fails because it is brittle, delete it.
 test("a refused publish and a session with Envoy off leave a line in the log", async () => {
   const refused = tellerRig();
-  refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
+  refused.publishAnswer = listenerAnswered(404, {
+    error: "no session holds the role",
+    reason: "unclaimed",
+  });
   expect(await refused.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
@@ -659,35 +514,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
   });
   expect(unbuildable.published).toEqual([]);
 });
-
-function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
-  return refusal429({
-    error:
-      "Your sending is rate limited. This message was not sent. This listener lets one session " +
-      `send 4 messages a minute and 2 at once. You can send it again after ${retryAfterSeconds} seconds.`,
-    reason: "sender_rate_limited",
-    retry_after_seconds: retryAfterSeconds,
-    messages_per_minute: 4,
-    burst: 2,
-  });
-}
-
-function refusal429(body: Record<string, unknown>): EnvoyApiError {
-  return new EnvoyApiError({
-    method: "POST",
-    url: "http://listener.test/v1/messages/publish",
-    status: 429,
-    responseBody: JSON.stringify(body),
-  });
-}
-
-function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
-  return until(`the resend's last line, that ${ending}`, () =>
-    rig.warnings.find((line) => line.message.includes(ending))
-  );
-}
-
-const GIVEN_UP = "it was given up after 4 sends";
 
 test("a stall notice rate limited by the listener is sent again under its key after the wait", async () => {
   const rig = tellerRig();
@@ -728,7 +554,6 @@ test("a stall notice whose first try may be stored and whose retry is rate limit
   for (const [name, firstTry] of Object.entries(firstTries)) {
     const requests: string[] = [];
     const wait = Promise.withResolvers<void>();
-    let stillOpen = true;
     const client = createEnvoyClient({
       baseUrl: "http://listener.test",
       fetch: (async (_url: unknown, init?: RequestInit) => {
@@ -752,13 +577,12 @@ test("a stall notice whose first try may be stored and whose retry is rate limit
       }) as unknown as typeof fetch,
     });
     const rig = tellerRig({ publish: client.publish, sleep: () => wait.promise });
-    expect(await rig.teller.tellOverdue(evidenceOf(), () => stillOpen), name).toEqual({
+    expect(await rig.teller.tellOverdue(evidenceOf()), name).toEqual({
       evidenceWritten: true,
       ownerTold: false,
     });
     expect(rig.waits, name).toEqual([2 * SECOND]);
     expect(requests, name).toHaveLength(2);
-    stillOpen = false;
     wait.resolve();
     await resendEnded(rig, "its owner was told");
     const [request] = requests;
@@ -766,54 +590,6 @@ test("a stall notice whose first try may be stored and whose retry is rate limit
     expect(JSON.parse(String(request)).idempotency_key, name).toBe("legion-stall:toolu_stuck");
   }
 });
-
-test("a stall notice rate limited 4 times is sent 4 times and then given up", async () => {
-  const rig = tellerRig();
-  rig.nextAnswers = [2, 3, 5, 7].map(senderRateLimited);
-  await rig.teller.tellOverdue(evidenceOf());
-  await resendEnded(rig, GIVEN_UP);
-
-  expect(rig.published).toHaveLength(4);
-  for (const input of rig.published) expect(input).toEqual(rig.published[0] as PublishInput);
-  expect(rig.waits).toEqual([2 * SECOND, 3 * SECOND, 5 * SECOND]);
-  expect(rig.warnings.filter((line) => line.message.includes(GIVEN_UP))).toHaveLength(1);
-  expect(rig.warnings.at(-1)?.message).toContain(GIVEN_UP);
-  expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-});
-
-test("a 429 rate limited for another reason is not sent again", async () => {
-  for (const refusal of [
-    refusal429({ error: "too many requests", reason: "rate_limited", retry_after_seconds: 2 }),
-    refusal429({ error: "too many access tokens checked from this address" }),
-  ]) {
-    const rig = tellerRig();
-    rig.nextAnswers = [refusal];
-    expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-      evidenceWritten: true,
-      ownerTold: false,
-    });
-    await turn();
-    expect(rig.waits).toEqual([]);
-    expect(rig.published).toHaveLength(1);
-    expect(rig.warnings.map((line) => line.message)).toContain(
-      "legion: the owner was not told about this session's stuck tool call"
-    );
-  }
-});
-
-function observerWith(teller: StallTeller, clock: () => number) {
-  return createStallNoticeObserver({
-    now: clock,
-    limits: { callBoundMs: 60 * MINUTE, callGraceMs: 5 * MINUTE },
-    isIdle: () => false,
-    tree: () => ({ read: true, processes: [] }),
-    teller,
-    log: { debug: () => {}, warn: () => {} },
-  });
-}
 
 test("a second sweep of the same still-open call sends no second message", async () => {
   let clock = START;

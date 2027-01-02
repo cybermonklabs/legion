@@ -175,7 +175,6 @@ import {
   withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
-  createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
   EnvoyUnreachedError,
@@ -324,6 +323,7 @@ import {
   trackPaneCards,
 } from "./legion-inbox"
 import {
+  createChannelEnvoyClient,
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
   paneReminderLog,
@@ -6646,8 +6646,8 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     instructions: CHANNEL_INSTRUCTIONS,
   })
   const serverClock = new ServerClock(() => Date.now())
-  const client = createEnvoyClient({
-    baseUrl: envoy.url,
+  const client = createChannelEnvoyClient({
+    url: envoy.url,
     fetch: serverClock.observing(globalThis.fetch),
     credential: envoy.credential,
     noCredential: envoy.noCredential,

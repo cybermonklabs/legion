@@ -108,6 +108,7 @@ import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import {
   createStallNoticeObserver,
+  createStallPublisher,
   createStallTeller,
   readStallProcesses,
   STALL_NOTICE_SWEEP_MS,
@@ -243,13 +244,15 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : claimSession.capability(paneContext.sessionManager.getSessionId());
   const limits = stallLimits(process.env, logger);
-  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
-  const publisher = (): Promise<EnvoyPublish | undefined> => {
-    noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+  const loadEnvoySettings = () =>
+    sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
       cwd: process.cwd(),
       nats: false,
       session: currentSessionID,
-    })
+    });
+  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
+  const publisher = (): Promise<EnvoyPublish | undefined> => {
+    noticePublisher ??= loadEnvoySettings()
       .then((envoy) =>
         envoy.enabled
           ? createEnvoyClient({ baseUrl: envoy.url, credential: envoy.credential, fetch }).publish
@@ -267,6 +270,7 @@ export default function legionExtension(pi: PiApi): void {
     publisher,
     (input, signal) => roleDaemon().owed(input, { signal })
   );
+  const stallPublisher = createStallPublisher({ loadSettings: loadEnvoySettings, fetch });
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
     turnPending: () =>
@@ -582,7 +586,7 @@ export default function legionExtension(pi: PiApi): void {
             claim: paneClaim,
             project: process.env.LEGION_PROJECT,
             readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-            publisher,
+            publisher: stallPublisher,
             appendEntry: (customType, data) => pi.appendEntry(customType, data),
             log: logger,
           }),

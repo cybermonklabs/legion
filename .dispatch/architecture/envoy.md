@@ -2,14 +2,13 @@
 title: Envoy
 parent: legion
 depends_on:
-  broker-client: build
   claude-envoy-bridge: runtime
   clock: build
   contracts: build
-  daemon: build
+  daemon: runtime
   daemon-api: runtime
   daemon-identity: runtime
-  design: runtime
+  daemon-supervision: runtime
   dispatch-api: runtime
   dispatch-app: runtime
   dispatch-auth: runtime
@@ -37,9 +36,7 @@ depends_on:
   pgmigrate: build
   pi-envoy: runtime
   pi-legion: runtime
-  proof-editor: runtime
   release-engineering: runtime
-  test-fixtures: build
   weborigin: build
 paths: [packages/envoy]
 ---

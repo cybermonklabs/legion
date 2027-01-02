@@ -4,6 +4,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _LANE_DATA = glob(["**"]) + [
     "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/notify:testdata/publish/409-stream-refused.json",
     "//packages/daemon/internal/workspace:reads_pi_shared",
     "//packages/envoy-client:test_support",
     "//packages/test-fixtures:srcs",

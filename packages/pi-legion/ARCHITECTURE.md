@@ -84,6 +84,13 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
   The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
+- The phase reminder's Envoy publisher is built once, on its first use: with Envoy off the reminder goes on reminding its worker and tells no architect, and a build that fails is tried again at the next notice.
+
+- The stall teller sends a notice again under its one key until the listener stores or keeps it, and stops at a final refusal, at an ended or changed claim, when the tool call has ended, or four minutes after the first attempt (`RESEND_CAP_MS`).
+  The re-send's timer holds no process open (`ref: false`), so a process that ends takes its re-sends with it.
+
+- The stall teller asks the daemon which architect owns the stuck worker's claim, bounded by `OWED_READ_BOUND_MS`; a daemon that does not answer leaves the notice to the tree's architect, since an unreachable daemon is when a stuck worker most needs reporting.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh`, shared with the other Oh My Pi plugins, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.

@@ -1315,8 +1315,8 @@ names its subject and came after its publish, never an older one. So a topic the
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
-`packages/envoy-client/src/transport.ts` does not retry (it retries every status at or past 500 and
-none below it).
+`packages/envoy-client/src/transport.ts` does not retry (unless retries are disabled, it sends a
+request once more after no answer, a 5xx or a 408, but not a 403 or a 429).
 
 A denial that follows an attempt the stream may hold is no such 403, which would say that nothing
 was stored. It is the table's `503` with `code: "maybe_stored"` (`leavesStoreUnsettled`), on both
@@ -1555,6 +1555,21 @@ For each other reason the recipient counts `failed`, and the ERROR line `listene
 | `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
 
 A copy sent back returns after 30 s (`durableRetryDelay`), until the handler's last try, and the listener compares it with the record again, since a registration can rewrite the record.
+
+## Role publisher retries
+
+The general Envoy client (`packages/envoy-client/src/transport.ts`) sends a request once more after no answer, a 5xx or a 408 unless retries are disabled; it does not automatically retry a 429 or a 401, and its error keeps a 429's `Retry-After` header even when the body did not arrive.
+The Legion stall teller (`packages/pi-legion/src/stall-evidence.ts`) uses its own `retry: false` client and sends every 429 again under one key.
+A sender-rate refusal waits the later of its body's `retry_after_seconds` and its `Retry-After` header; other 429s wait their existing backoff or the header's floor, whichever is longer.
+It sends a 401 `BROKER_TOKEN_NOT_ACTIVE` again only when the session's refreshable broker credential reports that the refused presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
+A fixed bearer, an absent credential, a generic 401 and a 403 stay final.
+It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, its tool call has ended, or the next attempt would start more than four minutes after the first.
+A wait that would cross four minutes ends the notice; the cap is not extended.
+The phase reminder leaves every 429 and a recovered inactive-token 401 pending under the report's key, and delays no worker reminder.
+For a 429 that names a wait, it saves a not-before time for that key (`reportNotBefore`) in its record, which Oh My Pi's transcript entry and Claude Code's state file both restore, and publishes under the same key at the first reminder at or after that time.
+After a 429 that names no wait, or a recovered 401, it publishes under the same key at the next reminder.
+A reminder that comes while that key's publication has no answer publishes nothing, since a second attempt could go out inside the `Retry-After` that answer names.
+The 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`, names its wait only in its `Retry-After` header.
 
 ## Delivery and traffic series
 

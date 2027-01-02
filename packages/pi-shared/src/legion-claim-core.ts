@@ -254,6 +254,8 @@ export async function claimRoleAgainOnBusy(
   }
 }
 
+export const STREAM_REFUSED_CODE = "stream_refused";
+
 const CLAIMED_AGAIN: Record<string, true> = {
   EnvoyUnreachedError: true,
   EnvoyUnansweredError: true,
@@ -262,11 +264,14 @@ const CLAIMED_AGAIN: Record<string, true> = {
   AbandonedTaskError: true,
 };
 
-export function claimAgainReason(error: unknown): "was answered 503" | "did not land" | undefined {
+export function claimAgainReason(
+  error: unknown
+): "was answered 503" | "was answered 409" | "did not land" | undefined {
   let reason: "did not land" | undefined;
   for (let failure = error; failure instanceof Error; failure = failure.cause) {
     if (failure.name === "EnvoyApiError") {
-      return answered503(failure) ? "was answered 503" : undefined;
+      if (answered503(failure)) return "was answered 503";
+      return streamRefused(failure) ? "was answered 409" : undefined;
     }
     if (failure.name === "EnvoyCredentialError" || olderCredentialError(failure)) return undefined;
     if (CLAIMED_AGAIN[failure.name] === true) reason = "did not land";
@@ -279,11 +284,21 @@ function olderCredentialError({ name, message, cause }: Error): boolean {
 }
 
 function answered503(error: Error): boolean {
-  if (!("details" in error)) return false;
+  return answeredStatus(error) === 503;
+}
+
+function streamRefused(error: Error): boolean {
+  if (answeredStatus(error) !== 409) return false;
+  const { code } = error as Error & { readonly code?: unknown };
+  return code === STREAM_REFUSED_CODE;
+}
+
+function answeredStatus(error: Error): unknown {
+  if (!("details" in error)) return undefined;
   const { details } = error;
-  return (
-    typeof details === "object" && details !== null && "status" in details && details.status === 503
-  );
+  return typeof details === "object" && details !== null && "status" in details
+    ? details.status
+    : undefined;
 }
 
 const HANDOVER_UNRECORDED_CODE = "handover_unrecorded";

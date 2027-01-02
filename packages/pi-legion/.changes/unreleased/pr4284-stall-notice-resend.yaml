@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A stall notice that the listener does not store is sent again in the background under one key, after a wait from 1 s doubling to 60 s, with no limit on the count of refusals. That covers a failed transport, a timeout, an unread 4xx body, a 408, a 5xx and every 429; a sender-rate refusal waits the later of the body's `retry_after_seconds` and the HTTP `Retry-After`, and other 429s wait the backoff or the header's floor, whichever is longer. A 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again only when the session's refreshable broker credential reports that the token was invalidated or already replaced. A fixed bearer, an absent credential, a generic 401 and a 403 stay final, as does every other 4xx the teller can read, the 409 of a stream that refuses the message among them.
+  The teller stops when the notice is stored or kept, on a final refusal, when the claim ends or changes, when the tool call has ended, or four minutes after the first attempt; a wait that would cross that bound ends the notice. It checks that bound, the call and the claim again when each wait ends and immediately before HTTP starts after its credential wait, so a wait that ends late sends nothing. Each notice has its own client with no internal retry. A resend that tells the owner records the owner as told. Before, a failure no rule decides was logged and dropped.
+time: 2026-12-29T09:20:00Z
+custom:
+  Issue: INFRA-8449

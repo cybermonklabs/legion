@@ -87,6 +87,49 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     count: 2,
     reported: false,
   });
+  expect(
+    phaseStallEntryFrom({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "key-1",
+      reportNotBefore: 1_793_000_060_000,
+    })
+  ).toEqual({
+    state: "active",
+    count: 2,
+    reported: false,
+    reportKey: "key-1",
+    reportNotBefore: 1_793_000_060_000,
+  });
+  expect(
+    phaseStallEntryFrom({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportNotBefore: 1_793_000_060_000,
+    })
+  ).toEqual({
+    state: "active",
+    count: 2,
+    reported: false,
+  });
+  for (const bad of ["123", -5, 0, Number.NaN, Number.POSITIVE_INFINITY, null]) {
+    expect(
+      phaseStallEntryFrom({
+        state: "active",
+        count: 2,
+        reported: false,
+        reportKey: "key-1",
+        reportNotBefore: bad,
+      })
+    ).toEqual({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "key-1",
+    });
+  }
 });
 
 test("every state an earlier release recorded reads as the rhythm it now is", () => {

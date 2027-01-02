@@ -58,9 +58,21 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 	return interest, nil
 }
 
+// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets from a listener
+// that tells the stream's refusal apart, the only listener that answers it, when the message bus
+// stream refuses the message itself, however often it is sent: a message or headers past the
+// stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
+// have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
+// the store's refusal; a value past its bucket's largest value is that listener's 413 instead
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words.
+const CodeStreamRefused = "stream_refused"
+
 // Unsubscribe removes topics from a session's persisted interests and
 // returns the topics the listener actually removed. The asker goes nowhere: the listener's route
-// has no field for it.
+// has no field for it. A 409 stream_refused
+// (CodeStreamRefused: the stream refuses the write however often it is sent) is the
+// listener's refusal, its words alone, as Send reads it (listenerResponseError), never
+// ErrUnavailable: asking again only repeats it until an operator changes the stream.
 func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
 	call := c.newCall(http.MethodPost, "/v1/interests/unsubscribe")
 	removed, err := call.listener().Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
@@ -69,6 +81,11 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	case err != nil:
 		return nil, err
 	case refusal != nil:
+		var refused listenerwire.APIError
+		if refusal.Status == http.StatusConflict && decodeRefusal(refusal, &refused) == nil &&
+			refused.Code == CodeStreamRefused && refused.Error != "" {
+			return nil, listenerRefusal(refusal, refused.Error)
+		}
 		return nil, unavailableStatus(refusal.Status,
 			fmt.Errorf("%w: %s returned %d", ErrUnavailable, refusal.Route, refusal.Status))
 	case removed == nil:

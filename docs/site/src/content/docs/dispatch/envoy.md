@@ -2200,7 +2200,8 @@ Where a value in the sentence is 1, its noun is singular: `1 message a minute`, 
 
 Each client shows the agent that sentence: the Oh My Pi tools `envoy_send` and `envoy_publish`
 and the Claude Code tools return it as the tool's error, and `envoy-send` prints it and exits 1.
-The transport does not retry this response automatically. Older Legion plugins can retry a
+The transport does not retry this response automatically. The [role publisher retry rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/docs/architecture.md#role-publisher-retries) describe how Legion's stall teller and phase reminder handle refusals and retry waits.
+Older Legion plugins can retry a
 stuck-call notice after the delay in the response, up to three times. The request log records the
 outcome `sender_rate_limited` and names the session in `sender`. The line
 of each message that cost its sender one has that field too, and no other line has it.

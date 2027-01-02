@@ -1555,6 +1555,7 @@ describe("DispatchClient", () => {
       secret: () => (renewed ? liveToken : oldToken),
       stale: () => {
         renewed = true;
+        return true;
       },
     };
     const { fetchImpl, requests } = fakeFetch([
@@ -3591,6 +3592,7 @@ describe("a broker token Dispatch says is not live", () => {
       stale: (session, presented) => {
         stales.push(session);
         told.push(presented);
+        return true;
       },
       secret: () => tokens[stales.length] ?? "",
     };
@@ -4635,7 +4637,7 @@ describe("a read that gets no answer is asked once more", () => {
         scheme: "Bearer",
         headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
         secret: () => "secret",
-        stale: () => {},
+        stale: () => false,
       },
     });
     const read = (
@@ -4669,7 +4671,7 @@ describe("a read that gets no answer is asked once more", () => {
         scheme: "Bearer",
         headers: () => ({ Authorization: `Bearer sent-token-${++made}` }),
         secret: () => "secret",
-        stale: () => {},
+        stale: () => false,
       },
     });
     const read = dispatch.client.readRoute("/api/v2/projects").catch((error: unknown) => error);

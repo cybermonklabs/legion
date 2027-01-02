@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
+import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -42,6 +43,7 @@ export type EnvoyPublish = (
 export interface PhaseReminderLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
+  readonly error: (message: string, context?: Record<string, unknown>) => void;
 }
 
 export interface PhaseReminderDeps {
@@ -102,7 +104,7 @@ export const TASK_READ_BOUND_MS = 30_000;
 
 function roleUnheld(error: unknown): boolean {
   const answer = lastAnswerOf(error);
-  if (answer?.details.status !== 404) return false;
+  if (answer?.details.status !== 404 || answer.bodyReadFailed) return false;
   let body: unknown;
   try {
     body = JSON.parse(answer.details.responseBody);
@@ -111,6 +113,18 @@ function roleUnheld(error: unknown): boolean {
   }
   if (typeof body !== "object" || body === null || !("reason" in body)) return false;
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
+}
+
+export function finalRefusal(
+  error: unknown
+): { readonly status: number; readonly code: string | undefined } | undefined {
+  const answer = lastAnswerOf(error);
+  if (answer === undefined || answer.bodyReadFailed) return undefined;
+  const { status } = answer.details;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
+  if (answer.tokenInvalidated) return undefined;
+  const code = answer.code ?? answer.reason;
+  return { status, code: code === undefined ? undefined : scrub(code) };
 }
 
 export function readOwedWithin(
@@ -164,13 +178,21 @@ export function ompReminderSender(
   };
 }
 
+interface ReminderReport {
+  readonly settled: boolean;
+  readonly key?: string;
+  readonly notBefore?: number;
+}
+
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
   const taskBoundMs = deps.taskBoundMs ?? TASK_READ_BOUND_MS;
   const now = deps.now ?? Date.now;
   let stall: PhaseStallState = { state: "active", count: 0 };
-  let reported = false;
-  let reportKey: string | undefined;
+  let report: ReminderReport = { settled: false };
+  // A second attempt under the key of a publication that has no answer yet could go out inside
+  // the Retry-After that answer names.
+  let publishing: string | undefined;
   let generation = 0;
   let turnRunning = false;
   let carrying: { readonly id: string; readonly text: string; readonly seen: boolean } | undefined;
@@ -201,8 +223,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const entryOf = (): PhaseStallEntry => ({
     state: recordedPhaseStall(stall.state),
     count: stall.count,
-    reported,
-    ...(reportKey === undefined ? {} : { reportKey }),
+    reported: report.settled,
+    ...(report.key === undefined ? {} : { reportKey: report.key }),
+    ...(report.key !== undefined && report.notBefore !== undefined
+      ? { reportNotBefore: report.notBefore }
+      : {}),
     ...(lastMessage === "" ? {} : { lastMessage }),
     ...(standing === undefined ? {} : { waitId: standing }),
     ...(unsent.length === 0 ? {} : { unsentNews: unsent }),
@@ -221,8 +246,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     const step = stepPhaseStall(stall, input);
     stall = step.state;
     if (stall.count === 0) {
-      reported = false;
-      reportKey = undefined;
+      report = { settled: false };
     }
     writeEntry();
     return step.remind === true;
@@ -423,12 +447,20 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return { reminds: true, work: answer.work, quiet: waitStands() };
   };
 
-  const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
+  const architectDue = (): boolean => !report.settled && stall.count >= deps.limits.architectAfter;
+
+  const reportWaitActive = (): boolean =>
+    report.notBefore !== undefined && now() < report.notBefore;
+
+  const reportInFlight = (): boolean => report.key !== undefined && report.key === publishing;
 
   const tellArchitect = async (work: string, textCall: boolean): Promise<void> => {
-    if (deps.claim() === undefined) return;
+    if (deps.claim() === undefined || reportWaitActive() || reportInFlight()) return;
+    const buildingFor = report;
     const publish = await deps.publisher();
-    if (!architectDue()) return;
+    if (report !== buildingFor || !architectDue() || reportWaitActive() || reportInFlight()) {
+      return;
+    }
     const claim = deps.claim();
     if (claim === undefined) return;
     if (publish === undefined) {
@@ -438,10 +470,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       });
       return;
     }
-    reportKey ??= randomUUID();
-    const key = reportKey;
+    const key = report.key ?? randomUUID();
+    if (report.key === undefined) report = { settled: false, key };
     writeEntry();
     const reminders = stall.count;
+    publishing = key;
     try {
       const topic = roleTopic(owner ?? roleToken(deps.project ?? "", claim.tree, "architect"));
       const answer = await publish({
@@ -462,9 +495,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         idempotencyKey: key,
         sourceSessionID: claim.sessionID,
       });
-      if (reportKey !== key) return;
+      if (report.key !== key || report.settled) return;
       if ("keyTaken" in answer) {
-        reportKey = undefined;
+        report = { settled: false };
         writeEntry();
         deps.log.warn(
           "legion: another sender's message holds the architect notice's key; telling it again later",
@@ -478,7 +511,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       if (answer.kept === true) {
         if (answer.keptUntil === undefined) {
-          reportKey = undefined;
+          report = { settled: false };
           writeEntry();
         }
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
@@ -487,9 +520,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      reported = true;
+      report = { settled: true, key };
       writeEntry();
     } catch (error) {
+      if (report.key !== key || report.settled) return;
+      const repliedAt = now();
       if (roleUnheld(error)) {
         deps.log.debug("legion: no session holds the architect role; telling it again later", {
           issue: claim.issue,
@@ -497,11 +532,42 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
+      const refused = finalRefusal(error);
+      if (refused !== undefined) {
+        deps.log.error(
+          "legion: the listener refused the architect notice; it is not published again",
+          {
+            issue: claim.issue,
+            reminders,
+            status: refused.status,
+            code: refused.code,
+            error: messageFor(error),
+          }
+        );
+        report = { settled: true, key };
+        writeEntry();
+        return;
+      }
+      const waitMs = lastAnswerOf(error)?.retryAfterMs(repliedAt) ?? 0;
+      if (waitMs > 0) {
+        const until = repliedAt + waitMs;
+        report = {
+          settled: false,
+          key,
+          notBefore: Math.max(
+            report.notBefore ?? 0,
+            Number.isFinite(until) ? until : Number.MAX_VALUE
+          ),
+        };
+        writeEntry();
+      }
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,
         error: messageFor(error),
       });
+    } finally {
+      if (publishing === key) publishing = undefined;
     }
   };
 
@@ -692,8 +758,15 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         entry === undefined
           ? { state: "active", count: 0 }
           : { state: entry.state, count: entry.count };
-      reported = entry?.reported ?? false;
-      reportKey = entry?.reportKey;
+      report = {
+        settled: entry?.reported ?? false,
+        ...(entry?.reportKey === undefined
+          ? {}
+          : {
+              key: entry.reportKey,
+              ...(entry.reportNotBefore === undefined ? {} : { notBefore: entry.reportNotBefore }),
+            }),
+      };
       lastMessage = entry?.lastMessage ?? "";
       standing = entry?.waitId;
       unsent = entry?.unsentNews ?? [];

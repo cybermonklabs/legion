@@ -219,7 +219,17 @@ export async function runCodexPhaseLifecycle(deps: {
     process.stderr.write(`${message}\n`)
   }
   const publish = await codexEnvoyPublisher(env, () => claim.sessionID, stopping.signal, warn)
-  const log = { warn, debug: () => undefined }
+  const log = {
+    warn,
+    error: (message: string, context?: Record<string, unknown>): void => {
+      process.stderr.write(
+        context === undefined
+          ? `error: ${message}\n`
+          : `error: ${message} ${JSON.stringify(context)}\n`,
+      )
+    },
+    debug: () => undefined,
+  }
   const saveEntry = (entry: PhaseStallEntry): void => {
     if (stopping.signal.aborted) return
     currentEntry = entry

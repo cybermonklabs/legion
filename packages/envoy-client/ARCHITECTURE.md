@@ -755,6 +755,9 @@ Each host supplies the session identity, working directory and shell environment
 - The `dispatch` command writes each answer, refusal and warning through one pair of writers, which show a control character as its escape.
   Two things go past them: the part of an answer that its command names as a stored text, where standard output is no terminal, and a body that is not JSON.
 
+- Only a listener that tells the stream's refusal apart answers a send, publish or store write the stream refuses for the message itself (past the stream's maxima, or a sealed stream) with a 409 `stream_refused` and no `Retry-After`.
+  The client throws that 409 at once as an `EnvoyApiError`: it fails again however often it is sent.
+
 ## Role mail
 
 `NativeMail` (`native-mail.ts`) holds one `RoleActor` for each role of the session, a `SessionActor` for the session's own mail where its host takes that, and the session's one heartbeat.

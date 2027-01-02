@@ -1026,6 +1026,7 @@ filegroup(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "src/__tests__/broker-stand-ins.ts",
         ":srcs",
         "//packages/test-fixtures:srcs",
     ],

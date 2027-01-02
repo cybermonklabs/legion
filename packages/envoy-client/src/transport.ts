@@ -20,12 +20,12 @@ import {
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import { mayHaveReachedServer, retryAfterMs } from "@legion/contracts/http-status";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
-import { credentialDeadline, type RequestCredential } from "./bearer";
+import { brokerTokenNotActive, credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { inInterestTurn } from "./interest-turns";
@@ -611,6 +611,9 @@ export class EnvoyApiError extends Error {
   readonly refused: readonly string[] | undefined;
   readonly notSent: boolean;
   readonly afterUnanswered: boolean;
+  readonly bodyReadFailed: boolean;
+  readonly retryAfterHeader: string | undefined;
+  readonly tokenInvalidated: boolean;
 
   constructor(
     readonly details: {
@@ -623,6 +626,9 @@ export class EnvoyApiError extends Error {
       readonly tokens?: Tokens;
       readonly redirectTo?: string | undefined;
       readonly afterUnanswered?: boolean;
+      readonly bodyReadFailed?: boolean;
+      readonly retryAfterHeader?: string | undefined;
+      readonly tokenInvalidated?: boolean;
       readonly roleClaim?: boolean;
     } = {}
   ) {
@@ -661,6 +667,22 @@ export class EnvoyApiError extends Error {
     this.refused = parsed?.refused;
     this.afterUnanswered = shown.afterUnanswered === true;
     this.notSent = notSentAnswer && !this.afterUnanswered;
+    this.bodyReadFailed = shown.bodyReadFailed ?? false;
+    this.retryAfterHeader = shown.retryAfterHeader;
+    this.tokenInvalidated = shown.tokenInvalidated ?? false;
+  }
+
+  retryAfterMs(at: number): number {
+    if (this.details.status !== 429) return 0;
+    const header =
+      this.retryAfterHeader === undefined
+        ? 0
+        : retryAfterMs(new Headers({ "Retry-After": this.retryAfterHeader }), at);
+    const body =
+      !this.bodyReadFailed && this.reason === "sender_rate_limited"
+        ? Math.max(0, this.retryAfterSeconds ?? 0) * 1_000
+        : 0;
+    return Math.max(header, body);
   }
 }
 
@@ -827,7 +849,12 @@ type RequestOptions = {
 };
 
 type AttemptOutcome =
-  | { readonly response: Response; readonly body: string }
+  | {
+      readonly response: Response;
+      readonly body: string;
+      readonly bodyReadFailed?: true;
+      readonly presented?: Readonly<Record<string, string>>;
+    }
   | { readonly unanswered: unknown }
   | { readonly reachedNothing: unknown }
   | { readonly notSent: unknown }
@@ -892,9 +919,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const timeout = AbortSignal.timeout(deadlineMs);
     const deadline = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
     const waited = credentialDeadline(deadline, deadlineMs);
+    let presented: Readonly<Record<string, string>> | undefined;
     try {
       const headers = new Headers(init.headers);
-      let presented: Readonly<Record<string, string>> | undefined;
       try {
         const ready = credential?.headers(init.method ?? "GET", url, actingSession, waited);
         presented = ready instanceof Promise ? await ready : ready;
@@ -935,10 +962,19 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       };
     }
     try {
-      return { response, body: await response.text() };
+      return {
+        response,
+        body: await response.text(),
+        ...(presented === undefined ? {} : { presented }),
+      };
     } catch (error) {
       if (response.status >= 400 && response.status < 500) {
-        return { response, body: `(its body did not arrive: ${errorClass(error)})` };
+        return {
+          response,
+          body: `(its body did not arrive: ${errorClass(error)})`,
+          bodyReadFailed: true,
+          ...(presented === undefined ? {} : { presented }),
+        };
       }
       return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
@@ -1019,6 +1055,28 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
 
         const proof = options.registrationProof;
         const redacted = proof ? [...tokens(), proof] : tokens();
+        const rawRetryAfter = response.headers.get("Retry-After")?.trim();
+        const retryAfterHeader =
+          rawRetryAfter === undefined || rawRetryAfter === "" ? undefined : rawRetryAfter;
+        let tokenInvalidated = false;
+        if (
+          response.status === 401 &&
+          outcome.bodyReadFailed !== true &&
+          outcome.presented !== undefined &&
+          credential?.stale !== undefined
+        ) {
+          let inactive = false;
+          try {
+            const parsed = ErrorWireSchema.safeParse(JSON.parse(body));
+            if (parsed.success) inactive = brokerTokenNotActive(parsed.data);
+          } catch {}
+          if (inactive) {
+            try {
+              tokenInvalidated =
+                credential.stale(options.actingSession, outcome.presented) === true;
+            } catch {}
+          }
+        }
         const error = new EnvoyApiError(
           {
             method: init.method ?? "GET",
@@ -1030,6 +1088,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             tokens: redacted,
             redirectTo: redirectOrigin(response, url, redacted),
             afterUnanswered: unanswered,
+            bodyReadFailed: outcome.bodyReadFailed === true,
+            retryAfterHeader,
+            tokenInvalidated,
             roleClaim: call === "setRole",
           }
         );

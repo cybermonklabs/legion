@@ -205,7 +205,13 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import {
+  type ApproveRoute,
+  BROKER_TOKEN_NOT_ACTIVE,
+  brokerTokenNotActive,
+  credentialDeadline,
+  type RequestCredential,
+} from "./bearer";
 import {
   type IssueNeedsAnswer,
   rowStores,
@@ -1536,8 +1542,6 @@ const PROXY_REQUEST_NOT_ALLOWED = "REQUEST_NOT_ALLOWED";
 const REVIEW_NOT_IN_APPROVE_RULE =
   ". The secrets broker's `approve` rule must hold POST /api/v2/artifacts/, and until it does, a new `dispatch review` is refused in the same way.";
 
-const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
-
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
   const text = await response
@@ -1545,7 +1549,7 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
     .text()
     .catch(() => "");
   try {
-    return asErrorShape(parsedJson(response, text, [])?.value).code === BROKER_TOKEN_NOT_ACTIVE;
+    return brokerTokenNotActive(parsedJson(response, text, [])?.value);
   } catch (error) {
     if (error instanceof DuplicateJsonKeyError) return false;
     throw error;

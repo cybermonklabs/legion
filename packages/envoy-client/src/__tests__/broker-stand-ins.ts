@@ -19,6 +19,8 @@ import type { DispatchEnvironment } from "../dispatch-config";
 import { readEnvoyConfig } from "../envoy-config";
 import type { EnvoyEnvironment } from "../envoy-settings";
 
+type ProofHeader = { readonly jwk: Readonly<Record<string, unknown>> & { readonly kty: string } };
+
 interface Stoppable {
   stop: (closeActive?: boolean) => void;
 }
@@ -170,14 +172,14 @@ export function natsBrokerStandIns(prefix: string) {
           return new Response("the broker is away", { status: 503 });
         }
         if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
-        let header: { readonly jwk: JsonWebKey };
+        let header: ProofHeader;
         try {
           header = JSON.parse(
             Buffer.from(
               (request.headers.get("DPoP") ?? "").split(".")[0] ?? "",
               "base64url"
             ).toString()
-          ) as { readonly jwk: JsonWebKey };
+          ) as ProofHeader;
         } catch {
           state.badProofs += 1;
           return Response.json(

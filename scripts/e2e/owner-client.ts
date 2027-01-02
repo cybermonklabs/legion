@@ -66,12 +66,14 @@ const client = createLegionDaemonClient(request.daemon, {
 });
 const told: unknown[] = [];
 
+const write = (message: string, context?: Record<string, unknown>) =>
+  console.error(
+    `owner-client: ${message}${context === undefined ? "" : ` ${JSON.stringify(context)}`}`
+  );
 const log = {
   debug: () => undefined,
-  warn: (message: string, context?: Record<string, unknown>) =>
-    console.error(
-      `owner-client: ${message}${context === undefined ? "" : ` ${JSON.stringify(context)}`}`
-    ),
+  warn: write,
+  error: write,
 };
 
 // The session's own Dispatch credential: the DPoP token and key the test

@@ -125,7 +125,8 @@ func loadTreeComponents(ctx context.Context, q core.Queryer, project string) ([]
 		from components c
 		join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id
 		left join lateral (
-			select array_agg(d.to_id order by d.to_id) as targets, array_agg(d.kind order by d.to_id) as kinds
+			select array_agg(d.to_id order by d.to_id collate "C") as targets,
+			       array_agg(d.kind order by d.to_id collate "C") as kinds
 			from component_depends d where d.project_key = c.project_key and d.from_id = c.id
 		) edges on true
 		where c.project_key = $1 order by c.id
