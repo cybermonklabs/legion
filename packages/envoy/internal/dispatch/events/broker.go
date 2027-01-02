@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -542,7 +543,15 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 
 const SessionAccessChannel = "dispatch_session_access_changed"
 
-const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
+// AnnounceSessionAccess tells every process, on SessionAccessChannel, that the access of the session whose id is the
+// statement's first parameter changed. The trigger function agent_sessions_access_changed sends the same message.
+const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', encode(sha256(convert_to($1, 'UTF8')), 'hex'))`
+
+// SessionAccessName is the message that names session on SessionAccessChannel. It is a hash of the id, because every login that
+// can connect to the database may hear the channel.
+func SessionAccessName(session string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
+}
 
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0

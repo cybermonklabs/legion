@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -2119,6 +2120,36 @@ func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 	for _, session := range []string{"ses_0", "ses_2", "ses_new"} {
 		if _, held := core.SessionRecordsItemsForTest(&records)[session]; !held {
 			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
+		}
+	}
+}
+
+// TestASessionForgottenDuringItsWriteIsNotRemembered: what another process wrote of a session can stand in front of a write
+// that runs here. A message about another session says nothing of it.
+func TestASessionForgottenDuringItsWriteIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	const written, other = "ses_written", "ses_other"
+	for _, during := range []struct {
+		name   string
+		forget func(*core.SessionRecordsForTest)
+		want   []string
+	}{
+		{"nothing", func(*core.SessionRecordsForTest) {}, []string{other, written}},
+		{"a message that names it", func(r *core.SessionRecordsForTest) { r.ForgetNamed(events.SessionAccessName(written)) }, []string{other}},
+		{"a message that names another", func(r *core.SessionRecordsForTest) { r.ForgetNamed(events.SessionAccessName(other)) }, []string{written}},
+		{"a message that names none", func(r *core.SessionRecordsForTest) { r.ForgetNamed("") }, nil},
+		{"a new notice connection", (*core.SessionRecordsForTest).Forget, nil},
+	} {
+		var records core.SessionRecordsForTest
+		core.SessionRecordsRememberForTest(&records, other)
+		if err := records.Write(written, func() (bool, error) {
+			during.forget(&records)
+			return true, nil
+		}, func(*core.SessionRecordForTest) {}); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Sorted(maps.Keys(core.SessionRecordsItemsForTest(&records))); !slices.Equal(got, during.want) {
+			t.Errorf("with %s during the write of %s the memory holds %q, want %q", during.name, written, got, during.want)
 		}
 	}
 }
