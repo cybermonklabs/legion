@@ -28,7 +28,7 @@ import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/quer
 import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterFields } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
-import { PeopleReads, usePeopleRead } from "../../components/people-read";
+import { PeopleReads } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
 import { issueStatuses, statusText } from "../../lib/issue-status";
 import {
@@ -55,6 +55,7 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
+import { usePeopleRead } from "../refs/use-people-read";
 import { AppDialog } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";

@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: a date an engine reports from a date box's parts, which user-event cannot type into.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -49,9 +48,10 @@ test("a day row opens on its date box, takes a whole date, reads it back, and cl
   expect(box).toHaveFocus();
   expect(screen.queryByRole("button", { name: "No updated since picked" })).toBeNull();
 
-  fireEvent.change(box, { target: { value: "0002-11-22" } });
+  await user.type(box, "0002-11-22");
   expect(since()).toBe("");
-  fireEvent.change(box, { target: { value: "2026-11-22" } });
+  await user.clear(box);
+  await user.type(box, "2026-11-22");
   expect(since()).toBe("2026-11-22");
   expect(row).toHaveTextContent("Updated sincethe day 2026-11-22");
   expect(box).toHaveFocus();

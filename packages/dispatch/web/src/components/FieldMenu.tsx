@@ -100,7 +100,6 @@ function DayChoice({
       {drawsFoot ? (
         <FieldClear
           disabled={false}
-          inline
           label={field.label}
           onClickCapture={undefined}
           onPress={() => {

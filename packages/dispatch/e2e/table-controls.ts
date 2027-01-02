@@ -22,7 +22,7 @@ import {
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
+import { headMenu, inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
 import { searchable } from "./search";
@@ -491,7 +491,7 @@ export async function expectPhoneInboxOneRow(
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = card.locator("[data-ask-card-head] [data-ask-more]");
-  const itemMenu = view.locator("[data-ask-more-menu]");
+  const itemMenu = headMenu(page);
   await more.click();
   await expect(itemMenu).toBeVisible();
   await more.click();
