@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `CommentSchema` takes `note`, and the comment answers of both Dispatch OpenAPI documents name it:
+  true where an agent wrote this root for the issue's people. No request body has it.
+time: 2027-01-01T11:15:00Z
+custom:
+  Issue: INFRA-9373
