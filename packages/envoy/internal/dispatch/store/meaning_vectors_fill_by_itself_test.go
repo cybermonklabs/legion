@@ -22,9 +22,9 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 		{"never begun, waiting for a backup", `done = false, paused = true, requires_backup = true, pause_before = 'comment_block'`, "|, done false, paused false", 5},
 		{"paused with its backup recorded", `kind = 'issue', id = 'LABL-1', done = false, paused = true, requires_backup = true, backup_ref = 'a backup', pause_before = 'comment_block'`,
 			"issue|LABL-1, done false, paused false", 3},
-		{"at its stop before the comments", `kind = 'comment_block', id = '', done = false, paused = true`, "comment_block|, done false, paused false", 2},
+		{"at its stop before the comments", `kind = 'comment_block', id = '', done = false, paused = true`, "comment_block|, done false, paused false", 3},
 		{"on its way to its stop", `kind = 'message_block', id = 'message/zzzz', done = false, paused = false, pause_before = 'comment_block'`,
-			"message_block|message/zzzz, done false, paused false", 2},
+			"message_block|message/zzzz, done false, paused false", 3},
 		{"done", `kind = 'document_block', id = 'd#b1', done = true, paused = false, requires_backup = true, backup_ref = 'a backup'`, "document_block|d#b1, done true, paused false", 0},
 		{"done and paused", `kind = 'document_block', id = 'd#b1', done = true, paused = true`, "document_block|d#b1, done true, paused true", 0},
 	} {

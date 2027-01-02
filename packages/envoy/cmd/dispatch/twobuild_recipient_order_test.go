@@ -278,7 +278,7 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 	run.process("head-holder", holder)
 	recipientOrderSetting(t, holder, "")
 	recipientOrderPublisher(t, builds.database, holder)
-	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api"})
+	writer := builds.startPrevious(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "off"})
 	run.process("previous-writer", writer)
 	const session = "recipient-order-old-writes"
 	project := uniqueProjectKey(t, "ROO")
