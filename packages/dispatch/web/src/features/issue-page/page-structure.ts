@@ -19,6 +19,8 @@ export function freeze<T>(value: T): T {
 export const pressLine =
   "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
 
+export const CAP = `text-xs font-semibold ${pageQuietText}`;
+
 export const PROPERTY_GROUP_NAMES = freeze({
   people: "People",
   labels: "Labels",
@@ -50,4 +52,3 @@ export const KEY_REPORTS = freeze({
   whole_tree: "The tree is already showing the whole issue.",
   agents_thread: "This thread is in the history, in Details.",
 } as const);
-export const CAP = `text-xs font-semibold ${pageQuietText}`;

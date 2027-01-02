@@ -19,6 +19,9 @@ class Sizes {
   }
 }
 const scrollBy = window.scrollBy;
+const windowSizes = ["visualViewport", "innerHeight", "scrollY"].map(
+  (name) => [name, Object.getOwnPropertyDescriptor(window, name)] as const
+);
 
 export function measureLines(): void {
   globalThis.ResizeObserver = Sizes as unknown as typeof ResizeObserver;
@@ -37,8 +40,9 @@ export function forgetThePhone(): void {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", lineHeight);
   }
   window.scrollBy = scrollBy;
-  for (const name of ["visualViewport", "innerHeight", "scrollY"]) {
-    Reflect.deleteProperty(window, name);
+  for (const [name, size] of windowSizes) {
+    if (size === undefined) Reflect.deleteProperty(window, name);
+    else Object.defineProperty(window, name, size);
   }
   for (const name of ["scrollHeight", "clientHeight"]) {
     Reflect.deleteProperty(document.documentElement, name);

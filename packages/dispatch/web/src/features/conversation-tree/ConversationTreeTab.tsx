@@ -24,6 +24,7 @@ import { useNearCards } from "../../lib/near-cards";
 import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { askOptionForKey } from "../inbox/option-digits";
+import { type InShort, InShortSection } from "../issue-page/InShortSection";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -75,7 +76,8 @@ import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
-import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
+import { useReaderFirst, useTreeFirstPaint } from "./tree-first-paint";
+import { useTreeInShort } from "./tree-in-short";
 import {
   drawnItems,
   editedRow,
@@ -108,7 +110,7 @@ import { useTreePoint } from "./tree-point";
 import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
-import { roomToScroll } from "./tree-room";
+import { roomToScroll, useRowsBelowStill } from "./tree-room";
 import { useTreeRowFacts } from "./tree-row-facts";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
@@ -145,8 +147,9 @@ interface TreeTabProps {
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
   const reader = useQuery(whoAmIQuery()).data?.login;
+  const inShort = useTreeInShort(props.issueKey);
   if (reader === undefined) return <TreeWaits Loading={props.Loading} />;
-  return <ReadersTree key={reader} {...props} reader={reader} />;
+  return <ReadersTree key={reader} {...props} inShort={inShort} reader={reader} />;
 }
 
 function ReadersTree({
@@ -158,8 +161,10 @@ function ReadersTree({
   contentsInSheet = false,
   reader,
   Loading,
-}: TreeTabProps & { readonly reader: string }): ReactNode {
-  const read = useTreeAfterAsks(issueKey, visible);
+  inShort,
+}: TreeTabProps & { readonly inShort: InShort; readonly reader: string }): ReactNode {
+  const paint = useTreeFirstPaint(issueKey, visible, inShort.settled);
+  const { read } = paint;
   const { landingIn, waits: turnWaits } = useTurnLanding(issueKey, turn);
   const first = useReaderFirst(read.first !== undefined && !turnWaits, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
@@ -520,7 +525,7 @@ function ReadersTree({
   const openedOn = useRef<string | null | undefined>(undefined);
   const openedOnTurn = useRef<string | undefined>(undefined);
   const turnId = turn?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       opened.current ||
       read.loading ||
@@ -550,7 +555,7 @@ function ReadersTree({
       return;
     }
     setSelected(id);
-    first.focusSoon(rowDomId(id), (scroll) => {
+    first.focusFirst(rowDomId(id), (scroll) => {
       stopWatching.current();
       if (!readerMoved.current) focusRow(id, scroll && !theReaderCameBack());
     });
@@ -648,8 +653,14 @@ function ReadersTree({
   const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
   const listSeen = useRef<number | undefined>(undefined);
   const room = useRef<HTMLDivElement>(null);
-  const anchorState = useRef({ itemOf, lineOf, list, selected, visible });
-  anchorState.current = { itemOf, lineOf, list, selected, visible };
+  const [above, setAbove] = useState<HTMLDivElement | null>(null);
+  const aboveSeen = useRef<number | undefined>(undefined);
+  const pane = useRef<HTMLDivElement>(null);
+  const paneRoom = useRef<HTMLDivElement>(null);
+  const [paneAbove, setPaneAbove] = useState<HTMLDivElement | null>(null);
+  useRowsBelowStill(paneAbove, pane, paneRoom);
+  const anchorState = useRef({ above, itemOf, lineOf, list, selected, visible });
+  anchorState.current = { above, itemOf, lineOf, list, selected, visible };
   const keeper = useRef({
     hold: () => {
       const before = anchor.current;
@@ -704,7 +715,7 @@ function ReadersTree({
     },
     waits: (): boolean => {
       const before = anchor.current;
-      const drawn = anchorState.current.list;
+      const { above: short, list: drawn } = anchorState.current;
       const seen = listSeen.current;
       if (before === undefined || drawn === null || seen === undefined) return false;
       const element = document.getElementById(rowDomId(before.id));
@@ -713,7 +724,10 @@ function ReadersTree({
       return (
         box === before.box &&
         (box?.scrollTop ?? 0) === before.scroll &&
-        Math.abs(drawn.getBoundingClientRect().height - seen) >= 0.5
+        (Math.abs(drawn.getBoundingClientRect().height - seen) >= 0.5 ||
+          (short !== null &&
+            aboveSeen.current !== undefined &&
+            Math.abs(short.getBoundingClientRect().height - aboveSeen.current) >= 0.5))
       );
     },
   });
@@ -729,6 +743,7 @@ function ReadersTree({
     const { hold, record } = keeper.current;
     const watch = new ResizeObserver(() => {
       listSeen.current = list.getBoundingClientRect().height;
+      aboveSeen.current = above?.getBoundingClientRect().height;
       hold();
       record();
     });
@@ -741,13 +756,15 @@ function ReadersTree({
       record();
     };
     watch.observe(list);
+    if (above !== null) watch.observe(above);
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       watch.disconnect();
       listSeen.current = undefined;
+      aboveSeen.current = undefined;
       window.removeEventListener("scroll", scrolled, { capture: true });
     };
-  }, [list]);
+  }, [above, list]);
 
   const leaveRow = useCallback(
     (id: string) => {
@@ -1587,6 +1604,10 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
+  const section =
+    paint.inShort && inShort.issue !== undefined ? (
+      <InShortSection inShort={inShort} issue={inShort.issue} />
+    ) : null;
   const contents = contentsInSheet ? CONTENTS_BY_THE_FRAME : CONTENTS_BY_THE_TAB;
   const outline = (
     <NoTooltips>
@@ -1605,16 +1626,28 @@ function ReadersTree({
                 <div
                   className="sticky top-[var(--issue-identity-height,0px)] max-h-[calc(100dvh-var(--issue-identity-height,0px))] overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
+                  ref={pane}
                   tabIndex={-1}
                 >
+                  {section === null ? null : (
+                    <div className="-mx-3 -mt-3 mb-3" ref={setPaneAbove}>
+                      {section}
+                    </div>
+                  )}
                   <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
                     {TREE_WORDS.contents}
                   </h2>
                   {map}
+                  <div aria-hidden data-tree-map-room="" ref={paneRoom} />
                 </div>
               </aside>
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
+                  {section === null ? null : (
+                    <div className={`-mt-3 mb-2 ${contents.above}`} ref={setAbove}>
+                      {section}
+                    </div>
+                  )}
                   {entries.length === 0 ? null : (
                     <div className={`mb-2 ${contents.above}`}>
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
