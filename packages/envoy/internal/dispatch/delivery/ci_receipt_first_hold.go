@@ -9,12 +9,13 @@ import (
 )
 
 // recordAppliedReceipts raises the receipt intake's applied_receipt_published_at to newest, the
-// newest publish time of the receipts that tx commits, and marks owed the check states at the heads
-// of the first receipts (copy_seq 0) whose hold that raise ends. A receipt whose copy the broker never
-// accepted holds its context until the intake has applied a receipt published more than a minute
-// after it (ci_receipt_uncovered, 20270101091002_ci_receipt_copy_proof), or its withdrawal. The watch
-// of the intake's position records the acknowledgement floor with the broker's clock and writes none
-// of this, so only a receipt applied ends such a hold, and the commit that ends it marks its head, as
+// newest publish time of the receipts that tx applies (a receipt the batch refused or parked gives
+// none), and marks owed the check states at the heads of the first receipts (copy_seq 0) whose hold
+// that raise ends. A receipt whose copy the broker never accepted holds its context until the intake
+// has applied a receipt published more than a minute after it (ci_receipt_uncovered,
+// 20270101091002_ci_receipt_copy_proof), or a withdrawal published after it. The watch of the
+// intake's position records the acknowledgement floor with the broker's clock and writes none of
+// this, so only a receipt applied ends such a hold, and the commit that ends it marks its head, as
 // the commit of a copy marks the head it changes. A row that a withdrawal already ended marks nothing
 // here: the commit of the withdrawal marked its head (cievents.withdrawReceipt).
 func recordAppliedReceipts(ctx context.Context, tx pgx.Tx, positionKey string, newest time.Time) error {
@@ -35,11 +36,12 @@ func recordAppliedReceipts(ctx context.Context, tx pgx.Tx, positionKey string, n
 			select distinct d.repo, d.head_sha
 			from raised
 			join ci_receipt_debts d on d.copy_seq = 0 and d.raw_seq > d.answered_through
-				and d.received_at < $2::timestamptz - interval '1 minute'
-				and d.received_at >= coalesce(raised.at, '-infinity'::timestamptz) - interval '1 minute'
+				and d.first_receipt_at < $2::timestamptz - interval '1 minute'
+				and d.first_receipt_at >= coalesce(raised.at, '-infinity'::timestamptz) - interval '1 minute'
 				and not exists (select 1 from ci_receipt_withdrawals w
 					where (w.repo, w.head_sha, w.kind, w.object_id, w.context, w.attempt, w.stream_epoch, w.delivery_guid) =
 							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+						and (w.receipt_epoch, w.receipt_seq) > (d.first_receipt_epoch, d.first_receipt_seq)
 						and w.raw_seq >= d.raw_seq)
 		) h`, positionKey, newest); err != nil {
 		return fmt.Errorf("record the newest receipt that the intake applied: %w", err)

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -665,5 +667,28 @@ func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	var holds int
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_lane_head_holds where head_sha = $1`, sha).Scan(&holds); err != nil || holds != 0 {
 		t.Errorf("an older status that decides nothing wrote %d holds (%v), want none", holds, err)
+	}
+}
+
+// receiptsOwedBeforeDeliverySettlement copies the filter of ci_receipt_uncovered as 20270101091002
+// wrote it, which the status backfill's paging set must keep (ReadStatusBackfillContexts). The copy
+// and the migration's view read the same, less the copy's filter on the asked head, so a change to
+// one of them fails here until the other follows it.
+// Mutants: a hold clause of the view dropped from the copy, or one added to the view alone (fails).
+func TestReceiptsOwedBeforeDeliverySettlementIsTheViewBeforeIt(t *testing.T) {
+	text, err := fs.ReadFile(store.Migrations(), "migrations/20270101091002_ci_receipt_copy_proof.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	space := regexp.MustCompile(`\s+`)
+	_, view, ok := strings.Cut(string(text), "create or replace view ci_receipt_uncovered")
+	view, _, _ = strings.Cut(view, ";")
+	_, viewFilter, found := strings.Cut(view, "where d.raw_seq > d.answered_through")
+	_, copyFilter, asked := strings.Cut(receiptsOwedBeforeDeliverySettlement, "d.raw_seq > d.answered_through")
+	if !ok || !found || !asked || strings.TrimSpace(viewFilter) == "" {
+		t.Fatalf("UNKNOWN: the view (%t, %t) or the copy (%t) holds no filter to compare", ok, found, asked)
+	}
+	if got, want := strings.TrimSpace(space.ReplaceAllString(copyFilter, " ")), strings.TrimSpace(space.ReplaceAllString(viewFilter, " ")); got != want {
+		t.Errorf("receiptsOwedBeforeDeliverySettlement reads\n%s\nwhere 20270101091002's ci_receipt_uncovered reads\n%s", got, want)
 	}
 }
