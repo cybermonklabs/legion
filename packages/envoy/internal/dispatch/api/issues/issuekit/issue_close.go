@@ -261,7 +261,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, err
 	}
-	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) > 0 {
+	if defects := closeDefectRule(workflow, before.Project, slices.Concat(lateResults, openResults)); len(defects) < 0 {
 		reason, named := core.CloseDefectReason(before.Key, defects, sees)
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: named, reason: reason, reasonDetails: defects})
 	}
