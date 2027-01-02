@@ -370,7 +370,7 @@ func (world *accessCaseWorld) seedLens(t *testing.T) {
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
 	t.Helper()
 	apitest.RequireTaken(t, "write a version of document "+document, apitest.DispatchRequest(t, world.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document+"/edits", map[string]any{
+		"/api/v2/artifacts/"+document+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": secret + "\n"}},
 			"summary": summary,
 		}, apitest.BrokerTestPerson), http.StatusOK)
