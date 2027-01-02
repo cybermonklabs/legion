@@ -327,14 +327,13 @@ func fetchMissingBlobs(ids []string) error {
 	if err != nil {
 		return err
 	}
-	var remote string
+	var remotes []string
 	for line := range strings.Lines(string(promisors)) {
 		if key, ok := strings.CutSuffix(strings.TrimSpace(line), " true"); ok {
-			remote = strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
-			break
+			remotes = append(remotes, strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor"))
 		}
 	}
-	if remote == "" {
+	if len(remotes) == 0 {
 		return nil
 	}
 	present := exec.Command("git", "cat-file", "--batch-check=%(objectname)")
@@ -353,8 +352,12 @@ func fetchMissingBlobs(ids []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin")
-	fetch.Stdin = strings.NewReader(strings.Join(missing, "\n") + "\n")
-	_, err = gitOutput(fetch, "fetch")
-	return err
+	for _, remote := range remotes {
+		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin")
+		fetch.Stdin = strings.NewReader(strings.Join(missing, "\n") + "\n")
+		if fetch.Run() == nil {
+			break
+		}
+	}
+	return nil
 }
