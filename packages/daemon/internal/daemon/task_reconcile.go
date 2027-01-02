@@ -2696,7 +2696,10 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, snapshot
 		}
 	}
 	fact.ReopenedAncestors, err = w.readReopenedAncestors(ctx, chain, records, readReopen)
-	return err
+	if err != nil {
+		fact.ReopenedAncestors = nil
+	}
+	return nil
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
