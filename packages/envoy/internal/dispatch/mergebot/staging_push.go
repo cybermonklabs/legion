@@ -152,7 +152,9 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 	case outcome != accessGiven:
 		return false, nil
 	}
-	req.Push, req.Ref, req.ExpectSHA = true, push.Ref, s.SHA
+	req.Push = true
+	req.Ref = push.Ref
+	req.ExpectSHA = s.SHA
 	answer, err := b.Builder.Stage(ctx, req)
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
 		return b.sendWithWorkflows(ctx, s, push, dbNow, req, refused.Detail)
