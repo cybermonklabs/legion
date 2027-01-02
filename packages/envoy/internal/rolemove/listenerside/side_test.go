@@ -126,6 +126,32 @@ func (f *fixture) keep(item contracts.Envelope) uint64 {
 	return f.store(bus.KeptRoleSubject(reviewer.Key()), bus.KeptMsgID(item.DedupeKey, reviewer.Key()), nil, item)
 }
 
+func (f *fixture) copied(cutoff rolemove.OwnCutoff, item contracts.Envelope, move uint64) {
+	f.Helper()
+	wrote := f.side.WriteCopy(f.Context(), rolemove.CopyWrite{Cutoff: cutoff, Message: rolemove.Message{
+		Role: reviewer, ID: item.DedupeKey, StoredID: fmt.Sprintf("move-copy-%d", move), First: noon.Add(-time.Hour),
+		Record: rolelease.CopyRecord{Move: move}, Frame: must(json.Marshal(item)),
+	}})
+	if wrote.State != rolemove.WriteDone {
+		f.Fatalf("the copy of move %d gives %+v", move, wrote)
+	}
+}
+
+func (f *fixture) ofMoves(read rolemove.SideRead, want ...uint64) {
+	f.Helper()
+	var moves []uint64
+	for _, m := range read.Messages {
+		moves = append(moves, m.Record.Move)
+	}
+	slices.Sort(moves)
+	if !slices.Equal(moves, want) {
+		f.Errorf("the listed messages are of the moves %d, want %d", moves, want)
+	}
+	if at := read.Positions[numberOf(reviewer)]; at.Listed != len(want) || at.Read != len(want) {
+		f.Errorf("the position is %+v, want %d messages listed and read", at, len(want))
+	}
+}
+
 func (f *fixture) forward(session string, item contracts.Envelope) uint64 {
 	f.Helper()
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, session)
@@ -276,6 +302,55 @@ func TestARoleWithoutAHolderKeepsItsEpoch(t *testing.T) {
 	if entry, err := kv.Get(reviewer.Key()); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("a listener finds %v, %v, and not a released role", entry, err)
 	}
+}
+
+func TestACopyOfThisMoveIsListedBesideOlderOnes(t *testing.T) {
+	type older func(f *fixture, item contracts.Envelope, cutoff rolemove.OwnCutoff)
+	for _, row := range []struct {
+		name  string
+		older older
+		want  []uint64
+	}{
+		{"the copy of a move that died", func(f *fixture, item contracts.Envelope, cutoff rolemove.OwnCutoff) {
+			f.copied(cutoff, item, 7)
+		}, []uint64{7, 8}},
+		{"the message of the sender", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) { f.keep(item) }, []uint64{0, 8}},
+		{"the message of the sender and its forward", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) {
+			f.keep(item)
+			f.forward("ses_gone", item)
+		}, []uint64{0, 8}},
+		{"a forward alone", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) { f.forward("ses_gone", item) }, []uint64{0, 8}},
+		{"a forward alone and the copy of a move that died", func(f *fixture, item contracts.Envelope, cutoff rolemove.OwnCutoff) {
+			f.forward("ses_gone", item)
+			f.copied(cutoff, item, 7)
+		}, []uint64{0, 7, 8}},
+		{"a forward that was read", func(f *fixture, item contracts.Envelope, _ rolemove.OwnCutoff) {
+			f.floors["ses_holder"] = f.forward("ses_holder", item)
+		}, []uint64{8}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := start(t)
+			item, earlier := envelope("publish.a", "event-a"), f.cut(logAt, 7, 0)
+			row.older(f, item, earlier)
+			mine := f.cut(logAt, 8, earlier.Revision)
+			f.copied(mine, item, 8)
+			f.ofMoves(f.read(mine), row.want...)
+			for _, m := range f.side.log.mail {
+				m.text = nil
+			}
+			f.ofMoves(f.read(mine), row.want...)
+		})
+	}
+}
+
+func TestAForwardCountsWithTheCopyThatItWasMadeFrom(t *testing.T) {
+	f := start(t)
+	item := envelope("publish.a", "event-a")
+	f.copied(f.cut(logAt, 7, 0), item, 7)
+	forwarded := f.forward("ses_holder", item)
+	f.ofMoves(f.read(), 7)
+	f.floors["ses_holder"] = forwarded
+	f.ofMoves(f.read())
 }
 
 func TestAMessageInTwoPlacesCountsOnce(t *testing.T) {
