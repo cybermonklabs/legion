@@ -12068,8 +12068,7 @@ scratch_delete_exit() {
   trap - EXIT
   checker_tmp_remove
   isolated replay_writers_cancel
-  replay_prewarm_stream_stop
-  after_hour_streams_stop
+  log_streams_end ${PREWARM_STREAM_PIDS[@]+"${PREWARM_STREAM_PIDS[@]}"} ${AFTER_HOUR_STREAM_PIDS[@]+"${AFTER_HOUR_STREAM_PIDS[@]}"}
   if [ -n "${RUN_TAKEN:-}" ]; then
     if [ "$CMD" = shape ]; then
       note "shape: exiting with status $rc; the files that its steps wrote go to the Job's log before the teardown"

@@ -5687,6 +5687,43 @@ part_units() {
   [ "$bound" = 86400 ] || fail "another command's multiply is bounded at $bound s, not at a day"
 ) || exit 1
 
+# way_out STATE: a shape run that ends with 75 before it has a run directory, in its run, or in a run where a server's log
+# ended early, with what its way out does to the cluster replaced by a word each.
+way_out() (
+  source "$cluster"
+  # shellcheck disable=SC2034 # scratch_delete_exit reads them
+  CMD=shape SCRATCH_DELETE=example-clone SCRATCH_DELETE_WHAT="the clone" RUN_TAKEN="" streams=()
+  declare -A OPT=()
+  replay_writers_cancel() { :; }
+  run_files_save() { echo "did: save"; }
+  down_run() { echo "did: down"; }
+  scratch_sql_run() { echo "did: $*"; }
+  if [ "$1" != before ]; then
+    # shellcheck disable=SC2034 # scratch_delete_exit reads them
+    RUN=example RUN_TAKEN=yes RUN_DIR=$tmp/way-out-$1
+    mkdir -p "$RUN_DIR/tmp"
+    [ "$1" != halted ] || echo "dispatch-a: the log could not be written" >"$RUN_DIR/tmp/follow-x-dispatch-a.log-stopped"
+    set -m
+    for _ in 1 2; do
+      sleep 300 </dev/null >/dev/null 2>&1 &
+      streams+=("$!")
+    done
+    set +m
+    PREWARM_STREAM_PIDS=("${streams[0]}") AFTER_HOUR_STREAM_PIDS=("${streams[1]}")
+  fi
+  trap scratch_delete_exit EXIT
+  exit 75
+)
+for state in before running halted; do
+  rc=0
+  way_out "$state" >"$tmp/way-out.said" 2>&1 || rc=$?
+  want="save down delete example-clone"
+  [ "$state" != before ] || want="delete example-clone"
+  [ "$rc" = 75 ] && [ "$(sed -n 's/^did: //p' "$tmp/way-out.said" | paste -sd' ')" = "$want" ] && ! grep -qF 'unbound variable' "$tmp/way-out.said" ||
+    fail "a shape run that ends with 75 ($state) did not $want and end with 75, but with $rc: $(cat "$tmp/way-out.said")"
+done
+pass "a shape run on its way out saves its files, runs down and deletes its clone, also where a server's log ended early, and keeps its exit status"
+
 # refused_for LIFE TAKES: how long after its first refusal a preparation stops asking for a set that Cloud SQL always
 # refuses, on an instance that lives LIFE hours, where each refusal takes TAKES seconds.
 refused_for() (
