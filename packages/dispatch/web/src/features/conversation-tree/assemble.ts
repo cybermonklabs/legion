@@ -15,6 +15,7 @@ import {
 } from "./conversation-wire";
 import { readNode } from "./read-node";
 import { rowIdOf } from "./row-id";
+import { documentReference } from "./tree-reference";
 
 export type RowKind =
   | "question"
@@ -170,8 +171,8 @@ function finish(draft: Draft, depth: number, look: TreeLook): TreeRow {
   };
 }
 
-function storedNodeAddress(node: ConversationNode): string {
-  return node.kind === "block" ? `dispatch://${node.id}` : nodeAddress(node);
+export function storedNodeAddress(node: ConversationNode): string {
+  return (node.kind === "block" ? documentReference(node.id) : undefined) ?? nodeAddress(node);
 }
 
 function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
