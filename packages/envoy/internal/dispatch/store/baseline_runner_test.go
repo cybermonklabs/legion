@@ -400,6 +400,7 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 	}{
 		"the older baseline and the files it covers":                  {listed: []int{10, 20, 25, 30, 40}, ran: []int{40}},
 		"the newest baseline, the older one and the files they cover": {listed: []int{10, 20, 25, 30, 40, 50, 60, 70}, ran: []int{70}},
+		"the newest baseline without a file that it alone covers":     {listed: []int{10, 20, 25, 30, 40, 60, 70}, ran: []int{40}},
 		"the covered files without a baseline":                        {listed: []int{10, 20, 25, 30}},
 	} {
 		t.Run(name, func(t *testing.T) {
