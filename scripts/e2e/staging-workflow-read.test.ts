@@ -230,6 +230,65 @@ test("guidance reads a daemon-selected plan and paired raw tool results without 
   await accepts("guidance-guided", guidance());
 });
 
+const groupedPlans = "dispatch issue list --project FIXTURE --status done --plans";
+const groupedUpload =
+  "dispatch artifact upload --name 'plan.md' --issue=FIXTURE-42 --path ./plan.md";
+const groupedEdit =
+  "dispatch artifact edit 'dispatch://FIXTURE-42/artifact/plan-md' --ops-json-file ops.json";
+const uploadReceipt =
+  "Uploaded plan.md as version 7, a document (kind doc; artifact slug plan-md; dispatch://FIXTURE-42/artifact/plan-md)";
+const editReceipt = "Applied 1 ops (version 7)\nDocument token: sha256:fixture";
+
+function guidanceWithCommands(read: string, submit: string, receipt: string): Files {
+  const calls = [
+    { type: "toolCall", id: "read", name: "bash", arguments: { command: read } },
+    { type: "toolCall", id: "submit", name: "bash", arguments: { command: submit } },
+  ];
+  const session = ownerSession([toolResult("read", plansResult), toolResult("submit", receipt)]);
+  session.entries[0] = assistant(calls);
+  return { ...guidance(), [ownerTranscript]: session };
+}
+
+test.each([
+  ["upload", groupedUpload, uploadReceipt],
+  ["edit", groupedEdit, editReceipt],
+] as const)(
+  "guidance reads a grouped plan query followed by a grouped %s",
+  async (_, submit, receipt) => {
+    await accepts("guidance-guided", guidanceWithCommands(groupedPlans, submit, receipt));
+  }
+);
+
+test.each([
+  ["wrong status", groupedPlans.replace("done", "todo"), groupedUpload, /no earlier-plan read/i],
+  [
+    "wrong project",
+    groupedPlans.replace("FIXTURE", "OTHER"),
+    groupedUpload,
+    /no earlier-plan read/i,
+  ],
+  [
+    "wrong issue",
+    groupedPlans,
+    groupedUpload.replace("FIXTURE-42", "FIXTURE-420"),
+    /no successful plan submission/i,
+  ],
+  [
+    "wrong artifact",
+    groupedPlans,
+    groupedEdit.replace("plan-md", "plan-md-other"),
+    /no successful plan submission/i,
+  ],
+  [
+    "artifact read",
+    groupedPlans,
+    "dispatch artifact history FIXTURE-42/artifact/plan-md",
+    /no successful plan submission/i,
+  ],
+] as const)("guidance rejects a grouped command with %s", async (_, read, submit, reason) => {
+  await refuses("guidance-guided", guidanceWithCommands(read, submit, uploadReceipt), reason);
+});
+
 test("guidance cannot fall back to a mutable plan or use another selected version or author", async () => {
   const missing = guidance();
   delete missing[planPath];
@@ -406,6 +465,28 @@ test("order requires the completed worker's transcript and rejects waits authore
     {
       ...order("reviewer", reviewerOrder),
       [workerTranscript]: [assistant("I will wait for the tester's result.")],
+    },
+    /waits for an absent default step/i
+  );
+});
+
+test("order rejects a wait the worker sends with the grouped comment command", async () => {
+  await refuses(
+    "order-reviewer",
+    {
+      ...order("reviewer", reviewerOrder),
+      [workerTranscript]: [
+        assistant([
+          {
+            type: "toolCall",
+            id: "comment",
+            name: "bash",
+            arguments: {
+              command: `dispatch comment create --issue ${issue} --body "I will wait for the tester's result."`,
+            },
+          },
+        ]),
+      ],
     },
     /waits for an absent default step/i
   );

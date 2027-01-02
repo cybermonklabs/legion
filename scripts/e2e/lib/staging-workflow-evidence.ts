@@ -182,6 +182,32 @@ export function stagedPlanTasks(
     });
 }
 
+function submitsPlan(command: string, issue: string): boolean {
+  const [line = ""] = command.trimStart().split("\n", 1);
+  const words = (line.match(/(?:[^\s"'\\]+|"[^"]*"|'[^']*')+/gu) ?? []).map((word) =>
+    word.replace(/"([^"]*)"|'([^']*)'/gu, (_, double, single) => double ?? single)
+  );
+  const [program, group, leaf, ref] = words;
+  if (program !== "dispatch") return false;
+  if (group === "artifact" && leaf === "edit") {
+    return ref?.replace(/^dispatch:\/\//u, "") === `${issue}/artifact/plan-md`;
+  }
+  if (group === "artifact" && leaf === "upload") {
+    const args = words.slice(3);
+    const flagValue = (flag: string) => {
+      const at = args.findLastIndex((arg) => arg === flag || arg.startsWith(`${flag}=`));
+      if (at < 0) return undefined;
+      return args[at] === flag ? args[at + 1] : args[at]?.slice(flag.length + 1);
+    };
+    return flagValue("--issue") === issue && flagValue("--name") === "plan.md";
+  }
+  return (
+    (group === "doc-edit" || (group === "artifact" && leaf?.startsWith("-") === true)) &&
+    command.includes(issue) &&
+    /\bplan(?:\.md|-md)\b/u.test(command)
+  );
+}
+
 // Pair the tool result to the call in the owner's own session. An invocation alone does not
 // count: the output must be the live CLI's finished-plan line, not the opener's request text.
 export function guidanceCalls(
@@ -199,12 +225,14 @@ export function guidanceCalls(
     if (message?.role === "assistant") {
       for (const part of messageParts(message)) {
         if (part.type !== "toolCall" || !part.id) continue;
-        const command = part.arguments?.command;
+        const command =
+          part.name === "bash" && typeof part.arguments?.command === "string"
+            ? part.arguments.command.trim()
+            : undefined;
         if (
           (part.name === "dispatch_plans" && part.arguments?.project === project) ||
-          (part.name === "bash" &&
-            typeof command === "string" &&
-            command.trim() === `dispatch plans --project ${project}`)
+          command === `dispatch plans --project ${project}` ||
+          command === `dispatch issue list --project ${project} --status done --plans`
         ) {
           pending.set(part.id, "plans");
         } else if (
@@ -214,11 +242,7 @@ export function guidanceCalls(
           (part.name === "dispatch_doc_edit" &&
             part.arguments?.issue === issue &&
             part.arguments?.artifact === "plan-md") ||
-          (part.name === "bash" &&
-            typeof command === "string" &&
-            /^dispatch (?:artifact|doc-edit)\s/u.test(command.trim()) &&
-            command.includes(issue) &&
-            /\bplan(?:\.md|-md)\b/u.test(command))
+          (command !== undefined && submitsPlan(command, issue))
         ) {
           pending.set(part.id, "submit");
         }
