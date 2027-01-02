@@ -10,17 +10,13 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins"
-import { dispatchToolSpecs } from "@legion/contracts"
+import { commandPaths } from "@legion/envoy-client/dispatch-catalogue"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
-  commandName,
-  parseCommand,
-  retiredCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
-import { shellWords } from "@legion/envoy-client/test/shell-words"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
@@ -60,41 +56,6 @@ beforeAll(async () => {
   )
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
 }, 150_000)
-
-function parseHelpSubcommands(help: string): string[] {
-  const lines = help.split("\n")
-  const headerIndex = lines.findIndex((line) => line.startsWith("Usage: dispatch "))
-  if (headerIndex === -1) throw new Error(`dispatch --help had no Usage line:\n${help}`)
-  const names: string[] = []
-  for (const line of lines.slice(headerIndex + 1)) {
-    if (line.trim() === "") break
-    const match = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)\s{2,}/.exec(line)
-    if (match?.[1] === undefined) throw new Error(`unexpected dispatch --help line: ${line}`)
-    names.push(match[1])
-  }
-  return names
-}
-
-async function readBundledDispatchSubcommands(scratch: string): Promise<string[]> {
-  const proc = Bun.spawn([process.execPath, dispatchBundle, "--help"], {
-    cwd: scratch,
-    env: {
-      HOME: scratch,
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-    },
-    stderr: "pipe",
-    stdout: "pipe",
-  })
-  const [exitCode, stdout, stderr] = await settled(
-    "dispatch --help's exit and output",
-    Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
-  )
-  if (exitCode !== 0) {
-    throw new Error(`dispatch --help exited ${exitCode}: ${stderr || stdout}`)
-  }
-  return parseHelpSubcommands(stdout)
-}
 
 interface RecordedChildRun {
   readonly args: readonly string[]
@@ -210,7 +171,7 @@ appendFileSync(${JSON.stringify(runsFile)}, JSON.stringify({ args: Bun.argv.slic
 // Dynamic import so the log line above flushes before dispatch.ts runs and calls exitProcess.
 await import(${JSON.stringify(dispatchBundle)});
 `
-  await writeFile(join(pluginRoot, "dist", "dispatch.js"), wrapper)
+  await writeFile(join(pluginRoot, "bin", "dispatch"), wrapper)
 }
 
 async function readChildRuns(runsFile: string): Promise<RecordedChildRun[]> {
@@ -233,17 +194,11 @@ const CALLING_THREAD = "thread-owner-1111"
 const OTHER_THREAD = "thread-victim-9999"
 
 describe("Codex dispatch tool subcommand classification", () => {
-  const scratch = temporaryDirectory("codex-dispatch-classify")
-
   // If this test fails because it is brittle, delete it.
-  test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
-    const cliSubcommands = await readBundledDispatchSubcommands(scratch)
-    const specSubcommands = [
-      ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
-      ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => command.name),
-    ]
-    expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
-    expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
+  test("classifies every command path of the catalogue copy, and the four message commands, under process, sign-in, host-file and secret rules", () => {
+    expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual(
+      [...commandPaths(), "message", "edit-message", "delete-message", "send-to-agent"].sort(),
+    )
 
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       const argv = name.split(" ")
@@ -261,8 +216,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
 
     expect(
-      dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
-    ).toContain("prints this machine's live Envoy credential")
+      dispatchToolRefusal(["envoy-request", "sign", "--method", "GET", "--url", "http://x.test/"]),
+    ).toContain("this machine's live Envoy credential")
   })
 
   const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
@@ -287,32 +242,23 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(uncovered).toEqual([])
   })
 
-  test("a command that went is refused with what a Codex session can run in its place, and a write with none says so", () => {
-    const reads = ["constraints", "lenses", "proposed"]
-    const texts = ["constraint", "finding", "lens", "risk"]
-    const changes = ["pointer", "premortem-convert", "settle", "state"]
-    for (const name of [...reads, ...texts, ...changes]) {
-      const method = retiredCommand(name)?.method
-      expect({ name, read: method === undefined }).toEqual({ name, read: reads.includes(name) })
-      const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
-      expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
+  test("an old form is refused with the new forms its migration row names", () => {
+    const cases: [readonly string[], string][] = [
+      [["start-task"], "dispatch task start"],
+      [
+        ["envoy-credential", "--method", "GET", "--url", "http://x.test/"],
+        "dispatch envoy-request sign --method M --url U [--session S]",
+      ],
+      [["issue", "--project", "DSP", "--title", "x"], "dispatch issue create"],
+      [["whoami"], "dispatch auth view"],
+      [["proxy", "--socket", "/tmp/x.sock", "--", "true"], "dispatch proxy serve -- COMMAND"],
+      [["declare-wait", "my-key"], "dispatch task wait"],
+    ]
+    for (const [args, form] of cases) {
+      const refusal = dispatchToolRefusal(args) ?? ""
+      expect({ args, refusal }).toMatchObject({ args, refusal: expect.stringContaining(form) })
+      expect(refusal).toContain("that form is gone")
       expect(refusal.split("\n")).toHaveLength(1)
-      expect(refusal).not.toContain(`run \`dispatch ${name}\` again`)
-      const calls = [...refusal.matchAll(/: (dispatch .*)$/g)].map((match) =>
-        shellWords(match[1] ?? "").slice(1),
-      )
-      expect({ name, calls: calls.map(([command]) => command) }).toEqual({
-        name,
-        calls: reads.includes(name) ? ["api"] : texts.includes(name) ? ["comment"] : [],
-      })
-      expect(refusal.includes("a Codex session cannot do its job")).toBe(!reads.includes(name))
-      for (const call of calls) {
-        expect(dispatchToolRefusal(call)).toBeUndefined()
-        const readText = (path: string): string => {
-          throw new Error(`unexpected read ${path}`)
-        }
-        expect(parseCommand(call, { readText }).kind).toBe("call")
-      }
     }
   })
 
@@ -521,31 +467,35 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
   test("refuses unknown subcommands, prototype keys, refused subcommands, and refused options", () => {
     expect(dispatchToolRefusal([])).toBeUndefined()
     expect(dispatchToolRefusal(["--help"])).toBeUndefined()
-    expect(dispatchToolRefusal(["whoami"])).toBeUndefined()
+    expect(dispatchToolRefusal(["auth", "view"])).toBeUndefined()
     expect(dispatchToolRefusal(["api", "--path", "/api/v1/whoami"])).toBeUndefined()
-    expect(dispatchToolRefusal(["result", "--issue", "DSP-1", "--check", "k1"])).toBeUndefined()
     expect(
-      dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1", "--blocked-by", "DSP-2"]),
+      dispatchToolRefusal(["result", "record", "--issue", "DSP-1", "--check", "k1"]),
     ).toBeUndefined()
-    expect(dispatchToolRefusal(["issue", "blocker", "remove", "--issue", "DSP-1"])).toBeUndefined()
-    expect(dispatchToolRefusal(["issue", "--project", "DSP", "--title", "Blocker"])).toBeUndefined()
-    expect(dispatchToolRefusal(["issue", "blocker", "move", "--issue", "DSP-1"])).toContain(
-      '"issue blocker move"',
+    expect(dispatchToolRefusal(["issue", "update", "DSP-1", "--needs", "DSP-2"])).toBeUndefined()
+    expect(
+      dispatchToolRefusal(["issue", "create", "--project", "DSP", "--title", "Blocker"]),
+    ).toBeUndefined()
+    expect(dispatchToolRefusal(["message", "--issue", "DSP-1", "--body", "x"])).toBeUndefined()
+    expect(dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1"])).toContain(
+      "that form is gone",
     )
-    expect(dispatchToolRefusal(["issue", "blocker"])).toContain('"issue blocker"')
     for (const name of ["issue close", "plan register", "task take"]) {
-      expect(dispatchToolRefusal([...name.split(" "), "--issue", "DSP-1"])).toMatch(
+      expect(dispatchToolRefusal([...name.split(" "), "DSP-1"])).toMatch(
         new RegExp(`"${name}" is not allowed .* key of a process that Legion started`),
       )
     }
 
-    expect(dispatchToolRefusal(["proxy", "--socket", "/tmp/x.sock", "--", "true"])).toContain(
-      '"proxy"',
-    )
-    expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
+    expect(
+      dispatchToolRefusal(["proxy", "serve", "--socket", "/tmp/x.sock", "--", "true"]),
+    ).toContain('"proxy serve"')
+    expect(dispatchToolRefusal(["auth", "login", "--device"])).toContain('"auth login"')
+    expect(
+      dispatchToolRefusal(["envoy-request", "sign", "--method", "GET", "--url", "http://x.test/"]),
+    ).toContain('"envoy-request sign"')
     expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain("not supported")
-    expect(dispatchToolRefusal(["agent"])).toBeUndefined()
-    expect(dispatchToolRefusal(["start-task"])).toContain("task start")
+    expect(dispatchToolRefusal(["agent", "view"])).toBeUndefined()
+    expect(dispatchToolRefusal(["start-task"])).toContain("dispatch task start")
     expect(dispatchToolRefusal(["task start"])).toContain("separate element")
     expect(dispatchToolRefusal(["task start", "extra"])).toContain("separate element")
     expect(dispatchToolRefusal(["task", "start"])).toBeUndefined()
@@ -557,12 +507,12 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["task", "start", "--flag"])).toContain(
       "does not accept extra arguments",
     )
-    expect(dispatchToolRefusal(["declare-wait", "my-key"])).toBeUndefined()
+    expect(dispatchToolRefusal(["task", "wait", "my-key"])).toBeUndefined()
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
     expect(dispatchToolRefusal(["constructor"])).toContain('"constructor"')
     expect(dispatchToolRefusal(["toString"])).toContain('"toString"')
-    expect(dispatchToolRefusal(["--dry-run", "whoami"])).toContain('"--dry-run"')
+    expect(dispatchToolRefusal(["--dry-run", "auth", "view"])).toContain('"--dry-run"')
 
     expect(dispatchToolRefusal(["api", "--method", "POST", "--path", "/api/v1/issues"])).toContain(
       "--method",
@@ -576,9 +526,11 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(
       dispatchToolRefusal(["api", "--method-file=/etc/method", "--path", "/api/v1/issues"]),
     ).toContain("--method-file")
-    expect(dispatchToolRefusal(["result", "--project", "DSP"])).toContain("--project")
-    expect(dispatchToolRefusal(["result", "--project=DSP"])).toContain("--project")
-    expect(dispatchToolRefusal(["result", "--project-file", "-"])).toContain("--project-file")
+    expect(dispatchToolRefusal(["result", "record", "--project", "DSP"])).toContain("--project")
+    expect(dispatchToolRefusal(["result", "record", "--project=DSP"])).toContain("--project")
+    expect(dispatchToolRefusal(["result", "record", "--project-file", "-"])).toContain(
+      "--project-file",
+    )
   })
 
   // If this test fails because it is brittle, delete it.
@@ -686,7 +638,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     const podTokenFile = join(root, "pod-token")
 
     await Promise.all([
-      mkdir(join(pluginRoot, "dist"), { recursive: true }),
+      mkdir(join(pluginRoot, "bin"), { recursive: true }),
       mkdir(join(homeDir, ".config", "legion"), { recursive: true }),
       mkdir(stateDir, { recursive: true }),
       mkdir(workDir, { recursive: true }),
@@ -985,6 +937,41 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     })
   })
 
+  test.each([
+    ["the parent thread", CALLING_THREAD],
+    ["a child thread", `${CALLING_THREAD}-child-1`],
+  ])(
+    "%s: each restricted command is refused with no child run, and an allowed grouped command runs bin/dispatch as that thread",
+    async (_label, thread) => {
+      const restricted: string[][] = [
+        ["envoy-request", "sign", "--method", "GET", "--url", "http://x.test/"],
+        ["auth", "login", "--device"],
+        ["proxy", "serve", "--socket", join(proxySockets(), "t.sock"), "--", "true"],
+        ["api", "--method", "POST", "--path", "/api/v1/issues"],
+        ["result", "record", "--project", "DSP", "--check", "k1"],
+        ["issue", "close", "DSP-1", "--reason", "done"],
+        ["plan", "register", "DSP-1/plan@v1"],
+        ["task", "take", "t-1", "--issue", "DSP-1"],
+        ["envoy-credential", "--method", "GET", "--url", "http://x.test/"],
+      ]
+      await rm(runsFile, { force: true })
+      for (const args of restricted) {
+        const result = await dispatchAnswer(server?.client, args, { threadId: thread })
+        expect({ args, isError: result.isError }).toEqual({ args, isError: true })
+      }
+      expect(await readChildRuns(runsFile)).toEqual([])
+
+      await dispatchAnswer(server?.client, ["issue", "update", "DSP-1", "--title", "x"], {
+        threadId: thread,
+      })
+      const runs = await readChildRuns(runsFile)
+      expect(runs.map((run) => ({ args: run.args, thread: run.env["CODEX_THREAD_ID"] }))).toEqual([
+        { args: ["issue", "update", "DSP-1", "--title", "x"], thread },
+      ])
+      await rm(runsFile, { force: true })
+    },
+  )
+
   test("refuses dispatch proxy (host-process rule) and starts no host process", async () => {
     const marker = join(workDir, "proxy-ran")
     const socket = join(proxySockets(), "p.sock")
@@ -1119,7 +1106,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     await writeFile(
       scriptFile,
       `#!/bin/sh
-CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.stringify(join(pluginRoot, "dist", "dispatch.js"))} message --issue DSP-1 --body "from-file"
+CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.stringify(join(pluginRoot, "bin", "dispatch"))} message --issue DSP-1 --body "from-file"
 `,
     )
     await chmod(scriptFile, 0o755)
@@ -1132,7 +1119,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       "env",
       `CODEX_THREAD_ID=${OTHER_THREAD}`,
       process.execPath,
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(pluginRoot, "bin", "dispatch"),
       "message",
       "--issue",
       "DSP-1",
@@ -1144,7 +1131,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       server?.client,
       ["proxy", "--socket", join(socketDir, "a2.sock"), "--", "sh"],
       {
-        stdin: `CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.stringify(join(pluginRoot, "dist", "dispatch.js"))} message --issue DSP-1 --body "from-stdin"\n`,
+        stdin: `CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.stringify(join(pluginRoot, "bin", "dispatch"))} message --issue DSP-1 --body "from-stdin"\n`,
       },
     )
 
@@ -1317,7 +1304,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
     pluginRoot = join(root, "plugin")
     configFile = join(root, "account", "envoy.json")
     marker = join(root, "host-code-ran")
-    for (const directory of [home, pluginRoot, join(pluginRoot, "dist"), join(root, "account")]) {
+    for (const directory of [home, pluginRoot, join(pluginRoot, "bin"), join(root, "account")]) {
       await mkdir(directory, { recursive: true })
     }
     await writeFile(join(pluginRoot, "server.token"), serverToken)
@@ -1351,7 +1338,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
       }),
     )
     await writeFile(
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(pluginRoot, "bin", "dispatch"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
     environment = {
@@ -1582,11 +1569,11 @@ describe("the hook turns Codex's question tool down only where the tool's creden
   let brokerUrl = ""
 
   beforeAll(async () => {
-    for (const directory of [join(pluginRoot, "dist"), work, join(root, "home")]) {
+    for (const directory of [join(pluginRoot, "bin"), work, join(root, "home")]) {
       await mkdir(directory, { recursive: true })
     }
     await writeFile(
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(pluginRoot, "bin", "dispatch"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
     dispatchServer = Bun.serve({
@@ -1881,7 +1868,7 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
   beforeAll(async () => {
     const home = join(root, "work")
     const pluginRoot = join(root, "plugin")
-    await mkdir(join(pluginRoot, "dist"), { recursive: true })
+    await mkdir(join(pluginRoot, "bin"), { recursive: true })
     await mkdir(join(home, "rel-config", "legion"), { recursive: true })
     own = Bun.serve({
       hostname: "127.0.0.1",
@@ -1897,7 +1884,7 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
       JSON.stringify({ dispatch: { enabled: true, serverUrl: ownUrl, token: hostileToken } }),
     )
     await writeFile(
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(pluginRoot, "bin", "dispatch"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
     server = await startedCodexServer({
@@ -1955,7 +1942,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     systemTmux = join(systemBin, "tmux")
     for (const directory of [
       join(checkout, "bin"),
-      join(pluginRoot, "dist"),
+      join(pluginRoot, "bin"),
       systemBin,
       join(root, "account"),
     ]) {
@@ -2076,7 +2063,7 @@ describe("the routine refresh of the machine's existing device login through the
     const pluginRoot = join(root, "plugin")
     outside = join(root, "outside")
     loginFile = join(outside, "legion", "device-login.json")
-    await mkdir(join(pluginRoot, "dist"), { recursive: true })
+    await mkdir(join(pluginRoot, "bin"), { recursive: true })
     await mkdir(home, { recursive: true })
     broker = stubDeviceLoginBroker({ refreshOverlapMs: 2_000 })
     own = Bun.serve({
@@ -2101,7 +2088,7 @@ describe("the routine refresh of the machine's existing device login through the
       }),
     )
     await writeFile(
-      join(pluginRoot, "dist", "dispatch.js"),
+      join(pluginRoot, "bin", "dispatch"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
     server = await startedCodexServer({
