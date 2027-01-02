@@ -533,7 +533,7 @@ func namesOf(list *ast.FieldList, want int) ([]string, error) {
 
 // hears writes the copies of Go's own packages that say what they told and were asked. root is another name for the directory of this Go. The
 // go command takes no copy of a file in the module cache, and a Go that it fetched itself lies there, but it goes by the name alone.
-func hears(out string, b *analysis.Binary) (made map[string]string, root string, err error) {
+func hears(out string, b *analysis.Binary, form string) (made map[string]string, root string, err error) {
 	made = map[string]string{}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, "", err
@@ -544,7 +544,7 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo),
 		"os":               []byte(generated + "package os\n\nimport \"syscall\"\n" + asksGo + sameGo + hiddenGo),
 		"path/filepath":    []byte(generated + "package filepath\n" + asksGo + fitsGo),
-		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
+		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo + formTesting(form)),
 	} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
 		if at < 0 && (b.Program && path == "testing" || path == "path/filepath") {
@@ -563,13 +563,15 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 				return nil, "", err
 			}
 		}
-		one, err := hearsIn(filepath.Join(out, strings.ReplaceAll(path, "/", "-")), filepath.Join(root, "src", path), p, text)
+		one, err := hearsIn(filepath.Join(out, strings.ReplaceAll(path, "/", "-")), filepath.Join(root, "src", path), p, text, form)
 		if err != nil {
 			return nil, "", fmt.Errorf("package %s of this Go: %w", path, err)
 		}
 		maps.Copy(made, one)
 	}
-	for name, text := range runtimeGo(b) {
+	files := runtimeGo(b)
+	maps.Copy(files, formRuntime(form))
+	for name, text := range files {
 		to := filepath.Join(out, "runtime", name+".txt")
 		if err := os.WriteFile(to, []byte(generated+text), 0o644); err != nil {
 			return nil, "", err
@@ -632,14 +634,20 @@ func otherName(real, out string) (string, error) {
 }
 
 // hearsIn writes the copies of one package's files, which stand in the directory dir, and one more file with this text.
-func hearsIn(out, dir string, p *analysis.Package, text []byte) (map[string]string, error) {
+func hearsIn(out, dir string, p *analysis.Package, text []byte, form string) (map[string]string, error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, err
 	}
 	var hooks []hook
-	for _, h := range allHooks {
+	for _, h := range append(slices.Clone(allHooks), formHooks(form)...) {
 		if h.pkg == p.Path {
 			hooks = append(hooks, h)
+		}
+	}
+	var edits []edit
+	for _, e := range allEdits {
+		if e.pkg == p.Path && e.form(form) {
+			edits = append(edits, e)
 		}
 	}
 	made, placed := map[string]string{}, map[string]bool{}
@@ -653,7 +661,18 @@ func hearsIn(out, dir string, p *analysis.Package, text []byte) (map[string]stri
 		if err != nil {
 			return nil, err
 		}
-		if !mayHold(string(src), hooks) {
+		var marks []mark
+		for _, e := range edits {
+			if e.file != filepath.Base(path) {
+				continue
+			}
+			if n := strings.Count(string(src), e.after); n != 1 {
+				return nil, fmt.Errorf("%s holds %q %d times", path, e.after, n)
+			}
+			marks = append(marks, mark{strings.Index(string(src), e.after) + len(e.after), e.text})
+			placed[e.file+" "+e.after] = true
+		}
+		if len(marks) == 0 && !mayHold(string(src), hooks) {
 			continue
 		}
 		fset := token.NewFileSet()
@@ -662,7 +681,6 @@ func hearsIn(out, dir string, p *analysis.Package, text []byte) (map[string]stri
 			return nil, err
 		}
 		at := fset.File(file.FileStart)
-		var marks []mark
 		for _, d := range file.Decls {
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -695,6 +713,11 @@ func hearsIn(out, dir string, p *analysis.Package, text []byte) (map[string]stri
 			if err := write(filepath.Base(path), insert(src, marks)); err != nil {
 				return nil, err
 			}
+		}
+	}
+	for _, e := range edits {
+		if !placed[e.file+" "+e.after] {
+			return nil, fmt.Errorf("there is no %s with %q", e.file, e.after)
 		}
 	}
 	for _, h := range hooks {
