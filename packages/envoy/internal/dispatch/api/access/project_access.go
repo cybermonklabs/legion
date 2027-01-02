@@ -86,7 +86,8 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
 		return
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	key := r.PathValue("key")
+	answer, err := s.changeProjectAccess(r.Context(), by, key, "", func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
@@ -111,7 +112,8 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		return answer, appended, nil
 	})
-	if !ok {
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if private && s.Deps.AwaitPrivateListed != nil {
@@ -162,27 +164,50 @@ func (s *Server) deleteProjectAccessPerson(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request, remove bool) {
-	by, ok := s.projectAccessWriter(w, r)
+	by, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	person, err := access.PersonPrincipal(r.PathValue("email"))
+	change := s.AddProjectPerson
+	if remove {
+		change = s.RemoveProjectPerson
+	}
+	answer, err := change(r.Context(), by, r.PathValue("key"), r.PathValue("email"))
 	if err != nil {
-		s.writeAccessError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	removed := ""
-	if remove {
-		removed = person
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+// AddProjectPerson names the person of email on the list of project key, as by.
+func (s *Server) AddProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
+	if err := s.mayChangeAccess(ctx, by, key); err != nil {
+		return model.ProjectAccess{}, err
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
-		if !remove {
-			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
-			if err != nil || event.ID == 0 {
-				return answer, nil, err
-			}
-			return answer, []model.Event{event}, nil
+	person, err := access.PersonPrincipal(email)
+	if err != nil {
+		return model.ProjectAccess{}, accessRefusal(err)
+	}
+	return s.changeProjectAccess(ctx, by, key, "", func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
+		answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
+		if err != nil || event.ID == 0 {
+			return answer, nil, err
 		}
+		return answer, []model.Event{event}, nil
+	})
+}
+
+// RemoveProjectPerson takes the person of email off the list of project key, as by.
+func (s *Server) RemoveProjectPerson(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error) {
+	if err := s.mayChangeAccess(ctx, by, key); err != nil {
+		return model.ProjectAccess{}, err
+	}
+	person, err := access.PersonPrincipal(email)
+	if err != nil {
+		return model.ProjectAccess{}, accessRefusal(err)
+	}
+	return s.changeProjectAccess(ctx, by, key, person, func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
 		owes, err := access.RemovalOwes(ctx, tx, key, person)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
@@ -198,9 +223,6 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		}
 		return answer, []model.Event{event}, nil
 	})
-	if ok {
-		routing.WriteJSON(w, http.StatusOK, answer)
-	}
 }
 
 func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
@@ -208,36 +230,45 @@ func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 	if !ok {
 		return model.Actor{}, false
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if err := s.mayChangeAccess(r.Context(), by, r.PathValue("key")); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.mayChangeAccess(w, r, by, owner, err)
+	return by, true
 }
 
-func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
+func (s *Server) mayChangeAccess(ctx context.Context, by model.Actor, key string) error {
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeAccessError(w, r, err)
-		return false
+		return err
 	}
-	viewer, err := s.CallerViewer(r)
+	owner, err := access.ReadOwner(ctx, pool, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+		return accessRefusal(err)
 	}
-	if viewer.Restricted || !s.AdminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
-		core.WriteError(w, r, apicode.ProjectOwnerRequired,
+	return s.ownsAccess(ctx, by, key, owner)
+}
+
+func (s *Server) ownsAccess(ctx context.Context, by model.Actor, key string, owner *string) error {
+	caller, ownSignIn, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return core.ErrNoAdmittedCaller
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil {
+		return err
+	}
+	if viewer.Restricted || !core.AdminReachesCaller(viewer, caller, ownSignIn, key, s.Deps.Admins) && (owner == nil || *owner != by.ID) {
+		return core.Errorf(apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
-		return false
 	}
-	return true
+	return nil
 }
 
-func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
-	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
-	ctx, key := r.Context(), r.PathValue("key")
+// changeProjectAccess runs write under the locks of project key's access, after it has judged by again there: the
+// project can have another owner than before the locks. removed is the person that write takes off the list, or "".
+func (s *Server) changeProjectAccess(ctx context.Context, by model.Actor, key, removed string,
+	write func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, error) {
 	var owner *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		owner = nil
@@ -245,27 +276,29 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return err
 	})
 	if err != nil {
-		s.writeAccessError(w, r, err)
-		return model.ProjectAccess{}, false
+		return model.ProjectAccess{}, accessRefusal(err)
 	}
 	defer tx.Rollback(ctx)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
-		return model.ProjectAccess{}, false
+	if err := s.ownsAccess(ctx, by, key, owner); err != nil {
+		return model.ProjectAccess{}, err
 	}
-	answer, appended, err := write(ctx, tx, key)
+	answer, appended, err := write(ctx, tx)
 	if err != nil {
-		s.writeAccessError(w, r, err)
-		return model.ProjectAccess{}, false
+		return model.ProjectAccess{}, accessRefusal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.ProjectAccess{}, false
+		return model.ProjectAccess{}, err
 	}
 	s.Publish(ctx, appended...)
-	return answer, true
+	return answer, nil
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
+	s.WriteHandlerError(w, r, accessRefusal(err))
+}
+
+// accessRefusal is err with the code that it has in an answer, and err itself where it has none of its own.
+func accessRefusal(err error) error {
 	for _, refusal := range []struct {
 		match error
 		code  apicode.Code
@@ -278,9 +311,8 @@ func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
 	} {
 		if errors.Is(err, refusal.match) {
-			core.WriteError(w, r, refusal.code, err.Error())
-			return
+			return core.Errorf(refusal.code, "%s", err)
 		}
 	}
-	s.WriteHandlerError(w, r, err)
+	return err
 }

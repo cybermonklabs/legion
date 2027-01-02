@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Operations is the module's set.
@@ -62,6 +64,34 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 	Policy: sourceWrite(projectMissing, sourceInvalid, sourceMissing, namesNoSession, sessionMismatch),
 })
 
+var AddPerson = routing.Declare(Operations, routing.Operation[PersonInput, AccessAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodPut,
+		Path:   "/projects/{key}/people/{email}",
+		Description: "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
+			"each a full member; an administrator's agent credential writes only a project its own list names. " +
+			"The person sees the project from then on, a restricted member included, once they have signed in. " +
+			"A person the list names already stays as they were, and nothing is written. " +
+			"An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. " +
+			"Adding a person appends project.access_changed naming the caller. Answers the project's access.",
+	},
+	Policy: personWrite(accessListFull),
+})
+
+var RemovePerson = routing.Declare(Operations, routing.Operation[PersonInput, AccessAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodDelete,
+		Path:   "/projects/{key}/people/{email}",
+		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
+			"each a full member; an administrator's agent credential writes only a project its own list names. " +
+			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +
+			"their machine logins, which commits with the removal; while an approval of theirs is being relayed to the " +
+			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
+			"project.access_changed naming the caller, and answers the project's access.",
+	},
+	Policy: personRemoval(),
+})
+
 var (
 	inputInvalid     = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	ownerBusy        = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
@@ -71,6 +101,10 @@ var (
 	sourceUnreadable = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 	namesNoSession   = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	sessionMismatch  = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
+	accessNotOwned   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
+	accessInvalid    = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
+	accessListFull   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
+	approvalInFlight = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 )
 
 func sourceWrite(refusals ...apicode.Refusal) routing.Policy {
@@ -84,6 +118,26 @@ func sourceWrite(refusals ...apicode.Refusal) routing.Policy {
 		ProjectOf: routing.ProjectPathProject,
 		Refusals:  append([]apicode.Refusal{inputInvalid, ownerBusy}, refusals...),
 	}
+}
+
+func personWrite(refusals ...apicode.Refusal) routing.Policy {
+	return routing.Policy{
+		Resource:    "people",
+		Kind:        routing.KindItem,
+		Key:         "{email}",
+		Caller:      routing.Caller{Kind: routing.CallerPersonApprove},
+		Sight:       routing.SightPath,
+		AdminsReach: true,
+		Scope:       routing.ScopeProject,
+		ProjectOf:   routing.ProjectPathProject,
+		Refusals:    append([]apicode.Refusal{inputInvalid, ownerBusy, projectMissing, accessNotOwned, accessInvalid}, refusals...),
+	}
+}
+
+func personRemoval() routing.Policy {
+	policy := personWrite(approvalInFlight)
+	policy.OwnerRules = []ownerrule.Rule{store.OwnerRecordsReachedProjects}
+	return policy
 }
 
 type ReadInput struct {
@@ -108,9 +162,17 @@ type RemoveSourceInput struct {
 	Body  *SourceRemoval
 }
 
+type PersonInput struct {
+	routing.Chain
+	Key   string `path:"key"`
+	Email string `path:"email"`
+}
+
 type Answer struct{ Body Project }
 
 type SourceAnswer struct{ Body Source }
+
+type AccessAnswer struct{ Body model.ProjectAccess }
 
 type SourceChange struct {
 	Architecture *SourceBranch `json:"architecture" required:"true" ornull:"true" doc:"The branch that the project imports its architecture from, or null for none."`
