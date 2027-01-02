@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +31,11 @@ type serviceAnswer struct {
 func (f *roleForward) send(ctx context.Context, deps Deps, item contracts.Envelope) <-chan error {
 	send := f.service
 	send.answered.Store(nil)
+	if deps.RoleSender == nil {
+		fmt.Println("NIL ROLE SENDER", send.role, item.SourceEventID)
+		debug.PrintStack()
+		return failedAnswer(errors.New("this test has no role sender"))
+	}
 	item.MentionDedupeKeys = f.settledKeys
 	publicationID := item.DedupeKey
 	if f.keepAttempt > 1 {
