@@ -1488,13 +1488,13 @@ each row above it, rows that run before rows that ended, and the latest end firs
 
 A notice counts only where Claude Code wrote it (`taskNotificationText` in
 `src/claude-transcript-events.ts`, the reader that also shows the notice on the page): a queue
-operation in the session's record whose whole text is the notice, a `queued_command` attachment of
-a task notification, a prompt with `promptSource` `system` that has the origin and the
-`turnOrigin` of a task notification or no named origin and a notice with a summary, and in a
-subagent's record also a prompt with the origin of a task notification. Words in a prompt that
-only quote a notice end nothing. This holds for the session's own subagents too: before, a
-person's prompt that quoted a notice ended one. A queue operation does not say who wrote it, so a
-prompt that is only the copy of a notice still ends its subagent.
+operation in the session's record whose whole text is one notice, with one opening tag and one
+closing tag, a `queued_command` attachment of a task notification, a prompt with `promptSource`
+`system` that has the origin and the `turnOrigin` of a task notification or no named origin and a
+notice with a summary, and in a subagent's record also a prompt with the origin of a task
+notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
+own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
+does not say who wrote it, so a prompt that is only the copy of a notice still ends its subagent.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the

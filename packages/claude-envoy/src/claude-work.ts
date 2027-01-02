@@ -373,7 +373,8 @@ export class ClaudeWork {
         const content = text(row["content"])?.trim() ?? ""
         const queued = row["operation"] === "enqueue"
         if (!queued && row["operation"] !== "remove") break
-        if (content.startsWith(NOTIFICATION_OPEN) && content.endsWith(NOTIFICATION_CLOSE))
+        const closes = content.indexOf(NOTIFICATION_CLOSE) + NOTIFICATION_CLOSE.length
+        if (content.lastIndexOf(NOTIFICATION_OPEN) === 0 && closes === content.length)
           this.#notified(content, at, queued)
         break
       }

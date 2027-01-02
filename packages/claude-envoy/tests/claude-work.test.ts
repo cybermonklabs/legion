@@ -1351,31 +1351,46 @@ test.each([
   },
 )
 
+const inOne = (notices: readonly string[]) => [notices.join("\n")]
+const quoted = (notices: readonly string[]) => [`Why did I get this?\n${notices.join("\n")}`]
+const apart = (notices: readonly string[]) => [notices.join("\nIs this the same run?\n")]
+const opened = (notices: readonly string[]) =>
+  notices.map((notice) => `<task-notification>: ${notice}`)
+const alone = (notices: readonly string[]) => notices
+
 test.each([
-  ["a person's prompt that quotes them", "running", [{}], "Why did I get this?\n"],
-  [
-    "a person's queued prompt that quotes them",
-    "running",
-    [{ operation: "enqueue" }, {}],
-    "Why did I get this?\n",
-  ],
+  ["a person's prompt that quotes them", "running", quoted, [{}]],
+  ["a person's queued prompt that quotes them", "running", quoted, [{ operation: "enqueue" }, {}]],
   [
     "a person's queued prompt that quotes them and was removed",
     "running",
+    quoted,
     [{ operation: "enqueue" }, { operation: "remove" }],
-    "Why did I get this?\n",
   ],
-  ["Claude Code's queue entry of them", "completed", [{ operation: "enqueue" }], ""],
-  ["Claude Code's delivery of them", "completed", [delivered], ""],
+  [
+    "a person's queued prompt with words between its copies of them",
+    "running",
+    apart,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that open with the tag and then quote them",
+    "running",
+    opened,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
+  ["Claude Code's removed queue entries", "completed", alone, [{ operation: "remove" }]],
+  ["Claude Code's delivery of them", "completed", inOne, [delivered]],
   [
     "Claude Code's delivery that names its origin",
     "completed",
+    inOne,
     [{ ...delivered, origin: { kind: "task-notification" } }],
-    "",
   ],
 ] as const)(
   "the notices of a subagent and of its own subagent in %s leave both %s",
-  (_label, state, sources, before) => {
+  (_label, state, texts, sources) => {
     const view = watching(MADE - 1)
     ownAgents(view, ["parent"])
     view.work.child("aparent", called("mid", 10, "aparent"))
@@ -1384,15 +1399,16 @@ test.each([
       (id) =>
         `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n</task-notification>`,
     )
-    const content = `${before}${told.join("\n")}`
     view.feed(
-      sources.map((source, index) => ({
-        ...("operation" in source
-          ? { content, type: "queue-operation" }
-          : { message: { content, role: "user" }, type: "user" }),
-        timestamp: new Date(MADE + 20_000 + index).toISOString(),
-        ...source,
-      })),
+      sources.flatMap((source, index) =>
+        texts(told).map((content) => ({
+          ...("operation" in source
+            ? { content, type: "queue-operation" }
+            : { message: { content, role: "user" }, type: "user" }),
+          timestamp: new Date(MADE + 20_000 + index).toISOString(),
+          ...source,
+        })),
+      ),
     )
     const rows = view.last().subagents.map(({ id, state }) => `${id} ${state}`)
     expect(rows).toEqual([`parent ${state}`, `mid ${state}`])
