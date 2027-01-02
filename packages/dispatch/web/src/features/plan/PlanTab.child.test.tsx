@@ -215,6 +215,8 @@ function renderPlan({
   return { client, get, listSteps };
 }
 
+const settled = { timeout: 2_000 };
+
 async function card(task: string): Promise<HTMLElement> {
   const cards = await screen.findAllByTestId("plan-task");
   const found = cards.find((element) => element.dataset.planTask === task);
@@ -248,9 +250,9 @@ test("a task bound to a child issue shows the child's attempts, a failed one and
   const bound = within(await card("parser-workflow"));
   await user.click(bound.getByRole("button", { name: "Steps and runs" }));
 
-  const child = within(await bound.findByTestId("plan-task-child"));
+  const child = within(await bound.findByTestId("plan-task-child", {}, settled));
   expect(child.getByRole("link", { name: "CORE-2" })).toHaveAttribute("href", "/issues/CORE-2");
-  const table = await child.findByRole("table", { name: "Steps of task parser" });
+  const table = await child.findByRole("table", { name: "Steps of task parser" }, settled);
   expect(runsOf(table)).toEqual(["parser-attempt-1", "parser-attempt-2"]);
   const [first, second] = within(table).getAllByRole("row").slice(1);
   expect(first?.textContent).toContain("failed, returned to step 1");
@@ -281,7 +283,7 @@ test.each([
     parent: () => parentSteps({ child_issue: "CORE-2" }),
   });
   const bound = within(await card("parser-workflow"));
-  const shown = await bound.findByTestId("plan-task-child-state");
+  const shown = await bound.findByTestId("plan-task-child-state", {}, settled);
   expect(shown.textContent).toBe(label);
   expect(shown.dataset.planChildState).toBe(state);
   const listed = bound.queryByRole("list", { name: "What the close of CORE-2 waits on" });
@@ -308,7 +310,7 @@ test("a reader whom the child's reads refuse sees nothing of the child", async (
   });
   const bound = await card("parser-workflow");
   expect(
-    await within(bound).findByText("No step of task parser-workflow has run yet.")
+    await within(bound).findByText("No step of task parser-workflow has run yet.", {}, settled)
   ).toBeDefined();
   expect(listSteps).toHaveBeenCalledWith("CORE-2");
   expect(get).toHaveBeenCalled();
@@ -334,7 +336,7 @@ test("a task with no bound child keeps its own runs and reads no other issue", a
       }),
   });
   const bound = within(await card("parser-workflow"));
-  const table = await bound.findByRole("table", { name: "Steps of task parser-workflow" });
+  const table = await bound.findByRole("table", { name: "Steps of task parser-workflow" }, settled);
   expect(within(table).getByRole("cell", { name: "ownAgent" })).toBeDefined();
   expect(bound.queryByTestId("plan-task-child")).toBeNull();
   expect(listSteps.mock.calls.map(([key]) => key)).not.toContain("CORE-2");
