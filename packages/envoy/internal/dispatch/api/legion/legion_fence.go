@@ -64,6 +64,9 @@ func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 		if refusal != nil {
 			slog.Info(requestkit.LegionFenceRefusedMessage, "route", name, "project", project, "epoch", epoch, "named", named,
 				"fence", fence.Epoch, "code", refusal.Code.Name())
+			if _, err := s.Deps.Store.Pool.Exec(store.WithSystemWork(r.Context()), `insert into delivery_rank_order_wakes (project_key) values ($1) on conflict do nothing`, project); err != nil {
+				slog.Error("the broken fence staged nothing", "err", err)
+			}
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
