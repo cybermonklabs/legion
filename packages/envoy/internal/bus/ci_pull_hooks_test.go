@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -142,12 +143,21 @@ type heldEmptyNotificationRead struct {
 	ctx context.Context
 }
 
+const emptyReadRounds = 16
+
 func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
-	const reader = "ci-wait-queued-after-empty-read"
-	const subject = "notifications.github.octo-org.octo-repo.pr.44.checks"
-	ctx := rowWait(t)
+	ctx, expires := rowWait(t), testwait.UntilGiveUp(t)
+	for round := range emptyReadRounds {
+		pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t, ctx, client, expires, round)
+	}
+}
+
+func pullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *testing.T, ctx context.Context, client *Client, expires time.Time, round int) {
+	t.Helper()
+	reader := fmt.Sprintf("ci-wait-queued-after-empty-read-%d", round)
+	subject := fmt.Sprintf("notifications.github.octo-org.octo-repo.pr.%d.checks", 44+round)
 	pull, err := client.CreateNotificationPull(ctx, jetstream.ConsumerConfig{
 		Name: reader, FilterSubject: subject, DeliverPolicy: jetstream.DeliverAllPolicy,
 		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
@@ -190,7 +200,6 @@ func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *
 		err error
 	}
 	answers := make(chan answer, 1)
-	expires := testwait.UntilGiveUp(t)
 	go func() {
 		msg, err := pull.Next(caller, expires)
 		answers <- answer{msg, err}
@@ -198,8 +207,8 @@ func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *
 	empty := testwait.Receive(t, "the pull to find its replies empty", reached)
 	probe := probeInbox(t, pull, testwait.Receive(t, "the inbox of the pull", inboxes))
 	ack, err := client.PublishAckWithin(ctx, contracts.Envelope{
-		EventID: "evt-settlement-after-empty-read", Source: "github", SourceEventID: "settlement-after-empty-read",
-		Topic: subject, DedupeKey: "github.settlement-after-empty-read", IssuedAt: 1,
+		EventID: fmt.Sprintf("evt-settlement-after-empty-read-%d", round), Source: "github", SourceEventID: fmt.Sprintf("settlement-after-empty-read-%d", round),
+		Topic: subject, DedupeKey: fmt.Sprintf("github.settlement-after-empty-read-%d", round), IssuedAt: 1,
 		PayloadSummary: "checks settled", Payload: `{"kind":"checks"}`, TraceID: "trace",
 	})
 	if err != nil {
@@ -211,15 +220,15 @@ func TestANotificationPullReadsTheDeliveryQueuedBetweenItsEmptyReadAndItsEnd(t *
 	proceed()
 	got := testwait.Receive(t, "the notification pull to answer once its read goes on", answers)
 	if got.err != nil || got.msg == nil {
-		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered %v, %v, want the delivery", got.msg, got.err)
+		t.Fatalf("round %d: a notification pull whose delivery was queued between its empty read and the end of its caller answered %v, %v, want the delivery", round, got.msg, got.err)
 	}
 	meta, err := got.msg.Metadata()
 	if err != nil || meta.Consumer != reader || meta.Sequence.Stream != ack.Sequence {
-		t.Fatalf("a notification pull whose delivery was queued between its empty read and the end of its caller answered metadata %+v (%v), want %s at stream sequence %d", meta, err, reader, ack.Sequence)
+		t.Fatalf("round %d: a notification pull whose delivery was queued between its empty read and the end of its caller answered metadata %+v (%v), want %s at stream sequence %d", round, meta, err, reader, ack.Sequence)
 	}
 	later, err := client.PublishAckWithin(ctx, contracts.Envelope{
-		EventID: "evt-settlement-after-the-ended-pull", Source: "github", SourceEventID: "settlement-after-the-ended-pull",
-		Topic: subject, DedupeKey: "github.settlement-after-the-ended-pull", IssuedAt: 2,
+		EventID: fmt.Sprintf("evt-settlement-after-the-ended-pull-%d", round), Source: "github", SourceEventID: fmt.Sprintf("settlement-after-the-ended-pull-%d", round),
+		Topic: subject, DedupeKey: fmt.Sprintf("github.settlement-after-the-ended-pull-%d", round), IssuedAt: 2,
 		PayloadSummary: "checks settled again", Payload: `{"kind":"checks"}`, TraceID: "trace",
 	})
 	if err != nil {
