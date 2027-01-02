@@ -1,7 +1,7 @@
 import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
 import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
 import { RECORD_PREFIX } from "../owner-proxy/graph/record-doc.ts";
-import { type DispatchGet, listOk, Unreadable } from "../owner-proxy/graph/source.ts";
+import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 import type { Findings } from "./findings.ts";
 import { inside } from "./window.ts";
 
@@ -18,9 +18,11 @@ interface LogEvent {
   project: unknown;
 }
 
-async function readLog(get: DispatchGet, query: string): Promise<LogEvent[]> {
-  const path = `/api/v2/events?${query}`;
-  return (await listOk(get, path, "items")).map((raw) => {
+async function eventsAfter(get: DispatchGet, after: number, limit: number): Promise<LogEvent[]> {
+  const path = `/api/v1/events/log?after=${after}&limit=${limit}`;
+  const body = await getOk(get, path);
+  if (!Array.isArray(body)) throw new Unreadable(`${path} answered no list of events`);
+  return body.map((raw) => {
     const { id, type, created_at } = asObject(raw) ?? {};
     if (
       typeof id !== "number" ||
@@ -42,19 +44,18 @@ async function readLog(get: DispatchGet, query: string): Promise<LogEvent[]> {
   });
 }
 
-function eventsAfter(get: DispatchGet, after: number, limit: number): Promise<LogEvent[]> {
-  return readLog(get, `after=${after}&limit=${limit}`);
-}
-
 async function windowStart(get: DispatchGet, from: Date): Promise<number> {
   const reached = async (after: number): Promise<boolean> => {
     const [next] = await eventsAfter(get, after, 1);
     return next === undefined || Date.parse(next.created_at) >= from.getTime();
   };
   if (await reached(0)) return 0;
-  const [newest] = await readLog(get, "sort=-id&limit=1");
   let low = 0;
-  let high = newest?.id ?? 0;
+  let high = 1;
+  while (!(await reached(high))) {
+    low = high;
+    high *= 2;
+  }
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
     if (await reached(middle)) high = middle;
@@ -108,7 +109,7 @@ export function checkEvents(
 ): void {
   if (events.length === 0) {
     findings.unknown.push(
-      `/api/v2/events holds no event ${window}, so a Dispatch write cannot be ruled out`
+      `/api/v1/events/log holds no event ${window}, so a Dispatch write cannot be ruled out`
     );
   }
   for (const event of events) {

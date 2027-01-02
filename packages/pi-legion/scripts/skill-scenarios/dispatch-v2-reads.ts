@@ -722,18 +722,12 @@ function limitSet(read: Read, template: string): Json {
   return { ...movedRead(read, template), ...FILE_LIMITS };
 }
 
-const LENS_KIND_MEMBERS = ["id", "ref", "words", "sources"];
-
 function schemaRead(read: Read): Json {
   const blocks = read.object("/api/v1/schema/blocks");
-  const kinds = rows(blocks.lens_kinds);
-  const whole = kinds.every((kind) =>
-    LENS_KIND_MEMBERS.every((member) => kind[member] !== undefined)
-  );
   const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
   return {
     ...without(blocks, ["store_types"]),
-    lens_kinds: whole ? kinds : [],
+    lens_kinds: [],
     limits: { ...limits, ...FILE_LIMITS },
   };
 }
