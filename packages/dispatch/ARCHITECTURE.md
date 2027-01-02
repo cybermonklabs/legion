@@ -211,7 +211,10 @@ Each concern goes through one module (paths under `web/src/`):
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
 - A long list on a page that scrolls: `components/RowWindow.tsx`, which mounts the rows on the screen and a few beyond them, reads the next page as the reader nears the end, and keeps mounted each row that its list names in `kept`.
+  When rows come, go or change places, the list scrolls the page by as much as the row on the screen that moved least, so a row that leaves for another part of the list does not take the reader with it.
   A Board column names the card that has or last had the focus, so the keys go on from it far off the screen, and the dragged card, so it stays under the pointer while the page scrolls.
+  The Agents page names each row that the reader opened and the item that has the focus.
+  While a fold or a filter hides such a row, the page gives it to the list as `aside`: the list keeps it mounted and hidden, with its draft, and gives it no place.
   Lists that share one scroll, as the Board's columns do, give `sharedScroll` the place where they keep their rows' heights, and none of them then moves the page.
   Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
   The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
@@ -418,4 +421,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.
