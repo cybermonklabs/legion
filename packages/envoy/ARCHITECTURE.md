@@ -4759,7 +4759,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
-  It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs, and it writes none.
+  It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs and which agents run, and it writes none.
+  It may read the session lists with a consumer on `notifications.envoy.list.>` alone, which says who follows a topic.
+  That consumer has a new name each time and NATS compares a name as one token, so the right to pull names none, and the auth service denies the pull from each protected consumer.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
   A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.

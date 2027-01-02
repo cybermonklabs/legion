@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The listener beside Dispatch, under a `dispatch-listener` entry of `BROKER_NATS_SERVICES`, may also
+  read the sessions' presence records many at a time, by `$JS.API.DIRECT.GET.KV_envoy_presence`, and
+  may read the session lists of the log (`notifications.envoy.list.>`) with a consumer of its own. It
+  could read each of these records before, one by one. No listener uses either yet. The listener gets
+  both when it connects again after the auth callout runs this release.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-8593

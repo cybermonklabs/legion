@@ -67,8 +67,9 @@ func ParseListenerRole(value string) (bool, error) {
 
 // NoSessionConsumerGrantEnvVar says, set to true, that envoy-listener's NATS user holds none of the
 // session consumers' calls and no read of their selection bucket, as Dispatch's user
-// (natsgrant.Dispatch) and the entry of the listener beside it (natsgrant.DispatchListener) hold none,
-// so the listener sends none of them: every one would be refused, and the hub and the listener would
+// (natsgrant.Dispatch) holds none. The entry of the listener beside it (natsgrant.DispatchListener)
+// holds two of them, the info and the pull, for its reader of the session lists alone. So the listener
+// sends none for a session's consumer: the others would be refused, and the hub and the listener would
 // each log the refusal at ERROR. Neither grant holds a hand-over of the role service, so the listener
 // takes none. It lives here because the listener's parse (internal/config) and envoy-infra's rendering
 // (github.com/sjawhar/envoy/infra), which may not compile a listener package, name the same variable.
