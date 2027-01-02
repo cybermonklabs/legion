@@ -1,7 +1,6 @@
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
-
 import type { Result } from "../../web/src/api/paths";
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "../../web/src/api/types";
 
 export interface Person {
   readonly login: string;

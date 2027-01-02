@@ -60,6 +60,9 @@ func (r *runner) modelAsked(t *turn) {
 	}
 	t.asked = true
 	r.announce()
+	if r.endsUnsent {
+		r.poke()
+	}
 }
 
 func (r *runner) apply(signal Signal) {

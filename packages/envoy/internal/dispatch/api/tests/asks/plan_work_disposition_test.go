@@ -622,7 +622,7 @@ func TestOutsideTeamTransferredLaunchRequiresCurrentCitedApproval(t *testing.T) 
 				":::requirement{#scope}\nReturn only the archive titles.\n:::\n")
 			testserver.AwaitSettled(t, source.Database, named.ID)
 			apitest.ApproveVersion(t, source.Handler, named.ID, "alice", 1)
-			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			apitest.WantStatus(t, "hold the source work on its primary Spec", source.Call(t, http.MethodPatch, "", source.Daemon,
 				map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.Issue.Document, "holds": true}}}), http.StatusOK)
 			serves := "dispatch://" + source.Issue.Key + "/spec#b-limit@v2 dispatch://" + source.Issue.Key + "/artifact/" + named.Slug + "#b-scope@v1"
 			markdown := func(task string) string {

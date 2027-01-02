@@ -12,9 +12,10 @@ import (
 
 type owedSource struct{ kind, id string }
 
+// readOwedIn answers the sources that queue owes an index. The marks for the vectors of an item are not among them.
 func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
 	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue)
+	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue+` where kind not like '%\_windows'`)
 	if err != nil {
 		t.Fatalf("read %s: %v", queue, err)
 	}

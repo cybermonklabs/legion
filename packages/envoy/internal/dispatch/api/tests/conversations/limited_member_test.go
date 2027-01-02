@@ -498,7 +498,10 @@ func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing
 	joined := onIssue("Alice, and bob below.", nil, "session:s1", "alice")
 	more := onIssue("It leaks.", &joined, "", "alice")
 	onIssue("I can look.", &more, "", bob)
-	requireThreads("somebody else's agent", "s1", "Alice, and bob below.", "Is the quay dry?")
+	bobs := apitest.MintListingToken(t, handler, bob, "bob's machine", []string{"TEST"})
+	apitest.WantStatus(t, "an agent of bob asks s1 on the issue", apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+quay.Key+"/messages", map[string]any{
+		"body": "Bob's agent asks.", "target": "session:s1", "delivery": "steer", "actor": apitest.NamedSession("s5")}, bobs), http.StatusCreated)
+	requireThreads("somebody else's agent", "s1", "Alice, and bob below.", "Bob's agent asks.", "Is the quay dry?")
 
 	inOther := apitest.MintListingToken(t, handler, "alice", "alice's machine for OTHER", []string{"OTHER"})
 	var last string

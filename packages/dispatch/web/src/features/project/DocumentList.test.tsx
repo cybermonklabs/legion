@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactUploadResponse, DispatchEvent } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,7 +17,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { Artifact, ArtifactUploadResponse, ArtifactV2, DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";

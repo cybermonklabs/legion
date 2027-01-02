@@ -94,7 +94,7 @@ func (c *TextLinks) compareBatch(ctx context.Context, tx pgx.Tx, place json.RawM
 // Equal says whether both places hold the same links of one text, under the lock that a save of it
 // takes. Where it cannot hold the text now, it says no.
 func (c *TextLinks) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
-	source, held, err := holdLinkedText(ctx, tx, item)
+	source, held, err := c.holdText(ctx, tx, item)
 	if err != nil || !held {
 		return false, err
 	}

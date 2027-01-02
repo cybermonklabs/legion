@@ -209,7 +209,7 @@ func rewordUnindexed(t *testing.T, database *store.Store, id, body string) {
 	apitest.SeedExec(t, database, "reword comment "+id, `
 		with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
 		update comments set body = $2 where id = $1::uuid`, id, body)
-	oweCommentIndex(t, database, id)
+	apitest.OweItemIndex(t, database, refs.ItemComment, id)
 }
 
 // An index that is owed for another reason than the words takes no block away, since those are still the blocks of the
@@ -231,7 +231,7 @@ func TestCommentBodyHoldsItsBlocksWhileTheyAreThoseOfItsWords(t *testing.T) {
 
 	const blocks, reworded = "b1:0-6:Alpha. | b2:8-13:Beta.", "Alpha.\n\nBeta, reworded."
 	indexedETag := requireBlocks("the read while indexed", commentBodyGet(t, handler, comment.ID, "", false), 1, blocks)
-	oweCommentIndex(t, database, comment.ID)
+	apitest.OweItemIndex(t, database, refs.ItemComment, comment.ID)
 	if etag := requireBlocks("the read of the same words while an index is owed", commentBodyGet(t, handler, comment.ID, "", false), 1, blocks); etag != indexedETag {
 		t.Fatalf("the read of the same words while an index is owed answers ETag %s, want %s, the indexed read's", etag, indexedETag)
 	}

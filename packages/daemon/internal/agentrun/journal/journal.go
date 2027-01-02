@@ -1093,6 +1093,22 @@ func (j *Journal) Given(key string) bool {
 	return slices.Contains(j.state.Given, key)
 }
 
+// WorkedSince says whether the agent has worked since the turn whose end has the key of this report or wait: the turn
+// that is open has asked the model, or a later end is one of Work. A compaction is no work. It is false for a key that
+// no end has yet. When the journal has dropped the end with the key, only the open turn can say that it is true.
+func (j *Journal) WorkedSince(key string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !slices.Contains(j.state.Given, key) {
+		return false
+	}
+	if open := j.state.Open; open != nil && !open.Unasked && open.Kind != KindCompact {
+		return true
+	}
+	saved := slices.IndexFunc(j.state.Ends, func(end End) bool { return slices.Contains(end.Saved, key) })
+	return saved >= 0 && slices.ContainsFunc(j.state.Ends[saved+1:], func(end End) bool { return end.Work() && !end.Compaction })
+}
+
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
 // keeps at most 1,000 confirmed ends. The oldest go first, but not the newest end of the present
 // conversation and the one that LastWork gives, which are among the 1,000. Confirm returns ErrUnknownTurn for a

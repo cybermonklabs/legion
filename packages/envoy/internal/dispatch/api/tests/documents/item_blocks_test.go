@@ -78,7 +78,9 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 	for _, statement := range []string{
 		`delete from comment_blocks where comment_id = $1`,
 		`delete from comment_block_texts where comment_id = $1`,
-		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where comment_id = $1`,
+		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
 		`update comments set edited_at = now() where id = $1`,
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement, comment.ID); err != nil {
@@ -816,20 +818,17 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a missing comment: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
 
-	stillOwed := func(step, table, column, id string) {
+	stillOwed := func(step, query, id string) {
 		t.Helper()
 		var owed bool
-		if err := database.Pool.QueryRow(context.Background(),
-			`select owed_at is not null from `+table+` where `+column+` = $1`, id).Scan(&owed); err != nil || !owed {
+		if err := database.Pool.QueryRow(context.Background(), query, id).Scan(&owed); err != nil || !owed {
 			t.Fatalf("%s: owed after the read = %v (%v), want still owed", step, owed, err)
 		}
 	}
-	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment.ID); err != nil {
-		t.Fatalf("owe the comment an index: %v", err)
-	}
+	apitest.OweItemIndex(t, database, refs.ItemComment, comment.ID)
 	owed, _ := read("an owed comment", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("an owed comment", owed, "comment", comment.ID, new(2), true, apitest.DescribeItemBlocks(edited.Blocks))
-	stillOwed("an owed comment", "comment_block_state", "comment_id", comment.ID)
+	stillOwed("an owed comment", `select exists (select from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, comment.ID)
 	apitest.SeedExec(t, database, "save the comment as a build that indexes none", `
 		with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
 		update comments set body = 'Another body.' where id = $1::uuid`, comment.ID)
@@ -887,7 +886,7 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	}
 	owedMessage, _ := read("an owed message", "/api/v1/messages/"+message.ID+"/blocks", true)
 	requireRead("an owed message", owedMessage, "message", message.ID, nil, false, "")
-	stillOwed("an owed message", "message_block_state", "message_id", message.ID)
+	stillOwed("an owed message", `select owed_at is not null from message_block_state where message_id = $1`, message.ID)
 }
 
 // A direct message has no address, so none of its blocks can be named: the references route

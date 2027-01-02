@@ -252,6 +252,9 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 	}
 }
 
+// TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches: c6 and c7 run into the time limit, so the tries
+// after the first one wait ten minutes and then an hour. c7 waits without a statement: the end of a hold that
+// cancels one closes the connection, and PostgreSQL can then still hold the row of the copy at the next step.
 func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	t.Parallel()
 	probe := newTableCopyProbe(t)
@@ -279,8 +282,9 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		}
 		if item.ID == "c7" {
 			_, err := HoldOwner(ctx, tx, IssueOwner("PROBE-1"))
-			for err == nil {
-				_, err = tx.Exec(ctx, `select pg_sleep(0.01)`)
+			if err == nil {
+				<-ctx.Done()
+				err = ctx.Err()
 			}
 			return false, fmt.Errorf("copy the text: %w", err)
 		}
@@ -302,7 +306,15 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	}
 	probe.tick("one tick", tableCopyIdleWait,
 		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "again c6", "again c7",
-		"fill ", "fill 1", "again c1", "again c5", "again c6", "again c7", "fill 1", "compare ", "equal c3")
+		"fill ", "fill 1", "again c1", "again c5", "fill 1", "compare ", "equal c3")
+	probe.now.Advance(tableCopySlowAgain - 3*tableCopyIdleWait/2 - time.Second)
+	probe.tick("just before ten minutes", tableCopyIdleWait, "again c1", "again c5")
+	probe.now.Advance(tableCopyIdleWait)
+	probe.tick("after ten minutes", tableCopyIdleWait, "again c1", "again c5", "again c6", "again c7")
+	probe.now.Advance(tableCopySlowLater - time.Second)
+	probe.tick("just before an hour", tableCopyIdleWait, "again c1", "again c5")
+	probe.now.Advance(tableCopyIdleWait)
+	probe.tick("after an hour", tableCopyIdleWait, "again c1", "again c5", "again c6", "again c7")
 	logged := probe.logged.String()
 	for _, want := range []string{"22P02:1", "23514 to_id:1", "57014:1", "held too long:1", "last=\"comment c7\"",
 		`took too long for a text" copy=probe text="comment c6"`, `took too long for a text" copy=probe text="comment c7"`} {

@@ -233,9 +233,9 @@ func requireTheItemBlockPassWritesNoStoreRow(t *testing.T, database *store.Store
 		t.Fatalf("write the owed comment: %v", err)
 	}
 	nodes, tuples := tableFingerprint(t, database, "graph_nodes"), tableFingerprint(t, database, "graph_tuples")
-	tick := reconcileBlockIndex(t, service, "")
-	if tick.ItemBlocks != 1 || tick.Documents != 0 {
-		t.Fatalf("the tick indexed the blocks of %d items and %d documents, want the owed comment's alone", tick.ItemBlocks, tick.Documents)
+	tick, items := indexOwed(t, service)
+	if items != 1 || tick.Documents != 0 {
+		t.Fatalf("the tick indexed the blocks of %d items and %d documents, want the owed comment's alone", items, tick.Documents)
 	}
 	var blocks int
 	if err := database.Pool.QueryRow(ctx,

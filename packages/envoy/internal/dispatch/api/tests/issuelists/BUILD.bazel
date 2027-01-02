@@ -77,6 +77,7 @@ go_test(
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",

@@ -34,9 +34,13 @@ func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended
 		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.owed })
 	case kind.ToolCall != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
-		if i < 0 || kind.ToolCall.ToolCallId == "" {
+		begun := call{id: kind.ToolCall.ToolCallId, since: time.Now()}
+		switch {
+		case i < 0 || begun.id == "":
 			i = len(*c)
-			*c = append(*c, call{id: kind.ToolCall.ToolCallId, since: time.Now()})
+			*c = append(*c, begun)
+		case (*c)[i].closed:
+			(*c)[i] = begun
 		}
 		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
 		(*c)[i].facts.add(facts)
@@ -50,8 +54,8 @@ func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended
 		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
 			(*c)[i].title = title
 		}
-		if status, set := kind.ToolCallUpdate.Status.Value(); set {
-			(*c)[i].closed = closes(status)
+		if status, set := kind.ToolCallUpdate.Status.Value(); set && closes(status) {
+			(*c)[i].closed = true
 		}
 		return counted && !(*c)[i].counts()
 	}

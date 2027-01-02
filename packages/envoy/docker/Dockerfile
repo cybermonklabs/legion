@@ -65,9 +65,11 @@ COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum /dispatch/internal/
 RUN go mod download
 COPY bazel/go/nats_server_stamp.bzl /bazel/go/
 COPY packages/envoy ./
+COPY dispatch /dispatch/
 RUN cd infra && go work init . ..
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
@@ -154,7 +156,7 @@ COPY --from=build /out/envoy-merge-bot-fault-proxy /usr/local/bin/envoy-merge-bo
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
-COPY packages/envoy/internal/dispatch/telemetry/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
+COPY packages/envoy/eventstoreaccess/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
 
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

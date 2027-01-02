@@ -15,8 +15,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	roleserver "github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -109,9 +107,7 @@ func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
 	}
 }
 
-type storingRoleSender struct{}
-
-func (storingRoleSender) Send(_ context.Context, _ roleserver.Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
+func storeRoleSend(_ context.Context, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 	return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeStored, EventID: "evt-stored"}, nil
 }
 
@@ -147,14 +143,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 			}
 			t.Cleanup(serving.Close)
 			var served logtest.Buffer
-			endpoint, err := roleserver.Serve(serving, storingRoleSender{}, nil, roleserver.NewSends(metrics.New()), slog.New(slog.NewJSONHandler(&served, nil)))
-			if err != nil {
-				t.Fatalf("serve the role service: %v", err)
-			}
-			t.Cleanup(func() { _ = endpoint.Stop(ctx) })
-			if err := serving.FlushWithContext(ctx); err != nil {
-				t.Fatal(err)
-			}
+			envoybustest.ServeRoleSends(t, serving, storeRoleSend, slog.New(slog.NewJSONHandler(&served, nil)))
 			admin := testnats.Connect(t, hub.AdminURL)
 			requests, err := admin.SubscribeSync(boot.RoleCaller.Subject)
 			if err != nil {

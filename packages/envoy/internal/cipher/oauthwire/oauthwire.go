@@ -76,6 +76,10 @@ const (
 	ExtraProjectsRequired = "projects_required"
 )
 
+// AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
+// it asks.
+const AccountLacksPower = "ACCOUNT_LACKS_POWER"
+
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
 // an introspection.
 const (

@@ -1314,8 +1314,10 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	cut := takeCut()
 	apitest.AwaitDatabasePast(t, database, cut.Time())
 	for _, post := range posts {
-		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
+		if post.kind == refs.ItemComment {
+			apitest.OweItemIndex(t, database, post.kind, post.id)
+		} else {
+			apitest.SeedExec(t, database, "owe the message its block index", `update message_block_state set owed_at = now() where message_id = $1::uuid`, post.id)
 		}
 		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("the reconciliation indexed %s %s = %v (%v), want it indexed", post.kind, post.id, indexed, err)

@@ -138,6 +138,11 @@ func (r *deliveryRig) send(t *testing.T, after time.Duration) {
 func TestALiveDeliveryIsObservedAtItsTimeSinceTheCommit(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryRig(t, liveDeliveryBound)
+	for _, path := range DeliveryPaths {
+		if started, text := fmt.Sprintf("%s_count{path=%q} 0\n", LiveDeliveryMetric, string(path)), string(rig.read.Text(LiveDeliveryMetric)); !strings.Contains(text, started) {
+			t.Errorf("before any delivery the scrape lacks %q:\n%s", started, text)
+		}
+	}
 	created := rig.clock.Now()
 	rig.writer.Publish(model.Event{ID: 1, Type: "issue.created", CreatedAt: created})
 	rig.reader.Delivered(DeliveredSocket, 1, created, time.Time{}, rig.clock.Now().Add(40*time.Millisecond))

@@ -101,9 +101,9 @@ func TestTheLateIndexOfACommentMovesTheCommentListsValidator(t *testing.T) {
 
 // A batch that indexes two items raises the comment lists replying to their blocks after every
 // lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue).
-// The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
+// The held transaction takes ask 2's edition and writes a comment on ask 1's
 // issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
-// then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
+// then ask 2's, and waits on ask 2's edition. Had the batch raised ask 1's list between the two
 // indexes, the held transaction's commit would wait on that counter row while the batch waits on
 // the held one, a deadlock Postgres ends by aborting one of them (40P01). Raised last, the batch
 // takes no counter row before the held transaction commits, and both commit.
@@ -145,6 +145,9 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 		}
 		reworded := side.ask
 		reworded.Options = []model.AskOption{{Label: "Monday", Description: "Ship on Monday morning."}, {Label: "Tuesday"}}
+		if _, err := batch.Exec(ctx, `update asks set options = $2, edited_at = now() where id = $1::uuid`, side.ask.ID, reworded.Options); err != nil {
+			t.Fatalf("reword the options of ask %s: %v", side.ask.ID, err)
+		}
 		reader := refs.NewReader(ctx, batch, side.ask.Author, "ask", side.ask.ID, apitest.TestOrigins)
 		if indexings[index], err = refs.PlanAskParts(held, reader, reworded, refs.AskIndexedText(reworded, false), time.Now()); err != nil {
 			t.Fatalf("plan the reworded parts of ask %s: %v", side.ask.ID, err)
@@ -156,8 +159,8 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 		t.Fatalf("open the held transaction: %v", err)
 	}
 	defer func() { _ = held.Rollback(ctx) }()
-	if _, err := held.Exec(ctx, `select 1 from ask_block_state where ask_id = $1::uuid for no key update`, sides[1].ask.ID); err != nil {
-		t.Fatalf("take ask 2's state row: %v", err)
+	if _, err := held.Exec(ctx, `select 1 from text_editions where ask_id = $1::uuid and words_in = 'item' for no key update`, sides[1].ask.ID); err != nil {
+		t.Fatalf("take ask 2's edition: %v", err)
 	}
 	if _, err := held.Exec(ctx, `
 		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment the held transaction writes.')
@@ -178,11 +181,11 @@ func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 			return batch.Commit(ctx)
 		}()
 	}()
-	const atAsk2 = "%from ask_block_state where ask_id%for no key update%"
-	testwait.Until(t, "the batch to wait on a lock at ask 2's state row (the sessions waiting there)", func() (int, bool) {
+	const atAsk2 = "%from text_editions where ask_id%for no key update%"
+	testwait.Until(t, "the batch to wait on a lock at ask 2's edition (the sessions waiting there)", func() (int, bool) {
 		select {
 		case err := <-sent:
-			t.Fatalf("the batch ended (%v) before it waited on ask 2's state row, so this test proves nothing", err)
+			t.Fatalf("the batch ended (%v) before it waited on ask 2's edition, so this test proves nothing", err)
 		default:
 		}
 		waiting, err := storetest.CountLockWaits(ctx, database, atAsk2)

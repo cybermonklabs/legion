@@ -130,21 +130,10 @@ func TestEventNotificationRollbackRestoresBothTriggersAndReapplies(t *testing.T)
 func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, 20270101005899)
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	database.locking.Clock = fake
-	ctx := t.Context()
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pending := make(map[string]pgmigrate.Migration)
-	for _, migration := range migrations {
-		pending[migration.Name] = migration
-	}
 	state := func() [6]bool {
 		t.Helper()
 		var present [6]bool
-		if err := database.Pool.QueryRow(ctx, `select
+		if err := database.Pool.QueryRow(t.Context(), `select
 			exists (select from pg_trigger where tgrelid = 'public.events'::regclass and tgname = 'events_notify'),
 			exists (select from pg_trigger where tgrelid = 'public.search_items_queue'::regclass and tgname = 'search_items_queue_notify'),
 			to_regprocedure('public.events_notify()') is not null,
@@ -156,32 +145,57 @@ func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testi
 		}
 		return present
 	}
+	requireEachRemovalWaitsForItsReader(t, database, state, [6]bool{true, true, true, true, false, false},
+		heldRemoval[[6]bool]{"search_items_queue", retiredEventNotifications[0], [6]bool{true, false, true, false, true, false}},
+		heldRemoval[[6]bool]{"events", retiredEventNotifications[1], [6]bool{false, false, false, false, true, true}})
+}
+
+type heldRemoval[State comparable] struct {
+	table, migration string
+	leaves           State
+}
+
+// requireEachRemovalWaitsForItsReader applies each migration while a reader holds its table. Each try has to answer
+// lock_not_available and leave what state reads as it was, and the try after the reader ends has to apply it.
+func requireEachRemovalWaitsForItsReader[State comparable](t *testing.T, database *Store, state func() State, want State, removals ...heldRemoval[State]) {
+	t.Helper()
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	database.locking.Clock = fake
+	ctx := t.Context()
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := make(map[string]pgmigrate.Migration)
+	for _, migration := range migrations {
+		pending[migration.Name] = migration
+	}
 	before := state()
-	if want := [6]bool{true, true, true, true, false, false}; before != want {
-		t.Fatalf("before cleanup: trigger/function/version state = %v, want %v", before, want)
+	if before != want {
+		t.Fatalf("before the removals the schema is %v, want %v", before, want)
 	}
 	type migrationResult struct {
 		ran bool
 		err error
 	}
-	for index, table := range []string{"search_items_queue", "events"} {
+	for _, removal := range removals {
 		reader, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = reader.Rollback(context.Background()) }()
-		if _, err := reader.Exec(ctx, "select from public."+table+" limit 0"); err != nil {
-			t.Fatalf("hold a reader of %s: %v", table, err)
+		if _, err := reader.Exec(ctx, "select from public."+removal.table+" limit 0"); err != nil {
+			t.Fatalf("hold a reader of %s: %v", removal.table, err)
 		}
-		migration := pending[retiredEventNotifications[index]+".up.sql"]
+		migration := pending[removal.migration+".up.sql"]
 		if migration.Name == "" {
-			t.Fatalf("no migration for %s", table)
+			t.Fatalf("no migration %s", removal.migration)
 		}
 		if _, err := database.applyMigrationOnce(ctx, database.locking, migrations, migration, nil, true); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-			t.Fatalf("remove %s's trigger while a reader holds it: %v, want lock_not_available", table, err)
+			t.Fatalf("apply %s while a reader holds %s: %v, want lock_not_available", migration.Name, removal.table, err)
 		}
 		if after := state(); after != before {
-			t.Fatalf("refused %s changed trigger/function/version state from %v to %v", migration.Name, before, after)
+			t.Fatalf("refused %s changed the schema from %v to %v", migration.Name, before, after)
 		}
 		applied := make(chan migrationResult, 1)
 		go func() {
@@ -190,26 +204,21 @@ func TestEventNotificationRemovalRefusesAHeldReaderWithoutPartialChange(t *testi
 		}()
 		awaitThePause(t, fake, 1)
 		if after := state(); after != before {
-			t.Fatalf("retrying %s changed trigger/function/version state from %v to %v while the reader is held", migration.Name, before, after)
+			t.Fatalf("retrying %s changed the schema from %v to %v while the reader is held", migration.Name, before, after)
 		}
 		if migrationKeyHeld(t, database) {
 			t.Fatalf("retrying %s held the migration key during its pause", migration.Name)
 		}
 		if err := reader.Rollback(ctx); err != nil {
-			t.Fatalf("release the reader of %s: %v", table, err)
+			t.Fatalf("release the reader of %s: %v", removal.table, err)
 		}
 		fake.Advance(retryPause(1))
 		result := testwait.Receive(t, "apply "+migration.Name+" after the reader releases", applied)
 		if result.err != nil || !result.ran {
 			t.Fatalf("apply %s after the reader releases: ran = %t, error = %v", migration.Name, result.ran, result.err)
 		}
-		before = state()
-		want := [6]bool{true, false, true, false, true, false}
-		if index == 1 {
-			want = [6]bool{false, false, false, false, true, true}
-		}
-		if before != want {
-			t.Fatalf("after %s: trigger/function/version state = %v, want %v", migration.Name, before, want)
+		if before = state(); before != removal.leaves {
+			t.Fatalf("after %s the schema is %v, want %v", migration.Name, before, removal.leaves)
 		}
 	}
 }

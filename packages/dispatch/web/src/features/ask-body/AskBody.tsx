@@ -1,3 +1,5 @@
+import type { Ask } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
@@ -14,10 +16,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";

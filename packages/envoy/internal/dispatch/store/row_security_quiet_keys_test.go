@@ -156,7 +156,9 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 			if err := pgx.BeginFunc(ctx, counted.Pool, func(tx pgx.Tx) error {
 				for _, statement := range []string{
 					"set local session_replication_role = replica",
+					textEditionsTriggersOff,
 					"update " + relation + " set " + strings.Join(unkeyed, ", "),
+					textEditionsTriggersOn,
 					"set local session_replication_role = origin",
 					"set local " + keyFillTable + " = '" + table + "'",
 				} {

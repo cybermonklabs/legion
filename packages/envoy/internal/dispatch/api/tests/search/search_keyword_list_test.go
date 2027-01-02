@@ -112,6 +112,7 @@ func withoutListsAndThreads(t testing.TB, database *store.Store) {
 		disable trigger comments_scope_marks, disable trigger comments_watermark, disable trigger user_threads_comment`)
 	apitest.SeedExec(t, database, "messages without their lists and threads", `alter table messages
 		disable trigger messages_scope_marks, disable trigger user_threads_message, disable trigger user_agent_thread_dismissed_clear`)
+	apitest.SeedExec(t, database, "the ties to people without their notes", `alter table graph_tuples disable trigger person_nodes_note_tie`)
 }
 
 func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {

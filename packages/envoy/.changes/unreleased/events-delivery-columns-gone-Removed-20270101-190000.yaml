@@ -1,0 +1,20 @@
+kind: Removed
+body: |-
+  The table `events` no longer holds how far the delivery of an event is. The columns
+  `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`,
+  `refused_destinations`, `owed_keys` and `owed_seq` are gone, with their five indexes, the table
+  `event_delivery_rollout` and the SQL function `dispatch_person_words_event_keys`. Saved SQL that
+  reads one of the eight from `events` reads it from the view `event_delivery` instead.
+
+  Every Dispatch process has to run `legion-envoy-v102.0.0` before this upgrade. A process of an older
+  release can write no event on the new schema, even where it starts. Going back to
+  `legion-envoy-v102.0.0` needs no step, and going back further needs a backup from before the upgrade.
+  A database that has not switched to search upkeep switches under `legion-envoy-v91.0.0` before it
+  runs `legion-envoy-v102.0.0`, because `legion-envoy-v91.0.0` cannot write on this schema. Where such
+  a database still holds search work that only `legion-envoy-v91.0.0` can move, the migration refuses it
+  and changes nothing.
+
+  `published_destinations` now also holds a role's or a session's subject of more than 2,696 bytes
+  for a person's words. While another copy of the same event fails, a retry no longer sends such an
+  addressee its copy again.
+time: 2027-01-01T19:00:00Z

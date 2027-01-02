@@ -99,7 +99,9 @@ func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
 		`delete from ask_block_refs where ask_id = $1::uuid`,
 		`delete from ask_block_texts where ask_id = $1::uuid`,
 		`delete from ask_blocks where ask_id = $1::uuid`,
-		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where ask_id = $1::uuid`,
+		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null where ask_id = $1::uuid`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.ask_id = $1::uuid`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, askID); err != nil {
 			t.Fatalf("seed the part index of ask %s: %v", askID, err)

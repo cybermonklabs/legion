@@ -117,6 +117,13 @@ func (w *editionsWorld) before(write func()) {
 	}
 }
 
+// newTableAlone stops the trigger that brings each write of text_editions to the old tables, for a test that
+// makes the two differ.
+func (w *editionsWorld) newTableAlone() {
+	w.t.Helper()
+	w.exec(`alter table text_editions disable trigger text_editions_to_old`)
+}
+
 var editionTables = []string{
 	"comments", "asks", "messages", "events", "comment_block_state", "ask_block_state", "comment_blocks", "ask_blocks",
 	"comment_block_texts", "ask_block_texts", "post_body_history", "text_editions",
@@ -140,8 +147,10 @@ func (w *editionsWorld) multiply(copies int) {
 		"text_editions":     newID("comment_id") + `, ` + newID("ask_id") + `, 'words_event', t.words_event + n * 1000000, 'correction_id', t.correction_id + n * 1000000`,
 	}
 	if err := pgx.BeginFunc(w.t.Context(), w.database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(w.t.Context(), `set local session_replication_role = replica`); err != nil {
-			return err
+		for _, setting := range []string{`set local session_replication_role = replica`, `set local dispatch.copy_mirrors = 'on'`} {
+			if _, err := tx.Exec(w.t.Context(), setting); err != nil {
+				return err
+			}
 		}
 		for _, table := range editionTables {
 			if _, err := tx.Exec(w.t.Context(), `insert into `+table+` overriding system value

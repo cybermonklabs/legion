@@ -3,9 +3,12 @@
 The script shows on staging that a report of a real agent arrives in Dispatch once, also when Dispatch does not answer or the agent program has died.
 It judges what Dispatch, the pod and the implementer's own conversation say, and never what an agent answers in words.
 
-Call it as `scripts/e2e/agent-report.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-report.sh --program claude-code|omp --case CASE --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 The script reads from the processes of the pod which program the implementer runs, and prints it.
-It can read only the conversations of Claude Code, so a run with any other program exits 2 and names that program.
+It can read only the conversations of Claude Code and Oh My Pi (`omp`), so a run with any other program exits 2 and names that program.
+When Oh My Pi moves a command to the background, its output comes later, in a message or as the result of its tool `wait`.
+The script reads it there, and takes only the part of that command.
+`agent-report.runs` has the lines of both programs, and a project can show only those whose `--program` is the program of its implementer, its two controls included.
 `FILE` must lead to one task of an implementer; for `replaced` it leads to a second task as well.
 
 The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `work.md` for every other case.

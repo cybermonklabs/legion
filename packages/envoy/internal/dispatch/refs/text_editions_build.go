@@ -500,9 +500,6 @@ func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) bool
 	return false
 }
 
-const stopStatementsAt = `select set_config('statement_timeout',
-	greatest(1, ceil(1000 * extract(epoch from $1::timestamptz - clock_timestamp())))::integer::text, true)`
-
 func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	var mirrors string
 	if err := tx.QueryRow(ctx, `select coalesce(current_setting('dispatch.copy_mirrors', true), '')`).Scan(&mirrors); err != nil {

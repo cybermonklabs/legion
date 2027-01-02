@@ -19,7 +19,10 @@ def envoy_source_checks():
             exclude = ["**/testdata/**"],
             allow_empty = True,
         ),
-        visibility = ["//packages/envoy:__pkg__"],
+        visibility = [
+            "//dispatch/internal:__pkg__",
+            "//packages/envoy:__pkg__",
+        ],
     )
 
     go_files = native.glob(["**/*.go"], allow_empty = True)

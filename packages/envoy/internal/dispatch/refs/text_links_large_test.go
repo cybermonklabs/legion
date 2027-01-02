@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -345,6 +346,36 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 	}
 	w.save(t, `drop trigger slow_link on text_links`)
 	w.requireEqualAfterTheJob(t, "once both texts are fast")
+}
+
+// A direct message has no owner, so the limit of a whole step does not count how long the fill holds it while an edit
+// of it waits. Neither of the two slow statements runs into the limit alone.
+//
+// Control: a fill that limits each statement for itself holds the message for both and copies it.
+func TestTheStatementsThatHoldAMessageShareOneLimit(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.links.hold = time.Second
+	direct := w.texts[7]
+	w.withoutTriggers(t, func() { w.linkWholeText(t, direct, "LNK", 1, 1) })
+	w.save(t, `create or replace function public.text_links_large(of_kind text, of_id uuid) returns boolean language plpgsql
+		as $$ begin perform pg_sleep(0.6); return false; end $$`)
+	batch, started := w.begin(t), time.Now()
+	next, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var place textLinksFillPlace
+	if err := json.Unmarshal(next, &place); err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.OpenTableCopyItem{leftToAgain(direct, "slow")}; texts != 0 || !slices.Equal(place.Left, want) {
+		t.Fatalf("the batch copied %d texts and leaves %v, want %v", texts, place.Left, want)
+	}
+	w.save(t, `update messages set body = 'edited' where id = $1`, direct.ID)
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Errorf("an edit of the message waited %s for the fill, longer than a save may wait", waited)
+	}
 }
 
 // Control: a fill that lets the function leave the large texts marks both in one transaction.

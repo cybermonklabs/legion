@@ -495,6 +495,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 		if index, err = scanPresentEdition(tx.QueryRow(ctx, presentEditionStatement(tables), itemID), tables, itemID); err != nil {
 			return ItemIndex{}, err
 		}
+		index.edition.late = true
 	}
 	if !index.state.indexed {
 		return ItemIndex{state: index.state, stored: []itemblocks.Stored{}, edition: index.edition}, nil
@@ -885,7 +886,8 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // its blocks hold, and last the statement that records the item indexed (queueRecordIndexed). An
 // index that changed what a reply shows of a block of a comment or an ask (replyShown) also names
 // the item for the mark of the replies naming those blocks, which the batch sends after every
-// other statement (queueReplyListsRaise).
+// other statement (queueReplyListsRaise). So does an index of words that had no edition until now: the lists
+// showed the item with the parts of its older words.
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
 	if i.tables.revisions() {
 		i.queueEdition(b)
@@ -895,8 +897,10 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 			i.queueBlocks(b)
 		}
 	}
-	if i.changed && i.replyShown {
-		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueReplyListsRaise(b, i.kind, i.itemID) })
+	if late := i.index.edition.late; late || i.changed && i.replyShown {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+			queueReplyListsRaise(b, raisedItem{kind: i.kind, id: i.itemID, late: late})
+		})
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueBlockRefs)
 	if i.settles() {
@@ -912,13 +916,15 @@ func (i ItemIndexing) settles() bool { return i.settleForms || i.settleGrammar }
 // one mark of the replies naming the items' blocks (store.WriteBatch.QueueLast).
 const replyListsRaise = "mark the replies naming the blocks a batch indexed"
 
-// raisedItem is a comment or an ask whose blocks an index of the batch changed.
+// raisedItem is a comment or an ask whose blocks an index of the batch changed. A late one had words without an
+// edition of them, so its own row in the comment list changes too.
 type raisedItem struct {
 	kind ItemKind
 	id   string
+	late bool
 }
 
-// queueReplyListsRaise names the comment or ask itemID for the mark of each reply that names one
+// queueReplyListsRaise names a comment or an ask for the mark of each reply that names one
 // of its blocks (comment_list_mark, migration 20261213074229), which raises the watermark of the
 // reply's comment list and marks the reply with it. A reply carries the text of the block it
 // answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
@@ -940,11 +946,11 @@ type raisedItem struct {
 // owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
 // the batch marks every reply once, in one statement sent after every other statement of the
 // batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
-func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
-	if kind != ItemComment && kind != ItemAsk {
+func queueReplyListsRaise(b *store.WriteBatch, item raisedItem) {
+	if item.kind != ItemComment && item.kind != ItemAsk {
 		return
 	}
-	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	b.QueueLast(replyListsRaise, item, replyListsRaiseStatement)
 }
 
 // replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes
@@ -953,12 +959,15 @@ func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 // list and then of its id. The mark is volatile, so Postgres runs it after the sort
 // (make_sort_input_target), reply by reply in that order.
 func replyListsRaiseStatement(values []any) (string, string, []any) {
-	comments, asks := []string{}, []string{}
+	comments, asks, late := []string{}, []string{}, []string{}
 	for _, value := range values {
 		if item := value.(raisedItem); item.kind == ItemAsk {
 			asks = append(asks, item.id)
 		} else {
 			comments = append(comments, item.id)
+			if item.late {
+				late = append(late, item.id)
+			}
 		}
 	}
 	return fmt.Sprintf("mark the replies naming the blocks of %d comments and %d asks", len(comments), len(asks)), `
@@ -974,9 +983,11 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 				from text_editions e cross join unnest(e.part_ids) as part (id)
 				where e.ask_id = any($2::uuid[])
 			) b join comments reply on reply.replies_to_block = b.node_id
+			union
+			select c.issue_key, c.artifact_id, c.id from comments c where c.id = any($3::uuid[])
 		) replies
 		order by replies.issue_key, replies.artifact_id, replies.id
-	`, []any{comments, asks}
+	`, []any{comments, asks, late}
 }
 
 func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {

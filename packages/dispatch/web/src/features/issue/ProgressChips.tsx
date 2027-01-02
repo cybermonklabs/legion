@@ -1,6 +1,5 @@
+import type { IssueProgress, ProgressCount } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { IssueProgress, ProgressCount } from "../../api/types";
 import { pillClassName } from "../../components/Pill";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";

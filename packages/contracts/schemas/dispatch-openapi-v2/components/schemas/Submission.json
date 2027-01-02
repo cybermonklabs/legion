@@ -44,6 +44,9 @@
     "return_to": {
       "type": "integer"
     },
+    "saved_at": {
+      "description": "When the worker saved the report. It does not change the report's facts."
+    },
     "session": {
       "type": "string"
     },

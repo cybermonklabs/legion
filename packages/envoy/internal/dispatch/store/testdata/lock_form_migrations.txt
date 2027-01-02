@@ -47,6 +47,9 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101054700_graph_tuples_work_record_triggers.up.sql
+20270101054800_graph_nodes_work_record_triggers.up.sql
+20270101055100_graph_store_copy.up.sql
 20270101080000_session_tables_closed.up.sql
 20270101080200_listed_projects_unused.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
@@ -74,3 +77,5 @@
 20270101190416_merge_bot_marks_first_group_at.up.sql
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
 20270101222820_search_tables_closed.up.sql
+20270101230812_events_delivery_columns_gone.up.sql
+20270101230813_drop_event_delivery_rollout.up.sql

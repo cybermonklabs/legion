@@ -46,6 +46,8 @@ func (m *Machine) WriteOwedTaskStartRefusal(ctx context.Context, generation uint
 type owedReport struct {
 	state ClaimState
 	claim Claim
+	// ifOver makes the report only where the write that lands leaves the claim over (overWrite), with that mark.
+	ifOver bool
 }
 
 const owedWriteLine = "supervise: a claim write the database did not take"
@@ -221,6 +223,12 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 			m.log.Info("supervise: an owed report is dropped; the claim has left the generation it was owed at",
 				"state", r.state, "generation", r.claim.Generation)
 			continue
+		}
+		if r.ifOver {
+			if !ClaimOver(&m.claim) {
+				continue
+			}
+			r.claim.Over = true
 		}
 		m.report(r.claim, r.state)
 	}

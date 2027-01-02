@@ -49,7 +49,8 @@ func CommentBlockLayout(t *testing.T, database *store.Store, commentID string) (
 	var owed bool
 	var sum *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select revision, owed_at is not null, body_sha256 from comment_block_state where comment_id = $1
+		select revision, exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), body_sha256
+		from comment_block_state where comment_id = $1
 	`, commentID).Scan(&revision, &owed, &sum); err != nil {
 		t.Fatalf("read the block state of comment %s: %v", commentID, err)
 	}
@@ -57,6 +58,13 @@ func CommentBlockLayout(t *testing.T, database *store.Store, commentID string) (
 		t.Fatalf("comment %s is owed a block index after its write (owed=%v, body_sha256=%v)", commentID, owed, sum)
 	}
 	return strings.Join(parts, " "), revision
+}
+
+// OweItemIndex owes a comment or a question its block index as a write that no index followed does.
+func OweItemIndex(t *testing.T, database *store.Store, kind refs.ItemKind, id string) {
+	t.Helper()
+	SeedExec(t, database, "owe "+string(kind)+" "+id+" its index",
+		`insert into refs_forms_owed (kind, id) values ($1, $2::uuid) on conflict (kind, id) do nothing`, string(kind), id)
 }
 
 func RequireCommentBlocks(t *testing.T, database *store.Store, commentID, step, layout string, revision int) {

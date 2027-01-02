@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,6 +285,158 @@ func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T
 	}
 }
 
+func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_returned_unheard"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	if entry := rig.entry(t, session); entry.ConsumerStay != 2 {
+		t.Fatalf("the session's entry is of the stay %d, want 2", entry.ConsumerStay)
+	}
+}
+
+func TestATopicThatIsEndedOnTheWayBackIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session, role = "ses_ends_one_too_early", "notifications.role.ends-too-early"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+	ends := func(topic string, status int, code string, follows bool) {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(`{"session_id":"`+session+`","topics":["`+topic+`"]}`)))
+		var refused listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil || answer.Code != status || refused.Code != code {
+			t.Errorf("the end of %s was answered %d %s, want %d %q", topic, answer.Code, answer.Body, status, code)
+		}
+		row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+		if err != nil || slices.Contains(row.Topics, topicBeforeTheMove) != follows {
+			t.Errorf("after the end of %s the row is %+v, %v; want %s in it: %t", topic, row, err, topicBeforeTheMove, follows)
+		}
+	}
+	records.put(t, session, func(r *native.Transfer) { r.To = native.SideLegacy })
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	ends(topicBeforeTheMove, http.StatusServiceUnavailable, listenerwire.CodePathElsewhere, true)
+	ends(role, http.StatusOK, "", true)
+	records.put(t, session, moveEnded(native.SideLegacy, false))
+	ends(topicBeforeTheMove, http.StatusOK, "", false)
+}
+
+func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ends_one_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	whileTheFirstLookBegins(t, records, func() {
+		if err := records.delivery.takeReturnBeforeRemoval(testwait.Context(t), rig.deps, session, []string{otherTopic}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); err != nil || row.Stay != 2 {
+		t.Fatalf("before the topic leaves it, the row is %+v, %v; want the one of the stay 2, which no look takes over again", row, err)
+	}
+}
+
+func whileTheFirstLookBegins(t *testing.T, records *moveRecords, act func()) {
+	t.Helper()
+	begun, released := make(chan struct{}), make(chan struct{})
+	var asked atomic.Int64
+	wait := func(ctx context.Context) {
+		switch asked.Add(1) {
+		case 1:
+			records.follow()
+			testwait.Receive(t, "the first look to read its first record", begun)
+		case 3:
+			close(begun)
+			select {
+			case <-released:
+			case <-ctx.Done():
+			}
+		}
+	}
+	records.reads.wait.Store(&wait)
+	act()
+	records.reads.wait.Store(nil)
+	close(released)
+}
+
+func TestAListenerThatStartsRepairsNoNewerConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_repaired_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	rig.store(t, otherTopic)
+	back := bus.SessionReturn{Stay: 2, Start: rig.store(t, otherTopic), Log: rig.streamID(t)}
+	records.putReturned(t, session, back.Log, back.Start, func(*native.TransferStart) {})
+	other, err := bus.ConnectSessionConsumers([]string{rig.url}, 0, nil, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.Close)
+	other.SetReturns(func(string) bus.SessionReturn { return back })
+	if _, err := other.Ensure(testwait.Context(t), session, rig.filters(t, session), 0); err != nil {
+		t.Fatal(err)
+	}
+	made := rig.created(t, session)
+	whileTheFirstLookBegins(t, records, func() {
+		records.delivery.repairRegistered(testwait.Context(t), rig.deps, session, repairFloor{}, repairAfterRegistration)
+	})
+	rig.requireSameConsumer(t, session, made)
+}
+
+func TestTopicsThatASessionEndedStayOutThoughItsKnownRecordIsDamaged(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ended_all_damaged"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
+		t.Fatal(err)
+	}
+	known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := known.Get(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutItsPieces := append([]byte(`{"chunked":{"generation":"gone","chunks":1,"bytes":1,"sha256":""},`), whole.Value()[1:]...)
+	if _, err := known.Put(session, withoutItsPieces); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Delete(session); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the listener to see the damage and that the row is gone", func() bool {
+		_, held := rig.deps.known.Get(session)
+		return !held && !tookReturn(rig.deps, session, 2)
+	})
+	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, session, 2); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+	if err != nil || slices.Contains(row.Topics, otherTopic) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want one of the stay 2 without the topic that the session ended", row, err)
+	}
+}
+
 func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_ended_all"
@@ -373,14 +527,15 @@ func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
 		},
 	}}, at, at)
 	letter.EventID, letter.DedupeKey = "0123456789abcdef0123456789abcdef", bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
-	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil {
-		t.Fatalf("the letter tells %t and is refused: %v", tells, err)
+	const since = "from some time before the earliest time above on"
+	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil || !strings.Contains(letter.Payload, since) {
+		t.Fatalf("the letter tells %t and is refused: %v; its text is %q", tells, err, letter.Payload)
 	}
 	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
 		t.Fatal("a return that leaves nothing to tell has a letter")
 	}
 	unnamed := native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{Back: &native.TransferBack{Left: &native.TransferLeft{Known: true, MoreSubagents: 1}}}}
-	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") {
-		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it", tells, letter.Payload)
+	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") || strings.Contains(letter.Payload, since) {
+		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it, and no word of a time that it does not name", tells, letter.Payload)
 	}
 }

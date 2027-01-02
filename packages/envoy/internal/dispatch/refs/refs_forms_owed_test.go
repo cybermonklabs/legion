@@ -54,9 +54,10 @@ func oneSourceSeedOwed(t *testing.T, q store.Queryer) []string {
 	return queuedRows(t, q, RefsOneSourceSeedOwed)
 }
 
+// queuedRows answers what queue owes an index. The marks for the windows alone are another pass's.
 func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
+	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` o where `+owedAnIndex+` order by kind, id`)
 	if err != nil {
 		t.Fatalf("read %s: %v", queue.table, err)
 	}
@@ -776,8 +777,8 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 		begin
 			raise exception 'the mark loses a deadlock' using errcode = 'deadlock_detected';
 		end $$;
-		create trigger refuse_the_mark before insert or update of owed_at on ask_block_state
-			for each statement execute function refuse_the_mark();
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?');
+		create trigger refuse_the_mark before insert on refs_forms_owed for each row when (new.kind = 'ask') execute function refuse_the_mark();
 	`); err != nil {
 		t.Fatalf("owe a scope and refuse the last mark: %v", err)
 	}
@@ -797,7 +798,7 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 		t.Fatalf("%d scopes are owed after a rebuild whose last mark failed, want the 1 that no mark replaces", got)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_the_mark on ask_block_state`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_the_mark on refs_forms_owed`); err != nil {
 		t.Fatalf("let the mark pass: %v", err)
 	}
 	if _, err := RebuildAll(ctx, database.Pool, testOrigins); err != nil {

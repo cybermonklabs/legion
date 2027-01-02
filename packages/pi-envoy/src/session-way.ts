@@ -57,7 +57,6 @@ export function openSessionWay({
       records: records.records,
       hold: records.hold,
       startsFirst,
-      record: "kept",
       recordOf,
     }),
     async startRelay(given) {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The code that applies a session's own todo of a stopped child from a listing now takes the lock
+  of admission before it writes the child, as the other writes of that child do. In the old order,
+  it and a listing that read a later park of the child could wait for each other until Postgres
+  ended one of the two. No listing that the daemon runs today reaches this code.
+time: 2027-01-01T22:45:00Z
+custom:
+  Issue: INFRA-6532

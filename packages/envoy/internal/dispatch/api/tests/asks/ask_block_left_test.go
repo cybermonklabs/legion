@@ -20,7 +20,7 @@ import (
 // drainAskBlockChanges runs what the server runs on its own ticks after a block leaves a document
 // or comes back: the block index, which writes the document's blocks and owes the ask whose block
 // it adds or drops a new index, and then the forms drain, which indexes
-// that ask again, until the forms queue owes nothing.
+// that ask again, until the forms queue owes no index.
 func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	drainBlockIndexes(t, database, service)
@@ -30,7 +30,7 @@ func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Ser
 			t.Fatalf("one pass of the forms drain: %v", err)
 		}
 		var owed int
-		if err := database.Pool.QueryRow(ctx, `select count(*)::int from refs_forms_owed`).Scan(&owed); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*)::int from refs_forms_owed where kind not in ('comment_windows', 'ask_windows')`).Scan(&owed); err != nil {
 			t.Fatalf("count what the forms queue owes: %v", err)
 		}
 		return fmt.Sprintf("%d rows owed", owed), owed == 0

@@ -82,7 +82,6 @@ export interface HeadStatus {
   readonly issue?: string;
   readonly record?: {
     readonly state: Ask["state"];
-    readonly version: number | undefined;
     readonly word: string;
   };
 }
@@ -509,10 +508,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
           {status.record === undefined ? null : (
-            <span data-ask-state={status.record.state}>
-              {status.record.word}
-              {status.record.version === undefined ? null : ` v${status.record.version}`}
-            </span>
+            <span data-ask-state={status.record.state}>{status.record.word}</span>
           )}
         </span>
       )}

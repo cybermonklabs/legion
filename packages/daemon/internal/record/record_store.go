@@ -111,6 +111,8 @@ type Store interface {
 
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string, listed map[string]int64) (removed []string, refilled bool, err error)
 
+	ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, key string) error
+
 	PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 

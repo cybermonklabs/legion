@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	_ "unsafe"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -560,7 +561,7 @@ func TestEachServerIsAskedForTLSWhereOneOfThemIs(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	servers := []string{"tls://127.0.0.1:1", plain.Addr().String()}
+	servers := []string{plain.Addr().String(), " tls://127.0.0.1:1"}
 	d, err := New(Config{Servers: servers, Sessions: 1, Out: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -632,6 +633,58 @@ func TestASendWithoutALoginIsRefused(t *testing.T) {
 	}
 	if err := p.End(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEachServerOfAListIsNamedOrTheListIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		servers, logServers, want, wantLog []string
+		refused                            string
+	}{
+		{servers: []string{"n1:4222", " n2:4222", ""}, want: []string{"nats://n1:4222", "nats://n2:4222"}, wantLog: []string{"nats://n1:4222", "nats://n2:4222"}},
+		{servers: []string{"n1:4222"}, logServers: []string{" n3:4222"}, want: []string{"nats://n1:4222"}, wantLog: []string{"nats://n3:4222"}},
+		{servers: []string{"", " "}, refused: "no server"},
+		{servers: []string{"n1:4222", "ws://n2:80"}, refused: "entry 2 of the servers"},
+		{servers: []string{"n1:4222"}, logServers: []string{"n3:4222", "ws://n4:80"}, refused: "entry 2 of the log's servers"},
+	} {
+		d, err := New(Config{Servers: c.servers, LogServers: c.logServers, Sessions: 1, Out: t.TempDir()})
+		if c.refused != "" {
+			if err == nil || !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("%q and %q give %v, want a refusal with %q", c.servers, c.logServers, err, c.refused)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(d.cfg.Servers, c.want) || !slices.Equal(d.cfg.LogServers, c.wantLog) {
+			t.Errorf("%q and %q become %q and %q, want %q and %q", c.servers, c.logServers, d.cfg.Servers, d.cfg.LogServers, c.want, c.wantLog)
+		}
+		if err := d.End(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+//go:linkname builtFrom github.com/sjawhar/envoy/internal/buildversion.commit
+var builtFrom string
+
+func TestTheRecordSaysWhichCommitTheDriverCarries(t *testing.T) {
+	defer func() { builtFrom = "" }()
+	commit := strings.Repeat("a", 40)
+	for of, want := range map[string]string{"": "this driver carries no commit\n", commit: "this driver is built from legion@" + commit + "\n"} {
+		builtFrom = of
+		out := t.TempDir()
+		d, err := New(Config{Servers: []string{"nats://127.0.0.1:1"}, Sessions: 1, Out: out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(out, BuildFile)); err != nil || string(got) != want {
+			t.Errorf("with the commit %q the record says %q (%v), want %q", of, got, err, want)
+		}
+		if err := d.End(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

@@ -178,7 +178,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 
 			if err := store.RunWrite(ctx, editor, func(b *store.WriteBatch) error {
 				b.Queue("edit the comment", `update comments set body = $2, edited_at = $3 where id = $1::uuid`, comment, drainer.editedBody, editedAt)
-				indexing.Queue(b)
+				indexing.SettlingForms().Queue(b)
 				replacement.Queue(b)
 				return nil
 			}); err != nil {
