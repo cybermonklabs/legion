@@ -13,11 +13,7 @@ import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import {
-  type Thread as CommentThread,
-  type ThreadComment,
-  useMarginCommentEdit,
-} from "../margin/useMarginItems";
+import type { Thread as CommentThread, ThreadComment } from "../margin/useMarginItems";
 import { type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -27,6 +23,7 @@ import { documentItemPath } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useMentionRetry } from "./CommentDeliveryList";
+import { useCommentEditSave } from "./CommentEdit";
 import { agentThreadOf, type BeginReply, type ReplyTarget, replyTargets } from "./composer-model";
 import { type Conversation, targetHasPost } from "./conversation-model";
 import { type CommentDeliveryAttempt, commentDeliveries } from "./delivery";
@@ -220,7 +217,7 @@ export function CommentTurn({
     },
     [issueKey, queryClient]
   );
-  const { onEdit, savingCommentEditId } = useMarginCommentEdit(saveComment);
+  const { onEdit, savingCommentEditId } = useCommentEditSave(saveComment);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]

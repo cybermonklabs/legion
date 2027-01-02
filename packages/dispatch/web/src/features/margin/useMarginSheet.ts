@@ -8,6 +8,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSending } from "../../hooks/useSending";
 import { focusOnDocument } from "../../lib/roving";
+import { useCommentEditSave } from "../conversation/CommentEdit";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -40,7 +41,6 @@ import {
   marginItemId,
   marginItemMarkId,
   threadMarkId,
-  useMarginCommentEdit,
   useMarginItems,
   useMarginOwner,
 } from "./useMarginItems";
@@ -298,7 +298,7 @@ export function useMarginSheet(
     newPage,
     pathname,
   });
-  const { onEdit, savingCommentEditId } = useMarginCommentEdit(editComment);
+  const { onEdit, savingCommentEditId } = useCommentEditSave(editComment);
 
   const askItems = useMemo(
     () =>
@@ -467,7 +467,6 @@ export function useMarginSheet(
         atComposer &&
         sheetThreadKey === undefined
       ) {
-        // Move the caret before the box disappears so its focus handoff has nothing to restore.
         documentBridge.focusComment(anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;

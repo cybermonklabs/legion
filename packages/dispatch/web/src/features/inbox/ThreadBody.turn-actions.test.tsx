@@ -90,7 +90,7 @@ function serveThread(): void {
 
 function client(): QueryClient {
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queries.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  queries.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "carol" });
   return queries;
 }
 
