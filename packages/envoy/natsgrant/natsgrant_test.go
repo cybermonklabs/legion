@@ -1196,7 +1196,8 @@ func listenerStreamOwners() []string {
 // and updates from serving grants in production and in the grant table. The held operator keeps
 // those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
 // refuses every other client. Topology() keeps its stream calls too. Of these it holds the log's update
-// alone, for the lanes that it adds, and it reads no message of any stream. Host() holds none at all
+// alone, for the lanes that it adds, and it reads no message of any stream. The login that moves the log
+// keeps its calls as long as a deployment lists it. Host() holds none at all
 // (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
@@ -1213,8 +1214,9 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
 		job  = "no cut: the topology Job adds lanes to the log and reads no message"
+		move = "no cut: a deployment lists the login that moves the log for the time of the move alone"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job, "LogMoveSource()": move, "LogMoveTarget()": move}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}

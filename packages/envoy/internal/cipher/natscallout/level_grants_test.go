@@ -87,6 +87,12 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		}
 	}
 	require.Positive(t, stores, "no layout step declares a store account")
+	for _, user := range natslayout.LogMoveUsers()[1:] {
+		entry := config.NATSService{Kind: config.NATSLogMove, AllProjects: true}
+		decision, placed := serviceDecision(entry, user, serviceGrant(entry), layouts[natslayout.StepNative])
+		require.True(t, placed, user)
+		grants = append(grants, grant{"LogMoveTarget", issued(inventory, decision)})
+	}
 	for _, kind := range config.NATSServiceKinds() {
 		phases := []natsgrant.OperatorPhase{""}
 		if kind == config.NATSOperator {
